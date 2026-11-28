@@ -5,3 +5,5 @@ node_modules/
 .codex/
 auth.json
 coverage/
+
+.wrangler/
