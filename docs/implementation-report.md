@@ -18,3 +18,10 @@ The local Slack ingress verifier checks HMAC, timestamp, workspace, app, and cha
 - Added a SQLite schema for task state, audit records, deduplication, the delivery outbox, and emergency controls. The local restart test reopened an actual disk-backed database and verified persistence, uniqueness, and retry limits.
 - The targeted Git history scan found no common GitHub, OpenAI, Google, Slack, or private-key patterns. This is a pattern check.
 - The [Notion hub](https://app.notion.com/p/4261aa68f3c581aebaa2c829bef3eeb3) now records the verified evidence and blockers.
+
+## BRIDGE-006 local readiness
+
+- The earlier Codex device authorization expired. A new official CLI consent flow was started. No credential vault was provisioned.
+- GitHub still returns 404 for the target repository under the existing integration. No broader scopes were requested.
+- Added Workers runtime configuration and a Slack intake endpoint that validates signatures through the existing verifier, caps the raw body, and waits for its Durable Object storage call before acknowledging. The inbox has a unique provider event ID. Ingested entries cannot trigger execution in this build.
+- The local suite uses simulated Slack requests and SQLite. It does not represent a deployed Worker, genuine Slack Events API traffic, or a completed activation test.

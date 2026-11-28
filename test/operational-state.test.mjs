@@ -34,3 +34,17 @@ test('retains tasks, event identity and outbox across database restart', () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('Slack inbox migration preserves one row per provider event', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const migration = readFileSync(new URL('../migrations/0002-slack-inbox.sql', import.meta.url), 'utf8');
+    db.exec(migration);
+    const insert = db.prepare('INSERT INTO slack_inbox VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING');
+    assert.equal(insert.run('Ev1', '{"text":"first"}', 1).changes, 1);
+    assert.equal(insert.run('Ev1', '{"text":"replay"}', 2).changes, 0);
+    assert.equal(db.prepare('SELECT event_json FROM slack_inbox').get().event_json, '{"text":"first"}');
+  } finally {
+    db.close();
+  }
+});

@@ -1,0 +1,20 @@
+name = "ai-agent-bridge"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-28"
+workers_dev = true
+
+[vars]
+SLACK_CHANNEL_ID = "C0CML04BXS6"
+
+[[durable_objects.bindings]]
+name = "BRIDGE_STATE"
+class_name = "BridgeState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BridgeState"]
+
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true

@@ -1,0 +1,21 @@
+import { DurableObject } from 'cloudflare:workers';
+import migrations from '../migrations/0001-operational-state.sql';
+import slackInbox from '../migrations/0002-slack-inbox.sql';
+import { handleIngress } from './ingress.mjs';
+
+export class BridgeState extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ctx.storage.sql.exec(migrations);
+    this.ctx.storage.sql.exec(slackInbox);
+  }
+
+  recordSlackEvent(event) {
+    this.ctx.storage.sql.exec(
+      'INSERT INTO slack_inbox (event_id, event_json, received_at) VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING',
+      event.eventId, JSON.stringify(event), Date.now(),
+    );
+  }
+}
+
+export default { fetch: handleIngress };
