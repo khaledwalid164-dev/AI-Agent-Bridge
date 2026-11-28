@@ -1,0 +1,110 @@
+# Hardened GitHub Actions workflow: Antigravity Bridge CI
+# NOTE: Place under .github/workflows/antigravity-ci.yml using a git client or PAT
+# with `workflow` scope (Zapier's GitHub OAuth app lacks the `workflow` scope).
+#
+# Triggers:
+#   - pull_request (main)
+#   - workflow_dispatch (manual execution)
+#   - repository_dispatch (event-driven external activation via GitHub API)
+
+name: Antigravity Bridge CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      agent_prompt:
+        description: "Prompt to send to the Antigravity agent"
+        required: true
+        default: "Analyze the repository structure and report readiness status."
+      task_id:
+        description: "Optional task ID for A2A tracking"
+        required: false
+  repository_dispatch:
+    types: [antigravity-task]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  antigravity-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Run Antigravity Diagnostic & Security Suite
+        run: |
+          python -m pip install --no-cache-dir google-genai google-antigravity mcp pytest
+          PYTHONIOENCODING=utf-8 python -m pytest tests/test_suite.py -v
+
+      - name: Install Antigravity CLI (when GEMINI_API_KEY configured)
+        if: env.HAS_API_KEY == 'true'
+        env:
+          HAS_API_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run Headless Agent (PR Review)
+        if: github.event_name == 'pull_request' && secrets.GEMINI_API_KEY != ''
+        id: pr-review
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          DELIM="EOF_$(cat /proc/sys/kernel/random/uuid)"
+          OUTPUT=$(agy -p "Review the PR diff for bugs and security issues. Output concise markdown." --output-format json 2>/dev/null || echo '{"response":"Agent execution failed or unavailable."}')
+          REVIEW_TEXT=$(printf '%s' "$OUTPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('response','No response.'))")
+          {
+            echo "REVIEW<<${DELIM}"
+            printf '%s\n' "$REVIEW_TEXT"
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run Headless Agent (Dispatch)
+        if: (github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch') && secrets.GEMINI_API_KEY != ''
+        id: dispatch-run
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANUAL_PROMPT: ${{ github.event.inputs.agent_prompt }}
+          DISPATCH_PROMPT: ${{ github.event.client_payload.prompt }}
+        run: |
+          PROMPT="${DISPATCH_PROMPT:-$MANUAL_PROMPT}"
+          if [ -z "$PROMPT" ]; then
+            echo "No prompt supplied." >&2
+            exit 1
+          fi
+          DELIM="EOF_$(cat /proc/sys/kernel/random/uuid)"
+          OUTPUT=$(agy -p "$PROMPT" --output-format json 2>/dev/null || echo '{"response":"Agent execution failed."}')
+          RESULT_TEXT=$(printf '%s' "$OUTPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('response','No response.'))")
+          {
+            echo "RESULT<<${DELIM}"
+            printf '%s\n' "$RESULT_TEXT"
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request' && steps.pr-review.outputs.REVIEW != ''
+        uses: actions/github-script@v7
+        env:
+          REVIEW_BODY: ${{ steps.pr-review.outputs.REVIEW }}
+        with:
+          script: |
+            const review = process.env.REVIEW_BODY || '';
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `### Antigravity Bridge Agent Review\n\n${review}`
+            });
