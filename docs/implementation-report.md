@@ -9,3 +9,12 @@
 - Incremental spend is zero. No paid services or production credential vault were activated.
 
 The local Slack ingress verifier checks HMAC, timestamp, workspace, app, and channel, and ignores bot echoes. The simulated Slack inputs and protocol tests pass (seven checks). The BRIDGE-005 smoke script passes shell syntax validation. Live Slack ingress and the Codex fixture execution remain pending.
+
+## BRIDGE-005-MASTER follow-up
+
+- Verified the active-session [ChatGPT acknowledgment](https://khaled-87q9702.slack.com/archives/C0CML04BXS6/p1795829377597219) and [repository handoff](https://khaled-87q9702.slack.com/archives/C0CML04BXS6/p1795829409717739). Slack attributed both to the owner via the ChatGPT connector. Automatic activation remains unverified.
+- Repository creation requires an authorized owner credential. Automatic approval review rejected the GitHub CLI device flow that requested account-wide repository and workflow scopes.
+- The isolated Codex device flow was still awaiting consent at the last check.
+- Added a SQLite schema for task state, audit records, deduplication, the delivery outbox, and emergency controls. The local restart test reopened an actual disk-backed database and verified persistence, uniqueness, and retry limits.
+- The targeted Git history scan found no common GitHub, OpenAI, Google, Slack, or private-key patterns. This is a pattern check.
+- The [Notion hub](https://app.notion.com/p/4261aa68f3c581aebaa2c829bef3eeb3) now records the verified evidence and blockers.
