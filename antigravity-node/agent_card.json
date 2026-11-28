@@ -1,0 +1,55 @@
+{
+  "name": "Antigravity Bridge Agent",
+  "description": "Hardened Antigravity engineering & interoperability adapter for AI-Agent-Bridge. Supports A2A v1.0 JSON-RPC, SQLite-backed atomic idempotency and state history, HMAC/Bearer auth, SSRF protection, and bounded delegation.",
+  "version": "0.2.0",
+  "supportedInterfaces": [
+    {
+      "url": "https://antigravity-bridge-agent.example.invalid/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0"
+    }
+  ],
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": true
+  },
+  "supportsAuthenticatedExtendedCard": true,
+  "securitySchemes": {
+    "bearerAuth": {
+      "type": "http",
+      "scheme": "bearer"
+    },
+    "hmacAuth": {
+      "type": "apiKey",
+      "in": "header",
+      "name": "X-Bridge-Signature"
+    }
+  },
+  "securityRequirements": [
+    { "bearerAuth": [] },
+    { "hmacAuth": [] }
+  ],
+  "skills": [
+    {
+      "id": "code-execution",
+      "name": "Sandboxed Code Execution",
+      "description": "Execute tasks via Gemini Interactions API cloud sandbox or native Antigravity SDK with strict budget caps.",
+      "tags": ["code", "sandbox", "execution"]
+    },
+    {
+      "id": "code-review",
+      "name": "AI Code Review & Security Audit",
+      "description": "Analyze code changes, detect vulnerabilities, and return structured review findings.",
+      "tags": ["review", "security", "analysis"]
+    },
+    {
+      "id": "research",
+      "name": "Research & Documentation",
+      "description": "Investigate specifications and generate structured engineering reports.",
+      "tags": ["research", "documentation", "reports"]
+    }
+  ],
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["text/plain", "application/json"]
+}
