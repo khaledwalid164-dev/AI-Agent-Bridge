@@ -7,3 +7,5 @@
 - BRIDGE-005 is pending. The original CLI session received HTTP 401 from Codex Cloud. A separate official device sign-in was started and requires owner consent. A fixture is ready for a live smoke test with an authenticated session.
 - Local protocol checks cover envelope validation, bounded rounds and retries, task-grant constraints, state transitions, and disabled Gemini and Antigravity adapters. They do not establish live integration behavior.
 - Incremental spend is zero. No paid services or production credential vault were activated.
+
+The local Slack ingress verifier checks HMAC, timestamp, workspace, app, and channel, and ignores bot echoes. The simulated Slack inputs and protocol tests pass (seven checks). The BRIDGE-005 smoke script passes shell syntax validation. Live Slack ingress and the Codex fixture execution remain pending.
