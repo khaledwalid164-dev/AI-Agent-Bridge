@@ -25,3 +25,5 @@ The local Slack ingress verifier checks HMAC, timestamp, workspace, app, and cha
 - GitHub still returns 404 for the target repository under the existing integration. No broader scopes were requested.
 - Added Workers runtime configuration and a Slack intake endpoint that validates signatures through the existing verifier, caps the raw body, and waits for its Durable Object storage call before acknowledging. The inbox has a unique provider event ID. Ingested entries cannot trigger execution in this build.
 - The local suite uses simulated Slack requests and SQLite. It does not represent a deployed Worker, genuine Slack Events API traffic, or a completed activation test.
+
+- Wrangler 4.169.0 bundled the Worker in dry-run mode. The local Worker and Durable Object emulator returned 200 for a signed Slack fixture and its replay, and 400 for tampered input. Eleven local tests passed. No Cloudflare deployment was created.
