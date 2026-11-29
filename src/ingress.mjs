@@ -51,10 +51,13 @@ export async function handleIngress(request, env) {
     return Response.json({ok:true,status:result.status,deduplicated:false,decision});
   }
   if(request.method==='POST'&&path==='/webhooks/linear'){
-    const raw=await request.text();const ts=Number(request.headers.get('linear-timestamp'));const now=Math.floor(Date.now()/1000);
-    if(!Number.isFinite(ts)||Math.abs(now-ts)>60)return new Response('Stale webhook',{status:401});
     if(!env.LINEAR_WEBHOOK_SECRET)return new Response('Linear webhook is not configured',{status:401});
-    const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.LINEAR_WEBHOOK_SECRET||''),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const raw=await request.text();let payload;try{payload=JSON.parse(raw)}catch{return new Response('Invalid JSON',{status:400})}
+    const timestamp=Number(payload.webhookTimestamp??request.headers.get('linear-timestamp'));
+    const nowSeconds=Math.floor(Date.now()/1000);
+    const timestampSeconds=timestamp>1e12?Math.floor(timestamp/1000):timestamp;
+    if(!Number.isFinite(timestampSeconds)||Math.abs(nowSeconds-timestampSeconds)>60)return new Response('Stale webhook',{status:401});
+    const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.LINEAR_WEBHOOK_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
     const mac=new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(raw)));const expected=[...mac].map(b=>b.toString(16).padStart(2,'0')).join('');
     if(!timingSafeEqual(expected,request.headers.get('linear-signature')||''))return new Response('Invalid signature',{status:401});
     const delivery=request.headers.get('linear-delivery');if(!delivery)return new Response('Missing delivery',{status:400});
@@ -62,8 +65,35 @@ export async function handleIngress(request, env) {
   }
   if(request.method==='POST'&&path==='/mcp'){
     const auth=request.headers.get('authorization')||'';if(!env.CF_WEBHOOK_SHARED_SECRET||!timingSafeEqual(auth,`Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`))return new Response('Unauthorized',{status:401});
-    const body=await request.json();if(body.method==='tools/list')return Response.json({jsonrpc:'2.0',id:body.id,result:{tools:[{name:'bridge_status'},{name:'bridge_dispatch'},{name:'bridge_email_route'}]}});
-    return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32601,message:'Method not implemented'}});
+    if(request.headers.get('accept')&&!request.headers.get('accept').includes('application/json')&&!request.headers.get('accept').includes('text/event-stream'))return new Response('Unsupported Accept header',{status:406});
+    let body;try{body=await request.json()}catch{return Response.json({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}},{status:400})}
+    if(body?.jsonrpc!=='2.0'||typeof body.method!=='string')return Response.json({jsonrpc:'2.0',id:body?.id??null,error:{code:-32600,message:'Invalid Request'}},{status:400});
+    if(body.method==='notifications/initialized')return new Response(null,{status:202});
+    let result;
+    if(body.method==='initialize'){
+      const supported=['2026-07-28','2025-03-26'];const protocolVersion=supported.includes(body.params?.protocolVersion)?body.params.protocolVersion:'2025-03-26';
+      result={protocolVersion,capabilities:{tools:{}},serverInfo:{name:'ai-agent-bridge',version:'2.0.0'}};
+    }else if(body.method==='tools/list'){
+      result={tools:[
+        {name:'bridge_status',description:'Read the BridgeState status dashboard.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+        {name:'bridge_dispatch',description:'Enqueue an authorized task in BridgeState.',inputSchema:{type:'object',properties:{idempotency_key:{type:'string'},task:{type:'string'},mode:{type:'string',enum:['solo','router','council','builder-reviewer','parallel-research','autonomous-pipeline']}},required:['idempotency_key','task'],additionalProperties:false}},
+        {name:'bridge_email_route',description:'Lease the least-utilized available email provider.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+      ]};
+    }else if(body.method==='tools/call'){
+      const name=body.params?.name;const args=body.params?.arguments??{};let value;
+      try{
+        if(name==='bridge_status')value=await state().status();
+        else if(name==='bridge_email_route')value=await state().routeEmail()??{error:'providers unavailable'};
+        else if(name==='bridge_dispatch'){
+          if(typeof args.idempotency_key!=='string'||!args.idempotency_key||typeof args.task!=='string'||!args.task)throw new Error('idempotency_key and task are required');
+          const claimed=await state().claimEvent(args.idempotency_key,'mcp');
+          value=claimed?await state().enqueue(args.idempotency_key,{task:args.task},{mode:args.mode||'router',source:'mcp'}):{deduplicated:true};
+        }else return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32602,message:'Unknown tool'}},{status:200});
+      }catch(error){value={error:error.message};}
+      result={content:[{type:'text',text:JSON.stringify(value)}],isError:Boolean(value?.error)};
+    }else return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32601,message:'Method not found'}},{status:200});
+    if(body.id===undefined)return new Response(null,{status:202});
+    return Response.json({jsonrpc:'2.0',id:body.id,result});
   }
   if (path === '/webhooks/email' || path === '/webhooks/notion') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
