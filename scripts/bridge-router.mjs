@@ -9,9 +9,10 @@ import { pathToFileURL } from 'node:url';
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
 export const PROVIDERS = [
-  { name: 'codex', command: 'codex', args: task => ['exec', task] },
+  { name: 'codex', command: 'codex', args: task => ['exec', '--skip-git-repo-check', task] },
   { name: 'agy', command: 'agy', args: task => ['-p', task] },
   { name: 'gemini', command: 'gemini', args: task => ['-p', task] },
+  { name: 'goose', command: 'goose', args: task => ['run', '--text', task] },
   { name: 'ollama', command: 'ollama', args: task => ['run', 'codellama', task] },
 ];
 
@@ -77,7 +78,7 @@ export async function runProvider(provider, task, options = {}) {
     } else if (shim) command = shim;
   }
   return new Promise((resolve, reject) => {
-    const child = run(command, args, { stdio: ['ignore', 'pipe', 'pipe'], shell });
+    const child = run(command, args, { shell });
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', chunk => { stdout += chunk; });
@@ -148,4 +149,5 @@ async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }
+
 
