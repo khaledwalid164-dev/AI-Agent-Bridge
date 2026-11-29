@@ -98,6 +98,15 @@ export async function handleIngress(request, env) {
   if (path === '/webhooks/email' || path === '/webhooks/notion') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
     const rawBody = await request.text();
+    if (path === '/webhooks/notion' && !env.NOTION_WEBHOOK_SECRET) {
+      try {
+        const p = JSON.parse(rawBody);
+        if (typeof p?.verification_token === 'string') {
+          console.log('NOTION_VERIFICATION_TOKEN=' + p.verification_token);
+          return Response.json({ ok: true, verification_received: true });
+        }
+      } catch {}
+    }
     const secret = path.endsWith('/email') ? env.CF_WEBHOOK_SHARED_SECRET : env.NOTION_WEBHOOK_SECRET;
     const valid = path.endsWith('/email')
       ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret })
@@ -147,3 +156,6 @@ export async function handleIngress(request, env) {
     return new Response(null, { status: 503 });
   }
 }
+
+
+
