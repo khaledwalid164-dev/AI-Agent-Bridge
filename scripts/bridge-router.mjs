@@ -62,7 +62,9 @@ export async function runProvider(provider, task, options = {}) {
   let args = provider.args(task);
   let shell = false;
   if (platform === 'win32') {
-    const extensions = ['.ps1', '.cmd', '.bat', '.exe'];
+    // npm installs both PowerShell and cmd shims; cmd is safe for Codex's
+    // non-interactive stdin handling and should win when both are present.
+    const extensions = ['.cmd', '.bat', '.exe', '.ps1'];
     const candidates = [];
     for (const dir of (options.pathValue ?? process.env.PATH ?? '').split(path.win32.delimiter)) {
       if (!dir) continue;

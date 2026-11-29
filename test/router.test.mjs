@@ -61,6 +61,24 @@ test('Windows PowerShell shims are invoked through encoded PowerShell with argum
   assert.deepEqual(payload.args, ['exec', task]);
 });
 
+test('Windows prefers codex.cmd over codex.ps1 when both shims exist', async () => {
+  let captured;
+  const fakeSpawn = (command, args, options) => {
+    captured = { command, args, options };
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => child.emit('close', 0)); return child;
+  };
+  await runProvider({ command: 'codex', args: value => ['exec', value] }, 'ROUTER-LIVE-OK', {
+    platform: 'win32', pathValue: 'C:\\npm',
+    exists: file => /\\codex\.(cmd|ps1)$/i.test(file), spawn: fakeSpawn,
+  });
+  assert.equal(captured.command, 'powershell.exe');
+  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
+  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
+  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
+  assert.equal(payload.shim, 'C:\\npm\\codex.cmd');
+});
+
 test('Windows cmd shims use the same argument safe PowerShell launcher', async () => {
   let captured;
   const fakeSpawn = (command, args, options) => {
