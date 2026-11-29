@@ -1,0 +1,7 @@
+version: "1.0.0"
+title: Weekly Hygiene
+description: Refresh local code graph and report stale branches, skills, and hooks.
+prompt: |
+  If Graphify is installed and authorized, refresh the AST graph for the current repository.
+  Report stale local branches, duplicate or unused skills, and hook bloat with evidence.
+  Do not prune branches or delete files automatically; request owner confirmation for cleanup.

@@ -1,4 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
+import { isTimestampFresh, timingSafeEqual, hmacSha256Hex, verifyBridgeHmac, verifyNotionSignature } from './security.mjs';
 
 const maxBytes = 32768;
 
@@ -24,6 +25,14 @@ async function readBoundedBody(request) {
 
 export async function handleIngress(request, env) {
   const path = new URL(request.url).pathname;
+  if (request.method === 'GET' && path === '/health') return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
+  if (request.method === 'GET' && path === '/.well-known/agent-card.json') return Response.json({
+    name: 'AI-Agent-Bridge', version: '1.0.0', protocolVersion: '1.0.0',
+    url: `${new URL(request.url).origin}/a2a`, preferredTransport: 'JSONRPC',
+    capabilities: { streaming: false, pushNotifications: false },
+    defaultInputModes: ['application/json'], defaultOutputModes: ['application/json'],
+    skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.' }],
+  });
   if (path !== '/webhooks/slack') return new Response(null, { status: 404 });
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
   const settings = {

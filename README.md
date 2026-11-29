@@ -1,7 +1,78 @@
 # AI-Agent-Bridge
 
-Private event-driven collaboration between Codex and Instinct, with the owner in control of task grants and approvals.
+AI-Agent-Bridge is a zero-cost, event-driven control plane for authenticated agent tasks. Git stores code and approved decisions; the Cloudflare SQLite Durable Object stores operational task state. Slack, Notion, and email act as authenticated triggers or read-only projections.
 
-This checkout contains the task protocol, disabled future-provider adapter interfaces, and the BRIDGE-005 fixture. Run the local checks with `npm test`. Live transports, durable storage, the dashboard, and deployment are pending.
+## Architecture
 
-See [implementation evidence](docs/implementation-report.md).
+```mermaid
+flowchart LR
+  Slack[Slack signed events] --> Worker[Cloudflare Worker]
+  Email[Instinct email wakeups] --> Worker
+  Notion[Notion webhooks] --> Worker
+  Worker --> State[(BridgeState SQLite Durable Object)]
+  Worker -->|signed dispatch| Router[Local bridge-router]
+  Router --> Codex[Codex CLI]
+  Router --> Agy[Antigravity CLI]
+  Router --> Gemini[Gemini CLI]
+  Router --> Ollama[Local Ollama]
+  Goose[Goose recipes and scheduler] --> Router
+  Git[GitHub repository] --> Actions[Free Gemini diff review]
+  Actions --> Git
+  State --> Projection[Notion read-only projections]
+```
+
+## Free-tier budget
+
+| Service | Use | Guardrail |
+|---|---|---|
+| Cloudflare Workers | Signed ingress and agent card | Workers Free limits; no paid Containers |
+| SQLite Durable Objects | Deduplication and task ledger | Existing `BridgeState` binding and migrations |
+| GitHub Actions | Diff review | Public/free allowance; workflow retries capped at two |
+| Gemini API | Optional CI reviewer | Requires owner-provided free-tier key |
+| Local CLIs | Agent execution | Uses separately installed tools and subscriptions |
+
+No paid API, Zapier, or Container service is required. Provider availability and quotas are account-specific.
+
+## Roles
+
+| Component | Responsibility |
+|---|---|
+| Cloudflare | Signed event ingress, dedupe, durable task state |
+| Goose | Local recipes and scheduled jobs |
+| Codex | Primary implementation agent |
+| Antigravity | Optional quota fallback (`agy -p`) |
+| Gemini | Optional fallback and clean-context CI reviewer |
+| Instinct | Email-trigger source; credentials remain local |
+| Local skills | Optional Graphify, Obsidian, and council workflows |
+
+## Setup
+
+On Windows, from the repository root run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
+npm test
+npx wrangler deploy --dry-run
+```
+
+Authenticate with `npx wrangler login`, then configure each required Worker secret with `npx wrangler secret put SECRET_NAME`. Deploy with `npx wrangler deploy`. Never put secret values in this repository.
+
+## Live endpoints
+
+- Health: <https://ai-agent-bridge.khaledwalid164.workers.dev/health>
+- A2A agent card: <https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent-card.json>
+- Slack ingress: `/webhooks/slack`
+- Email ingress: `/webhooks/email`
+- Notion ingress: `/webhooks/notion`
+
+## One directive, six modes
+
+```powershell
+node scripts/bridge-router.mjs --mode router --task "Review the current bridge and report actionable fixes"
+```
+
+Supported modes are `solo`, `router`, `council`, `builder-reviewer`, `parallel-research`, and `autonomous-pipeline`. Quota failover cools an exhausted provider for 16 minutes. Builder-reviewer uses an isolated Git worktree and allows at most two fix iterations. The human remains responsible for approvals, secrets, and merges.
+
+## Verification and security
+
+Run `node --test`. The Worker verifies Slack HMAC and replay windows before storage. Bridge webhook signatures use a timestamped HMAC; Notion uses its signature header. The Worker does not trust webhook text as authorization. See [ARCHITECTURE.md](ARCHITECTURE.md), [ATTRIBUTION.md](ATTRIBUTION.md), and [deployment notes](DEPLOYMENT.md).

@@ -1,0 +1,13 @@
+version: "1.0.0"
+title: Builder Reviewer
+description: Run a clean-context review in an isolated worktree with a human approval gate.
+parameters:
+  - key: task
+    input_type: string
+    requirement: required
+    description: Engineering directive to implement and review.
+prompt: |
+  Run `node scripts/bridge-router.mjs --mode builder-reviewer --task "{{ task }}"`.
+  The router uses an isolated git worktree and caps fix iterations at two.
+  Record the result in the Agent Run Ledger Notion projection only when authorized.
+  Never merge or publish without explicit human approval.

@@ -3,11 +3,11 @@ title: Content and Research
 description: Research a supplied topic and prepare a linked note and slide outline.
 parameters:
   - key: topic
+    description: Engineering or technical topic to research and script.
     input_type: string
     requirement: required
-    description: Engineering or technical topic to research and script.
 prompt: |
-  Research the topic supplied by the owner. Link primary sources and verify each claim.
+  Research the topic supplied by the owner ({{ topic }}). Link primary sources and verify each claim.
   If the llm-council skill is installed and authorized, request five independent critiques.
   Record the council's verdict, then produce a linked Markdown note and an outline for slides or diagrams.
   State when the council is unavailable; do not fabricate its review.
