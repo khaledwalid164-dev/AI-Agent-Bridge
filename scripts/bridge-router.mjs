@@ -8,11 +8,43 @@ import { pathToFileURL } from 'node:url';
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
+export async function runGeminiApi(task, options = {}) {
+  const apiKey = options.apiKey ?? process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
+  const request = options.fetch ?? fetch;
+  const response = await request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify({ contents: [{ parts: [{ text: task }] }] }),
+  });
+  if (!response.ok) throw new Error(`gemini-api HTTP ${response.status}`);
+  const data = await response.json();
+  const text = data.candidates?.[0]?.content?.parts?.map(part => part.text ?? '').join('');
+  if (!text) throw new Error('gemini-api returned no text');
+  return text;
+}
+
+export async function runLocalLlm(task, options = {}) {
+  const request = options.fetch ?? fetch;
+  const response = await request('http://127.0.0.1:1234/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: options.model ?? 'local-model', messages: [{ role: 'user', content: task }], stream: false }),
+  });
+  if (!response.ok) throw new Error(`local-llm HTTP ${response.status}`);
+  const data = await response.json();
+  const text = data.choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || !text.trim()) throw new Error('local-llm returned no text');
+  return text;
+}
+
 export const PROVIDERS = [
   { name: 'codex', command: 'codex', args: task => ['exec', '--skip-git-repo-check', task] },
   { name: 'agy', command: 'agy', args: task => ['-p', task] },
   { name: 'gemini', command: 'gemini', args: task => ['-p', task] },
+  { name: 'gemini-api', run: runGeminiApi },
   { name: 'goose', command: 'goose', args: task => ['run', '--text', task] },
+  { name: 'local-llm', run: runLocalLlm },
   { name: 'ollama', command: 'ollama', args: task => ['run', 'codellama', task] },
 ];
 
@@ -66,9 +98,15 @@ export async function runProvider(provider, task, options = {}) {
     // non-interactive stdin handling and should win when both are present.
     const extensions = ['.cmd', '.bat', '.exe', '.ps1'];
     const candidates = [];
-    for (const dir of (options.pathValue ?? process.env.PATH ?? '').split(path.win32.delimiter)) {
+    const searchDirs = (options.pathValue ?? process.env.PATH ?? '').split(path.win32.delimiter);
+    if (provider.name === 'agy') {
+      const root = options.antigravityRoot ?? path.win32.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'antigravity');
+      searchDirs.unshift(root, path.win32.join(root, 'resources', 'app', 'bin'));
+    }
+    for (const dir of searchDirs) {
       if (!dir) continue;
       for (const ext of extensions) candidates.push(path.win32.join(dir, provider.command.toLowerCase().endsWith(ext) ? provider.command : provider.command + ext));
+      if (provider.name === 'agy') candidates.push(path.win32.join(dir, 'antigravity.cmd'));
     }
     const fileExists = options.exists ?? existsSync;
     const shim = candidates.find(fileExists) ?? (fileExists(provider.command) ? provider.command : null);
@@ -99,7 +137,14 @@ export async function routeTask(task, options = {}) {
   const available = await failoverOrder(cooldownFile, now, providers);
   const errors = [];
   for (const provider of available) {
-    try { return { provider: provider.name, output: await (options.runProvider ?? runProvider)(provider, task) }; }
+    try {
+      const output = options.runProvider
+        ? await options.runProvider(provider, task)
+        : provider.run
+          ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey })
+          : await runProvider(provider, task, options.providerOptions);
+      return { provider: provider.name, output };
+    }
     catch (error) {
       errors.push(`${provider.name}: ${error.message}`);
       if (isQuotaError(error)) await recordCooldown(cooldownFile, provider.name, now);

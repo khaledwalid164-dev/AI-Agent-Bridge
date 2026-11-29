@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, recordCooldown, runBuilderReviewer, runProvider } from '../scripts/bridge-router.mjs';
+import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, recordCooldown, runBuilderReviewer, runProvider, runGeminiApi, runLocalLlm, PROVIDERS } from '../scripts/bridge-router.mjs';
 
 test('quota failover cools only the exhausted provider for exactly 16 minutes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bridge-router-'));
@@ -15,8 +15,8 @@ test('quota failover cools only the exhausted provider for exactly 16 minutes', 
     assert.equal(await recordCooldown(file, 'codex', now), now + COOLDOWN_MS);
     const state = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(state.codex - now, 16 * 60 * 1000);
-    assert.deepEqual((await failoverOrder(file, now)).map(provider => provider.name), ['agy', 'gemini', 'goose', 'ollama']);
-    assert.deepEqual((await failoverOrder(file, now + COOLDOWN_MS)).map(provider => provider.name), ['codex', 'agy', 'gemini', 'goose', 'ollama']);
+    assert.deepEqual((await failoverOrder(file, now)).map(provider => provider.name), ['agy', 'gemini', 'gemini-api', 'goose', 'local-llm', 'ollama']);
+    assert.deepEqual((await failoverOrder(file, now + COOLDOWN_MS)).map(provider => provider.name), ['codex', 'agy', 'gemini', 'gemini-api', 'goose', 'local-llm', 'ollama']);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -94,4 +94,52 @@ test('Windows cmd shims use the same argument safe PowerShell launcher', async (
   const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
   assert.equal(payload.shim, 'E:\\AI-Workspace\\npm-global\\gemini.cmd');
   assert.deepEqual(payload.args, ['-p', 'say "ready"']);
+});
+
+test('gemini-api posts with the API key header and returns generated text', async () => {
+  let request;
+  const result = await runGeminiApi('test prompt', {
+    apiKey: 'unit-test-key',
+    fetch: async (url, options) => {
+      request = { url, options };
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Gemini result' }] } }] }) };
+    },
+  });
+  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
+  assert.equal(request.options.headers['x-goog-api-key'], 'unit-test-key');
+  assert.deepEqual(JSON.parse(request.options.body), { contents: [{ parts: [{ text: 'test prompt' }] }] });
+  assert.equal(result, 'Gemini result');
+  assert(PROVIDERS.some(provider => provider.name === 'gemini-api'));
+});
+
+test('local-llm calls OpenAI compatible LM Studio endpoint and parses response', async () => {
+  let request;
+  const result = await runLocalLlm('local prompt', {
+    fetch: async (url, options) => {
+      request = { url, options };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Local result' } }] }) };
+    },
+  });
+  assert.equal(request.url, 'http://127.0.0.1:1234/v1/chat/completions');
+  assert.deepEqual(JSON.parse(request.options.body), { model: 'local-model', messages: [{ role: 'user', content: 'local prompt' }], stream: false });
+  assert.equal(result, 'Local result');
+  assert(PROVIDERS.some(provider => provider.name === 'local-llm'));
+});
+
+test('Windows agy discovery checks Antigravity resources app bin', async () => {
+  let captured;
+  const fakeSpawn = (command, args, options) => {
+    captured = { command, args, options };
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => child.emit('close', 0)); return child;
+  };
+  const shimPath = 'C:\\Apps\\antigravity\\resources\\app\\bin\\agy.cmd';
+  await runProvider({ name: 'agy', command: 'agy', args: task => ['-p', task] }, 'test', {
+    platform: 'win32', pathValue: '', antigravityRoot: 'C:\\Apps\\antigravity',
+    exists: file => file.toLowerCase() === shimPath.toLowerCase(), spawn: fakeSpawn,
+  });
+  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
+  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
+  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
+  assert.equal(payload.shim, shimPath);
 });
