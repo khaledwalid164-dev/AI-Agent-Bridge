@@ -35,3 +35,20 @@ test('rejects oversized input and missing configuration before touching storage'
   assert.equal((await handleIngress(request('x'.repeat(32769)), env)).status, 400);
   assert.equal((await handleIngress(request(), {})).status, 503);
 });
+
+test('serves health modes and an A2A v1.0 Agent Card contract', async () => {
+  const health = await handleIngress(new Request('https://example.test/health'), {});
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), {
+    ok: true, budget: '$0', a2a: 'v1.0',
+    modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'],
+  });
+  const cardResponse = await handleIngress(new Request('https://example.test/.well-known/agent-card.json'), {});
+  const card = await cardResponse.json();
+  assert.equal(cardResponse.status, 200);
+  assert.equal(card.supportedInterfaces[0].protocolVersion, '1.0');
+  assert.equal(card.supportedInterfaces[0].protocolBinding, 'JSONRPC');
+  assert.equal(typeof card.description, 'string');
+  assert.deepEqual(card.capabilities.extensions, []);
+  assert.ok(card.skills[0].tags && card.skills[0].examples && card.skills[0].inputModes && card.skills[0].outputModes);
+});

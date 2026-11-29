@@ -9,7 +9,7 @@ This project uses Cloudflare Workers and SQLite Durable Objects, standard webhoo
 | a2abridge | https://github.com/vbcherepanov/a2abridge | MIT | Optional local A2A bridge | Installed as a local binary; not vendored |
 | Cloudflare Agents | https://github.com/cloudflare/agents | MIT | Durable Object agent architecture reference | Uses the repository's existing `BridgeState` schema and Worker |
 | workers-oauth-provider | https://github.com/cloudflare/workers-oauth-provider | MIT | Optional OAuth provider reference | No source copied or dependency added |
-| A2A | https://github.com/a2aproject/A2A | Apache-2.0 | Agent Card and protocol concepts | Lightweight public card; no protocol SDK vendored |
+| A2A JavaScript SDK | https://github.com/a2aproject/a2a-js | Apache-2.0 | v1.0 `AgentCard` fields (`supportedInterfaces`, provider, capabilities, security, modes, skills) | Worker returns a small JSON card matching the SDK types; no SDK dependency or source copied |
 | Agent Client Protocol | https://github.com/agentclientprotocol/agent-client-protocol | Apache-2.0 | Interoperability reference | No ACP source copied |
 | run-gemini-cli | https://github.com/google-github-actions/run-gemini-cli | Apache-2.0 | Optional GitHub Actions Gemini review action | Diff-only prompt, free-tier key supplied by repository owner |
 | Graphify | https://github.com/Graphify-Labs/graphify | MIT | Optional local AST graph workflow | Derived local index only |
@@ -19,8 +19,8 @@ This project uses Cloudflare Workers and SQLite Durable Objects, standard webhoo
 | Obsidian skills | https://github.com/obsidianmd/obsidian-skills | MIT | Optional linked-note workflow | Notes remain local and derived |
 | MCP Gateway | https://github.com/businessmcp/mcp-gateway | MIT | SSRF validation reference | Local HTTPS/public-address checks and manual redirects |
 | slack-edge | https://github.com/slack-edge/slack-edge | MIT | Fast acknowledgement and deferred work pattern | Existing durable event handler controls acknowledgement |
-| pi-shift-router | https://github.com/green-dalii/pi-shift-router | MIT | Provider cooldown/failover pattern | 16-minute persisted provider cooldown |
-| MetaSwarm | https://github.com/dsifry/metaswarm | MIT | Multi-agent review pattern reference | Isolated worktree and deterministic two-fix cap |
-| agent-council | https://github.com/yogirk/agent-council | MIT | Council workflow reference | Optional local skill invocation |
+| pi-shift-router | https://github.com/green-dalii/pi-shift-router | MIT | Error-signature classification for quota, usage-limit, and contextual HTTP 429 failures; cooldown-aware provider selection | File-backed 16-minute per-provider cooldown, explicit Codex → Antigravity → Gemini → local Ollama chain |
+| MetaSwarm | https://github.com/dsifry/metaswarm | MIT | Adversarial review rubric: scope findings to concrete protected requirements and use fresh reviewer context for re-review | Worktree diff review, severity-oriented findings, deterministic two-fix cap |
+| agent-council | https://github.com/yogirk/agent-council | MIT | Independent Stage 1 opinions, optional Stage 2 peer review, Stage 3 chairman synthesis; parallel dispatch and quorum concepts | Council mode checks for the local skill and routes a task; no upstream code copied |
 
 License identifiers above are repository-level attribution pointers and should be rechecked against each upstream repository before redistributing upstream code. This project does not claim ownership of those projects.

@@ -55,6 +55,8 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
+The setup script resolves its repository directory from its own location. Put large temporary clones on the mounted non-system drive with the most free space; Goose runs from its existing installation directory and is not copied into the repository.
+
 Authenticate with `npx wrangler login`, then configure each required Worker secret with `npx wrangler secret put SECRET_NAME`. Deploy with `npx wrangler deploy`. Never put secret values in this repository.
 
 ## Live endpoints

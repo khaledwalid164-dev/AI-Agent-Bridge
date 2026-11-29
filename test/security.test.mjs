@@ -6,7 +6,11 @@ test('SSRF guard blocks local, private, metadata, and mapped addresses', () => {
   for (const url of [
     'http://127.0.0.1/', 'https://127.0.0.1/admin',
     'https://169.254.169.254/latest/meta-data/', 'https://10.0.0.1/',
-    'https://[::1]/', 'https://[::ffff:a9fe:a9fe]/', 'https://localhost/secret',
+    'https://[::1]/', 'https://[::ffff:a9fe:a9fe]/', 'https://[::127.0.0.1]/',
+    'https://[64:ff9b::a9fe:a9fe]/', 'https://[2002:a9fe:a9fe::]/',
+    'https://[::ffff:0:a9fe:a9fe]/', 'https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/',
+    'https://192.0.2.1/', 'https://192.88.99.1/', 'https://198.18.0.1/',
+    'https://198.51.100.2/', 'https://203.0.113.5/', 'https://localhost/secret',
   ]) assert.throws(() => assertPublicUrl(url), /SSRF_BLOCKED/);
   assert.equal(assertPublicUrl('https://api.github.com/repos/example/project'),
     'https://api.github.com/repos/example/project');

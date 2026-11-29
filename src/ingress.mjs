@@ -27,11 +27,13 @@ export async function handleIngress(request, env) {
   const path = new URL(request.url).pathname;
   if (request.method === 'GET' && path === '/health') return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
   if (request.method === 'GET' && path === '/.well-known/agent-card.json') return Response.json({
-    name: 'AI-Agent-Bridge', version: '1.0.0', protocolVersion: '1.0.0',
-    url: `${new URL(request.url).origin}/a2a`, preferredTransport: 'JSONRPC',
-    capabilities: { streaming: false, pushNotifications: false },
+    name: 'AI-Agent-Bridge', description: 'Authenticated event-driven agent bridge.', version: '1.0.0',
+    supportedInterfaces: [{ url: `${new URL(request.url).origin}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+    provider: { organization: 'AI-Agent-Bridge', url: 'https://github.com/khaledwalid164-dev/AI-Agent-Bridge' },
+    capabilities: { streaming: false, pushNotifications: false, extensions: [] },
+    securitySchemes: {}, securityRequirements: [],
     defaultInputModes: ['application/json'], defaultOutputModes: ['application/json'],
-    skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.' }],
+    skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [] }],
   });
   if (path !== '/webhooks/slack') return new Response(null, { status: 404 });
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });

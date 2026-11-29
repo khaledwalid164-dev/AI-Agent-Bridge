@@ -44,7 +44,46 @@ function parseIpv4(host) {
 function isBlockedIpv4([a, b]) {
   return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) || a >= 224;
+    (a === 100 && b >= 64 && b <= 127) || a >= 224 ||
+    (a === 192 && (b === 0 || b === 88)) || (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+    (a === 203 && b === 0);
+}
+
+function parseIpv6(host) {
+  const input = host.toLowerCase().replace(/%.*$/, '');
+  const dotted = input.match(/^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  let normalized = input;
+  if (dotted) {
+    const octets = parseIpv4(dotted[2]);
+    if (!octets) return null;
+    normalized = `${dotted[1]}${((octets[0] << 8) | octets[1]).toString(16)}:${((octets[2] << 8) | octets[3]).toString(16)}`;
+  }
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  let parts;
+  if (halves.length === 2) {
+    const fill = 8 - head.length - tail.length;
+    if (fill < 1) return null;
+    parts = [...head, ...Array(fill).fill('0'), ...tail];
+  } else parts = head;
+  if (parts.length !== 8 || parts.some(part => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+  return parts.map(part => Number.parseInt(part, 16));
+}
+
+function isBlockedIpv6(groups) {
+  const zeroPrefix = groups.slice(0, 5).every(group => group === 0);
+  if (zeroPrefix && groups[5] === 0 && groups[6] === 0 && groups[7] <= 1) return true;
+  const embeddedV4Blocked = (high, low) => isBlockedIpv4([high >> 8, high & 255]) || isBlockedIpv4([low >> 8, low & 255]);
+  if (zeroPrefix && groups[5] === 0xffff) return embeddedV4Blocked(groups[6], groups[7]);
+  if (zeroPrefix && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
+  if (groups[0] === 0x2002 && isBlockedIpv4([groups[1] >> 8, groups[1] & 255])) return true;
+  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
+  return (groups[0] & 0xffc0) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 ||
+    (groups[0] & 0xffc0) === 0xfec0 || (groups[0] & 0xff00) === 0xff00 ||
+    (groups[0] === 0x2001 && groups[1] === 0);
 }
 
 export function assertPublicUrl(rawUrl) {
@@ -58,16 +97,8 @@ export function assertPublicUrl(rawUrl) {
   const ipv4 = parseIpv4(host);
   if (ipv4 && isBlockedIpv4(ipv4)) throw new Error(`SSRF_BLOCKED: private IPv4 ${host}`);
   if (host.includes(':')) {
-    if (host === '::1' || host === '::' || /^(fc|fd|fe[89ab])/.test(host) || host.startsWith('64:ff9b:') || host.startsWith('2002:')) {
-      throw new Error(`SSRF_BLOCKED: private IPv6 ${host}`);
-    }
-    const mapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mapped) {
-      const high = Number.parseInt(mapped[1], 16);
-      const low = Number.parseInt(mapped[2], 16);
-      const octets = [high >> 8, high & 255, low >> 8, low & 255];
-      if (isBlockedIpv4(octets)) throw new Error(`SSRF_BLOCKED: mapped IPv4 ${host}`);
-    }
+    const groups = parseIpv6(host);
+    if (!groups || isBlockedIpv6(groups)) throw new Error(`SSRF_BLOCKED: private or invalid IPv6 ${host}`);
   }
   return url.toString();
 }

@@ -15,7 +15,10 @@ export const PROVIDERS = [
 ];
 
 export function isQuotaError(error) {
-  return /(^|\b)(429|quota|rate[ -]?limit|resource exhausted)(\b|$)/i.test(String(error));
+  const message = String(error ?? '').trim();
+  if (!message) return false;
+  return /rate[_ -]?limit|usage[_ -]?limit|too many requests|quota|insufficient[_ -]?quota|token\s*plan|resource exhausted|rate_limit_error/i.test(message) ||
+    /(?:error|http|status|code)[^\n]{0,12}\b429\b/i.test(message);
 }
 
 export async function readCooldowns(file, now = Date.now()) {
