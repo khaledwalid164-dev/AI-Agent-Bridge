@@ -11,10 +11,11 @@ export class BridgeState extends DurableObject {
   }
 
   recordSlackEvent(event) {
-    this.ctx.storage.sql.exec(
+    const result = this.ctx.storage.sql.exec(
       'INSERT INTO slack_inbox (event_id, event_json, received_at) VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING',
       event.eventId, JSON.stringify(event), Date.now(),
     );
+    return result.rowsWritten > 0;
   }
 }
 

@@ -32,7 +32,10 @@ export async function verifySlackEvent({ raw, timestamp, signature }, settings, 
     throw new Error('Slack event is outside the configured scope');
   }
   const event = payload.event;
-  if (event.type !== 'message' || event.subtype || event.bot_id || event.app_id ||
+  if (event.bot_id || event.subtype === 'bot_message') {
+    return { kind: 'ignored', eventId: payload.event_id };
+  }
+  if (event.type !== 'message' || event.subtype || event.app_id ||
       typeof event.user !== 'string' || typeof event.text !== 'string' ||
       typeof event.ts !== 'string' || !/^\d+\.\d+$/.test(event.ts)) {
     return { kind: 'ignored', eventId: payload.event_id };
