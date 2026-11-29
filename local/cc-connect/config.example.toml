@@ -1,0 +1,20 @@
+# Template only. Check the installed cc-connect version before using its live schema.
+[slack]
+mode = "socket"
+app_token_env = "SLACK_APP_TOKEN"
+bot_token_env = "SLACK_BOT_TOKEN"
+channel_id = "C0CML04BXS6"
+ignore_bot_messages = true
+own_bot_id_env = "SLACK_BOT_ID"
+
+[agents.codex]
+command = "codex"
+
+[agents.antigravity]
+command = "agy"
+args = ["-p"]
+enabled = false
+
+[agents.gemini]
+command = "gemini"
+enabled = false
