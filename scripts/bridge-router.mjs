@@ -74,11 +74,13 @@ export async function runProvider(provider, task, options = {}) {
       command = options.powershell ?? process.env.POWERSHELL_EXE ?? 'powershell.exe';
       const payload = Buffer.from(JSON.stringify({ shim, args }), 'utf16le').toString('base64');
       const script = `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
-      args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+      args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
     } else if (shim) command = shim;
   }
+  const env = { ...process.env, ...(options.env ?? {}) };
+  if (platform === 'win32') delete env.TERM;
   return new Promise((resolve, reject) => {
-    const child = run(command, args, { shell });
+    const child = run(command, args, { shell, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', chunk => { stdout += chunk; });

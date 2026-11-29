@@ -15,8 +15,8 @@ test('quota failover cools only the exhausted provider for exactly 16 minutes', 
     assert.equal(await recordCooldown(file, 'codex', now), now + COOLDOWN_MS);
     const state = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(state.codex - now, 16 * 60 * 1000);
-    assert.deepEqual((await failoverOrder(file, now)).map(provider => provider.name), ['agy', 'gemini', 'ollama']);
-    assert.deepEqual((await failoverOrder(file, now + COOLDOWN_MS)).map(provider => provider.name), ['codex', 'agy', 'gemini', 'ollama']);
+    assert.deepEqual((await failoverOrder(file, now)).map(provider => provider.name), ['agy', 'gemini', 'goose', 'ollama']);
+    assert.deepEqual((await failoverOrder(file, now + COOLDOWN_MS)).map(provider => provider.name), ['codex', 'agy', 'gemini', 'goose', 'ollama']);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
