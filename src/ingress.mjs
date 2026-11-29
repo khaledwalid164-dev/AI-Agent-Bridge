@@ -26,6 +26,7 @@ async function readBoundedBody(request) {
 export async function handleIngress(request, env) {
   const path = new URL(request.url).pathname;
   const state = () => env.BRIDGE_STATE.getByName('project');
+  const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
   if (request.method === 'GET' && path === '/health') return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
   if (request.method === 'GET' && path === '/.well-known/agent-card.json') return Response.json({
     name: 'AI-Agent-Bridge', description: 'Authenticated event-driven agent bridge.', version: '1.0.0',
@@ -37,6 +38,23 @@ export async function handleIngress(request, env) {
     skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [] }],
   });
   if(request.method==='GET'&&path==='/status'){return Response.json(await state().status());}
+  if(request.method==='POST'&&path==='/jobs/claim-next'){
+    if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
+    return Response.json({job:await state().claimNextJob()});
+  }
+  if(request.method==='POST'&&path==='/jobs/complete'){
+    if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
+    let body;try{body=await request.json()}catch{return Response.json({error:'Invalid JSON'},{status:400})}
+    if(typeof body?.idempotency_key!=='string'||!body.idempotency_key||typeof body.ok!=='boolean')return Response.json({error:'idempotency_key and boolean ok are required'},{status:400});
+    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,output:body.output??'',error:body.error??''});
+    if(!result.updated)return Response.json({error:'Job is missing or not running'},{status:409});
+    if(body.ok&&env.SLACK_BOT_TOKEN){
+      const task=(body.task??body.idempotency_key).toString().replace(/[\r\n]+/g,' ').slice(0,180);
+      const summary=String(body.output??'').replace(/[\r\n]+/g,' ').slice(0,240);
+      await fetch('https://slack.com/api/chat.postMessage',{method:'POST',headers:{authorization:`Bearer ${env.SLACK_BOT_TOKEN}`,'content-type':'application/json'},body:JSON.stringify({channel:env.SLACK_CHANNEL_ID||'C0CML04BXS6',text:`Bridge task: ${task}\nResult: ${summary}`})}).catch(()=>{});
+    }
+    return Response.json(result);
+  }
   if(request.method==='POST'&&(path==='/inbox'||path==='/email/route')){
     const rawBody=await request.text(); const ts=request.headers.get('x-bridge-timestamp');
     if(!await verifyBridgeHmac({rawBody,timestamp:ts,signature:request.headers.get('x-bridge-signature'),secret:env.CF_WEBHOOK_SHARED_SECRET}))return new Response('Invalid signature',{status:401});

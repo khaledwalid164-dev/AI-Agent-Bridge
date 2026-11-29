@@ -5,7 +5,7 @@ import { handleIngress } from '../src/ingress.mjs';
 
 const bridgeSecret='bridge-test-secret';
 function req(body,headers={}){return new Request('https://bridge.test/mcp',{method:'POST',headers:{authorization:`Bearer ${bridgeSecret}`,accept:'application/json, text/event-stream','content-type':'application/json',...headers},body:JSON.stringify(body)});}
-function env(){const jobs=new Map();const ids=new Set();const doStub={status:async()=>({jobs:{queued:jobs.size},dead_letter:0,email:[],circuit_breakers:[]}),routeEmail:async()=>({provider:'gmail',lease_id:'lease-1'}),claimEvent:async(id)=>{if(ids.has(id))return false;ids.add(id);return true},enqueue:async(key,payload,decision)=>{jobs.set(key,{status:'queued',payload,decision});return jobs.get(key)}};return {CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};}
+function env(){const jobs=new Map();const ids=new Set();const doStub={status:async()=>({jobs:{queued:jobs.size},dead_letter:0,email:[],circuit_breakers:[]}),routeEmail:async()=>({provider:'gmail',lease_id:'lease-1'}),claimEvent:async(id)=>{if(ids.has(id))return false;ids.add(id);return true},enqueue:async(key,payload,decision)=>{jobs.set(key,{idempotency_key:key,status:'queued',attempts:0,payload,decision});return jobs.get(key)},claimNextJob:async()=>{const job=[...jobs.values()].find(j=>j.status==='queued');if(!job)return null;job.status='running';job.attempts++;return job},completeJob:async(key,result)=>{const job=jobs.get(key);if(!job||job.status!=='running')return{updated:false};job.status=result.ok?'succeeded':job.attempts>=3?'dead_letter':'retry_wait';return{updated:true,status:job.status,attempts:job.attempts}}};return {CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};}
 
 test('MCP initialize negotiates a supported protocol version',async()=>{
  const res=await handleIngress(req({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}}),env());
@@ -20,6 +20,13 @@ test('MCP tools/call executes status and durable dispatch',async()=>{
  const dispatch=await handleIngress(req({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'inspect'}}}),e);assert.equal(JSON.parse((await dispatch.json()).result.content[0].text).status,'queued');
 });
 test('MCP rejects missing bearer auth',async()=>{const r=await handleIngress(new Request('https://bridge.test/mcp',{method:'POST',body:'{}'}),env());assert.equal(r.status,401);});
+test('job claim and completion endpoints require bearer auth and transition status',async()=>{
+ const e=env();const dispatch=await handleIngress(req({jsonrpc:'2.0',id:8,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'queued-1',task:'run me'}}}),e);assert.equal(dispatch.status,200);
+ const claim=()=>new Request('https://bridge.test/jobs/claim-next',{method:'POST',headers:{authorization:`Bearer ${bridgeSecret}`,'content-type':'application/json'},body:'{}'});
+ const claimed=await handleIngress(claim(),e);assert.equal(claimed.status,200);const job=(await claimed.json()).job;assert.equal(job.idempotency_key,'queued-1');assert.equal(job.status,'running');
+ const complete=await handleIngress(new Request('https://bridge.test/jobs/complete',{method:'POST',headers:{authorization:`Bearer ${bridgeSecret}`,'content-type':'application/json'},body:JSON.stringify({idempotency_key:'queued-1',ok:true,output:'done'})}),e);assert.deepEqual(await complete.json(),{updated:true,status:'succeeded',attempts:1});
+ const denied=await handleIngress(new Request('https://bridge.test/jobs/claim-next',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),e);assert.equal(denied.status,401);
+});
 test('Linear verifies raw hex HMAC, 60s timestamp and delivery dedupe',async()=>{
  const e=env();const timestamp=Math.floor(Date.now()/1000);const body=JSON.stringify({webhookTimestamp:timestamp,action:'Issue.create'});const signature=createHmac('sha256','linear-test-secret').update(body).digest('hex');
  const make=()=>new Request('https://bridge.test/webhooks/linear',{method:'POST',headers:{'linear-signature':signature,'linear-delivery':'delivery-1'},body});

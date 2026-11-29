@@ -14,6 +14,8 @@ export class BridgeState extends DurableObject {
       INSERT OR IGNORE INTO email_providers(provider,daily_cap,max_inflight) VALUES ('gmail',350,10),('outlook',150,3);
       CREATE TABLE IF NOT EXISTS email_send_log (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sent_at INTEGER NOT NULL);
     `);
+    const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
+    if (!columns.some(column => column.name === 'result_json')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN result_json TEXT');
   }
 
   recordSlackEvent(event) {
@@ -35,6 +37,26 @@ export class BridgeState extends DurableObject {
   enqueue(key, payload, decision) {
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO jobs (idempotency_key,payload_json,decision_json,status,updated_at) VALUES (?,?,?,\'queued\',?)', key, JSON.stringify(payload), JSON.stringify(decision), Date.now());
     return this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+  }
+
+  claimNextJob() {
+    const now = Date.now();
+    const rows = this.ctx.storage.sql.exec(`UPDATE jobs SET status='running',attempts=attempts+1,next_run_at=NULL,updated_at=? WHERE idempotency_key=(SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 ORDER BY updated_at,idempotency_key LIMIT 1) RETURNING idempotency_key,payload_json,decision_json,status,attempts`, now, now).toArray();
+    const row = rows[0];
+    return row ? { idempotency_key: row.idempotency_key, payload: JSON.parse(row.payload_json), decision: JSON.parse(row.decision_json), status: row.status, attempts: row.attempts } : null;
+  }
+
+  completeJob(key, { ok, output = '', error = '' }) {
+    const row = this.ctx.storage.sql.exec('SELECT attempts,status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+    if (!row || row.status !== 'running') return { updated: false };
+    if (ok) {
+      this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,last_error=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(output), Date.now(), key);
+      return { updated: true, status: 'succeeded', attempts: row.attempts };
+    }
+    const dead = row.attempts >= 3;
+    const status = dead ? 'dead_letter' : 'retry_wait';
+    this.ctx.storage.sql.exec('UPDATE jobs SET status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?', status, String(error).slice(0, 500), dead ? null : Date.now() + row.attempts * 60000, Date.now(), key);
+    return { updated: true, status, attempts: row.attempts };
   }
 
   status() {
