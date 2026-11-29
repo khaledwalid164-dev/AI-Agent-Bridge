@@ -3,9 +3,16 @@
   "name": "ai-agent-bridge",
   "main": "src/worker.mjs",
   "compatibility_date": "2026-11-28",
-  "compatibility_flags": ["global_fetch_strictly_public"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
   "workers_dev": true,
-  "vars": { "SLACK_CHANNEL_ID": "C0CML04BXS6" },
+  "vars": {
+    "SLACK_CHANNEL_ID": "C0CML04BXS6",
+    "NOTION_DB_DAILY_OPS": "4271aa68f3c581479357d556b1b1efa6",
+    "NOTION_DB_CONTENT_PIPELINE": "4271aa68f3c581b99f60e049c90eac6a",
+    "NOTION_DB_AGENT_LEDGER": "4271aa68f3c58198bcf6eebf1a0a8e4c",
+    "GITHUB_REPO": "khaledwalid164-dev/AI-Agent-Bridge"
+  },
   "durable_objects": { "bindings": [{ "name": "BRIDGE_STATE", "class_name": "BridgeState" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BridgeState"] }],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }]

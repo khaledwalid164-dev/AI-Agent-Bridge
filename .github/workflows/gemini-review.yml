@@ -1,0 +1,32 @@
+name: Free Gemini Diff Reviewer
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+  repository_dispatch:
+    types: [bridge-review]
+
+concurrency:
+  group: gemini-review-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    if: github.actor != 'github-actions[bot]' && github.run_attempt <= 2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run clean-context Gemini CLI diff review
+        uses: google-github-actions/run-gemini-cli@v0.1.22
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          prompt: |
+            Review only the git diff for this PR or dispatch.
+            Check SSRF, HMAC and replay flaws, bot loops, exposed secrets, and free-tier violations.
+            Return concise severity-tagged findings with exact file and line references.
