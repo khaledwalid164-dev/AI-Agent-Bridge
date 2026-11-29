@@ -1,6 +1,11 @@
 .env
 .env.*
 !.env.example
+.dev.vars
+*.env
+secrets.*
+cooldowns.json
+graphify-out/
 node_modules/
 .codex/
 auth.json
