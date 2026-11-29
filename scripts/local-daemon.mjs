@@ -29,6 +29,7 @@ async function request(route, secret, body = {}) {
     method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
   });
+  await log(`${route} HTTP ${response.status}`);
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(`${route} HTTP ${response.status}`);
   return value;
@@ -68,6 +69,16 @@ export async function processOne(secret, options = {}) {
 
 async function main() {
   await mkdir(root, { recursive: true }); await mkdir(outputDir, { recursive: true });
+  if (process.platform === 'win32') {
+    const inherited = (process.env.PATH ?? '').split(path.delimiter);
+    const additions = [
+      'E:\\Downloads\\Goose\\resources\\bin',
+      'E:\\AI-Workspace\\npm-global',
+      path.join(process.env.USERPROFILE ?? '', '.local', 'bin'),
+      path.join(process.env.APPDATA ?? '', 'npm'),
+    ];
+    process.env.PATH = [...additions.filter(dir => dir && !inherited.some(existing => existing.toLowerCase() === dir.toLowerCase())), ...inherited].join(path.delimiter);
+  }
   const secret = (await readFile(secretPath, 'utf8')).trim();
   if (!secret) throw new Error('Bridge secret file is empty');
   await log('daemon started');
