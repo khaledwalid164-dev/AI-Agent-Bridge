@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, recordCooldown, runBuilderReviewer } from '../scripts/bridge-router.mjs';
+import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, recordCooldown, runBuilderReviewer, runProvider } from '../scripts/bridge-router.mjs';
 
 test('quota failover cools only the exhausted provider for exactly 16 minutes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bridge-router-'));
@@ -32,4 +34,46 @@ test('builder-reviewer has a deterministic maximum of two fix iterations', async
   assert.equal(reviewCount, 3);
   assert.equal(calls.filter(call => call[0] === 'codex').length, 5);
   assert.equal(calls.at(-1)[1][1], 'remove');
+});
+
+test('Windows PowerShell shims are invoked through encoded PowerShell with arguments preserved', async () => {
+  let captured;
+  const fakeSpawn = (command, args, options) => {
+    captured = { command, args, options };
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  };
+  const task = 'Summarize live bridge health';
+  await runProvider({ command: 'codex', args: value => ['exec', value] }, task, {
+    platform: 'win32', pathValue: 'C:\\tools', exists: file => file.toLowerCase().endsWith('codex.ps1'),
+    spawn: fakeSpawn,
+  });
+  assert.equal(captured.command, 'powershell.exe');
+  assert.equal(captured.options.shell, false);
+  assert.equal(captured.args.at(-2), '-EncodedCommand');
+  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
+  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
+  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
+  assert.equal(payload.shim, 'C:\\tools\\codex.ps1');
+  assert.deepEqual(payload.args, ['exec', task]);
+});
+
+test('Windows cmd shims use the same argument safe PowerShell launcher', async () => {
+  let captured;
+  const fakeSpawn = (command, args, options) => {
+    captured = { command, args, options };
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => child.emit('close', 0)); return child;
+  };
+  await runProvider({ command: 'gemini', args: value => ['-p', value] }, 'say "ready"', {
+    platform: 'win32', pathValue: 'E:\\AI-Workspace\\npm-global', exists: file => file.toLowerCase().endsWith('gemini.cmd'), spawn: fakeSpawn,
+  });
+  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
+  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
+  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
+  assert.equal(payload.shim, 'E:\\AI-Workspace\\npm-global\\gemini.cmd');
+  assert.deepEqual(payload.args, ['-p', 'say "ready"']);
 });

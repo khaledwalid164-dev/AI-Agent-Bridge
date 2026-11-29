@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,8 +56,28 @@ export function parseArgs(argv) {
 
 export async function runProvider(provider, task, options = {}) {
   const run = options.spawn ?? spawn;
+  const platform = options.platform ?? process.platform;
+  let command = provider.command;
+  let args = provider.args(task);
+  let shell = false;
+  if (platform === 'win32') {
+    const extensions = ['.ps1', '.cmd', '.bat', '.exe'];
+    const candidates = [];
+    for (const dir of (options.pathValue ?? process.env.PATH ?? '').split(path.win32.delimiter)) {
+      if (!dir) continue;
+      for (const ext of extensions) candidates.push(path.win32.join(dir, provider.command.toLowerCase().endsWith(ext) ? provider.command : provider.command + ext));
+    }
+    const fileExists = options.exists ?? existsSync;
+    const shim = candidates.find(fileExists) ?? (fileExists(provider.command) ? provider.command : null);
+    if (shim?.toLowerCase().match(/\.(ps1|cmd|bat)$/)) {
+      command = options.powershell ?? process.env.POWERSHELL_EXE ?? 'powershell.exe';
+      const payload = Buffer.from(JSON.stringify({ shim, args }), 'utf16le').toString('base64');
+      const script = `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
+      args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+    } else if (shim) command = shim;
+  }
   return new Promise((resolve, reject) => {
-    const child = run(provider.command, provider.args(task), { stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+    const child = run(command, args, { stdio: ['ignore', 'pipe', 'pipe'], shell });
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', chunk => { stdout += chunk; });
