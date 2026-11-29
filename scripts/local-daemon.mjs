@@ -16,6 +16,14 @@ async function log(message) {
   await appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
 }
 
+function safeDiagnostic(value) {
+  return String(value ?? 'unknown')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:xapp|xoxb)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
+    .slice(0, 400);
+}
+
 async function request(route, secret, body = {}) {
   const response = await fetch(`${endpoint}${route}`, {
     method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
@@ -34,8 +42,11 @@ export async function processOne(secret, options = {}) {
   const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
   let ok = false; let output = ''; let error = '';
   try {
+    const modeAliases = { code: 'router', research: 'parallel-research', review: 'builder-reviewer' };
+    const requestedMode = job.decision?.mode ?? 'router';
+    const mode = modeAliases[requestedMode] ?? requestedMode;
     const run = options.routeTask ?? (async text => {
-      const child = spawn(process.execPath, [fileURLToPath(new URL('./bridge-router.mjs', import.meta.url)), '--mode', job.decision?.mode ?? 'router', '--task', text], {
+      const child = spawn(process.execPath, [fileURLToPath(new URL('./bridge-router.mjs', import.meta.url)), '--mode', mode, '--task', text], {
         cwd: options.cwd ?? process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: root, TMP: root },
       });
       let stdout = ''; let stderr = '';
@@ -51,7 +62,7 @@ export async function processOne(secret, options = {}) {
     await writeFile(path.join(outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
   } catch (cause) { error = String(cause?.message ?? cause).slice(0, 500); }
   await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, ok, output: ok ? output : '', error, task });
-  await log(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts}`);
+  await log(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
 }
 
