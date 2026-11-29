@@ -17,6 +17,14 @@ export class BridgeState extends DurableObject {
     );
     return result.rowsWritten > 0;
   }
+
+  claimEvent(eventId, source) {
+    const result = this.ctx.storage.sql.exec(
+      'INSERT INTO inbound_events (transport, event_id, received_at) VALUES (?, ?, ?) ON CONFLICT (transport, event_id) DO NOTHING',
+      source, eventId, Date.now(),
+    );
+    return result.rowsWritten > 0;
+  }
 }
 
 export default { fetch: handleIngress };

@@ -1,5 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { isTimestampFresh, timingSafeEqual, hmacSha256Hex, verifyBridgeHmac, verifyNotionSignature } from './security.mjs';
+import { verifyBridgeHmac, verifyNotionSignature } from './security.mjs';
 
 const maxBytes = 32768;
 
@@ -35,6 +35,27 @@ export async function handleIngress(request, env) {
     defaultInputModes: ['application/json'], defaultOutputModes: ['application/json'],
     skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [] }],
   });
+  if (path === '/webhooks/email' || path === '/webhooks/notion') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    const rawBody = await request.text();
+    const secret = path.endsWith('/email') ? env.CF_WEBHOOK_SHARED_SECRET : env.NOTION_WEBHOOK_SECRET;
+    const valid = path.endsWith('/email')
+      ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret })
+      : await verifyNotionSignature({ rawBody, signature: request.headers.get('x-notion-signature'), secret });
+    if (!valid) return new Response('Invalid webhook signature', { status: 401 });
+    let payload;
+    try { payload = JSON.parse(rawBody); } catch { return new Response('Invalid JSON', { status: 400 }); }
+    const eventId = path.endsWith('/email') ? payload.message_id : payload.id;
+    if (typeof eventId !== 'string' || !eventId) return new Response('Missing event ID', { status: 400 });
+    try {
+      const state = env.BRIDGE_STATE.getByName('project');
+      const claimed = await state.claimEvent(eventId, path.endsWith('/email') ? 'email' : 'notion');
+      return Response.json(claimed ? { ok: true, event_id: eventId } : { ok: true, deduped: true });
+    } catch (error) {
+      console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
+      return new Response('State unavailable', { status: 503 });
+    }
+  }
   if (path !== '/webhooks/slack') return new Response(null, { status: 404 });
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
   const settings = {

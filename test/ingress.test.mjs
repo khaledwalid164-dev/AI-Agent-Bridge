@@ -52,3 +52,20 @@ test('serves health modes and an A2A v1.0 Agent Card contract', async () => {
   assert.deepEqual(card.capabilities.extensions, []);
   assert.ok(card.skills[0].tags && card.skills[0].examples && card.skills[0].inputModes && card.skills[0].outputModes);
 });
+
+test('email webhook authenticates, stores once, and deduplicates replay', async () => {
+  const { createHmac } = await import('node:crypto');
+  const secretValue = 'test-bridge-secret';
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({ message_id: 'email-1' });
+  const signature = `sha256=${createHmac('sha256', secretValue).update(`${timestamp}.${body}`).digest('hex')}`;
+  const ids = new Set();
+  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, BRIDGE_STATE: { getByName: () => ({ claimEvent: async id => !ids.has(id) && (ids.add(id), true) }) } };
+  const request = () => new Request('https://example.test/webhooks/email', { method: 'POST', body, headers: { 'x-bridge-timestamp': timestamp, 'x-bridge-signature': signature } });
+  const first = await handleIngress(request(), env);
+  const replay = await handleIngress(request(), env);
+  const tampered = await handleIngress(new Request('https://example.test/webhooks/email', { method: 'POST', body, headers: { 'x-bridge-timestamp': timestamp, 'x-bridge-signature': 'sha256=bad' } }), env);
+  assert.equal(first.status, 200);
+  assert.equal((await replay.json()).deduped, true);
+  assert.equal(tampered.status, 401);
+});
