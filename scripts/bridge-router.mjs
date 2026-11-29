@@ -73,7 +73,7 @@ export async function runProvider(provider, task, options = {}) {
       command = options.powershell ?? process.env.POWERSHELL_EXE ?? 'powershell.exe';
       const payload = Buffer.from(JSON.stringify({ shim, args }), 'utf16le').toString('base64');
       const script = `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
-      args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+      args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
     } else if (shim) command = shim;
   }
   return new Promise((resolve, reject) => {
@@ -148,3 +148,4 @@ async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }
+
