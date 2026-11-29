@@ -1,0 +1,7 @@
+version: "1.0.0"
+title: Granola Weekly Archive
+description: Archive authorized recent meeting notes to a local vault and Notion before retention expires.
+prompt: |
+  If the Granola MCP extension is configured and authorized, list meeting notes from the last seven days.
+  Copy approved notes to the owner's Obsidian vault and append a linked entry to the chosen Notion projection.
+  Do not export confidential meetings without owner authorization. If Granola is unavailable, report that clearly.

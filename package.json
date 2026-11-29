@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "doctor": "node scripts/bridge-doctor.mjs"
   },
   "engines": { "node": ">=22" }
 }

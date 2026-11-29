@@ -6,6 +6,7 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": { "enabled": true },
   "workers_dev": true,
+  "ai": { "binding": "AI" },
   "vars": {
     "SLACK_CHANNEL_ID": "C0CML04BXS6",
     "NOTION_DB_DAILY_OPS": "4271aa68f3c581479357d556b1b1efa6",

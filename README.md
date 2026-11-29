@@ -66,6 +66,7 @@ Authenticate with `npx wrangler login`, then configure each required Worker secr
 - Slack ingress: `/webhooks/slack`
 - Email ingress: `/webhooks/email`
 - Notion ingress: `/webhooks/notion`
+- Single command inbox: `/inbox`; operational dashboard: `/status`; signed email lease: `/email/route`.
 
 ## One directive, six modes
 
@@ -78,3 +79,5 @@ Supported modes are `solo`, `router`, `council`, `builder-reviewer`, `parallel-r
 ## Verification and security
 
 Run `node --test`. The Worker verifies Slack HMAC and replay windows before storage. Bridge webhook signatures use a timestamped HMAC; Notion uses its signature header. The Worker does not trust webhook text as authorization. See [ARCHITECTURE.md](ARCHITECTURE.md), [ATTRIBUTION.md](ATTRIBUTION.md), and [deployment notes](DEPLOYMENT.md).
+
+Run the live preflight with `npm run doctor`.

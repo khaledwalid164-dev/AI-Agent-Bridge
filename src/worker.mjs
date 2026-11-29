@@ -8,6 +8,12 @@ export class BridgeState extends DurableObject {
     super(ctx, env);
     this.ctx.storage.sql.exec(migrations);
     this.ctx.storage.sql.exec(slackInbox);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS jobs (idempotency_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, decision_json TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS email_providers (provider TEXT PRIMARY KEY, daily_cap INTEGER NOT NULL, max_inflight INTEGER NOT NULL, inflight INTEGER NOT NULL DEFAULT 0, cooldown_until INTEGER NOT NULL DEFAULT 0);
+      INSERT OR IGNORE INTO email_providers(provider,daily_cap,max_inflight) VALUES ('gmail',350,10),('outlook',150,3);
+      CREATE TABLE IF NOT EXISTS email_send_log (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sent_at INTEGER NOT NULL);
+    `);
   }
 
   recordSlackEvent(event) {
@@ -24,6 +30,34 @@ export class BridgeState extends DurableObject {
       source, eventId, Date.now(),
     );
     return result.rowsWritten > 0;
+  }
+
+  enqueue(key, payload, decision) {
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO jobs (idempotency_key,payload_json,decision_json,status,updated_at) VALUES (?,?,?,\'queued\',?)', key, JSON.stringify(payload), JSON.stringify(decision), Date.now());
+    return this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+  }
+
+  status() {
+    const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+    const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now()-86400000).toArray();
+    return { jobs: Object.fromEntries(counts.map(row=>[row.status,row.count])), dead_letter: counts.find(row=>row.status==='dead_letter')?.count??0, email, circuit_breakers: email.map(({provider,cooldown_until})=>({provider,open:cooldown_until>Date.now(),cooldown_until})) };
+  }
+
+  routeEmail() {
+    const now=Date.now();
+    const rows=this.ctx.storage.sql.exec(`SELECT p.*,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider ORDER BY (CAST(COUNT(l.id) AS REAL)/p.daily_cap) ASC`,now-86400000).toArray();
+    const row=rows.find(p=>p.inflight<p.max_inflight&&p.cooldown_until<=now&&p.used_24h<p.daily_cap);
+    if(!row)return null;
+    this.ctx.storage.sql.exec('UPDATE email_providers SET inflight=inflight+1 WHERE provider=?',row.provider);
+    return {provider:row.provider,lease_id:crypto.randomUUID(),max_inflight:row.max_inflight};
+  }
+
+  failJob(key,error) {
+    const row=this.ctx.storage.sql.exec('SELECT attempts FROM jobs WHERE idempotency_key=?',key).toArray()[0];
+    if(!row)return null;
+    const attempts=row.attempts+1; const status=attempts>=3?'dead_letter':'retry_wait';
+    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?',attempts,status,String(error).slice(0,500),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
+    return {attempts,status};
   }
 }
 
