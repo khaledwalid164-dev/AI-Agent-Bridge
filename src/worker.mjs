@@ -107,11 +107,11 @@ export class BridgeState extends DurableObject {
       if (!row || row.status !== 'running' || row.claim_token !== claim_token) return { updated: false, error: 'stale or missing claim token' };
       if (blocked) {
         if (ok) return { updated: false, error: 'blocked completion cannot be successful' };
-        this.ctx.storage.sql.exec('UPDATE jobs SET status=\\'blocked\\',result_json=?,provider=?,last_error=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, redactSensitiveText(error, this.sensitiveValues), Date.now(), key);
+        this.ctx.storage.sql.exec('UPDATE jobs SET status=\'blocked\',result_json=?,provider=?,last_error=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, redactSensitiveText(error, this.sensitiveValues), Date.now(), key);
         return { updated: true, status: 'blocked', attempts: row.attempts };
       }
       if (ok) {
-        this.ctx.storage.sql.exec('UPDATE jobs SET status=\\'succeeded\\',result_json=?,provider=?,last_error=NULL,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, Date.now(), key);
+        this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,provider=?,last_error=NULL,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, Date.now(), key);
         return { updated: true, status: 'succeeded', attempts: row.attempts };
       }
       const dead = row.attempts >= 3;
