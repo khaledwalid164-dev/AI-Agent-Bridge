@@ -12,3 +12,5 @@ auth.json
 coverage/
 
 .wrangler/
+__pycache__/
+*.pyc
