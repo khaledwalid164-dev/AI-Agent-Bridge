@@ -91,9 +91,14 @@ const JOB_LEASE_MS = 4 * 60 * 1000;\nconst EMAIL_LEASE_MS = 5 * 60 * 1000;\n\nex
     });
   }
 
-  completeJob(key, { ok, output = '', error = '', provider = null, claim_token = null }) {
+  completeJob(key, { ok, blocked = false, output = '', error = '', provider = null, claim_token = null }) {
     const row = this.ctx.storage.sql.exec('SELECT attempts,status,claim_token FROM jobs WHERE idempotency_key=?', key).toArray()[0];
     if (!row || row.status !== 'running' || row.claim_token !== claim_token) return { updated: false, error: 'stale or missing claim token' };
+    if (blocked) {
+      if (ok) return { updated: false, error: 'blocked completion cannot be successful' };
+      this.ctx.storage.sql.exec('UPDATE jobs SET status=\'blocked\',result_json=?,provider=?,last_error=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, redactSensitiveText(error, this.sensitiveValues), Date.now(), key);
+      return { updated: true, status: 'blocked', attempts: row.attempts };
+    }
     if (ok) {
       this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,provider=?,last_error=NULL,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(output), provider, Date.now(), key);
       return { updated: true, status: 'succeeded', attempts: row.attempts };
@@ -140,7 +145,7 @@ const JOB_LEASE_MS = 4 * 60 * 1000;\nconst EMAIL_LEASE_MS = 5 * 60 * 1000;\n\nex
     const row=this.ctx.storage.sql.exec('SELECT attempts FROM jobs WHERE idempotency_key=?',key).toArray()[0];
     if(!row)return null;
     const attempts=row.attempts+1; const status=attempts>=3?'dead_letter':'retry_wait';
-    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?',attempts,status,redactSensitiveText(error,this.sensitiveValues),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
+    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',attempts,status,redactSensitiveText(error,this.sensitiveValues),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
     return {attempts,status};
   }
 }
