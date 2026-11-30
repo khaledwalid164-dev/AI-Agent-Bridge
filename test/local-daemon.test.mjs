@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { processOne } from '../scripts/local-daemon.mjs';
@@ -76,7 +78,8 @@ test('daemon times out a hung router process and releases completion with its cl
   assert.equal(completion.claim_token, 'claim-1');
 });
 
-\ntest('daemon marks known provider runtime refusals blocked instead of succeeded', async () => {
+
+test('daemon marks known provider runtime refusals blocked instead of succeeded', async () => {
   let completion;
   const request = async (route, _secret, body) => {
     if (route === '/jobs/claim-next') return { job: { idempotency_key: 'runtime-block', claim_token: 'claim-runtime', payload: { task: 'inspect repository' }, decision: { mode: 'router' }, attempts: 1 } };
