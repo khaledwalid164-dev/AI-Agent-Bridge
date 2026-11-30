@@ -112,7 +112,10 @@ export async function handleIngress(request, env) {
       try{
         if(name==='bridge_status')value=await state().status();
         else if(name==='bridge_email_route')value=await state().routeEmail()??{error:'providers unavailable'};
-        else if(name==='bridge_email_release'){\n          if(typeof args.lease_id!=='string'||!args.lease_id)throw new Error('lease_id is required');\n          value=await state().releaseEmailLease(args.lease_id);\n        }
+        else if(name==='bridge_email_release'){
+          if(typeof args.lease_id!=='string'||!args.lease_id)throw new Error('lease_id is required');
+          value=await state().releaseEmailLease(args.lease_id);
+        }
         else if(name==='bridge_job_status'){
           if(typeof args.idempotency_key!=='string'||!args.idempotency_key)throw new Error('idempotency_key is required');
           value=await state().jobStatus(args.idempotency_key)??{error:'Job not found'};
