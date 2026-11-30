@@ -75,3 +75,22 @@ test('daemon times out a hung router process and releases completion with its cl
   assert.match(completion.error, /timed out after 5ms/);
   assert.equal(completion.claim_token, 'claim-1');
 });
+
+\ntest('daemon marks known provider runtime refusals blocked instead of succeeded', async () => {
+  let completion;
+  const request = async (route, _secret, body) => {
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'runtime-block', claim_token: 'claim-runtime', payload: { task: 'inspect repository' }, decision: { mode: 'router' }, attempts: 1 } };
+    completion = body;
+    return { updated: true, status: body.blocked ? 'blocked' : 'succeeded' };
+  };
+  await processOne('unused-test-secret', {
+    request,
+    routeTask: async () => ({ provider: 'codex', output: 'I could not inspect the repository because app runtime provisioning service is unavailable; refusing helper fallback.' }),
+    outputDir: 'E:\\AI-Workspace\\connect\\test-output', mkdir: async () => {}, writeFile: async () => {},
+  });
+  assert.equal(completion.ok, false);
+  assert.equal(completion.blocked, true);
+  assert.equal(completion.claim_token, 'claim-runtime');
+  assert.match(completion.error, /runtime provisioning unavailable/);
+  assert.equal(completion.provider, 'codex');
+});
