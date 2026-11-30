@@ -9,14 +9,33 @@ const root = process.env.BRIDGE_CONNECT_DIR ?? 'E:\\AI-Workspace\\connect';
 const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? 'E:\\AI-Workspace\\outputs';
 const secretPath = process.env.BRIDGE_SECRET_FILE ?? path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 const logPath = path.join(root, 'daemon.log');
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));\n\nconst TASK_TIMEOUT_MS = 180_000;\n\nfunction terminateProcessTree(child) {\n  if (process.platform === 'win32' && child.pid) {\n    const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });\n    killer.once('error', () => child.kill());\n    return;\n  }\n  child.kill('SIGTERM');\n  const force = setTimeout(() => child.kill('SIGKILL'), 2000);\n  force.unref?.();\n}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const TASK_TIMEOUT_MS = 180_000;
+
+function terminateProcessTree(child) {
+  if (process.platform === 'win32' && child.pid) {
+    const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    killer.once('error', () => child.kill());
+    return;
+  }
+  child.kill('SIGTERM');
+  const force = setTimeout(() => child.kill('SIGKILL'), 2000);
+  force.unref?.();
+}
 
 async function log(message) {
   await mkdirDefault(root, { recursive: true });
   await appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
 }
 
-function providerBlockReason(output) {\n  if (/app runtime provisioning service is unavailable/i.test(output)) return 'Provider runtime provisioning unavailable';\n  const marker = String(output).match(/^\\s*(?:BLOCKED|NOT_EXECUTED)\\s*:\\s*(.{1,300})$/im);\n  return marker?.[1]?.trim() ?? null;\n}\n\nfunction safeDiagnostic(value) {
+function providerBlockReason(output) {
+  if (/app runtime provisioning service is unavailable/i.test(output)) return 'Provider runtime provisioning unavailable';
+  const marker = String(output).match(/^\\s*(?:BLOCKED|NOT_EXECUTED)\\s*:\\s*(.{1,300})$/im);
+  return marker?.[1]?.trim() ?? null;
+}
+
+function safeDiagnostic(value) {
   return String(value ?? 'unknown')
     .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
     .replace(/\b(?:xapp|xoxb)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
