@@ -97,3 +97,23 @@ test('daemon marks known provider runtime refusals blocked instead of succeeded'
   assert.match(completion.error, /runtime provisioning unavailable/);
   assert.equal(completion.provider, 'codex');
 });
+
+
+test('daemon blocks unavailable builder-reviewer rather than retrying it', async () => {
+  let completion;
+  const request = async (route, _secret, body) => {
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'reviewer-unavailable', claim_token: 'claim-review', payload: { task: 'review change' }, decision: { mode: 'builder-reviewer' }, attempts: 1 } };
+    completion = body;
+    return { updated: true, status: body.blocked ? 'blocked' : 'retry_wait' };
+  };
+  await processOne('unused-test-secret', {
+    request,
+    routeTask: async () => { throw new Error('builder-reviewer requires an explicit diff collector and reviewer; refusing implicit approval'); },
+    outputDir: 'E:\\\\AI-Workspace\\\\connect\\\\test-output', mkdir: async () => {}, writeFile: async () => {},
+  });
+  assert.equal(completion.ok, false);
+  assert.equal(completion.blocked, true);
+  assert.equal(completion.claim_token, 'claim-review');
+  assert.match(completion.error, /not configured with a real reviewer/);
+  assert.match(completion.output, /^BLOCKED:/);
+});
