@@ -102,29 +102,34 @@ export class BridgeState extends DurableObject {
   }
 
   completeJob(key, { ok, blocked = false, output = '', error = '', provider = null, claim_token = null }) {
-    const row = this.ctx.storage.sql.exec('SELECT attempts,status,claim_token FROM jobs WHERE idempotency_key=?', key).toArray()[0];
-    if (!row || row.status !== 'running' || row.claim_token !== claim_token) return { updated: false, error: 'stale or missing claim token' };
-    if (blocked) {
-      if (ok) return { updated: false, error: 'blocked completion cannot be successful' };
-      this.ctx.storage.sql.exec('UPDATE jobs SET status=\'blocked\',result_json=?,provider=?,last_error=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, redactSensitiveText(error, this.sensitiveValues), Date.now(), key);
-      return { updated: true, status: 'blocked', attempts: row.attempts };
-    }
-    if (ok) {
-      this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,provider=?,last_error=NULL,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(output), provider, Date.now(), key);
-      return { updated: true, status: 'succeeded', attempts: row.attempts };
-    }
-    const dead = row.attempts >= 3;
-    const status = dead ? 'dead_letter' : 'retry_wait';
-    this.ctx.storage.sql.exec('UPDATE jobs SET status=?,last_error=?,next_run_at=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', status, redactSensitiveText(error, this.sensitiveValues), dead ? null : Date.now() + row.attempts * 60000, Date.now(), key);
-    return { updated: true, status, attempts: row.attempts };
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status,claim_token FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      if (!row || row.status !== 'running' || row.claim_token !== claim_token) return { updated: false, error: 'stale or missing claim token' };
+      if (blocked) {
+        if (ok) return { updated: false, error: 'blocked completion cannot be successful' };
+        this.ctx.storage.sql.exec('UPDATE jobs SET status=\\'blocked\\',result_json=?,provider=?,last_error=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, redactSensitiveText(error, this.sensitiveValues), Date.now(), key);
+        return { updated: true, status: 'blocked', attempts: row.attempts };
+      }
+      if (ok) {
+        this.ctx.storage.sql.exec('UPDATE jobs SET status=\\'succeeded\\',result_json=?,provider=?,last_error=NULL,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(redactSensitiveText(output, this.sensitiveValues)), provider, Date.now(), key);
+        return { updated: true, status: 'succeeded', attempts: row.attempts };
+      }
+      const dead = row.attempts >= 3;
+      const status = dead ? 'dead_letter' : 'retry_wait';
+      this.ctx.storage.sql.exec('UPDATE jobs SET status=?,last_error=?,next_run_at=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', status, redactSensitiveText(error, this.sensitiveValues), dead ? null : Date.now() + row.attempts * 60000, Date.now(), key);
+      return { updated: true, status, attempts: row.attempts };
+    });
   }
-
   status() {
-    const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
-    const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now()-86400000).toArray();
-    return { jobs: Object.fromEntries(counts.map(row=>[row.status,row.count])), dead_letter: counts.find(row=>row.status==='dead_letter')?.count??0, email, circuit_breakers: email.map(({provider,cooldown_until})=>({provider,open:cooldown_until>Date.now(),cooldown_until})) };
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM email_route_leases WHERE expires_at<=?', now);
+      this.ctx.storage.sql.exec('UPDATE email_providers SET inflight=(SELECT COUNT(*) FROM email_route_leases l WHERE l.provider=email_providers.provider AND l.expires_at>?)', now);
+      const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+      const email = this.ctx.storage.sql.exec('SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider', now - 86400000).toArray();
+      return { jobs: Object.fromEntries(counts.map(row => [row.status, row.count])), dead_letter: counts.find(row => row.status === 'dead_letter')?.count ?? 0, email, circuit_breakers: email.map(({ provider, cooldown_until }) => ({ provider, open: cooldown_until > now, cooldown_until })) };
+    });
   }
-
   routeEmail() {
     const now=Date.now();
     return this.ctx.storage.transactionSync(() => {
