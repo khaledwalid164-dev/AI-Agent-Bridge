@@ -1,4 +1,6 @@
-# Template only. Check the installed cc-connect version before using its live schema.
+# Template only. Primary AI-Agent-Bridge Slack ingress uses Cloudflare Events API (socket_mode_enabled = false).
+# Slack does not allow Socket Mode and Events API HTTP webhooks simultaneously on the same app;
+# only use cc-connect Socket Mode with a separate local-only Slack app if needed.
 [slack]
 mode = "socket"
 app_token_env = "SLACK_APP_TOKEN"

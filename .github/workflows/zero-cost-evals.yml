@@ -1,0 +1,29 @@
+name: Zero-Cost Credentialless Evals
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e40bc5795e2a4c
+        with:
+          python-version: '3.12'
+      - name: Run Bridge Protocol & Security Unit Suite
+        run: npm test
+      - name: Run Golden-Trace Credentialless Evals
+        run: node evals/run-zero-cost-evals.mjs
+      - name: Run ChemEng Closure Verification Tests
+        run: python plugins/chemeng-core-mcp/tests/test_chemeng_core.py

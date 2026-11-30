@@ -7,5 +7,10 @@
     "test": "node --test",
     "doctor": "node scripts/bridge-doctor.mjs"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "wrangler": "^4.169.1"
+  }
 }

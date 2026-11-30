@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { redactSensitiveText } from '../src/security.mjs';
-import { assertPublicUrl, hmacSha256Hex, verifyBridgeHmac } from '../src/security.mjs';
+import { assertPublicUrl, canonicalJsonStringify, hmacSha256Hex, redactSensitiveText, verifyBridgeHmac, verifyNotionSignature } from '../src/security.mjs';
 
 test('SSRF guard blocks local, private, metadata, and mapped addresses', () => {
   for (const url of [
@@ -31,5 +30,15 @@ test('redacts configured and common credential patterns from diagnostics', () =>
   const redacted = redactSensitiveText(message, ['abcdefghijklmnop']);
   assert.doesNotMatch(redacted, /abcdefghijklmnop|xoxb-123|AIza123|deadbeef/);
   assert.match(redacted, /REDACTED/);
+});
+
+test('canonicalJsonStringify normalizes object key ordering and Notion verifies timestamp freshness', async () => {
+  assert.equal(canonicalJsonStringify({ b: 2, a: { d: 4, c: 3 } }), '{"a":{"c":3,"d":4},"b":2}');
+  const secret = 'notion-secret';
+  const now = 1795960000;
+  const freshBody = JSON.stringify({ id: 'n1', timestamp: now });
+  const freshSig = `sha256=${await hmacSha256Hex(secret, freshBody)}`;
+  assert.equal(await verifyNotionSignature({ rawBody: freshBody, signature: freshSig, secret, timestamp: now, nowSeconds: now }), true);
+  assert.equal(await verifyNotionSignature({ rawBody: freshBody, signature: freshSig, secret, timestamp: now - 600, nowSeconds: now }), false);
 });
 

@@ -5,22 +5,59 @@ import { handleIngress } from '../src/ingress.mjs';
 
 const bridgeSecret='bridge-test-secret';
 function req(body,headers={}){return new Request('https://bridge.test/mcp',{method:'POST',headers:{authorization:`Bearer ${bridgeSecret}`,accept:'application/json, text/event-stream','content-type':'application/json',...headers},body:JSON.stringify(body)});}
-function env(){const jobs=new Map();const ids=new Set();const doStub={status:async()=>({jobs:{queued:jobs.size},dead_letter:0,email:[],circuit_breakers:[]}),routeEmail:async()=>({provider:'gmail',lease_id:'lease-1'}),dispatchEvent:async(id,source,payload,decision)=>{const old=jobs.get(id);if(old){if(JSON.stringify(old.payload)!==JSON.stringify(payload)||JSON.stringify(old.decision)!==JSON.stringify(decision))return{conflict:true,status:old.status};return{deduplicated:true,status:old.status};}ids.add(source+id);jobs.set(id,{idempotency_key:id,status:'queued',attempts:0,payload,decision,output:null,provider:null});return{deduplicated:false,status:'queued'}},jobStatus:async id=>jobs.get(id)??null,claimEvent:async(id)=>{if(ids.has(id))return false;ids.add(id);return true},enqueue:async(key,payload,decision)=>{jobs.set(key,{idempotency_key:key,status:'queued',attempts:0,payload,decision});return jobs.get(key)},claimNextJob:async()=>{const job=[...jobs.values()].find(j=>j.status==='queued');if(!job)return null;job.status='running';job.attempts++;return job},completeJob:async(key,result)=>{const job=jobs.get(key);if(!job||job.status!=='running')return{updated:false};job.status=result.ok?'succeeded':job.attempts>=3?'dead_letter':'retry_wait';job.output=result.output;job.provider=result.provider??null;return{updated:true,status:job.status,attempts:job.attempts}}};return {CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};}
+function env(){
+  const jobs=new Map();
+  const ids=new Set();
+  const leases=new Map();
+  let mode='RUNNING';
+  const doStub={
+    status:async()=>({control_mode:mode,jobs:{queued:jobs.size},dead_letter:0,email:[],circuit_breakers:[]}),
+    controlMode:async()=>mode,
+    setControlMode:async next=>{mode=next;return {mode};},
+    routeEmail:async()=>{const lease_id='lease-'+leases.size;leases.set(lease_id,'gmail');return{provider:'gmail',lease_id};},
+    releaseEmail:async(id)=>{if(!leases.has(id))return{released:false};const provider=leases.get(id);leases.delete(id);return{released:true,provider,recorded:true};},
+    dispatchEvent:async(id,source,payload,decision)=>{
+      if(mode==='STOPPED')return{blocked:true,status:'stopped',idempotency_key:id};
+      const old=jobs.get(id);
+      if(old){
+        if(JSON.stringify(old.payload)!==JSON.stringify(payload)||JSON.stringify(old.decision)!==JSON.stringify(decision))return{conflict:true,idempotency_key:id,status:old.status};
+        return{deduplicated:true,idempotency_key:id,status:old.status};
+      }
+      ids.add(source+id);
+      jobs.set(id,{idempotency_key:id,status:'queued',attempts:0,payload,decision,target_agent:decision?.target_agent??null,reply_target:decision?.reply_target??null,output:null,provider:null});
+      return{deduplicated:false,idempotency_key:id,status:'queued'};
+    },
+    jobStatus:async id=>jobs.get(id)??null,
+    listJobs:async({status=null,limit=20}={})=>[...jobs.values()].filter(j=>!status||j.status===status).slice(0,limit),
+    claimEvent:async(id)=>{if(ids.has(id))return false;ids.add(id);return true},
+    enqueue:async(key,payload,decision)=>{jobs.set(key,{idempotency_key:key,status:'queued',attempts:0,payload,decision});return jobs.get(key)},
+    claimNextJob:async()=>{const job=[...jobs.values()].find(j=>j.status==='queued');if(!job)return null;job.status='running';job.attempts++;return job},
+    completeJob:async(key,result)=>{const job=jobs.get(key);if(!job||job.status!=='running')return{updated:false};job.status=result.ok?'succeeded':job.attempts>=3?'dead_letter':'retry_wait';job.output=result.output;job.provider=result.provider??null;return{updated:true,status:job.status,attempts:job.attempts}}
+  };
+  return {CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};
+}
 
 test('MCP initialize negotiates a supported protocol version',async()=>{
  const res=await handleIngress(req({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}}),env());
- assert.equal(res.status,200);const json=await res.json();assert.equal(json.result.protocolVersion,'2025-03-26');assert.deepEqual(json.result.capabilities,{tools:{}});assert.equal(json.result.serverInfo.version,'2.0.0');
+ assert.equal(res.status,200);const json=await res.json();assert.equal(json.result.protocolVersion,'2025-03-26');assert.deepEqual(json.result.capabilities,{tools:{}});assert.equal(json.result.serverInfo.version,'3.0.0');
 });
 test('MCP tools/list includes complete schemas',async()=>{
- const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_job_status']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
+ const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_control']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
  assert.deepEqual(tools[1].inputSchema.required,['idempotency_key','task']);
 });
-test('MCP tools/call executes status, durable dispatch, and exact job status',async()=>{
- const e=env();const status=await handleIngress(req({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'bridge_status'}}),e);assert.deepEqual(JSON.parse((await status.json()).result.content[0].text),{jobs:{queued:0},dead_letter:0,email:[],circuit_breakers:[]});
- const dispatch=await handleIngress(req({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'inspect'}}}),e);assert.equal(JSON.parse((await dispatch.json()).result.content[0].text).status,'queued');
- const replay=await handleIngress(req({jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'inspect'}}}),e);assert.equal(JSON.parse((await replay.json()).result.content[0].text).deduplicated,true);
+test('MCP tools/call executes status, durable dispatch, provenance, release, and control',async()=>{
+ const e=env();const status=await handleIngress(req({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'bridge_status'}}),e);assert.deepEqual(JSON.parse((await status.json()).result.content[0].text),{control_mode:'RUNNING',jobs:{queued:0},dead_letter:0,email:[],circuit_breakers:[]});
+ const dispatch=await handleIngress(req({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'inspect',target_agent:'codex',reply_target:'https://example.com/hook'}}}),e);
+ const dispatchPayload=JSON.parse((await dispatch.json()).result.content[0].text);assert.equal(dispatchPayload.status,'queued');assert.equal(dispatchPayload.idempotency_key,'mcp-task-1');
+ const replay=await handleIngress(req({jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'inspect',target_agent:'codex',reply_target:'https://example.com/hook'}}}),e);assert.equal(JSON.parse((await replay.json()).result.content[0].text).deduplicated,true);
  const conflict=await handleIngress(req({jsonrpc:'2.0',id:6,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'different'}}}),e);const conflictResult=(await conflict.json()).result;assert.equal(JSON.parse(conflictResult.content[0].text).conflict,true);assert.equal(conflictResult.isError,true);
- const jobStatus=await handleIngress(req({jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'bridge_job_status',arguments:{idempotency_key:'mcp-task-1'}}}),e);assert.equal(JSON.parse((await jobStatus.json()).result.content[0].text).status,'queued');
+ const jobStatus=await handleIngress(req({jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'bridge_job_status',arguments:{idempotency_key:'mcp-task-1'}}}),e);assert.equal(JSON.parse((await jobStatus.json()).result.content[0].text).target_agent,'codex');
+ const jobsList=await handleIngress(req({jsonrpc:'2.0',id:71,method:'tools/call',params:{name:'bridge_jobs_list',arguments:{status:'queued'}}}),e);assert.equal(JSON.parse((await jobsList.json()).result.content[0].text).jobs.length,1);
+ const lease=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:72,method:'tools/call',params:{name:'bridge_email_route'}}),e)).json()).result.content[0].text);
+ const rel=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:73,method:'tools/call',params:{name:'bridge_email_release',arguments:{lease_id:lease.lease_id,ok:true}}}),e)).json()).result.content[0].text);
+ assert.equal(rel.released,true);
+ const ctrl=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:74,method:'tools/call',params:{name:'bridge_control',arguments:{mode:'PAUSED'}}}),e)).json()).result.content[0].text);
+ assert.equal(ctrl.mode,'PAUSED');
 });
 test('MCP rejects missing bearer auth',async()=>{const r=await handleIngress(new Request('https://bridge.test/mcp',{method:'POST',body:'{}'}),env());assert.equal(r.status,401);});
 test('job claim and completion endpoints require bearer auth and transition status',async()=>{

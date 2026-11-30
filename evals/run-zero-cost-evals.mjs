@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { handleIngress } from '../src/ingress.mjs';
+import { hmacSha256Hex } from '../src/security.mjs';
+import { RUNTIME_FAILURE_RE } from '../scripts/bridge-router.mjs';
+import { handleGatewayRpc, loadCatalog } from '../scripts/mcp-dynamic-gateway.mjs';
+
+const traces = JSON.parse(await readFile(new URL('./cassettes/golden_traces.json', import.meta.url), 'utf8'));
+const secret = 'eval-zero-cost-secret';
+const dispatched = new Map();
+const env = {
+  CF_WEBHOOK_SHARED_SECRET: secret,
+  BRIDGE_STATE: {
+    getByName: () => ({
+      dispatchEvent: async (id, _src, payload, decision) => {
+        dispatched.set(id, { payload, decision });
+        return { deduplicated: false, idempotency_key: id, status: 'queued' };
+      },
+    }),
+  },
+};
+
+let passed = 0;
+for (const c of traces.cases) {
+  if (c.provider_output) {
+    assert.equal(RUNTIME_FAILURE_RE.test(c.provider_output), c.expected.rejected_false_success, c.id);
+    passed += 1;
+    continue;
+  }
+  const ts = String(Math.floor(Date.now() / 1000));
+  const rawBody = JSON.stringify(c.input);
+  const sig = `sha256=${await hmacSha256Hex(secret, `${ts}.${rawBody}`)}`;
+  const res = await handleIngress(new Request('https://eval.test/inbox', {
+    method: 'POST',
+    headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig, 'content-type': 'application/json' },
+    body: rawBody,
+  }), env);
+  assert.equal(res.status, c.expected.status, `${c.id} status`);
+  if (c.expected.mode) {
+    const json = await res.json();
+    assert.equal(json.decision.mode, c.expected.mode, `${c.id} mode`);
+  }
+  passed += 1;
+}
+
+// Verify Dynamic MCP Gateway schema compression ratio vs full catalog
+const fullCatalogBytes = Buffer.byteLength(JSON.stringify(await loadCatalog()));
+const gatewayTools = await handleGatewayRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+const gatewayBytes = Buffer.byteLength(JSON.stringify(gatewayTools));
+assert.ok(gatewayBytes < fullCatalogBytes, 'Dynamic gateway schema should be smaller than full catalog');
+
+// Verify Slack signature replay rejection without credentials
+const slackRes = await handleIngress(new Request('https://eval.test/webhooks/slack', {
+  method: 'POST',
+  headers: { 'x-slack-request-timestamp': '1000000000', 'x-slack-signature': `v0=${createHmac('sha256', 'x').update('y').digest('hex')}` },
+  body: '{}',
+}), { SLACK_SIGNING_SECRET: 'x', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1', BRIDGE_STATE: { getByName: () => ({}) } });
+assert.equal(slackRes.status, 400);
+
+console.log(JSON.stringify({ ok: true, eval_cases_passed: passed, fullCatalogBytes, gatewayBytes }));

@@ -69,3 +69,80 @@ test('email webhook authenticates, stores once, and deduplicates replay', async 
   assert.equal((await replay.json()).deduped, true);
   assert.equal(tampered.status, 401);
 });
+
+test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts email telemetry publicly', async () => {
+  const { createHmac } = await import('node:crypto');
+  const secretValue = 'test-bridge-secret';
+  const ts = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({ idempotency_key: 'ops-1', task: '/ops restart check' });
+  const sig = `sha256=${createHmac('sha256', secretValue).update(`${ts}.${body}`).digest('hex')}`;
+  const env = {
+    CF_WEBHOOK_SHARED_SECRET: secretValue,
+    BRIDGE_STATE: {
+      getByName: () => ({
+        status: async () => ({ control_mode: 'RUNNING', jobs: { queued: 1 }, dead_letter: 0, email: [{ provider: 'gmail', cooldown_until: 999 }], circuit_breakers: [] }),
+        dispatchEvent: async (id, _src, _p, decision) => ({ deduplicated: false, idempotency_key: id, status: 'queued', decision }),
+        jobStatus: async id => ({ idempotency_key: id, status: 'queued' }),
+      }),
+    },
+  };
+  const inboxRes = await handleIngress(new Request('https://example.test/inbox', {
+    method: 'POST', body, headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig },
+  }), env);
+  assert.equal(inboxRes.status, 200);
+  const inboxJson = await inboxRes.json();
+  assert.equal(inboxJson.idempotency_key, 'ops-1');
+  assert.equal(inboxJson.decision.mode, 'router');
+
+  const bigRes = await handleIngress(new Request('https://example.test/inbox', {
+    method: 'POST', body: 'x'.repeat(32769), headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig },
+  }), env);
+  assert.equal(bigRes.status, 413);
+
+  const pubStatus = await (await handleIngress(new Request('https://example.test/status'), env)).json();
+  assert.equal(pubStatus.email, undefined);
+  const authStatus = await (await handleIngress(new Request('https://example.test/status', { headers: { authorization: `Bearer ${secretValue}` } }), env)).json();
+  assert.equal(authStatus.email[0].provider, 'gmail');
+
+  const a2aRes = await handleIngress(new Request('https://example.test/a2a', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secretValue}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tasks/send', params: { id: 'a2a-1', task: 'hello' } }),
+  }), env);
+  assert.equal(a2aRes.status, 200);
+  assert.equal((await a2aRes.json()).result.id, 'a2a-1');
+
+  const notionUnconfigured = await handleIngress(new Request('https://example.test/webhooks/notion', {
+    method: 'POST', body: JSON.stringify({ verification_token: 'secret-probe' }),
+  }), env);
+  assert.equal(notionUnconfigured.status, 503);
+
+  const badModeBody = JSON.stringify({ idempotency_key: 'bad-mode-1', task: 'run', mode: 'bogus-mode' });
+  const badModeSig = `sha256=${createHmac('sha256', secretValue).update(`${ts}.${badModeBody}`).digest('hex')}`;
+  const badModeRes = await handleIngress(new Request('https://example.test/inbox', {
+    method: 'POST', body: badModeBody, headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': badModeSig },
+  }), env);
+  assert.equal(badModeRes.status, 400);
+
+  const slackDispatched = [];
+  const slackTs = String(Math.floor(Date.now() / 1000));
+  const slackBody = JSON.stringify({
+    type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'EvWebhook1',
+    event: { channel: 'C1', type: 'message', user: 'U1', ts: `${slackTs}.001`, text: '/research catalysts' },
+  });
+  const slackSig = `v0=${createHmac('sha256', secret).update(`v0:${slackTs}:${slackBody}`).digest('hex')}`;
+  const slackRes = await handleIngress(new Request('https://example.test/webhooks/slack', {
+    method: 'POST', body: slackBody, headers: { 'x-slack-request-timestamp': slackTs, 'x-slack-signature': slackSig },
+  }), {
+    SLACK_SIGNING_SECRET: secret, SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1',
+    BRIDGE_STATE: {
+      getByName: () => ({
+        recordSlackEvent: async () => true,
+        dispatchEvent: async (id, source, payload, decision) => { slackDispatched.push({ id, source, payload, decision }); return { deduplicated: false, status: 'queued' }; },
+      }),
+    },
+  });
+  assert.equal(slackRes.status, 200);
+  assert.equal(slackDispatched.length, 1);
+  assert.equal(slackDispatched[0].decision.mode, 'parallel-research');
+});

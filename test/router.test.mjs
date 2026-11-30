@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, recordCooldown, runBuilderReviewer, runProvider, runGeminiApi, runLocalLlm, PROVIDERS } from '../scripts/bridge-router.mjs';
+import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, parseArgs, recordCooldown, routeTask, runAutonomousPipeline, runBuilderReviewer, runParallelResearch, runProvider, runGeminiApi, runLocalLlm, PROVIDERS } from '../scripts/bridge-router.mjs';
 
 test('quota failover cools only the exhausted provider for exactly 16 minutes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bridge-router-'));
@@ -15,8 +15,8 @@ test('quota failover cools only the exhausted provider for exactly 16 minutes', 
     assert.equal(await recordCooldown(file, 'codex', now), now + COOLDOWN_MS);
     const state = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(state.codex - now, 16 * 60 * 1000);
-    assert.deepEqual((await failoverOrder(file, now)).map(provider => provider.name), ['agy', 'gemini', 'gemini-api', 'goose', 'local-llm', 'ollama']);
-    assert.deepEqual((await failoverOrder(file, now + COOLDOWN_MS)).map(provider => provider.name), ['codex', 'agy', 'gemini', 'gemini-api', 'goose', 'local-llm', 'ollama']);
+    assert.deepEqual((await failoverOrder(file, now)).map(provider => provider.name), ['agy', 'gemini', 'gemini-api', 'goose', 'local-llm', 'ollama', 'workers-ai']);
+    assert.deepEqual((await failoverOrder(file, now + COOLDOWN_MS)).map(provider => provider.name), ['codex', 'agy', 'gemini', 'gemini-api', 'goose', 'local-llm', 'ollama', 'workers-ai']);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -155,4 +155,40 @@ test('Windows agy discovery checks Antigravity resources app bin', async () => {
   const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
   const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
   assert.equal(payload.shim, shimPath);
+});
+
+test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-pipeline execute multi-step flows', async () => {
+  assert.equal(parseArgs(['--mode', 'ops', '--task', 'check']).mode, 'router');
+  assert.equal(parseArgs(['--mode', 'linear', '--task', 'triage']).mode, 'router');
+  const cooldownFile = path.join('E:\\AI-Workspace\\tmp', `cooldown-test-${Date.now()}.json`);
+  const parallel = await runParallelResearch('compare catalysts', {
+    providers: [{ name: 'p1' }, { name: 'p2' }],
+    cooldownFile,
+    runProvider: async provider => `output from ${provider.name}`,
+  });
+  await rm(cooldownFile, { force: true });
+  assert.equal(parallel.provider, 'p1+p2');
+  assert.match(parallel.output, /output from p1[\s\S]*output from p2/);
+  const calls = [];
+  const pipeline = await runAutonomousPipeline('design column', {
+    route: async prompt => {
+      calls.push(prompt);
+      return { provider: 'codex', output: `ok:${calls.length}` };
+    },
+  });
+  assert.equal(calls.length, 3);
+  assert.match(pipeline.output, /### Plan[\s\S]*### Execution[\s\S]*### Verification/);
+
+  const failoverCooldown = path.join('E:\\AI-Workspace\\tmp', `cooldown-failover-${Date.now()}.json`);
+  try {
+    const routed = await routeTask('diagnose', {
+      cooldownFile: failoverCooldown,
+      providers: [{ name: 'agy' }, { name: 'codex' }],
+      runProvider: async provider => provider.name === 'agy' ? 'app runtime provisioning service is unavailable' : 'real codex output',
+    });
+    assert.equal(routed.provider, 'codex');
+    assert.equal(routed.output, 'real codex output');
+  } finally {
+    await rm(failoverCooldown, { force: true });
+  }
 });

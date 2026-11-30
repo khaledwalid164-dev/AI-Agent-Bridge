@@ -1,33 +1,96 @@
 #!/usr/bin/env node
-import { appendFile, mkdir as mkdirDefault, readFile, writeFile as writeFileDefault } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdir as mkdirDefault, readFile, rename, stat, writeFile as writeFileDefault } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const root = process.env.BRIDGE_CONNECT_DIR ?? 'E:\\AI-Workspace\\connect';
+const logDir = process.env.BRIDGE_LOG_DIR ?? 'E:\\AI-Workspace\\logs';
+const stateDir = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
+const tempDir = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
 const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? 'E:\\AI-Workspace\\outputs';
-const secretPath = process.env.BRIDGE_SECRET_FILE ?? path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
-const logPath = path.join(root, 'daemon.log');
+const npmCacheDir = process.env.NPM_CONFIG_CACHE ?? 'E:\\AI-Workspace\\npm-cache';
+const preferredSecretPath = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
+const fallbackSecretPath = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
+const secretPath = process.env.BRIDGE_SECRET_FILE ?? (existsSync(preferredSecretPath) ? preferredSecretPath : fallbackSecretPath);
+const logPath = path.join(logDir, 'daemon.log');
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+const MAX_LOG_BACKUPS = 3;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+export const RUNTIME_FAILURE_RE = /CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
+
+const modeAliases = Object.freeze({
+  code: 'router',
+  ops: 'router',
+  linear: 'router',
+  research: 'parallel-research',
+  review: 'builder-reviewer',
+});
+
+async function rotateLogsIfNeeded() {
+  try {
+    const info = await stat(logPath);
+    if (info.size < MAX_LOG_BYTES) return;
+    for (let i = MAX_LOG_BACKUPS - 1; i >= 1; i -= 1) {
+      const src = `${logPath}.${i}`;
+      const dst = `${logPath}.${i + 1}`;
+      if (existsSync(src)) await rename(src, dst).catch(() => {});
+    }
+    await rename(logPath, `${logPath}.1`).catch(() => {});
+  } catch {}
+}
+
 async function log(message) {
-  await mkdirDefault(root, { recursive: true });
+  await mkdirDefault(logDir, { recursive: true });
+  await rotateLogsIfNeeded();
   await appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
 }
 
 function safeDiagnostic(value) {
   return String(value ?? 'unknown')
     .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:xapp|xoxb)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/\b(?:xapp|xoxb|xoxp)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
+    .replace(/\b(?:ghp_|github_pat_|ntn_)[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]')
+    .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
     .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
     .slice(0, 400);
 }
 
+function parseRouterJson(stdout) {
+  const lines = String(stdout ?? '').trim().split(/\r?\n/).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(lines[i]);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {}
+  }
+  throw new Error('Router did not emit valid JSON output');
+}
+
+function terminateProcessTree(child) {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }).unref();
+    return;
+  }
+  child.kill('SIGTERM');
+}
+
+export function fullJitterBackoff(attempt, baseMs = 1000, capMs = 60000, rand = Math.random) {
+  const exp = Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)));
+  return Math.max(250, Math.floor(rand() * exp));
+}
+
 async function request(route, secret, body = {}) {
   const response = await fetch(`${endpoint}${route}`, {
-    method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
   });
   await log(`${route} HTTP ${response.status}`);
   const value = await response.json().catch(() => ({}));
@@ -39,25 +102,50 @@ export async function processOne(secret, options = {}) {
   const call = options.request ?? request;
   const makeDir = options.mkdir ?? mkdirDefault;
   const saveFile = options.writeFile ?? writeFileDefault;
-  const claimed = await call('/jobs/claim-next', secret);
+  const writeLog = options.log ?? log;
+  const targetAgent = options.targetAgent ?? process.env.BRIDGE_AGENT_NAME ?? null;
+  const claimBody = targetAgent ? { target_agent: targetAgent } : {};
+  const claimed = await call('/jobs/claim-next', secret, claimBody);
   if (!claimed.job) return false;
   const job = claimed.job;
+  const startedAt = Date.now();
   const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
-  let ok = false; let output = ''; let provider = null; let error = '';
+  let ok = false;
+  let output = '';
+  let provider = null;
+  let error = '';
   try {
-    const modeAliases = { code: 'router', research: 'parallel-research', review: 'builder-reviewer' };
-    const requestedMode = job.decision?.mode ?? 'router';
+    const requestedMode = String(job.decision?.mode ?? 'router').toLowerCase();
     const mode = modeAliases[requestedMode] ?? requestedMode;
+    const jobTargetAgent = job.target_agent ?? job.decision?.target_agent ?? 'auto';
+    const timeoutMs = Math.max(5000, Number(options.timeoutMs ?? process.env.BRIDGE_ROUTER_TIMEOUT_MS ?? 240000));
     const run = options.routeTask ?? (async text => {
-      const child = spawn(process.execPath, [fileURLToPath(new URL('./bridge-router.mjs', import.meta.url)), '--mode', mode, '--task', text], {
-        cwd: options.cwd ?? process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: root, TMP: root },
+      await makeDir(tempDir, { recursive: true });
+      await makeDir(stateDir, { recursive: true });
+      const routerArgs = [fileURLToPath(new URL('./bridge-router.mjs', import.meta.url)), '--mode', mode, '--task', text];
+      if (jobTargetAgent && jobTargetAgent !== 'auto') routerArgs.push('--target-agent', jobTargetAgent);
+      const child = spawn(process.execPath, routerArgs, {
+        cwd: options.cwd ?? process.cwd(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, TEMP: tempDir, TMP: tempDir, BRIDGE_STATE_DIR: stateDir, BRIDGE_TEMP_DIR: tempDir, NPM_CONFIG_CACHE: npmCacheDir },
       });
-      let stdout = ''; let stderr = '';
-      child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
-      const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminateProcessTree(child);
+      }, timeoutMs);
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      const code = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', resolve);
+      }).finally(() => clearTimeout(timer));
+      if (timedOut) throw new Error(`Router timed out after ${timeoutMs}ms`);
       if (code !== 0) throw new Error(stderr.slice(-500) || `router exit ${code}`);
-      const parsed = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
-      return parsed;
+      return parseRouterJson(stdout);
     });
     const routed = await run(task);
     if (routed && typeof routed === 'object') {
@@ -67,37 +155,152 @@ export async function processOne(secret, options = {}) {
       output = String(routed ?? '');
     }
     if (!output.trim()) throw new Error('Router returned empty output');
+    if (RUNTIME_FAILURE_RE.test(output)) throw new Error(`Router returned provider runtime error: ${safeDiagnostic(output)}`);
     await makeDir(options.outputDir ?? outputDir, { recursive: true });
     const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
     await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
     ok = true;
-  } catch (cause) { error = String(cause?.message ?? cause).slice(0, 500); }
-  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, ok, output: ok ? output : '', provider: ok ? provider : null, error, task });
-  await log(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
+  } catch (cause) {
+    error = safeDiagnostic(cause?.message ?? cause);
+  }
+  const latencyMs = Date.now() - startedAt;
+  await call('/jobs/complete', secret, {
+    idempotency_key: job.idempotency_key,
+    ok,
+    output: ok ? output : '',
+    provider: ok ? provider : null,
+    error,
+    task,
+    ...(job.lease_token !== undefined ? { lease_token: job.lease_token } : {}),
+    latency_ms: latencyMs,
+  });
+  await writeLog(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
 }
 
+async function drainQueue(secret) {
+  let draining = true;
+  while (draining) {
+    draining = await processOne(secret);
+  }
+}
+
+function hydrateWindowsUserEnv() {
+  if (process.platform !== 'win32') return;
+  for (const name of ['GEMINI_API_KEY', 'GROQ_API_KEY']) {
+    if (process.env[name]) continue;
+    const r = spawnSync('reg', ['query', 'HKCU\\Environment', '/v', name], { encoding: 'utf8', windowsHide: true });
+    if (r.status === 0) {
+      const m = r.stdout.match(new RegExp(`${name}\\s+REG_\\w+\\s+(.+)`));
+      if (m?.[1]?.trim()) process.env[name] = m[1].trim();
+    }
+  }
+}
+
 async function main() {
-  await mkdirDefault(root, { recursive: true }); await mkdirDefault(outputDir, { recursive: true });
+  hydrateWindowsUserEnv();
+  await mkdirDefault(root, { recursive: true });
+  await mkdirDefault(logDir, { recursive: true });
+  await mkdirDefault(stateDir, { recursive: true });
+  await mkdirDefault(tempDir, { recursive: true });
+  await mkdirDefault(outputDir, { recursive: true });
   if (process.platform === 'win32') {
     const inherited = (process.env.PATH ?? '').split(path.delimiter);
     const additions = [
-      'E:\\Downloads\\Goose\\resources\\bin',
-      'E:\\AI-Workspace\\npm-global',
+      process.env.GOOSE_BIN_DIR ?? 'E:\\Downloads\\Goose\\resources\\bin',
+      process.env.BRIDGE_NPM_GLOBAL ?? 'E:\\AI-Workspace\\npm-global',
       path.join(process.env.USERPROFILE ?? '', '.local', 'bin'),
       path.join(process.env.APPDATA ?? '', 'npm'),
     ];
-    process.env.PATH = [...additions.filter(dir => dir && !inherited.some(existing => existing.toLowerCase() === dir.toLowerCase())), ...inherited].join(path.delimiter);
+    const seen = new Set();
+    process.env.PATH = [...additions, ...inherited].filter(dir => {
+      if (!dir) return false;
+      const key = dir.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).join(path.delimiter);
   }
   const secret = (await readFile(secretPath, 'utf8')).trim();
   if (!secret) throw new Error('Bridge secret file is empty');
-  await log('daemon started');
+  await log('daemon started (v3.0 hibernating-ws + 60s safety fallback)');
+
+  const wsUrl = endpoint.replace(/^http/i, 'ws') + '/ws/daemon';
+  let activeWs = null;
+  let wsConnected = false;
+  let reconnectAttempt = 0;
+  let wakeRequested = true;
+  let lastTick = Date.now();
+  let lastPing = 0;
+  let lastFallbackPoll = 0;
+
+  const connectWs = () => {
+    try {
+      const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${secret}` } });
+      activeWs = ws;
+      ws.addEventListener('open', async () => {
+        wsConnected = true;
+        reconnectAttempt = 0;
+        wakeRequested = true;
+        await log(`wss connected to ${wsUrl}`);
+      });
+      ws.addEventListener('message', event => {
+        if (event.data === 'pong') return;
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (msg?.type === 'job_available') wakeRequested = true;
+        } catch {}
+      });
+      ws.addEventListener('close', async () => {
+        wsConnected = false;
+        activeWs = null;
+        const delay = fullJitterBackoff(reconnectAttempt);
+        reconnectAttempt += 1;
+        await log(`wss closed; reconnecting in ${delay}ms (attempt ${reconnectAttempt})`);
+        setTimeout(connectWs, delay);
+      });
+      ws.addEventListener('error', async () => {
+        await log('wss connection error');
+      });
+    } catch (err) {
+      const delay = fullJitterBackoff(reconnectAttempt);
+      reconnectAttempt += 1;
+      log(`wss init error: ${safeDiagnostic(err?.message ?? err)}; retrying in ${delay}ms`).catch(() => {});
+      setTimeout(connectWs, delay);
+    }
+  };
+
+  connectWs();
+
   for (;;) {
-    try { if (!await processOne(secret)) await sleep(15000); }
-    catch (error) { await log(`poll error: ${String(error?.message ?? error).replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')}`); await sleep(15000); }
+    const now = Date.now();
+    if (now - lastTick > 15000) {
+      await log(`clock jump detected (${now - lastTick}ms); forcing drain and ws refresh`);
+      wakeRequested = true;
+      if (!wsConnected && activeWs == null) connectWs();
+    }
+    lastTick = now;
+
+    if (wsConnected && activeWs && now - lastPing >= 25000) {
+      try { activeWs.send('ping'); lastPing = now; } catch {}
+    }
+
+    if (wakeRequested || now - lastFallbackPoll >= 60000) {
+      wakeRequested = false;
+      lastFallbackPoll = now;
+      try {
+        await drainQueue(secret);
+      } catch (error) {
+        await log(`drain error: ${safeDiagnostic(error?.message ?? error)}`);
+      }
+    }
+    await sleep(5000);
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(async error => { await log(`fatal: ${String(error?.message ?? error)}`); process.exitCode = 1; });
+  main().catch(async error => {
+    await log(`fatal: ${safeDiagnostic(error?.message ?? error)}`);
+    process.exitCode = 1;
+  });
 }

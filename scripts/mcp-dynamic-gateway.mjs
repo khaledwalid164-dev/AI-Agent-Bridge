@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? 'E:\\AI-Workspace\\state\\mcp-registry.json';
+const PREFERRED_SECRET_PATH = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
+const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
+
+const BUILTIN_CATALOG = [
+  { name: 'bridge_status', server: 'ai-agent-bridge', description: 'Read Worker job counts, connected daemons, and email caps.', parameters: {} },
+  { name: 'bridge_dispatch', server: 'ai-agent-bridge', description: 'Enqueue a task into BridgeState with mode, target_agent, and reply_target.', parameters: { idempotency_key: 'string', task: 'string', mode: 'string?', target_agent: 'string?', reply_target: 'string?' } },
+  { name: 'bridge_jobs_list', server: 'ai-agent-bridge', description: 'List recent jobs filtered by status.', parameters: { status: 'string?', limit: 'number?' } },
+  { name: 'bridge_job_result', server: 'ai-agent-bridge', description: 'Fetch full completion result and error for a job.', parameters: { idempotency_key: 'string' } },
+  { name: 'bridge_email_route', server: 'ai-agent-bridge', description: 'Acquire a TTL-bounded email provider lease.', parameters: {} },
+  { name: 'bridge_email_release', server: 'ai-agent-bridge', description: 'Release an email lease and log send status.', parameters: { lease_id: 'string', ok: 'boolean?', rate_limited: 'boolean?' } },
+  { name: 'bridge_control', server: 'ai-agent-bridge', description: 'Read or change emergency control mode (RUNNING|PAUSED|STOPPED).', parameters: { mode: 'string?' } },
+  { name: 'thermo_flash', server: 'chemeng-core-mcp', description: 'Compute SI thermodynamic state & enthalpy/entropy closure via CoolProp/thermo.', parameters: { fluid: 'string', temp_k: 'number', pressure_pa: 'number' } },
+  { name: 'reactor_ignition_delay', server: 'chemeng-core-mcp', description: 'Compute 0D constant-pressure reactor simulation via Cantera.', parameters: { mechanism: 'string', fuel: 'string', phi: 'number', temp_k: 'number', pressure_pa: 'number' } },
+  { name: 'mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { streams: 'array' } },
+];
+
+export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
+  if (!existsSync(registryPath)) return BUILTIN_CATALOG;
+  try {
+    const custom = JSON.parse(await readFile(registryPath, 'utf8'));
+    if (Array.isArray(custom)) return [...BUILTIN_CATALOG, ...custom];
+  } catch {}
+  return BUILTIN_CATALOG;
+}
+
+export function searchCatalog(catalog, query = '', limit = 5) {
+  const q = String(query ?? '').trim().toLowerCase();
+  const safeLimit = Math.min(20, Math.max(1, Number(limit) || 5));
+  if (!q) return catalog.slice(0, safeLimit);
+  const terms = q.split(/\s+/).filter(Boolean);
+  return catalog
+    .filter(tool => terms.every(t => `${tool.name} ${tool.server} ${tool.description}`.toLowerCase().includes(t)))
+    .slice(0, safeLimit);
+}
+
+async function readBridgeSecret() {
+  if (process.env.BRIDGE_SECRET) return process.env.BRIDGE_SECRET.trim();
+  const file = process.env.BRIDGE_SECRET_FILE ?? (existsSync(PREFERRED_SECRET_PATH) ? PREFERRED_SECRET_PATH : FALLBACK_SECRET_PATH);
+  return (await readFile(file, 'utf8')).trim();
+}
+
+export async function executeGatewayTool(toolName, args = {}, options = {}) {
+  if (toolName.startsWith('bridge_')) {
+    const secret = options.secret ?? await readBridgeSecret();
+    const requestFn = options.fetch ?? fetch;
+    const response = await requestFn(`${options.endpoint ?? DEFAULT_ENDPOINT}/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${secret}`, accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: toolName, arguments: args } }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const json = await response.json();
+    if (json?.error) throw new Error(json.error.message);
+    const text = json?.result?.content?.[0]?.text ?? '{}';
+    return JSON.parse(text);
+  }
+  throw new Error(`Upstream tool "${toolName}" requires launching its local MCP server directly`);
+}
+
+export async function handleGatewayRpc(msg) {
+  if (msg?.method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mcp-dynamic-gateway', version: '1.0.0' } },
+    };
+  }
+  if (msg?.method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: 'search_tools',
+            description: 'Search indexed local and bridge MCP tools by keyword without loading full upstream schemas.',
+            inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 20 } }, additionalProperties: false },
+          },
+          {
+            name: 'execute_tool',
+            description: 'Execute a discovered MCP tool by name with JSON arguments.',
+            inputSchema: { type: 'object', properties: { name: { type: 'string' }, arguments: { type: 'object' } }, required: ['name'], additionalProperties: false },
+          },
+        ],
+      },
+    };
+  }
+  if (msg?.method === 'tools/call') {
+    const name = msg.params?.name;
+    const args = msg.params?.arguments ?? {};
+    try {
+      let data;
+      if (name === 'search_tools') {
+        const catalog = await loadCatalog();
+        data = { matches: searchCatalog(catalog, args.query, args.limit) };
+      } else if (name === 'execute_tool') {
+        if (typeof args.name !== 'string' || !args.name) throw new Error('arguments.name is required');
+        data = await executeGatewayTool(args.name, args.arguments ?? {});
+      } else {
+        return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Unknown meta-tool' } };
+      }
+      return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false } };
+    } catch (err) {
+      return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ error: err.message }) }], isError: true } };
+    }
+  }
+  return { jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32601, message: 'Method not found' } };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  if (process.argv.includes('--self-test')) {
+    const catalog = await loadCatalog();
+    const list = await handleGatewayRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const search = await handleGatewayRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_tools', arguments: { query: 'CoolProp' } } });
+    const fullBytes = Buffer.byteLength(JSON.stringify(catalog));
+    const compactBytes = Buffer.byteLength(JSON.stringify(list));
+    console.log(JSON.stringify({ ok: true, toolsExposed: list.result.tools.map(t => t.name), fullCatalogBytes: fullBytes, gatewaySchemaBytes: compactBytes, sampleSearch: JSON.parse(search.result.content[0].text) }));
+    process.exit(0);
+  }
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', async line => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const msg = JSON.parse(trimmed);
+      if (msg.id === undefined) return;
+      const reply = await handleGatewayRpc(msg);
+      process.stdout.write(`${JSON.stringify(reply)}\n`);
+    } catch {
+      process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`);
+    }
+  });
+}

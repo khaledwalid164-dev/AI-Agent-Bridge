@@ -1,0 +1,21 @@
+version: "1.0.0"
+title: ChemEng Literature & Thermodynamic Verification
+description: Pair open-access literature search (OpenAlex / Semantic Scholar / local Zotero) with strict SI thermodynamic & mass/energy closure checks in chemeng-core-mcp.
+parameters:
+  - key: problem
+    input_type: string
+    requirement: required
+    description: Process engineering calculation, fluid system, or reaction kinetics problem in SI units.
+prompt: |
+  Solve the Chemical & Process Engineering problem supplied by the owner: {{ problem }}
+
+  1. Literature & Property Lookup:
+     - Use openalex, semantic-scholar, and local zotero-mcp (if configured) to verify physical property correlations and operating bounds.
+     - Never cite a paper or correlation without retrieving its real metadata.
+  2. Strict SI & Conservation Verification:
+     - Convert all inputs/outputs to SI units (K, Pa, kg/s, J/kg, W).
+     - Run calculations through `chemeng-core-mcp` (`thermo_flash`, `reactor_ignition_delay`, `chemical_identifiers`, `verify_mass_energy_balance`).
+     - Assert mass and energy balance relative error < 1e-6 before returning any recommendation.
+  3. Storage & Budget:
+     - Save calculation artifacts strictly under E:\AI-Workspace\chemeng-runs.
+     - Do not use any paid or Patreon-gated MCP servers (e.g., DWSIM 10 Patreon MCP).

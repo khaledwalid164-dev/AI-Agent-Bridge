@@ -1,13 +1,40 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
+const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
+const DEFAULT_WORKTREE_DIR = process.env.BRIDGE_WORKTREE_DIR ?? 'E:\\AI-Workspace\\worktrees';
+const DEFAULT_TEMP_DIR = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
+const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
+const PREFERRED_SECRET_PATH = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
+const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
+
+export const RUNTIME_FAILURE_RE = /CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
+const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
+
+function assertValidOutput(providerName, stdout, stderr = '') {
+  const out = String(stdout ?? '').trim();
+  const err = String(stderr ?? '').trim();
+  if (RUNTIME_FAILURE_RE.test(out)) {
+    throw new Error(`${providerName} runtime error: ${out.slice(0, 300)}`);
+  }
+  if (!out && STDERR_FAILURE_RE.test(err)) {
+    throw new Error(`${providerName} runtime error: ${err.slice(0, 300)}`);
+  }
+}
+
+function codexArgs(task) {
+  if (process.env.BRIDGE_ALLOW_WRITE === '1') return ['--ask-for-approval', 'never', 'exec', '--skip-git-repo-check', '--', task];
+  return ['--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--', task];
+}
+
 export async function runGeminiApi(task, options = {}) {
   const apiKey = options.apiKey ?? process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
@@ -16,6 +43,7 @@ export async function runGeminiApi(task, options = {}) {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({ contents: [{ parts: [{ text: task }] }] }),
+    signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 120_000),
   });
   if (!response.ok) throw new Error(`gemini-api HTTP ${response.status}`);
   const data = await response.json();
@@ -30,6 +58,7 @@ export async function runLocalLlm(task, options = {}) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model: options.model ?? 'local-model', messages: [{ role: 'user', content: task }], stream: false }),
+    signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 120_000),
   });
   if (!response.ok) throw new Error(`local-llm HTTP ${response.status}`);
   const data = await response.json();
@@ -38,18 +67,39 @@ export async function runLocalLlm(task, options = {}) {
   return text;
 }
 
+export async function runWorkersAi(task, options = {}) {
+  let secret = options.secret ?? process.env.BRIDGE_SECRET ?? '';
+  if (!secret) {
+    const file = process.env.BRIDGE_SECRET_FILE ?? (existsSync(PREFERRED_SECRET_PATH) ? PREFERRED_SECRET_PATH : FALLBACK_SECRET_PATH);
+    try { secret = (await readFile(file, 'utf8')).trim(); } catch {}
+  }
+  if (!secret) throw new Error('workers-ai bridge secret is not configured');
+  const request = options.fetch ?? fetch;
+  const response = await request(`${options.endpoint ?? DEFAULT_ENDPOINT}/ai/complete`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ task, model: options.model }),
+    signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 60_000),
+  });
+  if (!response.ok) throw new Error(`workers-ai HTTP ${response.status}`);
+  const data = await response.json();
+  if (typeof data?.output !== 'string' || !data.output.trim()) throw new Error('workers-ai returned no text');
+  return data.output;
+}
+
 export const PROVIDERS = [
-  { name: 'codex', command: 'codex', args: task => ['exec', '--skip-git-repo-check', task] },
+  { name: 'codex', command: 'codex', args: codexArgs },
   { name: 'agy', command: 'agy', args: task => ['-p', task] },
-  { name: 'gemini', command: 'gemini', args: task => ['-p', task] },
+  { name: 'gemini', command: 'gemini', args: task => ['-m', process.env.BRIDGE_GEMINI_MODEL ?? 'gemini-3.1-flash-lite', '-p', task] },
   { name: 'gemini-api', run: runGeminiApi },
-  { name: 'goose', command: 'goose', args: task => ['run', '--text', task] },
+  { name: 'goose', command: 'goose', args: task => ['run', '--no-profile', '--no-session', '--text', task] },
   { name: 'local-llm', run: runLocalLlm },
   { name: 'ollama', command: 'ollama', args: task => ['run', 'codellama', task] },
+  { name: 'workers-ai', run: runWorkersAi },
 ];
 
 export function isQuotaError(error) {
-  const message = String(error ?? '').trim();
+  const message = String(error ?? '').trim().slice(-1500);
   if (!message) return false;
   return /rate[_ -]?limit|usage[_ -]?limit|too many requests|quota|insufficient[_ -]?quota|token\s*plan|resource exhausted|rate_limit_error/i.test(message) ||
     /(?:error|http|status|code)[^\n]{0,12}\b429\b/i.test(message);
@@ -75,24 +125,45 @@ export async function failoverOrder(file, now = Date.now(), providers = PROVIDER
   return providers.filter(provider => !cooldowns[provider.name]);
 }
 
+export function selectProvidersForTarget(targetAgent = 'auto', providers = PROVIDERS) {
+  if (!targetAgent || targetAgent === 'auto') return providers;
+  const exact = providers.filter(p => p.name === targetAgent);
+  return exact.length ? exact : providers;
+}
+
 export function parseArgs(argv) {
   const modeIndex = argv.indexOf('--mode');
   const taskIndex = argv.indexOf('--task');
-  const mode = modeIndex >= 0 ? argv[modeIndex + 1] : 'solo';
+  const targetIndex = argv.indexOf('--target-agent');
+  const rawMode = (modeIndex >= 0 ? argv[modeIndex + 1] : 'solo')?.toLowerCase();
+  const modeAliases = { code: 'router', ops: 'router', linear: 'router', research: 'parallel-research', review: 'builder-reviewer' };
+  const mode = modeAliases[rawMode] ?? rawMode;
   const task = taskIndex >= 0 ? argv[taskIndex + 1] : '';
+  const targetAgent = targetIndex >= 0 ? argv[targetIndex + 1] : 'auto';
   if (!['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'].includes(mode)) {
-    throw new Error(`Unsupported mode: ${mode}`);
+    throw new Error(`Unsupported mode: ${rawMode}`);
   }
   if (!task) throw new Error('Provide --task "<directive>"');
-  return { mode, task };
+  return { mode, task, targetAgent };
+}
+
+function terminateChildTree(child, platform) {
+  if (!child?.pid) return;
+  if (platform === 'win32') {
+    spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }).unref();
+    return;
+  }
+  child.kill('SIGTERM');
 }
 
 export async function runProvider(provider, task, options = {}) {
   const run = options.spawn ?? spawn;
   const platform = options.platform ?? process.platform;
+  const tempDir = options.tempDir ?? DEFAULT_TEMP_DIR;
   let command = provider.command;
   let args = provider.args(task);
-  let shell = false;
+  const shell = false;
+  let tempPayloadFile = null;
   if (platform === 'win32') {
     // npm installs both PowerShell and cmd shims; cmd is safe for Codex's
     // non-interactive stdin handling and should win when both are present.
@@ -103,6 +174,9 @@ export async function runProvider(provider, task, options = {}) {
       const root = options.antigravityRoot ?? path.win32.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'antigravity');
       searchDirs.unshift(root, path.win32.join(root, 'resources', 'app', 'bin'));
     }
+    if (provider.name === 'goose') {
+      searchDirs.unshift(process.env.GOOSE_BIN_DIR ?? 'E:\\Downloads\\Goose\\resources\\bin');
+    }
     for (const dir of searchDirs) {
       if (!dir) continue;
       for (const ext of extensions) candidates.push(path.win32.join(dir, provider.command.toLowerCase().endsWith(ext) ? provider.command : provider.command + ext));
@@ -110,29 +184,74 @@ export async function runProvider(provider, task, options = {}) {
     }
     const fileExists = options.exists ?? existsSync;
     const shim = candidates.find(fileExists) ?? (fileExists(provider.command) ? provider.command : null);
-    if (shim?.toLowerCase().match(/\.(ps1|cmd|bat)$/)) {
+    let directNodeScript = null;
+    if (shim?.toLowerCase().endsWith('.cmd')) {
+      try {
+        const shimContent = readFileSync(shim, 'utf8');
+        const match = shimContent.match(/"%dp0%\\([^"]+\.(?:js|mjs|cjs))"/i);
+        if (match) {
+          const resolved = path.win32.resolve(path.win32.dirname(shim), match[1]);
+          if (fileExists(resolved)) directNodeScript = resolved;
+        }
+      } catch {}
+    }
+    if (directNodeScript) {
+      command = process.execPath;
+      args = [directNodeScript, ...args];
+    } else if (shim?.toLowerCase().match(/\.(ps1|cmd|bat)$/)) {
       command = options.powershell ?? process.env.POWERSHELL_EXE ?? 'powershell.exe';
       const payload = Buffer.from(JSON.stringify({ shim, args }), 'utf16le').toString('base64');
-      const script = `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
+      let script;
+      if (payload.length <= 2048) {
+        script = `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
+      } else {
+        await mkdir(tempDir, { recursive: true });
+        tempPayloadFile = path.join(tempDir, `bridge-args-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+        await writeFile(tempPayloadFile, JSON.stringify({ shim, args }), { encoding: 'utf8', mode: 0o600 });
+        const safePathLiteral = tempPayloadFile.replaceAll("'", "''");
+        script = `$p=Get-Content -Raw -LiteralPath '${safePathLiteral}'|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
+      }
       args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
     } else if (shim) command = shim;
   }
-  const env = { ...process.env, ...(options.env ?? {}) };
+  const env = { ...process.env, GEMINI_CLI_TRUST_WORKSPACE: 'true', ...(options.env ?? {}) };
   if (platform === 'win32') delete env.TERM;
-  return new Promise((resolve, reject) => {
-    const child = run(command, args, { shell, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout?.on('data', chunk => { stdout += chunk; });
-    child.stderr?.on('data', chunk => { stderr += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(stderr || `${provider.name} exited ${code}`)));
-  });
+  const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
+  const useStdinPipe = provider.name === 'goose';
+  try {
+    return await new Promise((resolve, reject) => {
+      const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+      if (useStdinPipe) child.stdin?.end();
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminateChildTree(child, platform);
+      }, timeoutMs);
+      child.stdout?.on('data', chunk => { stdout += chunk; });
+      child.stderr?.on('data', chunk => { stderr += chunk; });
+      child.on('error', err => { clearTimeout(timer); reject(err); });
+      child.on('close', code => {
+        clearTimeout(timer);
+        if (timedOut) return reject(new Error(`${provider.name} timed out after ${timeoutMs}ms`));
+        if (code !== 0) return reject(new Error(stderr || stdout || `${provider.name} exited ${code}`));
+        try {
+          assertValidOutput(provider.name, stdout, stderr);
+          return resolve(stdout);
+        } catch (err) {
+          return reject(err);
+        }
+      });
+    });
+  } finally {
+    if (tempPayloadFile) await rm(tempPayloadFile, { force: true }).catch(() => {});
+  }
 }
 
 export async function routeTask(task, options = {}) {
-  const providers = options.providers ?? PROVIDERS;
-  const cooldownFile = options.cooldownFile ?? path.join(os.homedir(), '.config', 'ai-agent-bridge', 'cooldowns.json');
+  const providers = selectProvidersForTarget(options.targetAgent, options.providers ?? PROVIDERS);
+  const cooldownFile = options.cooldownFile ?? process.env.BRIDGE_COOLDOWN_FILE ?? path.join(DEFAULT_STATE_DIR, 'cooldowns.json');
   const now = options.now ?? Date.now();
   const available = await failoverOrder(cooldownFile, now, providers);
   const errors = [];
@@ -141,11 +260,12 @@ export async function routeTask(task, options = {}) {
       const output = options.runProvider
         ? await options.runProvider(provider, task)
         : provider.run
-          ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey })
+          ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs })
           : await runProvider(provider, task, options.providerOptions);
+      if (!String(output ?? '').trim()) throw new Error(`${provider.name} returned empty output`);
+      assertValidOutput(provider.name, output);
       return { provider: provider.name, output };
-    }
-    catch (error) {
+    } catch (error) {
       errors.push(`${provider.name}: ${error.message}`);
       if (isQuotaError(error)) await recordCooldown(cooldownFile, provider.name, now);
     }
@@ -153,20 +273,87 @@ export async function routeTask(task, options = {}) {
   throw new Error(`No provider completed the task. ${errors.join(' | ')}`);
 }
 
+export async function runParallelResearch(task, options = {}) {
+  const cooldownFile = options.cooldownFile ?? process.env.BRIDGE_COOLDOWN_FILE ?? path.join(DEFAULT_STATE_DIR, 'cooldowns.json');
+  const available = await failoverOrder(cooldownFile, options.now ?? Date.now(), options.providers ?? PROVIDERS);
+  const selected = available.slice(0, options.maxProviders ?? 3);
+  if (!selected.length) throw new Error('No providers available for parallel-research');
+  const runs = await Promise.allSettled(selected.map(async provider => {
+    const output = options.runProvider
+      ? await options.runProvider(provider, task)
+      : provider.run
+        ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs })
+        : await runProvider(provider, task, options.providerOptions);
+    if (!String(output ?? '').trim()) throw new Error(`${provider.name} returned empty output`);
+    assertValidOutput(provider.name, output);
+    return { provider: provider.name, output };
+  }));
+  const successes = runs.filter(r => r.status === 'fulfilled').map(r => r.value);
+  if (!successes.length) {
+    const reasons = runs.map((r, i) => `${selected[i].name}: ${r.reason?.message ?? r.reason}`);
+    throw new Error(`parallel-research failed across all providers. ${reasons.join(' | ')}`);
+  }
+  const merged = successes.map(item => `## Provider: ${item.provider}\n\n${item.output.trim()}`).join('\n\n---\n\n');
+  return { provider: successes.map(s => s.provider).join('+'), output: merged };
+}
+
+export async function runAutonomousPipeline(task, options = {}) {
+  const runner = options.route ?? routeTask;
+  const plan = await runner(`Step 1 (Plan only, no side effects): Produce a concise numbered verification plan for:\n${task}`, options);
+  const execution = await runner(`Step 2 (Execute within authorized scope):\nTask: ${task}\n\nPlan:\n${plan.output}`, options);
+  const verification = await runner(`Step 3 (Verify result against task and plan — report concrete gaps or PASS):\nTask: ${task}\n\nOutput:\n${execution.output}`, options);
+  return {
+    provider: execution.provider,
+    output: `### Plan (${plan.provider})\n${plan.output}\n\n### Execution (${execution.provider})\n${execution.output}\n\n### Verification (${verification.provider})\n${verification.output}`,
+  };
+}
+
+function defaultReviewCollector(worktree) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['diff', 'HEAD'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(stderr || `git diff exited ${code}`)));
+  });
+}
+
+async function defaultDiffReviewer(diff) {
+  const prompt = `Review only this git diff for security flaws, bugs, and missing tests. Respond strictly as JSON {"approved":boolean,"feedback":"..."}.\n\n${diff.slice(0, 12000)}`;
+  const reviewProviders = PROVIDERS.filter(p => p.name !== 'codex');
+  const res = await routeTask(prompt, { providers: reviewProviders });
+  const match = res.output.match(/\{[\s\S]*\}/);
+  if (!match) return { approved: false, feedback: res.output.slice(0, 500) };
+  try {
+    const parsed = JSON.parse(match[0]);
+    return { approved: Boolean(parsed.approved), feedback: String(parsed.feedback ?? '') };
+  } catch {
+    return { approved: false, feedback: res.output.slice(0, 500) };
+  }
+}
+
 export async function runBuilderReviewer(task, options = {}) {
   if (typeof options.getDiff !== 'function' || typeof options.review !== 'function') {
     throw new Error('builder-reviewer requires an explicit diff collector and reviewer; refusing implicit approval');
   }
   const exec = options.exec ?? (async (command, args, cwd) => {
-    const child = spawn(command, args, { cwd, stdio: 'inherit', shell: false });
+    if (command === 'codex') {
+      return runProvider({ name: 'codex', command: 'codex', args: value => ['--ask-for-approval', 'never', 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--', value] }, args[1] ?? task, { cwd });
+    }
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
     return new Promise((resolve, reject) => {
+      let stderr = '';
+      child.stderr?.on('data', chunk => { stderr += chunk; });
       child.on('error', reject);
-      child.on('close', code => code === 0 ? resolve() : reject(new Error(`${command} exited ${code}`)));
+      child.on('close', code => code === 0 ? resolve() : reject(new Error(stderr || `${command} exited ${code}`)));
     });
   });
   const root = options.root ?? process.cwd();
-  const worktree = options.worktree ?? path.join(os.tmpdir(), `bridge-review-${Date.now()}`);
-  await exec('git', ['worktree', 'add', '-b', `bridge-review-${Date.now()}`, worktree, 'HEAD'], root);
+  const worktree = options.worktree ?? path.join(DEFAULT_WORKTREE_DIR, `bridge-review-${Date.now()}`);
+  await mkdir(path.dirname(worktree), { recursive: true });
+  await exec('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], root);
   try {
     for (let iteration = 0; iteration <= MAX_FIX_ITERATIONS; iteration += 1) {
       await exec('codex', ['exec', task], worktree);
@@ -186,22 +373,34 @@ export async function runBuilderReviewer(task, options = {}) {
 }
 
 async function main() {
-  const { mode, task } = parseArgs(process.argv.slice(2));
+  const { mode, task, targetAgent } = parseArgs(process.argv.slice(2));
   if (mode === 'council') {
     const skillPath = path.join(os.homedir(), '.agents', 'skills', 'llm-council', 'SKILL.md');
-    try { await readFile(skillPath, 'utf8'); } catch { throw new Error(`llm-council skill not found at ${skillPath}`); }
-  }
-  if (mode === 'builder-reviewer') {
-    process.stdout.write(`${JSON.stringify(await runBuilderReviewer(task))}\n`);
+    let skillBody = '';
+    try { skillBody = await readFile(skillPath, 'utf8'); } catch { throw new Error(`llm-council skill not found at ${skillPath}`); }
+    const councilProviders = PROVIDERS.filter(p => !['gemini-api', 'local-llm', 'ollama', 'workers-ai'].includes(p.name));
+    const result = await routeTask(`Apply the llm-council methodology below to deliberate on: ${task}\n\n${skillBody.slice(0, 4000)}`, { providers: councilProviders, targetAgent });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
-  const routedTask = mode === 'council' ? `Use the installed llm-council skill to deliberate on: ${task}` : task;
-  const result = await routeTask(routedTask);
+  if (mode === 'builder-reviewer') {
+    const res = await runBuilderReviewer(task, { getDiff: defaultReviewCollector, review: defaultDiffReviewer });
+    process.stdout.write(`${JSON.stringify({ provider: 'codex', output: JSON.stringify(res), ...res })}\n`);
+    return;
+  }
+  if (mode === 'parallel-research') {
+    process.stdout.write(`${JSON.stringify(await runParallelResearch(task))}\n`);
+    return;
+  }
+  if (mode === 'autonomous-pipeline') {
+    process.stdout.write(`${JSON.stringify(await runAutonomousPipeline(task, { targetAgent }))}\n`);
+    return;
+  }
+  const singleProvider = mode === 'solo' ? selectProvidersForTarget(targetAgent, PROVIDERS).slice(0, 1) : PROVIDERS;
+  const result = await routeTask(task, { providers: singleProvider, targetAgent });
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }
-
-

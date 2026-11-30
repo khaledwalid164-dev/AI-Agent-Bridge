@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a $0-budget capability or OSS drop-in integration.
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Guardrails
+      options:
+        - label: Strictly $0 recurring cost (no paid APIs or CF Paid plans)
+          required: true
+        - label: Zero new files or caches written to C:\ on Windows
+          required: true

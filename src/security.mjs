@@ -44,8 +44,33 @@ export async function verifyBridgeHmac({ rawBody, timestamp, signature, secret, 
   return timingSafeEqual(expected, signature);
 }
 
-export async function verifyNotionSignature({ rawBody, signature, secret }) {
+export function canonicalJsonStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(item => canonicalJsonStringify(item)).join(',')}]`;
+  const entries = Object.keys(value)
+    .sort()
+    .filter(key => value[key] !== undefined)
+    .map(key => `${JSON.stringify(key)}:${canonicalJsonStringify(value[key])}`);
+  return `{${entries.join(',')}}`;
+}
+
+export async function verifySlackSignature({ rawBody, timestamp, signature, signingSecret, maxSkewSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000) }) {
+  if (!signingSecret || typeof rawBody !== 'string' || typeof timestamp !== 'string' || !/^\d{10}$/.test(timestamp) ||
+      Math.abs(nowSeconds - Number(timestamp)) > maxSkewSeconds || typeof signature !== 'string' || !/^v0=[0-9a-f]{64}$/.test(signature)) {
+    return false;
+  }
+  const key = await crypto.subtle.importKey('raw', enc.encode(signingSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const digest = Uint8Array.from(signature.slice(3).match(/../g), hex => Number.parseInt(hex, 16));
+  return crypto.subtle.verify('HMAC', key, digest, enc.encode(`v0:${timestamp}:${rawBody}`));
+}
+
+export async function verifyNotionSignature({ rawBody, signature, secret, timestamp, maxSkewSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000) }) {
   if (!secret || !signature) return false;
+  if (timestamp !== undefined && timestamp !== null && timestamp !== '') {
+    const parsed = typeof timestamp === 'number' ? timestamp : (/^\d+$/.test(String(timestamp)) ? Number(timestamp) : Date.parse(String(timestamp)) / 1000);
+    const tsSeconds = parsed > 1e12 ? Math.floor(parsed / 1000) : parsed;
+    if (!isTimestampFresh(tsSeconds, maxSkewSeconds, nowSeconds)) return false;
+  }
   return timingSafeEqual(`sha256=${await hmacSha256Hex(secret, rawBody)}`, signature);
 }
 

@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "route-ops-prefix",
+      "input": { "idempotency_key": "eval-ops-1", "task": "/ops restart check" },
+      "expected": { "mode": "router", "status": 200 }
+    },
+    {
+      "id": "route-research-prefix",
+      "input": { "idempotency_key": "eval-res-1", "task": "/research compare heat exchangers" },
+      "expected": { "mode": "parallel-research", "status": 200 }
+    },
+    {
+      "id": "reject-invalid-mode",
+      "input": { "idempotency_key": "eval-bad-1", "task": "hello", "mode": "nonexistent-mode" },
+      "expected": { "status": 400 }
+    },
+    {
+      "id": "reject-ssrf-reply-target",
+      "input": { "idempotency_key": "eval-ssrf-1", "task": "hello", "reply_target": "http://169.254.169.254/latest" },
+      "expected": { "status": 400 }
+    },
+    {
+      "id": "reject-prompt-runtime-error",
+      "provider_output": "CreateProcessWithLogonW failed: setup refresh had errors",
+      "expected": { "rejected_false_success": true }
+    }
+  ]
+}
