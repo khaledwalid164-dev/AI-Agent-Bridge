@@ -2,6 +2,8 @@ import { verifySlackEvent } from './slack-ingress.mjs';
 import { verifyBridgeHmac, verifyNotionSignature, timingSafeEqual } from './security.mjs';
 
 const maxBytes = 32768;
+const maxTaskBytes = 16 * 1024;
+const dispatchModes = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
 
 async function readBoundedBody(request) {
   const reader = request.body?.getReader();
@@ -114,8 +116,11 @@ export async function handleIngress(request, env) {
           value=await state().jobStatus(args.idempotency_key)??{error:'Job not found'};
         }
         else if(name==='bridge_dispatch'){
-          if(typeof args.idempotency_key!=='string'||!args.idempotency_key||typeof args.task!=='string'||!args.task)throw new Error('idempotency_key and task are required');
-          value=await state().dispatchEvent(args.idempotency_key,'mcp',{task:args.task},{mode:args.mode||'router',source:'mcp'});
+          if(typeof args.idempotency_key!=='string'||!args.idempotency_key||typeof args.task!=='string'||!args.task.trim())throw new Error('idempotency_key and non-empty task are required');
+          const mode=args.mode??'router';
+          if(typeof mode!=='string'||!dispatchModes.includes(mode))throw new Error(`mode must be one of: ${dispatchModes.join(', ')}`);
+          if(new TextEncoder().encode(args.task).byteLength>maxTaskBytes)throw new Error(`task exceeds ${maxTaskBytes} UTF-8 bytes`);
+          value=await state().dispatchEvent(args.idempotency_key,'mcp',{task:args.task},{mode,source:'mcp'});
         }else return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32602,message:'Unknown tool'}},{status:200});
       }catch(error){value={error:error.message};}
       result={content:[{type:'text',text:JSON.stringify(value)}],isError:Boolean(value?.error||value?.conflict)};
