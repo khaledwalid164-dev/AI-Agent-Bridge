@@ -16,7 +16,7 @@ async function log(message) {
   await appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
 }
 
-function safeDiagnostic(value) {
+function providerBlockReason(output) {\n  if (/app runtime provisioning service is unavailable/i.test(output)) return 'Provider runtime provisioning unavailable';\n  const marker = String(output).match(/^\\s*(?:BLOCKED|NOT_EXECUTED)\\s*:\\s*(.{1,300})$/im);\n  return marker?.[1]?.trim() ?? null;\n}\n\nfunction safeDiagnostic(value) {
   return String(value ?? 'unknown')
     .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
     .replace(/\b(?:xapp|xoxb)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
@@ -43,7 +43,7 @@ export async function processOne(secret, options = {}) {
   if (!claimed.job) return false;
   const job = claimed.job;
   const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
-  let ok = false; let output = ''; let provider = null; let error = '';
+  let ok = false; let blocked = false; let output = ''; let provider = null; let error = '';
   try {
     const modeAliases = { code: 'router', research: 'parallel-research', review: 'builder-reviewer' };
     const requestedMode = job.decision?.mode ?? 'router';
@@ -80,13 +80,15 @@ export async function processOne(secret, options = {}) {
       output = String(routed ?? '');
     }
     if (!output.trim()) throw new Error('Router returned empty output');
+    const blockReason = providerBlockReason(output);
     await makeDir(options.outputDir ?? outputDir, { recursive: true });
     const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
     await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
-    ok = true;
+    if (blockReason) { blocked = true; error = blockReason; }
+    else ok = true;
   } catch (cause) { error = String(cause?.message ?? cause).slice(0, 500); }
-  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, claim_token: job.claim_token ?? null, ok, output: ok ? output : '', provider: ok ? provider : null, error, task });
-  await log(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
+  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, claim_token: job.claim_token ?? null, ok, blocked, output: ok || blocked ? output : '', provider: ok || blocked ? provider : null, error, task });
+  await log(`job=${job.idempotency_key} result=${blocked ? 'blocked' : ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
 }
 
