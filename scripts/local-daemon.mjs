@@ -134,3 +134,11 @@ async function main() {
       for (const result of results) if (result.status === 'rejected') await log(`poll error: ${String(result.reason?.message ?? result.reason).replace(/Bearer\\s+\\S+/gi, 'Bearer [REDACTED]')}`);
     } catch (error) { await log(`poll error: ${String(error?.message ?? error).replace(/Bearer\\s+\\S+/gi, 'Bearer [REDACTED]')}`); await sleep(15000); }
   }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(async error => {
+    await log(`fatal: ${safeDiagnostic(error?.message ?? error)}`);
+    process.exitCode = 1;
+  });
+}
