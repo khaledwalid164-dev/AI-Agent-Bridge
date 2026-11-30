@@ -9,7 +9,7 @@ const root = process.env.BRIDGE_CONNECT_DIR ?? 'E:\\AI-Workspace\\connect';
 const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? 'E:\\AI-Workspace\\outputs';
 const secretPath = process.env.BRIDGE_SECRET_FILE ?? path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 const logPath = path.join(root, 'daemon.log');
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));\n\nconst TASK_TIMEOUT_MS = 180_000;\n\nfunction terminateProcessTree(child) {\n  if (process.platform === 'win32' && child.pid) {\n    const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });\n    killer.once('error', () => child.kill());\n    return;\n  }\n  child.kill('SIGTERM');\n  const force = setTimeout(() => child.kill('SIGKILL'), 2000);\n  force.unref?.();\n}
 
 async function log(message) {
   await mkdirDefault(root, { recursive: true });
@@ -49,14 +49,27 @@ export async function processOne(secret, options = {}) {
     const requestedMode = job.decision?.mode ?? 'router';
     const mode = modeAliases[requestedMode] ?? requestedMode;
     const run = options.routeTask ?? (async text => {
-      const child = spawn(process.execPath, [fileURLToPath(new URL('./bridge-router.mjs', import.meta.url)), '--mode', mode, '--task', text], {
+      const spawnProcess = options.spawn ?? spawn;
+      const child = spawnProcess(process.execPath, [fileURLToPath(new URL('./bridge-router.mjs', import.meta.url)), '--mode', mode, '--task', text], {
         cwd: options.cwd ?? process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TEMP: root, TMP: root },
       });
-      let stdout = ''; let stderr = '';
+      let stdout = ''; let stderr = ''; let timedOut = false;
       child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
-      const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+      const code = await new Promise((resolve, reject) => {
+        const timeoutMs = options.timeoutMs ?? TASK_TIMEOUT_MS;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          (options.terminateProcessTree ?? terminateProcessTree)(child);
+        }, timeoutMs);
+        child.once('error', error => { clearTimeout(timer); reject(error); });
+        child.once('close', code => {
+          clearTimeout(timer);
+          if (timedOut) reject(new Error(`router timed out after ${timeoutMs}ms`));
+          else resolve(code);
+        });
+      });
       if (code !== 0) throw new Error(stderr.slice(-500) || `router exit ${code}`);
-      const parsed = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+      const parsed = JSON.parse(stdout.trim().split(/\\r?\\n/).at(-1));
       return parsed;
     });
     const routed = await run(task);
@@ -72,7 +85,7 @@ export async function processOne(secret, options = {}) {
     await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
     ok = true;
   } catch (cause) { error = String(cause?.message ?? cause).slice(0, 500); }
-  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, ok, output: ok ? output : '', provider: ok ? provider : null, error, task });
+  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, claim_token: job.claim_token ?? null, ok, output: ok ? output : '', provider: ok ? provider : null, error, task });
   await log(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
 }
@@ -92,12 +105,11 @@ async function main() {
   const secret = (await readFile(secretPath, 'utf8')).trim();
   if (!secret) throw new Error('Bridge secret file is empty');
   await log('daemon started');
+  const concurrency = Math.max(1, Math.min(4, Number.parseInt(process.env.BRIDGE_DAEMON_CONCURRENCY ?? '2', 10) || 2));
   for (;;) {
-    try { if (!await processOne(secret)) await sleep(15000); }
-    catch (error) { await log(`poll error: ${String(error?.message ?? error).replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')}`); await sleep(15000); }
+    try {
+      const results = await Promise.allSettled(Array.from({ length: concurrency }, () => processOne(secret)));
+      if (!results.some(result => result.status === 'fulfilled' && result.value === true)) await sleep(15000);
+      for (const result of results) if (result.status === 'rejected') await log(`poll error: ${String(result.reason?.message ?? result.reason).replace(/Bearer\\s+\\S+/gi, 'Bearer [REDACTED]')}`);
+    } catch (error) { await log(`poll error: ${String(error?.message ?? error).replace(/Bearer\\s+\\S+/gi, 'Bearer [REDACTED]')}`); await sleep(15000); }
   }
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(async error => { await log(`fatal: ${String(error?.message ?? error)}`); process.exitCode = 1; });
-}
