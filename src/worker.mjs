@@ -2,10 +2,14 @@ import { DurableObject } from 'cloudflare:workers';
 import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import { handleIngress } from './ingress.mjs';
+import { redactSensitiveText } from './security.mjs';
 
 export class BridgeState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.sensitiveValues = Object.entries(env)
+      .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY/i.test(name) && typeof value === 'string')
+      .map(([, value]) => value);
     this.ctx.storage.sql.exec(migrations);
     this.ctx.storage.sql.exec(slackInbox);
     this.ctx.storage.sql.exec(`
@@ -91,7 +95,7 @@ export class BridgeState extends DurableObject {
     }
     const dead = row.attempts >= 3;
     const status = dead ? 'dead_letter' : 'retry_wait';
-    this.ctx.storage.sql.exec('UPDATE jobs SET status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?', status, String(error).slice(0, 500), dead ? null : Date.now() + row.attempts * 60000, Date.now(), key);
+    this.ctx.storage.sql.exec('UPDATE jobs SET status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?', status, redactSensitiveText(error, this.sensitiveValues), dead ? null : Date.now() + row.attempts * 60000, Date.now(), key);
     return { updated: true, status, attempts: row.attempts };
   }
 
@@ -114,7 +118,7 @@ export class BridgeState extends DurableObject {
     const row=this.ctx.storage.sql.exec('SELECT attempts FROM jobs WHERE idempotency_key=?',key).toArray()[0];
     if(!row)return null;
     const attempts=row.attempts+1; const status=attempts>=3?'dead_letter':'retry_wait';
-    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?',attempts,status,String(error).slice(0,500),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
+    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?',attempts,status,redactSensitiveText(error,this.sensitiveValues),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
     return {attempts,status};
   }
 }

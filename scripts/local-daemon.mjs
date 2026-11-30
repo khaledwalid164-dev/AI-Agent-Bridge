@@ -66,6 +66,7 @@ export async function processOne(secret, options = {}) {
     } else {
       output = String(routed ?? '');
     }
+    if (!output.trim()) throw new Error('Router returned empty output');
     await makeDir(options.outputDir ?? outputDir, { recursive: true });
     const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
     await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');

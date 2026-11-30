@@ -39,3 +39,19 @@ test('daemon preserves the selected provider in the completion record', async ()
   assert.equal(completion.provider, 'codex');
   assert.equal(completion.output, 'proof');
 });
+
+test('daemon does not mark empty router output as success', async () => {
+  let completion;
+  const request = async (route, _secret, body) => {
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'empty-output', payload: { task: 'test' }, decision: { mode: 'router' }, attempts: 1 } };
+    completion = body;
+    return { updated: true };
+  };
+  await processOne('unused-test-secret', {
+    request, routeTask: async () => ({ provider: 'codex', output: '  ' }),
+    outputDir: 'E:\\AI-Workspace\\connect\\test-output', mkdir: async () => {}, writeFile: async () => {},
+  });
+  assert.equal(completion.ok, false);
+  assert.match(completion.error, /empty output/);
+  assert.equal(completion.provider, null);
+});

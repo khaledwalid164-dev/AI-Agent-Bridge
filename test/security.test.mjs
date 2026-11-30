@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { redactSensitiveText } from '../src/security.mjs';
 import { assertPublicUrl, hmacSha256Hex, verifyBridgeHmac } from '../src/security.mjs';
 
 test('SSRF guard blocks local, private, metadata, and mapped addresses', () => {
@@ -25,3 +26,10 @@ test('bridge HMAC accepts a fresh payload and rejects tampering', async () => {
   assert.equal(await verifyBridgeHmac({ rawBody: `${body}x`, timestamp: String(now), signature, secret, nowSeconds: now }), false);
   assert.equal(await verifyBridgeHmac({ rawBody: body, timestamp: String(now - 600), signature, secret, nowSeconds: now }), false);
 });
+test('redacts configured and common credential patterns from diagnostics', () => {
+  const message = 'provider error Bearer abcdefghijklmnop xoxb-1234567890 AIza123456789012345678901234567890 deadbeefdeadbeefdeadbeefdeadbeef';
+  const redacted = redactSensitiveText(message, ['abcdefghijklmnop']);
+  assert.doesNotMatch(redacted, /abcdefghijklmnop|xoxb-123|AIza123|deadbeef/);
+  assert.match(redacted, /REDACTED/);
+});
+

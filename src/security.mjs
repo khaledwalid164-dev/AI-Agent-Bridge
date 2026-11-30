@@ -1,5 +1,20 @@
 const enc = new TextEncoder();
 
+export function redactSensitiveText(value, secrets = []) {
+  let text = String(value ?? '');
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 8) text = text.replaceAll(secret, '[REDACTED]');
+  }
+  return text
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:xapp|xoxb|xoxp)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
+    .replace(/\b(?:ghp_|github_pat_|ntn_)[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]')
+    .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
+    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
+    .slice(0, 500);
+}
+
 export function timingSafeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const left = enc.encode(a);

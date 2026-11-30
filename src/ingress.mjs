@@ -118,7 +118,7 @@ export async function handleIngress(request, env) {
           value=await state().dispatchEvent(args.idempotency_key,'mcp',{task:args.task},{mode:args.mode||'router',source:'mcp'});
         }else return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32602,message:'Unknown tool'}},{status:200});
       }catch(error){value={error:error.message};}
-      result={content:[{type:'text',text:JSON.stringify(value)}],isError:Boolean(value?.error)};
+      result={content:[{type:'text',text:JSON.stringify(value)}],isError:Boolean(value?.error||value?.conflict)};
     }else return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32601,message:'Method not found'}},{status:200});
     if(body.id===undefined)return new Response(null,{status:202});
     return Response.json({jsonrpc:'2.0',id:body.id,result});
