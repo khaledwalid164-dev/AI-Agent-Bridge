@@ -22,6 +22,15 @@ test('MCP tools/call executes status, durable dispatch, and exact job status',as
  const conflict=await handleIngress(req({jsonrpc:'2.0',id:6,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'mcp-task-1',task:'different'}}}),e);const conflictResult=(await conflict.json()).result;assert.equal(JSON.parse(conflictResult.content[0].text).conflict,true);assert.equal(conflictResult.isError,true);
  const jobStatus=await handleIngress(req({jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'bridge_job_status',arguments:{idempotency_key:'mcp-task-1'}}}),e);assert.equal(JSON.parse((await jobStatus.json()).result.content[0].text).status,'queued');
 });
+
+test('MCP dispatch rejects unsupported modes and oversized tasks before enqueue',async()=>{
+ const e=env();
+ const invalid=await handleIngress(req({jsonrpc:'2.0',id:41,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'bad-mode',task:'inspect',mode:'invalid_enum_test'}}}),e);
+ const invalidResult=(await invalid.json()).result;assert.equal(invalidResult.isError,true);assert.match(invalidResult.content[0].text,/mode must be one of/);
+ const oversized=await handleIngress(req({jsonrpc:'2.0',id:42,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'too-large',task:'x'.repeat(16*1024+1)}}}),e);
+ const oversizedResult=(await oversized.json()).result;assert.equal(oversizedResult.isError,true);assert.match(oversizedResult.content[0].text,/exceeds 16384 UTF-8 bytes/);
+ assert.equal((await e.BRIDGE_STATE.getByName('project').status()).jobs.queued,0);
+});
 test('MCP rejects missing bearer auth',async()=>{const r=await handleIngress(new Request('https://bridge.test/mcp',{method:'POST',body:'{}'}),env());assert.equal(r.status,401);});
 test('job claim and completion endpoints require bearer auth and transition status',async()=>{
  const e=env();const dispatch=await handleIngress(req({jsonrpc:'2.0',id:8,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'queued-1',task:'run me'}}}),e);assert.equal(dispatch.status,200);
