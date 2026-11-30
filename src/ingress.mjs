@@ -54,8 +54,8 @@ export async function handleIngress(request, env) {
   if(request.method==='POST'&&path==='/jobs/complete'){
     if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
     let body;try{body=await request.json()}catch{return Response.json({error:'Invalid JSON'},{status:400})}
-    if(typeof body?.idempotency_key!=='string'||!body.idempotency_key||typeof body.ok!=='boolean')return Response.json({error:'idempotency_key and boolean ok are required'},{status:400});
-    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,output:body.output??'',error:body.error??'',provider:body.provider??null,claim_token:body.claim_token??null});
+    if(typeof body?.idempotency_key!=='string'||!body.idempotency_key||typeof body.ok!=='boolean'||(body.blocked!==undefined&&typeof body.blocked!=='boolean'))return Response.json({error:'idempotency_key, boolean ok, and optional boolean blocked are required'},{status:400});
+    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,blocked:body.blocked??false,output:body.output??'',error:body.error??'',provider:body.provider??null,claim_token:body.claim_token??null});
     if(!result.updated)return Response.json({error:'Job is missing or not running'},{status:409});
     if(body.ok&&env.SLACK_BOT_TOKEN){
       const task=(body.task??body.idempotency_key).toString().replace(/[\r\n]+/g,' ').slice(0,180);
