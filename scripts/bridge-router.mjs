@@ -31,8 +31,8 @@ function assertValidOutput(providerName, stdout, stderr = '') {
 }
 
 function codexArgs(task) {
-  if (process.env.BRIDGE_ALLOW_WRITE === '1') return ['--ask-for-approval', 'never', 'exec', '--skip-git-repo-check', '--', task];
-  return ['--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--', task];
+  if (process.env.BRIDGE_ALLOW_WRITE === '1') return ['exec', '--skip-git-repo-check', '-'];
+  return ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
 }
 
 export async function runGeminiApi(task, options = {}) {
@@ -90,9 +90,9 @@ export async function runWorkersAi(task, options = {}) {
 export const PROVIDERS = [
   { name: 'codex', command: 'codex', args: codexArgs },
   { name: 'agy', command: 'agy', args: task => ['-p', task] },
-  { name: 'gemini', command: 'gemini', args: task => ['-m', process.env.BRIDGE_GEMINI_MODEL ?? 'gemini-3.1-flash-lite', '-p', task] },
+  { name: 'gemini', command: 'gemini', args: () => ['-m', process.env.BRIDGE_GEMINI_MODEL ?? 'gemini-3.1-flash-lite', '-p', ''] },
   { name: 'gemini-api', run: runGeminiApi },
-  { name: 'goose', command: 'goose', args: task => ['run', '--no-profile', '--no-session', '--text', task] },
+  { name: 'goose', command: 'goose', args: () => ['run', '--no-profile', '--no-session', '--instructions', '-'] },
   { name: 'local-llm', run: runLocalLlm },
   { name: 'ollama', command: 'ollama', args: task => ['run', 'codellama', task] },
   { name: 'workers-ai', run: runWorkersAi },
@@ -185,10 +185,10 @@ export async function runProvider(provider, task, options = {}) {
     const fileExists = options.exists ?? existsSync;
     const shim = candidates.find(fileExists) ?? (fileExists(provider.command) ? provider.command : null);
     let directNodeScript = null;
-    if (shim?.toLowerCase().endsWith('.cmd')) {
+    if (shim?.toLowerCase().match(/\.(cmd|ps1)$/)) {
       try {
-        const shimContent = readFileSync(shim, 'utf8');
-        const match = shimContent.match(/"%dp0%\\([^"]+\.(?:js|mjs|cjs))"/i);
+        const shimContent = (options.readShim ?? readFileSync)(shim, 'utf8');
+        const match = shimContent.match(/(?:%dp0%\\|\$basedir\/)(node_modules[\\/][^"']+\.(?:js|mjs|cjs))/i);
         if (match) {
           const resolved = path.win32.resolve(path.win32.dirname(shim), match[1]);
           if (fileExists(resolved)) directNodeScript = resolved;
@@ -199,29 +199,17 @@ export async function runProvider(provider, task, options = {}) {
       command = process.execPath;
       args = [directNodeScript, ...args];
     } else if (shim?.toLowerCase().match(/\.(ps1|cmd|bat)$/)) {
-      command = options.powershell ?? process.env.POWERSHELL_EXE ?? 'powershell.exe';
-      const payload = Buffer.from(JSON.stringify({ shim, args }), 'utf16le').toString('base64');
-      let script;
-      if (payload.length <= 2048) {
-        script = `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
-      } else {
-        await mkdir(tempDir, { recursive: true });
-        tempPayloadFile = path.join(tempDir, `bridge-args-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
-        await writeFile(tempPayloadFile, JSON.stringify({ shim, args }), { encoding: 'utf8', mode: 0o600 });
-        const safePathLiteral = tempPayloadFile.replaceAll("'", "''");
-        script = `$p=Get-Content -Raw -LiteralPath '${safePathLiteral}'|ConvertFrom-Json; & $p.shim @($p.args); exit $LASTEXITCODE`;
-      }
-      args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+      throw new Error(`${provider.name} has only a shell shim; install its direct executable or Node entry point`);
     } else if (shim) command = shim;
   }
   const env = { ...process.env, GEMINI_CLI_TRUST_WORKSPACE: 'true', ...(options.env ?? {}) };
   if (platform === 'win32') delete env.TERM;
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
-  const useStdinPipe = provider.name === 'goose';
+  const useStdinPipe = ['codex', 'goose', 'gemini'].includes(provider.name);
   try {
     return await new Promise((resolve, reject) => {
       const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
-      if (useStdinPipe) child.stdin?.end();
+      if (useStdinPipe) child.stdin?.end(task);
       let stdout = '';
       let stderr = '';
       let timedOut = false;
@@ -385,7 +373,9 @@ async function main() {
   }
   if (mode === 'builder-reviewer') {
     const res = await runBuilderReviewer(task, { getDiff: defaultReviewCollector, review: defaultDiffReviewer });
-    process.stdout.write(`${JSON.stringify({ provider: 'codex', output: JSON.stringify(res), ...res })}\n`);
+    process.stdout.write(`${JSON.stringify(res.approved && res.iterations > 0
+      ? { ok: true, provider: 'codex', output: JSON.stringify(res), ...res }
+      : { ok: false, status: 'blocked', provider: 'codex', error: res.feedback || 'Builder review did not approve a change', output: JSON.stringify(res), ...res })}\n`);
     return;
   }
   if (mode === 'parallel-research') {

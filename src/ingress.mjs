@@ -1,5 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { assertPublicUrl, redactSensitiveText, safeFetch, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { assertPublicUrl, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 
 const maxBytes = 32768;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
@@ -213,8 +213,14 @@ export async function handleIngress(request, env, ctx = null) {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
     return state().fetch(request);
   }
+  if (request.method === 'GET' && path === '/.well-known/jwks.json') {
+    if (!env.A2A_JWS_PUBLIC_JWK) return Response.json({ error: 'A2A signing is not configured' }, { status: 503 });
+    const jwk = JSON.parse(env.A2A_JWS_PUBLIC_JWK);
+    const { d, p, q, dp, dq, qi, oth, ...publicJwk } = jwk;
+    return Response.json({ keys: [publicJwk] });
+  }
   if (request.method === 'GET' && path === '/.well-known/agent-card.json') {
-    return Response.json({
+    const card = {
       name: 'AI-Agent-Bridge',
       description: 'Authenticated event-driven agent bridge.',
       version: '1.0.0',
@@ -226,7 +232,11 @@ export async function handleIngress(request, env, ctx = null) {
       defaultInputModes: ['application/json'],
       defaultOutputModes: ['application/json'],
       skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [{ bearerAuth: [] }] }],
-    });
+    };
+    if (env.A2A_JWS_PRIVATE_JWK && env.A2A_JWS_PUBLIC_JWK) {
+      card.signatures = [await signAgentCard(card, env.A2A_JWS_PRIVATE_JWK, env.A2A_JWS_PUBLIC_JWK)];
+    }
+    return Response.json(card);
   }
   if (request.method === 'GET' && path === '/status') {
     const full = await state().status();
@@ -318,6 +328,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const result = await state().completeJob(body.idempotency_key, {
       ok: body.ok,
+      blocked: body.blocked === true,
       output: body.output ?? '',
       error: body.error ?? '',
       provider: body.provider ?? null,

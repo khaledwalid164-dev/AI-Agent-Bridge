@@ -111,6 +111,7 @@ export async function processOne(secret, options = {}) {
   const startedAt = Date.now();
   const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
   let ok = false;
+  let blocked = false;
   let output = '';
   let provider = null;
   let error = '';
@@ -151,6 +152,9 @@ export async function processOne(secret, options = {}) {
     if (routed && typeof routed === 'object') {
       output = String(routed.output ?? '');
       provider = typeof routed.provider === 'string' ? routed.provider : null;
+      if (routed.ok === false || routed.approved === false || routed.status === 'blocked') {
+        throw new Error(String(routed.error ?? routed.feedback ?? 'Provider did not approve the task'));
+      }
     } else {
       output = String(routed ?? '');
     }
@@ -162,13 +166,15 @@ export async function processOne(secret, options = {}) {
     ok = true;
   } catch (cause) {
     error = safeDiagnostic(cause?.message ?? cause);
+    blocked = /No diff was produced|did not approve|refusing implicit approval|runtime provisioning service/i.test(error);
   }
   const latencyMs = Date.now() - startedAt;
   await call('/jobs/complete', secret, {
     idempotency_key: job.idempotency_key,
     ok,
+    blocked,
     output: ok ? output : '',
-    provider: ok ? provider : null,
+    provider,
     error,
     task,
     ...(job.lease_token !== undefined ? { lease_token: job.lease_token } : {}),

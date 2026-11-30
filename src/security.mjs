@@ -54,6 +54,44 @@ export function canonicalJsonStringify(value) {
   return `{${entries.join(',')}}`;
 }
 
+const cardSignatureCache = new Map();
+const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+export function canonicalJcs(value) {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new TypeError('JCS requires finite numbers');
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJcs).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => {
+      if (value[key] === undefined) throw new TypeError('JCS rejects undefined values');
+      return `${JSON.stringify(key)}:${canonicalJcs(value[key])}`;
+    }).join(',')}}`;
+  }
+  throw new TypeError('Unsupported JCS value');
+}
+
+export async function signAgentCard(card, privateJwkText, publicJwkText) {
+  const privateJwk = JSON.parse(privateJwkText);
+  const publicJwk = JSON.parse(publicJwkText);
+  if (privateJwk.kty !== 'EC' || privateJwk.crv !== 'P-256' || publicJwk.kty !== 'EC' || publicJwk.crv !== 'P-256') throw new Error('A2A JWK must be P-256');
+  const kid = publicJwk.kid ?? privateJwk.kid;
+  if (!kid) throw new Error('A2A JWK kid is required');
+  const protectedHeader = base64url(enc.encode(JSON.stringify({ alg: 'ES256', kid, typ: 'JOSE' })));
+  const payload = base64url(enc.encode(canonicalJcs(card)));
+  const cacheKey = `${kid}:${payload}`;
+  if (cardSignatureCache.has(cacheKey)) return cardSignatureCache.get(cacheKey);
+  const key = await crypto.subtle.importKey('jwk', privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(`${protectedHeader}.${payload}`)));
+  if (raw.length !== 64) throw new Error('Expected IEEE P1363 ES256 signature');
+  const signature = { protected: protectedHeader, signature: base64url(raw) };
+  if (cardSignatureCache.size >= 16) cardSignatureCache.clear();
+  cardSignatureCache.set(cacheKey, signature);
+  return signature;
+}
+
 export async function verifySlackSignature({ rawBody, timestamp, signature, signingSecret, maxSkewSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000) }) {
   if (!signingSecret || typeof rawBody !== 'string' || typeof timestamp !== 'string' || !/^\d{10}$/.test(timestamp) ||
       Math.abs(nowSeconds - Number(timestamp)) > maxSkewSeconds || typeof signature !== 'string' || !/^v0=[0-9a-f]{64}$/.test(signature)) {

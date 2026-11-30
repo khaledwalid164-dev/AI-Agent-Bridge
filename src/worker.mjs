@@ -227,7 +227,7 @@ export class BridgeState extends DurableObject {
 
   claimNextJob(options = {}) {
     const now = Date.now();
-    if (this.controlMode() === 'STOPPED') return null;
+    if (this.controlMode() !== 'RUNNING') return null;
     const leaseMs = Math.max(30_000, Number(options.leaseMs) || DEFAULT_JOB_LEASE_MS);
     const targetAgent = typeof options.targetAgent === 'string' && options.targetAgent && options.targetAgent !== 'auto' ? options.targetAgent : null;
     return this.ctx.storage.transactionSync(() => {
@@ -258,7 +258,7 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  completeJob(key, { ok, output = '', error = '', provider = null, lease_token = null, latency_ms = null }) {
+  completeJob(key, { ok, blocked = false, output = '', error = '', provider = null, lease_token = null, latency_ms = null }) {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,reply_target,target_agent FROM jobs WHERE idempotency_key=?', key).toArray()[0];
@@ -268,14 +268,16 @@ export class BridgeState extends DurableObject {
       }
       const storedPayload = safeJsonParse(row.payload_json, {});
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
+      const approvedFalse = (() => { try { const parsed = JSON.parse(String(output)); return parsed?.approved === false || parsed?.ok === false; } catch { return false; } })();
+      if (ok && (!String(output).trim() || error || !provider || approvedFalse)) return { updated: false, invalid_success: true };
       if (ok) {
         this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,provider=?,last_error=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(output), provider, now, key);
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: 'daemon' }, now);
         return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null };
       }
       const dead = row.attempts >= 3;
-      const status = dead ? 'dead_letter' : 'retry_wait';
-      this.ctx.storage.sql.exec('UPDATE jobs SET status=?,last_error=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?', status, redactSensitiveText(error, this.sensitiveValues), dead ? null : now + row.attempts * 60000, now, key);
+      const status = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
+      this.ctx.storage.sql.exec('UPDATE jobs SET status=?,provider=?,last_error=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?', status, provider, redactSensitiveText(error, this.sensitiveValues), status === 'retry_wait' ? now + row.attempts * 60000 : null, now, key);
       this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: 'daemon' }, now);
       return { updated: true, status, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null };
     });
@@ -339,13 +341,13 @@ export class BridgeState extends DurableObject {
       if (!lease) return { released: false };
       this.ctx.storage.sql.exec('DELETE FROM email_leases WHERE lease_id=?', leaseId);
       this.syncEmailInflight(now);
-      if (ok) {
+      if (ok && typeof messageId === 'string' && messageId.trim()) {
         this.ctx.storage.sql.exec('INSERT OR IGNORE INTO email_send_log (id, provider, sent_at) VALUES (?, ?, ?)', messageId || leaseId, lease.provider, now);
       }
       if (rateLimited) {
         this.ctx.storage.sql.exec('UPDATE email_providers SET cooldown_until=? WHERE provider=?', now + 16 * 60 * 1000, lease.provider);
       }
-      return { released: true, provider: lease.provider, recorded: Boolean(ok), rate_limited: Boolean(rateLimited) };
+      return { released: true, provider: lease.provider, recorded: Boolean(ok && typeof messageId === 'string' && messageId.trim()), rate_limited: Boolean(rateLimited) };
     });
   }
 

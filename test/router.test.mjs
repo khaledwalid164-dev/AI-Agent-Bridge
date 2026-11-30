@@ -49,64 +49,35 @@ test('builder-reviewer refuses to approve without a real reviewer and non-empty 
   assert.match(result.feedback, /No diff/);
 });
 
-test('Windows PowerShell shims are invoked through encoded PowerShell with arguments preserved', async () => {
+test('Windows unwraps npm shims into node and preserves hostile prompts on stdin', async () => {
+  const hostile = 'اختبار " \' ` $() %PATH% && || ; \\n {} []';
   let captured;
   const fakeSpawn = (command, args, options) => {
-    captured = { command, args, options };
+    captured = { command, args, options, stdin: null };
     const child = new EventEmitter();
-    child.stdout = new PassThrough();
-    child.stderr = new PassThrough();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.stdin = { end: value => { captured.stdin = value; } };
     queueMicrotask(() => child.emit('close', 0));
     return child;
   };
-  const task = 'Summarize live bridge health';
-  await runProvider({ command: 'codex', args: value => ['exec', value] }, task, {
-    platform: 'win32', pathValue: 'C:\\tools', exists: file => file.toLowerCase().endsWith('codex.ps1'),
+  await runProvider({ name: 'codex', command: 'codex', args: () => ['exec', '-'] }, hostile, {
+    platform: 'win32', pathValue: 'C:\\npm',
+    exists: file => /codex\.cmd$|codex\.js$/i.test(file),
+    readShim: () => '"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
     spawn: fakeSpawn,
   });
-  assert.equal(captured.command, 'powershell.exe');
+  assert.equal(captured.command, process.execPath);
   assert.equal(captured.options.shell, false);
-  assert.equal(captured.args.at(-2), '-EncodedCommand');
-  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
-  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
-  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
-  assert.equal(payload.shim, 'C:\\tools\\codex.ps1');
-  assert.deepEqual(payload.args, ['exec', task]);
+  assert.deepEqual(captured.args.slice(-2), ['exec', '-']);
+  assert.equal(captured.stdin, hostile);
 });
 
-test('Windows prefers codex.cmd over codex.ps1 when both shims exist', async () => {
-  let captured;
-  const fakeSpawn = (command, args, options) => {
-    captured = { command, args, options };
-    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-    queueMicrotask(() => child.emit('close', 0)); return child;
-  };
-  await runProvider({ command: 'codex', args: value => ['exec', value] }, 'ROUTER-LIVE-OK', {
-    platform: 'win32', pathValue: 'C:\\npm',
-    exists: file => /\\codex\.(cmd|ps1)$/i.test(file), spawn: fakeSpawn,
-  });
-  assert.equal(captured.command, 'powershell.exe');
-  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
-  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
-  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
-  assert.equal(payload.shim, 'C:\\npm\\codex.cmd');
-});
-
-test('Windows cmd shims use the same argument safe PowerShell launcher', async () => {
-  let captured;
-  const fakeSpawn = (command, args, options) => {
-    captured = { command, args, options };
-    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-    queueMicrotask(() => child.emit('close', 0)); return child;
-  };
-  await runProvider({ command: 'gemini', args: value => ['-p', value] }, 'say "ready"', {
-    platform: 'win32', pathValue: 'E:\\AI-Workspace\\npm-global', exists: file => file.toLowerCase().endsWith('gemini.cmd'), spawn: fakeSpawn,
-  });
-  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
-  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
-  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
-  assert.equal(payload.shim, 'E:\\AI-Workspace\\npm-global\\gemini.cmd');
-  assert.deepEqual(payload.args, ['-p', 'say "ready"']);
+test('Windows refuses shell-only shims without executing them', async () => {
+  await assert.rejects(runProvider({ name: 'gemini', command: 'gemini', args: () => ['-p', ''] }, 'test', {
+    platform: 'win32', pathValue: 'C:\\tools', exists: file => file.endsWith('gemini.ps1'),
+    readShim: () => 'Invoke-Expression $args',
+    spawn: () => assert.fail('shell shim must never be spawned'),
+  }), /only a shell shim/);
 });
 
 test('gemini-api posts with the API key header and returns generated text', async () => {
@@ -139,22 +110,14 @@ test('local-llm calls OpenAI compatible LM Studio endpoint and parses response',
   assert(PROVIDERS.some(provider => provider.name === 'local-llm'));
 });
 
-test('Windows agy discovery checks Antigravity resources app bin', async () => {
-  let captured;
-  const fakeSpawn = (command, args, options) => {
-    captured = { command, args, options };
-    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-    queueMicrotask(() => child.emit('close', 0)); return child;
-  };
+test('Windows agy discovery fails closed when only a shell shim exists', async () => {
   const shimPath = 'C:\\Apps\\antigravity\\resources\\app\\bin\\agy.cmd';
-  await runProvider({ name: 'agy', command: 'agy', args: task => ['-p', task] }, 'test', {
+  await assert.rejects(runProvider({ name: 'agy', command: 'agy', args: task => ['-p', task] }, 'test', {
     platform: 'win32', pathValue: '', antigravityRoot: 'C:\\Apps\\antigravity',
-    exists: file => file.toLowerCase() === shimPath.toLowerCase(), spawn: fakeSpawn,
-  });
-  const script = Buffer.from(captured.args.at(-1), 'base64').toString('utf16le');
-  const payloadText = script.match(/FromBase64String\('([^']+)'\)/)[1];
-  const payload = JSON.parse(Buffer.from(payloadText, 'base64').toString('utf16le'));
-  assert.equal(payload.shim, shimPath);
+    exists: file => file.toLowerCase() === shimPath.toLowerCase(),
+    readShim: () => 'agy.exe %*',
+    spawn: () => assert.fail('missing agy executable must not run'),
+  }), /only a shell shim/);
 });
 
 test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-pipeline execute multi-step flows', async () => {

@@ -53,5 +53,5 @@ test('daemon does not mark empty router output as success', async () => {
   });
   assert.equal(completion.ok, false);
   assert.match(completion.error, /empty output/);
-  assert.equal(completion.provider, null);
+  assert.equal(completion.provider, 'codex');
 });

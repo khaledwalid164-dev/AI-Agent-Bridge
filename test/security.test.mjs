@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertPublicUrl, canonicalJsonStringify, hmacSha256Hex, redactSensitiveText, verifyBridgeHmac, verifyNotionSignature } from '../src/security.mjs';
+import { assertPublicUrl, canonicalJcs, canonicalJsonStringify, hmacSha256Hex, redactSensitiveText, signAgentCard, verifyBridgeHmac, verifyNotionSignature } from '../src/security.mjs';
+
+test('A2A JCS signature verifies as detached ES256 with the published public key', async () => {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const privateJwk = { ...await crypto.subtle.exportKey('jwk', pair.privateKey), kid: 'test-key' };
+  const publicJwk = { ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid: 'test-key' };
+  const card = { name: 'Bridge', capabilities: { streaming: false }, version: '1.0' };
+  const detached = await signAgentCard(card, JSON.stringify(privateJwk), JSON.stringify(publicJwk));
+  const toBase64url = value => Buffer.from(value).toString('base64url');
+  const signedInput = `${detached.protected}.${toBase64url(canonicalJcs(card))}`;
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, Buffer.from(detached.signature, 'base64url'), new TextEncoder().encode(signedInput)), true);
+});
 
 test('SSRF guard blocks local, private, metadata, and mapped addresses', () => {
   for (const url of [
