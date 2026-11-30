@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir as mkdirDefault, readFile, writeFile as writeFileDefault } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ const logPath = path.join(root, 'daemon.log');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function log(message) {
-  await mkdir(root, { recursive: true });
+  await mkdirDefault(root, { recursive: true });
   await appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
 }
 
@@ -37,11 +37,13 @@ async function request(route, secret, body = {}) {
 
 export async function processOne(secret, options = {}) {
   const call = options.request ?? request;
+  const makeDir = options.mkdir ?? mkdirDefault;
+  const saveFile = options.writeFile ?? writeFileDefault;
   const claimed = await call('/jobs/claim-next', secret);
   if (!claimed.job) return false;
   const job = claimed.job;
   const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
-  let ok = false; let output = ''; let error = '';
+  let ok = false; let output = ''; let provider = null; let error = '';
   try {
     const modeAliases = { code: 'router', research: 'parallel-research', review: 'builder-reviewer' };
     const requestedMode = job.decision?.mode ?? 'router';
@@ -55,20 +57,27 @@ export async function processOne(secret, options = {}) {
       const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
       if (code !== 0) throw new Error(stderr.slice(-500) || `router exit ${code}`);
       const parsed = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
-      return parsed.output;
+      return parsed;
     });
-    output = await run(task); ok = true;
-    await mkdir(outputDir, { recursive: true });
+    const routed = await run(task);
+    if (routed && typeof routed === 'object') {
+      output = String(routed.output ?? '');
+      provider = typeof routed.provider === 'string' ? routed.provider : null;
+    } else {
+      output = String(routed ?? '');
+    }
+    await makeDir(options.outputDir ?? outputDir, { recursive: true });
     const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
-    await writeFile(path.join(outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
+    await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
+    ok = true;
   } catch (cause) { error = String(cause?.message ?? cause).slice(0, 500); }
-  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, ok, output: ok ? output : '', error, task });
+  await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, ok, output: ok ? output : '', provider: ok ? provider : null, error, task });
   await log(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
 }
 
 async function main() {
-  await mkdir(root, { recursive: true }); await mkdir(outputDir, { recursive: true });
+  await mkdirDefault(root, { recursive: true }); await mkdirDefault(outputDir, { recursive: true });
   if (process.platform === 'win32') {
     const inherited = (process.env.PATH ?? '').split(path.delimiter);
     const additions = [

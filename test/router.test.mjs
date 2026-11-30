@@ -36,6 +36,19 @@ test('builder-reviewer has a deterministic maximum of two fix iterations', async
   assert.equal(calls.at(-1)[1][1], 'remove');
 });
 
+test('builder-reviewer refuses to approve without a real reviewer and non-empty diff', async () => {
+  await assert.rejects(
+    runBuilderReviewer('change safely', { root: 'repo', worktree: 'isolated-worktree', exec: async () => {} }),
+    /requires an explicit diff collector and reviewer/,
+  );
+  const result = await runBuilderReviewer('change safely', {
+    root: 'repo', worktree: 'isolated-worktree', exec: async () => {},
+    getDiff: async () => '', review: async () => ({ approved: true }),
+  });
+  assert.equal(result.approved, false);
+  assert.match(result.feedback, /No diff/);
+});
+
 test('Windows PowerShell shims are invoked through encoded PowerShell with arguments preserved', async () => {
   let captured;
   const fakeSpawn = (command, args, options) => {

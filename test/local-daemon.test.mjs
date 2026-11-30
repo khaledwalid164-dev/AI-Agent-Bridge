@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { processOne } from '../scripts/local-daemon.mjs';
+
+test('daemon reports failure if durable output cannot be written', async () => {
+  const calls = [];
+  const request = async (route, _secret, body) => {
+    calls.push({ route, body });
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'write-failure', payload: { task: 'test' }, decision: { mode: 'router' }, attempts: 1 } };
+    return { updated: true, status: 'retry_wait' };
+  };
+  await processOne('unused-test-secret', {
+    request,
+    routeTask: async () => 'valid result',
+    outputDir: 'Z:\\missing-parent\\result',
+    writeFile: async () => { throw new Error('simulated disk failure'); },
+    mkdir: async () => {},
+  });
+  assert.equal(calls[1].route, '/jobs/complete');
+  assert.equal(calls[1].body.ok, false);
+  assert.match(calls[1].body.error, /disk failure/);
+});
+
+test('daemon preserves the selected provider in the completion record', async () => {
+  let completion;
+  const request = async (route, _secret, body) => {
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'provider-proof', payload: { task: 'test' }, decision: { mode: 'router' }, attempts: 1 } };
+    completion = body;
+    return { updated: true };
+  };
+  await processOne('unused-test-secret', {
+    request,
+    routeTask: async () => ({ provider: 'codex', output: 'proof' }),
+    outputDir: 'E:\\AI-Workspace\\connect\\test-output',
+    mkdir: async () => {},
+    writeFile: async () => {},
+  });
+  assert.equal(completion.ok, true);
+  assert.equal(completion.provider, 'codex');
+  assert.equal(completion.output, 'proof');
+});

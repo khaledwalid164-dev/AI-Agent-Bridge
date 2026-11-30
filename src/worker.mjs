@@ -16,6 +16,7 @@ export class BridgeState extends DurableObject {
     `);
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     if (!columns.some(column => column.name === 'result_json')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN result_json TEXT');
+    if (!columns.some(column => column.name === 'provider')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN provider TEXT');
   }
 
   recordSlackEvent(event) {
@@ -39,6 +40,41 @@ export class BridgeState extends DurableObject {
     return this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
   }
 
+  dispatchEvent(eventId, source, payload, decision) {
+    const key = String(eventId);
+    const timestamp = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        'INSERT INTO inbound_events (transport,event_id,received_at) VALUES (?,?,?) ON CONFLICT (transport,event_id) DO NOTHING',
+        source, key, timestamp,
+      );
+      const payloadJson = JSON.stringify(payload);
+      const decisionJson = JSON.stringify(decision);
+      const existing = this.ctx.storage.sql.exec('SELECT payload_json,decision_json,status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      if (existing) {
+        if (existing.payload_json !== payloadJson || existing.decision_json !== decisionJson) {
+          return { conflict: true, status: existing.status };
+        }
+        return { deduplicated: true, status: existing.status };
+      }
+      this.ctx.storage.sql.exec(
+        "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,updated_at) VALUES (?,?,?,'queued',?)",
+        key, payloadJson, decisionJson, timestamp,
+      );
+      return { deduplicated: false, status: 'queued' };
+    });
+  }
+
+  jobStatus(key) {
+    const row = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,next_run_at,last_error,result_json,provider,updated_at FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+    if (!row) return null;
+    return {
+      idempotency_key: row.idempotency_key, status: row.status, attempts: row.attempts,
+      next_run_at: row.next_run_at, error: row.last_error,
+      output: row.result_json == null ? null : JSON.parse(row.result_json), provider: row.provider ?? null, updated_at: row.updated_at,
+    };
+  }
+
   claimNextJob() {
     const now = Date.now();
     const rows = this.ctx.storage.sql.exec(`UPDATE jobs SET status='running',attempts=attempts+1,next_run_at=NULL,updated_at=? WHERE idempotency_key=(SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 ORDER BY updated_at,idempotency_key LIMIT 1) RETURNING idempotency_key,payload_json,decision_json,status,attempts`, now, now).toArray();
@@ -46,11 +82,11 @@ export class BridgeState extends DurableObject {
     return row ? { idempotency_key: row.idempotency_key, payload: JSON.parse(row.payload_json), decision: JSON.parse(row.decision_json), status: row.status, attempts: row.attempts } : null;
   }
 
-  completeJob(key, { ok, output = '', error = '' }) {
+  completeJob(key, { ok, output = '', error = '', provider = null }) {
     const row = this.ctx.storage.sql.exec('SELECT attempts,status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
     if (!row || row.status !== 'running') return { updated: false };
     if (ok) {
-      this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,last_error=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(output), Date.now(), key);
+      this.ctx.storage.sql.exec('UPDATE jobs SET status=\'succeeded\',result_json=?,provider=?,last_error=NULL,updated_at=? WHERE idempotency_key=?', JSON.stringify(output), provider, Date.now(), key);
       return { updated: true, status: 'succeeded', attempts: row.attempts };
     }
     const dead = row.attempts >= 3;

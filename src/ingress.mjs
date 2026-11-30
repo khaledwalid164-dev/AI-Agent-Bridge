@@ -38,6 +38,13 @@ export async function handleIngress(request, env) {
     skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [] }],
   });
   if(request.method==='GET'&&path==='/status'){return Response.json(await state().status());}
+  if(request.method==='POST'&&path==='/jobs/status'){
+    if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
+    let body;try{body=await request.json()}catch{return Response.json({error:'Invalid JSON'},{status:400})}
+    if(typeof body?.idempotency_key!=='string'||!body.idempotency_key)return Response.json({error:'idempotency_key is required'},{status:400});
+    const job=await state().jobStatus(body.idempotency_key);
+    return job?Response.json({job}):Response.json({error:'Job not found'},{status:404});
+  }
   if(request.method==='POST'&&path==='/jobs/claim-next'){
     if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
     return Response.json({job:await state().claimNextJob()});
@@ -46,7 +53,7 @@ export async function handleIngress(request, env) {
     if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
     let body;try{body=await request.json()}catch{return Response.json({error:'Invalid JSON'},{status:400})}
     if(typeof body?.idempotency_key!=='string'||!body.idempotency_key||typeof body.ok!=='boolean')return Response.json({error:'idempotency_key and boolean ok are required'},{status:400});
-    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,output:body.output??'',error:body.error??''});
+    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,output:body.output??'',error:body.error??'',provider:body.provider??null});
     if(!result.updated)return Response.json({error:'Job is missing or not running'},{status:409});
     if(body.ok&&env.SLACK_BOT_TOKEN){
       const task=(body.task??body.idempotency_key).toString().replace(/[\r\n]+/g,' ').slice(0,180);
@@ -63,10 +70,9 @@ export async function handleIngress(request, env) {
     const key=payload.idempotency_key||payload.message_id;if(!key)return new Response('Missing idempotency key',{status:400});
     const text=String(payload.task||payload.text||'');const prefix=text.match(/^\/(code|review|research|council|ops|linear)\b/i)?.[1]?.toLowerCase();
     const decision={mode:prefix||'router',source:'prefix-rule',task:text};
-    const claimed=await state().claimEvent(key,'inbox');
-    if(!claimed)return Response.json({ok:true,deduplicated:true});
-    const result=await state().enqueue(key,payload,decision);
-    return Response.json({ok:true,status:result.status,deduplicated:false,decision});
+    const result=await state().dispatchEvent(key,'inbox',payload,decision);
+    if(result.conflict)return Response.json({error:'Idempotency key was already used for a different task'}, {status:409});
+    return Response.json({ok:true,status:result.status,deduplicated:result.deduplicated,decision});
   }
   if(request.method==='POST'&&path==='/webhooks/linear'){
     if(!env.LINEAR_WEBHOOK_SECRET)return new Response('Linear webhook is not configured',{status:401});
@@ -96,16 +102,20 @@ export async function handleIngress(request, env) {
         {name:'bridge_status',description:'Read the BridgeState status dashboard.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
         {name:'bridge_dispatch',description:'Enqueue an authorized task in BridgeState.',inputSchema:{type:'object',properties:{idempotency_key:{type:'string'},task:{type:'string'},mode:{type:'string',enum:['solo','router','council','builder-reviewer','parallel-research','autonomous-pipeline']}},required:['idempotency_key','task'],additionalProperties:false}},
         {name:'bridge_email_route',description:'Lease the least-utilized available email provider.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+        {name:'bridge_job_status',description:'Read the exact status and result for one dispatched job.',inputSchema:{type:'object',properties:{idempotency_key:{type:'string'}},required:['idempotency_key'],additionalProperties:false}},
       ]};
     }else if(body.method==='tools/call'){
       const name=body.params?.name;const args=body.params?.arguments??{};let value;
       try{
         if(name==='bridge_status')value=await state().status();
         else if(name==='bridge_email_route')value=await state().routeEmail()??{error:'providers unavailable'};
+        else if(name==='bridge_job_status'){
+          if(typeof args.idempotency_key!=='string'||!args.idempotency_key)throw new Error('idempotency_key is required');
+          value=await state().jobStatus(args.idempotency_key)??{error:'Job not found'};
+        }
         else if(name==='bridge_dispatch'){
           if(typeof args.idempotency_key!=='string'||!args.idempotency_key||typeof args.task!=='string'||!args.task)throw new Error('idempotency_key and task are required');
-          const claimed=await state().claimEvent(args.idempotency_key,'mcp');
-          value=claimed?await state().enqueue(args.idempotency_key,{task:args.task},{mode:args.mode||'router',source:'mcp'}):{deduplicated:true};
+          value=await state().dispatchEvent(args.idempotency_key,'mcp',{task:args.task},{mode:args.mode||'router',source:'mcp'});
         }else return Response.json({jsonrpc:'2.0',id:body.id,error:{code:-32602,message:'Unknown tool'}},{status:200});
       }catch(error){value={error:error.message};}
       result={content:[{type:'text',text:JSON.stringify(value)}],isError:Boolean(value?.error)};
@@ -120,7 +130,6 @@ export async function handleIngress(request, env) {
       try {
         const p = JSON.parse(rawBody);
         if (typeof p?.verification_token === 'string') {
-          console.log('NOTION_VERIFICATION_TOKEN=' + p.verification_token);
           return Response.json({ ok: true, verification_received: true });
         }
       } catch {}

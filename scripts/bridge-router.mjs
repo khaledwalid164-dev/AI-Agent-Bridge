@@ -154,6 +154,9 @@ export async function routeTask(task, options = {}) {
 }
 
 export async function runBuilderReviewer(task, options = {}) {
+  if (typeof options.getDiff !== 'function' || typeof options.review !== 'function') {
+    throw new Error('builder-reviewer requires an explicit diff collector and reviewer; refusing implicit approval');
+  }
   const exec = options.exec ?? (async (command, args, cwd) => {
     const child = spawn(command, args, { cwd, stdio: 'inherit', shell: false });
     return new Promise((resolve, reject) => {
@@ -167,9 +170,11 @@ export async function runBuilderReviewer(task, options = {}) {
   try {
     for (let iteration = 0; iteration <= MAX_FIX_ITERATIONS; iteration += 1) {
       await exec('codex', ['exec', task], worktree);
-      const diff = await (options.getDiff ?? (async () => ''))(worktree);
-      const reviewer = options.review ?? (async () => ({ approved: true, feedback: '' }));
-      const verdict = await reviewer(diff, worktree);
+      const diff = await options.getDiff(worktree);
+      if (typeof diff !== 'string' || !diff.trim()) {
+        return { approved: false, iterations: iteration, worktree, feedback: 'No diff was produced; review cannot approve an empty change.' };
+      }
+      const verdict = await options.review(diff, worktree);
       if (verdict.approved) return { approved: true, iterations: iteration, worktree };
       if (iteration === MAX_FIX_ITERATIONS) return { approved: false, iterations: iteration, worktree, feedback: verdict.feedback };
       await exec('codex', ['exec', `Fix only these review findings:\n${verdict.feedback}`], worktree);
