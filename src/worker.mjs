@@ -4,7 +4,10 @@ import slackInbox from '../migrations/0002-slack-inbox.sql';
 import { handleIngress } from './ingress.mjs';
 import { redactSensitiveText } from './security.mjs';
 
-const JOB_LEASE_MS = 4 * 60 * 1000;\nconst EMAIL_LEASE_MS = 5 * 60 * 1000;\n\nexport class BridgeState extends DurableObject {
+const JOB_LEASE_MS = 4 * 60 * 1000;
+const EMAIL_LEASE_MS = 5 * 60 * 1000;
+
+export class BridgeState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sensitiveValues = Object.entries(env)
@@ -16,11 +19,18 @@ const JOB_LEASE_MS = 4 * 60 * 1000;\nconst EMAIL_LEASE_MS = 5 * 60 * 1000;\n\nex
       CREATE TABLE IF NOT EXISTS jobs (idempotency_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, decision_json TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS email_providers (provider TEXT PRIMARY KEY, daily_cap INTEGER NOT NULL, max_inflight INTEGER NOT NULL, inflight INTEGER NOT NULL DEFAULT 0, cooldown_until INTEGER NOT NULL DEFAULT 0);
       INSERT OR IGNORE INTO email_providers(provider,daily_cap,max_inflight) VALUES ('gmail',350,10),('outlook',150,3);
-      CREATE TABLE IF NOT EXISTS email_send_log (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sent_at INTEGER NOT NULL);\n      CREATE TABLE IF NOT EXISTS email_route_leases (lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS email_send_log (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sent_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS email_route_leases (lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
     `);
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     if (!columns.some(column => column.name === 'result_json')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN result_json TEXT');
-    if (!columns.some(column => column.name === 'provider')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN provider TEXT');\n    if (!columns.some(column => column.name === 'claim_token')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN claim_token TEXT');\n    if (!columns.some(column => column.name === 'lease_until')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_until INTEGER');\n    this.ctx.storage.transactionSync(() => {\n      this.ctx.storage.sql.exec('DELETE FROM email_route_leases WHERE expires_at<=?', Date.now());\n      this.ctx.storage.sql.exec('UPDATE email_providers SET inflight=(SELECT COUNT(*) FROM email_route_leases l WHERE l.provider=email_providers.provider AND l.expires_at>?)', Date.now());\n    });
+    if (!columns.some(column => column.name === 'provider')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN provider TEXT');
+    if (!columns.some(column => column.name === 'claim_token')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN claim_token TEXT');
+    if (!columns.some(column => column.name === 'lease_until')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_until INTEGER');
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM email_route_leases WHERE expires_at<=?', Date.now());
+      this.ctx.storage.sql.exec('UPDATE email_providers SET inflight=(SELECT COUNT(*) FROM email_route_leases l WHERE l.provider=email_providers.provider AND l.expires_at>?)', Date.now());
+    });
   }
 
   recordSlackEvent(event) {
