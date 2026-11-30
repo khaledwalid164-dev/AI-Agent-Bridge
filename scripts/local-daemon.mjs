@@ -31,6 +31,7 @@ async function log(message) {
 
 function providerBlockReason(output) {
   if (/app runtime provisioning service is unavailable/i.test(output)) return 'Provider runtime provisioning unavailable';
+  if (/builder-reviewer requires an explicit diff collector and reviewer/i.test(output)) return 'Builder–Reviewer is not configured with a real reviewer';
   const marker = String(output).match(/^\\s*(?:BLOCKED|NOT_EXECUTED)\\s*:\\s*(.{1,300})$/im);
   return marker?.[1]?.trim() ?? null;
 }
@@ -105,7 +106,20 @@ export async function processOne(secret, options = {}) {
     await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
     if (blockReason) { blocked = true; error = blockReason; }
     else ok = true;
-  } catch (cause) { error = String(cause?.message ?? cause).slice(0, 500); }
+  } catch (cause) {
+    error = String(cause?.message ?? cause).slice(0, 500);
+    const blockReason = providerBlockReason(error);
+    if (blockReason) {
+      blocked = true;
+      error = blockReason;
+      output = `BLOCKED: ${blockReason}`;
+      try {
+        await makeDir(options.outputDir ?? outputDir, { recursive: true });
+        const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+        await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
+      } catch {}
+    }
+  }
   await call('/jobs/complete', secret, { idempotency_key: job.idempotency_key, claim_token: job.claim_token ?? null, ok, blocked, output: ok || blocked ? output : '', provider: ok || blocked ? provider : null, error, task });
   await log(`job=${job.idempotency_key} result=${blocked ? 'blocked' : ok ? 'succeeded' : 'failed'} attempts=${job.attempts}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
