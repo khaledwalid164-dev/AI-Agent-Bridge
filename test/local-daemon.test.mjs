@@ -55,3 +55,23 @@ test('daemon does not mark empty router output as success', async () => {
   assert.match(completion.error, /empty output/);
   assert.equal(completion.provider, null);
 });
+
+
+test('daemon times out a hung router process and releases completion with its claim token', async () => {
+  let completion; let terminated = false;
+  const request = async (route, _secret, body) => {
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'hung-router', claim_token: 'claim-1', payload: { task: 'hang' }, decision: { mode: 'router' }, attempts: 1 } };
+    completion = body;
+    return { updated: true };
+  };
+  const child = new EventEmitter();
+  child.stdout = new PassThrough(); child.stderr = new PassThrough();
+  await processOne('unused-test-secret', {
+    request, timeoutMs: 5, spawn: () => child,
+    terminateProcessTree: processToKill => { terminated = processToKill === child; queueMicrotask(() => child.emit('close', null)); },
+  });
+  assert.equal(terminated, true);
+  assert.equal(completion.ok, false);
+  assert.match(completion.error, /timed out after 5ms/);
+  assert.equal(completion.claim_token, 'claim-1');
+});
