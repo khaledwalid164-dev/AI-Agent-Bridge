@@ -140,7 +140,7 @@ const JOB_LEASE_MS = 4 * 60 * 1000;\nconst EMAIL_LEASE_MS = 5 * 60 * 1000;\n\nex
     const row=this.ctx.storage.sql.exec('SELECT attempts FROM jobs WHERE idempotency_key=?',key).toArray()[0];
     if(!row)return null;
     const attempts=row.attempts+1; const status=attempts>=3?'dead_letter':'retry_wait';
-    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,claim_token=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',attempts,status,redactSensitiveText(error,this.sensitiveValues),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
+    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,updated_at=? WHERE idempotency_key=?',attempts,status,redactSensitiveText(error,this.sensitiveValues),status==='retry_wait'?Date.now()+attempts*60000:null,Date.now(),key);
     return {attempts,status};
   }
 }
