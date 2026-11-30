@@ -55,7 +55,7 @@ export async function handleIngress(request, env) {
     if(!daemonAuthorized())return new Response('Unauthorized',{status:401});
     let body;try{body=await request.json()}catch{return Response.json({error:'Invalid JSON'},{status:400})}
     if(typeof body?.idempotency_key!=='string'||!body.idempotency_key||typeof body.ok!=='boolean')return Response.json({error:'idempotency_key and boolean ok are required'},{status:400});
-    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,output:body.output??'',error:body.error??'',provider:body.provider??null});
+    const result=await state().completeJob(body.idempotency_key,{ok:body.ok,output:body.output??'',error:body.error??'',provider:body.provider??null,claim_token:body.claim_token??null});
     if(!result.updated)return Response.json({error:'Job is missing or not running'},{status:409});
     if(body.ok&&env.SLACK_BOT_TOKEN){
       const task=(body.task??body.idempotency_key).toString().replace(/[\r\n]+/g,' ').slice(0,180);
@@ -103,14 +103,14 @@ export async function handleIngress(request, env) {
       result={tools:[
         {name:'bridge_status',description:'Read the BridgeState status dashboard.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
         {name:'bridge_dispatch',description:'Enqueue an authorized task in BridgeState.',inputSchema:{type:'object',properties:{idempotency_key:{type:'string'},task:{type:'string'},mode:{type:'string',enum:['solo','router','council','builder-reviewer','parallel-research','autonomous-pipeline']}},required:['idempotency_key','task'],additionalProperties:false}},
-        {name:'bridge_email_route',description:'Lease the least-utilized available email provider.',inputSchema:{type:'object',properties:{},additionalProperties:false}},
+        {name:'bridge_email_route',description:'Lease the least-utilized available email provider for up to five minutes.',inputSchema:{type:'object',properties:{},additionalProperties:false}},\n        {name:'bridge_email_release',description:'Release an email-provider lease when work finishes.',inputSchema:{type:'object',properties:{lease_id:{type:'string',minLength:1}},required:['lease_id'],additionalProperties:false}},
         {name:'bridge_job_status',description:'Read the exact status and result for one dispatched job.',inputSchema:{type:'object',properties:{idempotency_key:{type:'string'}},required:['idempotency_key'],additionalProperties:false}},
       ]};
     }else if(body.method==='tools/call'){
       const name=body.params?.name;const args=body.params?.arguments??{};let value;
       try{
         if(name==='bridge_status')value=await state().status();
-        else if(name==='bridge_email_route')value=await state().routeEmail()??{error:'providers unavailable'};
+        else if(name==='bridge_email_route')value=await state().routeEmail()??{error:'providers unavailable'};\n        else if(name==='bridge_email_release'){\n          if(typeof args.lease_id!=='string'||!args.lease_id)throw new Error('lease_id is required');\n          value=await state().releaseEmailLease(args.lease_id);\n        }
         else if(name==='bridge_job_status'){
           if(typeof args.idempotency_key!=='string'||!args.idempotency_key)throw new Error('idempotency_key is required');
           value=await state().jobStatus(args.idempotency_key)??{error:'Job not found'};
