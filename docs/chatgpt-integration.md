@@ -10,6 +10,6 @@ The Bridge currently issues 30-day access tokens but does not implement a refres
 
 ## Codex CLI as a local provider
 
-The local `chatgpt-codex-bridge.mjs` adapter uses the installed Codex CLI session. Read-only modes invoke `codex exec --sandbox read-only` with the prompt on stdin. `builder-reviewer` returns `blocked` unless the existing worktree workflow verifies a non-empty diff and reviewer approval. This local CLI integration uses the signed-in Codex account and does not require a paid OpenAI API key. Subscription entitlements and usage limits still apply.
+The local `chatgpt-codex-bridge.mjs` adapter uses the installed Codex CLI session. Read-only modes invoke `codex exec --sandbox read-only` with the prompt on stdin. `builder-reviewer` returns `blocked` unless the isolated worktree workflow verifies a non-empty diff and reviewer approval. This local CLI integration uses the signed-in Codex account and does not require a paid OpenAI API key. Subscription entitlements and usage limits still apply. If `CODEX_HOME` points to `E:\AI-Workspace\home\.codex`, that directory needs its own authorized CLI session; the adapter does not copy credentials from another profile.
 
 Run `node --test test/chatgpt-oauth-mcp.test.mjs test/chatgpt-codex-bridge.test.mjs` to verify the credentialless contract. Live connectivity requires a supported ChatGPT workspace and a deployed Worker.

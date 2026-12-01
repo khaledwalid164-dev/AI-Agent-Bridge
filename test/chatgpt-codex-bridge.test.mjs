@@ -67,6 +67,17 @@ test('local router sends chatgpt tasks to the Codex session', async () => {
   assert.equal(result.output, 'routed');
 });
 
+test('auto routing fails over from unavailable Codex to Goose without claiming false success', async () => {
+  const tried = [];
+  const result = await routeLocalTask('test', { provider: 'auto', executeProvider: async name => {
+    tried.push(name);
+    if (name === 'chatgpt') throw new Error('not logged in');
+    return { status: 'succeeded', provider: name, output: 'OK' };
+  } });
+  assert.deepEqual(tried, ['chatgpt', 'goose']);
+  assert.equal(result.provider, 'goose');
+});
+
 test('daemon renews the claimed lease during a slow provider run and completes it', async () => {
   const calls = [];
   const request = async (path, secret, body) => {

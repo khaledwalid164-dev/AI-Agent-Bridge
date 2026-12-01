@@ -40,7 +40,7 @@ export async function processClaimedJob({ secret, request = bridgeRequest, route
   const lease = job.lease_token;
   const task = String(job.payload?.task ?? job.decision?.task ?? '');
   const mode = job.decision?.mode === 'builder-reviewer' ? 'builder-reviewer' : (job.decision?.mode === 'council' ? 'council' : 'ask');
-  const provider = job.target_agent && job.target_agent !== 'auto' ? job.target_agent : 'chatgpt';
+  const provider = job.target_agent && job.target_agent !== 'auto' ? job.target_agent : 'auto';
   const started = Date.now();
   let heartbeatInFlight = false;
   let leaseLost = false;

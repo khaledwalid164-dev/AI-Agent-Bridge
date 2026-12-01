@@ -9,7 +9,22 @@ export const semaphore = new ProviderSemaphore();
 export const circuitBreaker = new ProviderCircuitBreaker();
 
 const aliases = { agy: 'antigravity', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity' };
-export async function routeLocalTask(task, { provider = 'chatgpt', mode = 'ask', runner, ...options } = {}) {
+export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
+  if (provider === 'auto') {
+    const failures = [];
+    for (const candidate of ['chatgpt', 'goose', 'gemini', 'workers-ai']) {
+      try {
+        const result = executeProvider
+          ? await executeProvider(candidate, task, { mode, ...options })
+          : await routeLocalTask(task, { provider: candidate, mode, runner, ...options });
+        if (result.status === 'succeeded' || result.status === 'blocked') return result;
+        failures.push(`${candidate}: ${result.error ?? result.reason ?? 'failed'}`);
+      } catch (error) {
+        failures.push(`${candidate}: ${error.message}`);
+      }
+    }
+    throw new Error(`No local provider completed the task. ${failures.join(' | ')}`);
+  }
   const canonical = aliases[provider] ?? provider;
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
     if (canonical === 'chatgpt' || canonical === 'codex') {
