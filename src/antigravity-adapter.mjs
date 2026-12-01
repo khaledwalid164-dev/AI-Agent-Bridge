@@ -1,11 +1,11 @@
 const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.0-flash'];
 
-export async function executeAntigravityCloud({ prompt, mode = 'router', model = null, env = {}, fetchImpl = fetch }) {
+export async function executeAntigravityCloud({ prompt, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
   if (!env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is not configured for antigravity-cloud');
   }
   const startedAt = Date.now();
-  const candidates = [...new Set([model, env.ANTIGRAVITY_MODEL, env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS].filter(Boolean))];
+  const candidates = [...new Set((models ?? [model, env.ANTIGRAVITY_MODEL, env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS]).filter(Boolean))];
   const errors = [];
 
   for (const candidate of candidates) {

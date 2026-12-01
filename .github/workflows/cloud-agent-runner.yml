@@ -2,6 +2,18 @@ name: Cloud 24x7 Agent Runner
 on:
   repository_dispatch:
     types: [bridge_cloud_job]
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Task for the headless cloud runner
+        required: true
+        type: string
+      target_agent:
+        description: Runner/provider to use
+        required: true
+        default: goose
+        type: choice
+        options: [goose, gemini, chemeng-cloud]
 
 permissions:
   contents: read
@@ -17,6 +29,30 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install pinned headless Goose CLI
+        if: ${{ github.event.client_payload.target_agent == 'goose' || inputs.target_agent == 'goose' }}
+        env:
+          GOOSE_VERSION: v1.61.1
+        run: |
+          set -euo pipefail
+          install_dir="$HOME/.local/bin"
+          mkdir -p "$install_dir" "$HOME/.config/goose"
+          curl -fsSL "https://github.com/aaif-goose/goose/releases/download/${GOOSE_VERSION}/download_cli.sh" \
+            | GOOSE_VERSION="$GOOSE_VERSION" CONFIGURE=false GOOSE_BIN_DIR="$install_dir" bash
+          echo "$install_dir" >> "$GITHUB_PATH"
+          cat > "$HOME/.config/goose/config.yaml" <<'YAML'
+          GOOSE_PROVIDER: google
+          GOOSE_MODEL: gemini-3.1-flash-lite
+          GOOSE_MODE: smart_approve
+          keyring: false
+          extensions:
+            developer:
+              enabled: false
+            extensionmanager:
+              enabled: false
+          YAML
+          "$install_dir/goose" --version
+
       - name: Setup Python ChemEng stack when requested
         if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' }}
         uses: actions/setup-python@v6
@@ -31,18 +67,26 @@ jobs:
         env:
           BRIDGE_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOSE_PROVIDER: google
+          GOOSE_MODEL: gemini-3.1-flash-lite
+          GOOSE_DISABLE_KEYRING: "1"
           JOB_KEY: ${{ github.event.client_payload.idempotency_key }}
           LEASE_TOKEN: ${{ github.event.client_payload.lease_token }}
-          TASK_TEXT: ${{ github.event.client_payload.task }}
-          TARGET_AGENT: ${{ github.event.client_payload.target_agent }}
+          TASK_TEXT: ${{ github.event.client_payload.task || inputs.task }}
+          TARGET_AGENT: ${{ github.event.client_payload.target_agent || inputs.target_agent || 'gemini' }}
         run: |
           node --input-type=module - << 'EOF'
           const started = Date.now();
+          const { execFileSync } = await import('node:child_process');
+          const { appendFileSync } = await import('node:fs');
           let ok = false;
           let output = '';
           let error = null;
           let provider = process.env.TARGET_AGENT || 'github-runner';
-          if (!process.env.BRIDGE_SECRET || !process.env.JOB_KEY || !process.env.LEASE_TOKEN) {
+          const bridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch';
+          if (!process.env.TASK_TEXT) throw new Error('Task text is required');
+          if (bridgeJob && (!process.env.BRIDGE_SECRET || !process.env.JOB_KEY || !process.env.LEASE_TOKEN)) {
             throw new Error('Bridge credentials or job lease are missing');
           }
           let heartbeatBusy = false;
@@ -59,8 +103,15 @@ jobs:
             finally { heartbeatBusy = false; }
           }, 60_000);
           try {
-            if (provider === 'chemeng-cloud') {
-              const { execFileSync } = await import('node:child_process');
+            if (provider === 'goose') {
+              if (!process.env.GOOGLE_API_KEY) throw new Error('GEMINI_API_KEY GitHub Secret is not configured');
+              output = execFileSync('goose', [
+                'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
+                '--model', process.env.GOOSE_MODEL || 'gemini-3.1-flash-lite', '--text', process.env.TASK_TEXT,
+              ], { encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024 }).trim();
+              ok = Boolean(output);
+              if (!ok) error = 'Goose returned empty output';
+            } else if (provider === 'chemeng-cloud') {
               output = execFileSync('python3', ['-c', 'import json, CoolProp.CoolProp as CP; T=CP.PropsSI("T","P",101325.0,"Q",0,"Water"); print(json.dumps({"T_sat_K":round(T,4),"status":"CLOUD_CHEMENG_OK"}))'], { encoding: 'utf8' }).trim();
               ok = true;
             } else if (process.env.GEMINI_API_KEY) {
@@ -81,6 +132,14 @@ jobs:
             error = String(err.message || err).slice(0, 1500);
           }
           clearInterval(heartbeat);
+
+          if (!bridgeJob) {
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            if (summaryPath) appendFileSync(summaryPath, `## Headless cloud task\n\n- Provider: ${provider}\n- Result: ${ok ? 'completed' : 'failed'}\n\n${(ok ? output : error || 'Task failed').slice(0, 8000)}\n`);
+            if (!ok) throw new Error(error || 'Cloud task failed');
+            process.stdout.write(`Headless ${provider} task completed.\n`);
+            process.exit(0);
+          }
 
           const completed = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/complete', {
             method: 'POST',

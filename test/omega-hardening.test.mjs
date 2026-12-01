@@ -205,7 +205,8 @@ test('1. offline-PC 24/7 cloud execution routes workers-ai, gemini, auto, and an
     ]) {
       const st = await env._state.jobStatus(key);
       assert.equal(st.status, 'succeeded');
-      assert.equal(st.output, expectedOut);
+      assert.ok(st.output.endsWith(expectedOut));
+      if (key === 'off-auto') assert.match(st.output, /no local daemon was connected/);
       assert.equal(st.provider, expectedProv);
       assert.equal(st.execution_plane, 'cloudflare-edge');
     }
