@@ -123,7 +123,8 @@ test('Windows agy discovery fails closed when only a shell shim exists', async (
 test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-pipeline execute multi-step flows', async () => {
   assert.equal(parseArgs(['--mode', 'ops', '--task', 'check']).mode, 'router');
   assert.equal(parseArgs(['--mode', 'linear', '--task', 'triage']).mode, 'router');
-  const cooldownFile = path.join('E:\\AI-Workspace\\tmp', `cooldown-test-${Date.now()}.json`);
+  const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
+  const cooldownFile = path.join(tempRoot, `cooldown-test-${Date.now()}.json`);
   const parallel = await runParallelResearch('compare catalysts', {
     providers: [{ name: 'p1' }, { name: 'p2' }],
     cooldownFile,
@@ -142,7 +143,7 @@ test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-p
   assert.equal(calls.length, 3);
   assert.match(pipeline.output, /### Plan[\s\S]*### Execution[\s\S]*### Verification/);
 
-  const failoverCooldown = path.join('E:\\AI-Workspace\\tmp', `cooldown-failover-${Date.now()}.json`);
+  const failoverCooldown = path.join(tempRoot, `cooldown-failover-${Date.now()}.json`);
   try {
     const routed = await routeTask('diagnose', {
       cooldownFile: failoverCooldown,

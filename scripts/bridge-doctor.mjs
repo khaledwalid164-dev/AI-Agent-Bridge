@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { access, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,17 +11,12 @@ const args = new Set(process.argv.slice(2));
 const lintMode = args.has('--lint');
 const jsonMode = args.has('--json');
 const fixMode = args.has('--fix');
+const liveMode = !lintMode && !args.has('--offline');
 const base = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
-const requiredDirs = [
-  'E:\\AI-Workspace\\logs',
-  'E:\\AI-Workspace\\state',
-  'E:\\AI-Workspace\\tmp',
-  'E:\\AI-Workspace\\worktrees',
-  'E:\\AI-Workspace\\backups',
-  'E:\\AI-Workspace\\models',
-  'E:\\AI-Workspace\\chemeng-runs',
-  'E:\\AI-Workspace\\outputs',
-];
+const workspaceRoot = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.tmpdir(), 'ai-agent-bridge'));
+const gooseExecutable = process.platform === 'win32' ? 'goose.exe' : 'goose';
+const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs']
+  .map(dir => path.join(workspaceRoot, dir));
 
 async function http(pathname) {
   try {
@@ -39,9 +35,9 @@ function command(name, cmdArgs = ['--version']) {
 function gooseCommand() {
   const candidates = [
     process.env.GOOSE_EXE,
-    path.join(process.env.USERPROFILE ?? '', '.local', 'bin', 'goose.exe'),
-    process.env.GOOSE_BIN_DIR ? path.join(process.env.GOOSE_BIN_DIR, 'goose.exe') : null,
-    path.join('E:\\Downloads\\Goose\\resources\\bin', 'goose.exe'),
+    path.join(process.env.USERPROFILE ?? os.homedir(), '.local', 'bin', gooseExecutable),
+    process.env.GOOSE_BIN_DIR ? path.join(process.env.GOOSE_BIN_DIR, gooseExecutable) : null,
+    process.platform === 'win32' ? path.join('E:\\Downloads\\Goose\\resources\\bin', gooseExecutable) : null,
   ].filter(Boolean);
   for (const candidate of candidates) {
     const r = spawnSync(candidate, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
@@ -53,7 +49,7 @@ function gooseCommand() {
 async function backupAndFixWrangler() {
   const wranglerPath = path.join(repoRoot, 'wrangler.jsonc');
   const content = await readFile(wranglerPath, 'utf8');
-  const backupDir = 'E:\\AI-Workspace\\backups\\doctor-bak';
+  const backupDir = path.join(workspaceRoot, 'backups', 'doctor-bak');
   await mkdir(backupDir, { recursive: true });
   await copyFile(wranglerPath, path.join(backupDir, `wrangler.jsonc.${Date.now()}.bak`));
   return { backedUp: true, bytes: content.length };
@@ -62,7 +58,7 @@ async function backupAndFixWrangler() {
 const wranglerRaw = await readFile(path.join(repoRoot, 'wrangler.jsonc'), 'utf8').catch(() => '');
 const manifestRaw = await readFile(path.join(repoRoot, 'local/slack/manifest.json'), 'utf8').catch(() => '');
 const checks = {
-  mode: lintMode ? 'lint' : (fixMode ? 'fix' : 'live'),
+  mode: lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline')),
   wranglerTracesDisabled: /"traces"\s*:\s*\{[^}]*"enabled"\s*:\s*false/.test(wranglerRaw),
   slackSocketModeDisabled: /"socket_mode_enabled"\s*:\s*false/.test(manifestRaw),
   workspaceDirs: {},
@@ -81,15 +77,18 @@ if (fixMode) {
   checks.wranglerBackup = await backupAndFixWrangler();
 }
 
-if (!lintMode) {
+if (liveMode) {
   checks.health = await http('/health');
   checks.status = await http('/status');
   checks.agentCard = await http('/.well-known/agent-card.json');
+}
+
+if (!lintMode) {
   checks.goose = gooseCommand();
   checks.ccConnect = command('cc-connect');
   checks.a2abridge = command('a2abridge');
   for (const skill of ['graphify', 'llm-council']) {
-    checks[`skill_${skill}`] = await access(`${process.env.USERPROFILE}\\.agents\\skills\\${skill}\\SKILL.md`).then(() => true).catch(() => false);
+    checks[`skill_${skill}`] = await access(path.join(os.homedir(), '.agents', 'skills', skill, 'SKILL.md')).then(() => true).catch(() => false);
   }
 }
 
@@ -100,5 +99,5 @@ if (jsonMode || !lintMode) {
 }
 
 const lintFailed = !checks.wranglerTracesDisabled || !checks.slackSocketModeDisabled;
-const liveFailed = !lintMode && (!checks.health?.ok || !checks.agentCard?.ok);
+const liveFailed = liveMode && (!checks.health?.ok || !checks.agentCard?.ok);
 if (lintFailed || liveFailed) process.exitCode = 1;
