@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, readdir, rmdir } from 'node:fs/promises';
+import { mkdtempSync } from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
@@ -186,4 +190,32 @@ test('daemon connects authenticated /ws/daemon and wakes immediate job claim on 
   for (const wake of wakes) if (wake === 'job_available') immediateClaims += 1;
   assert.equal(immediateClaims, 1);
   client.close();
+});
+
+test('bridge-doctor discovers Goose from the bundled Windows install path', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'bridge-doctor-test-'));
+  const home = path.join(root, 'user');
+  const install = path.join(root, 'Goose', 'resources', 'bin');
+  const nodeBin = path.join(root, 'nodebin');
+  const scripts = path.join(root, 'repo', 'scripts');
+  const doctor = path.join(scripts, 'bridge-doctor.mjs');
+  const fakeGoose = path.join(install, 'goose.exe');
+  const env = { ...process.env, USERPROFILE: home, GOOSE_EXE: '', PATH: nodeBin, GOOSE_TEST_MARKER: 'GOOSE_TEST_OK' };
+  try {
+    mkdirSync(install, { recursive: true });
+    mkdirSync(nodeBin, { recursive: true });
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(fakeGoose, '#!/bin/sh\nprintf "goose v1.61.1\\n"\n');
+    chmodSync(fakeGoose, 0o755);
+    const source = readFileSync(path.resolve('scripts/bridge-doctor.mjs'), 'utf8')
+      .replaceAll("'E:\\\\Downloads\\\\Goose\\\\resources\\\\bin\\\\goose.exe'", JSON.stringify(fakeGoose));
+    writeFileSync(doctor, source);
+    for (const file of ['wrangler.jsonc', 'local/slack/manifest.json']) {
+      const dest = path.join(root, 'repo', file); mkdirSync(path.dirname(dest), { recursive: true });
+      copyFileSync(path.resolve(file), dest);
+    }
+    const result = spawnSync(process.execPath, [doctor, '--json'], { cwd: path.join(root, 'repo'), env: { ...env, PATH: process.env.PATH }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /"goose": "1\.61\.1"/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

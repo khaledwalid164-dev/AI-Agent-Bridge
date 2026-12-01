@@ -36,6 +36,20 @@ function command(name, cmdArgs = ['--version']) {
   return r.status === 0 ? (r.stdout || r.stderr).trim().split(/\r?\n/)[0] : 'missing';
 }
 
+function gooseCommand() {
+  const candidates = [
+    process.env.GOOSE_EXE,
+    path.join(process.env.USERPROFILE ?? '', '.local', 'bin', 'goose.exe'),
+    process.env.GOOSE_BIN_DIR ? path.join(process.env.GOOSE_BIN_DIR, 'goose.exe') : null,
+    path.join('E:\\Downloads\\Goose\\resources\\bin', 'goose.exe'),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    const r = spawnSync(candidate, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    if (r.status === 0) return (r.stdout || r.stderr).trim().split(/\r?\n/)[0];
+  }
+  return command('goose');
+}
+
 async function backupAndFixWrangler() {
   const wranglerPath = path.join(repoRoot, 'wrangler.jsonc');
   const content = await readFile(wranglerPath, 'utf8');
@@ -71,7 +85,7 @@ if (!lintMode) {
   checks.health = await http('/health');
   checks.status = await http('/status');
   checks.agentCard = await http('/.well-known/agent-card.json');
-  checks.goose = command('goose');
+  checks.goose = gooseCommand();
   checks.ccConnect = command('cc-connect');
   checks.a2abridge = command('a2abridge');
   for (const skill of ['graphify', 'llm-council']) {
