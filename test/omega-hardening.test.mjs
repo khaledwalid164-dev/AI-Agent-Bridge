@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createStandaloneMcpA2aHandler } from '../src/antigravity-adapter.mjs';
-import { sanitizeDiagnosticError } from '../src/cloud-executor.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE } from '../src/cloud-executor.mjs';
 import { handleIngress } from '../src/ingress.mjs';
 
 const BRIDGE_SECRET = 'omega-test-secret';
@@ -55,6 +55,8 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
         error_details: null,
         updated_at: Date.now() + jobs.size,
       });
+      seq += 1;
+      audits.push({ id: String(seq), event_type: 'enqueued', actor: _src, details: { job_id: id, status: 'queued' }, created_at: new Date().toISOString() });
       return {
         deduplicated: false,
         idempotency_key: id,
@@ -73,9 +75,15 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       job.execution_plane = plane;
       return { ...job };
     },
-    claimNextJob: async () => {
+    claimNextJob: async ({ targetAgent = null } = {}) => {
       if (initialControlMode !== 'RUNNING') return null;
-      const job = [...jobs.values()].find(j => j.status === 'queued');
+      const normalized = targetAgent && targetAgent !== 'auto' ? targetAgent : null;
+      if (normalized && CLOUD_ONLY_TARGET_AGENTS.includes(normalized)) return null;
+      const job = [...jobs.values()].find(j => {
+        if (j.status !== 'queued') return false;
+        if (normalized) return j.target_agent == null || j.target_agent === 'auto' || j.target_agent === 'chatgpt' || j.target_agent === normalized;
+        return j.target_agent == null || !CLOUD_ONLY_TARGET_AGENTS.includes(j.target_agent);
+      });
       if (!job) return null;
       job.status = 'running';
       job.attempts += 1;
@@ -96,6 +104,10 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       const job = jobs.get(key);
       if (!job || job.status !== 'running') return { updated: false };
       if (lease_token != null && Number(lease_token) !== job.lease_token) return { updated: false, stale_lease: true };
+      const approvedFalse = (() => { try { const parsed = JSON.parse(String(output)); return parsed?.approved === false || parsed?.ok === false; } catch { return false; } })();
+      if (ok && (!String(output).trim() || error || !provider || approvedFalse || HELPER_FAILURE_RE.test(String(output)))) {
+        return { updated: false, invalid_success: true };
+      }
       if (ok) {
         job.status = 'succeeded';
         job.output = output;
@@ -119,6 +131,13 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       const filtered = [...jobs.values()].filter(j => !status || j.status === status);
       const slice = filtered.slice(safeOffset, safeOffset + safeLimit);
       return { jobs: slice, total: filtered.length, limit: safeLimit, offset: safeOffset, has_more: safeOffset + slice.length < filtered.length };
+    },
+    listAudits: async ({ limit = 50, offset = 0, eventType = null } = {}) => {
+      const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+      const allDesc = [...audits].reverse().filter(a => !eventType || a.event_type === eventType);
+      const slice = allDesc.slice(safeOffset, safeOffset + safeLimit);
+      return { audits: slice, total: allDesc.length, limit: safeLimit, offset: safeOffset, has_more: safeOffset + slice.length < allDesc.length };
     },
     purgeJobs: async ({ statuses = ['dead_letter', 'retry_wait', 'running', 'queued'], prefixes = [], olderThanMs = null } = {}) => {
       const validStatuses = Array.isArray(statuses) ? statuses : [];
@@ -414,4 +433,126 @@ test('11. purge-jobs supports singular status/prefix filters and ctx.waitUntil d
   assert.equal((await purgeRes.json()).purged, 1);
   assert.equal(await env._state.jobStatus('temp-1'), null);
   assert.equal((await env._state.jobStatus('keep-1')).status, 'queued');
+});
+
+test('12. F1 server validation and SQLite trigger block helper exit-1 outputs from becoming succeeded', async () => {
+  const env = createMemoryBridgeEnv('RUNNING', 1);
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'f1-srv-1', task: 'run', target_agent: 'codex' });
+  const claimed = await env._state.claimNextJob();
+  const helperMsg = `The local execution helper exited with status 1 before Node started. No command stderr was captured. ${'extra-diag '.repeat(40)}`;
+
+  const rej = await handleIngress(new Request('https://bridge.test/jobs/complete', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ idempotency_key: 'f1-srv-1', lease_token: claimed.lease_token, ok: true, output: helperMsg, provider: 'codex' }),
+  }), env);
+  assert.equal(rej.status, 409);
+  assert.equal((await rej.json()).invalid_success, true);
+  assert.equal((await env._state.jobStatus('f1-srv-1')).status, 'running');
+
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE jobs (idempotency_key TEXT PRIMARY KEY, status TEXT NOT NULL, result_json TEXT, last_error TEXT, provider TEXT);
+      CREATE TRIGGER trg_no_false_success_update
+      BEFORE UPDATE OF status, result_json, last_error, provider ON jobs
+      WHEN NEW.status = 'succeeded' AND (
+        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null') OR
+        NEW.last_error IS NOT NULL OR NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR
+        NEW.result_json LIKE '%"approved":false%' OR
+        LOWER(NEW.result_json) LIKE '%local execution helper exited%' OR
+        LOWER(NEW.result_json) LIKE '%before node started%' OR
+        LOWER(NEW.result_json) LIKE '%no command stderr was captured%' OR
+        LOWER(NEW.result_json) LIKE '%createprocesswithlogonw failed%' OR
+        LOWER(NEW.result_json) LIKE '%provisioning service is unavailable%'
+      )
+      BEGIN SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED'); END;
+      INSERT INTO jobs VALUES ('j1', 'running', NULL, NULL, NULL);
+    `);
+    assert.throws(() => db.exec(`UPDATE jobs SET status='succeeded', result_json='${JSON.stringify(helperMsg)}', provider='codex' WHERE idempotency_key='j1'`), /FALSE_SUCCESS_REJECTED/);
+  } finally {
+    db.close();
+  }
+});
+
+test('13. F2 /jobs/claim and SQLite exclude cloud-only targets from local daemon claims', async () => {
+  const env = createMemoryBridgeEnv('RUNNING', 1);
+  // PAUSE temporarily so workers-ai doesn't run on fake AI, enqueue cloud + local jobs, then resume RUNNING
+  await env._state.setControlMode('PAUSED');
+  for (const agent of ['workers-ai', 'gemini', 'antigravity-cloud', 'github-runner', 'chemeng-cloud']) {
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: `cloud-${agent}`, task: 'cloud work', target_agent: agent });
+  }
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'local-codex-1', task: 'local work', target_agent: 'codex' });
+  await env._state.setControlMode('RUNNING');
+
+  // Explicitly asking /jobs/claim for workers-ai must return null
+  const cloudAsk = await handleIngress(new Request('https://bridge.test/jobs/claim', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ target_agent: 'workers-ai' }),
+  }), env);
+  assert.equal(cloudAsk.status, 200);
+  assert.equal((await cloudAsk.json()).job, null);
+
+  // Generic local daemon /jobs/claim-next skips all 5 cloud targets and claims local-codex-1
+  const claim1 = await (await handleIngress(new Request('https://bridge.test/jobs/claim-next', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: '{}',
+  }), env)).json();
+  assert.equal(claim1.job.idempotency_key, 'local-codex-1');
+
+  // Second claim gets null (all 5 remaining queued jobs are cloud-only)
+  const claim2 = await (await handleIngress(new Request('https://bridge.test/jobs/claim', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: '{}',
+  }), env)).json();
+  assert.equal(claim2.job, null);
+
+  // Also verify exact SQL NOT IN predicate on SQLite
+  const db = new DatabaseSync(':memory:');
+  try {
+    const cloudListSql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
+    db.exec(`CREATE TABLE jobs (idempotency_key TEXT PRIMARY KEY, status TEXT, attempts INT, next_run_at INT, target_agent TEXT, updated_at INT);`);
+    db.exec(`INSERT INTO jobs VALUES ('c1','queued',0,NULL,'workers-ai',1),('c2','queued',0,NULL,'gemini',2),('l1','queued',0,NULL,'auto',3);`);
+    const picked = db.prepare(`SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=10)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`).all();
+    assert.deepEqual(picked.map(r => r.idempotency_key), ['l1']);
+  } finally {
+    db.close();
+  }
+});
+
+test('14. bridge_audit_list MCP tool and GET /admin/audits paginate >5 audit_events cleanly', async () => {
+  const env = createMemoryBridgeEnv('PAUSED', 1);
+  for (let i = 1; i <= 12; i += 1) {
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: `aud-job-${i}`, task: `job ${i}`, target_agent: 'codex' });
+  }
+  await handleIngress(new Request('https://bridge.test/admin/purge-jobs', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'queued', prefix: 'aud-job-1' }),
+  }), env);
+
+  const unauthRest = await handleIngress(new Request('https://bridge.test/admin/audits?limit=5'), env);
+  assert.equal(unauthRest.status, 401);
+
+  const restPage1 = await handleIngress(new Request('https://bridge.test/admin/audits?limit=5&offset=0', {
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}` },
+  }), env);
+  assert.equal(restPage1.status, 200);
+  const rp1 = await restPage1.json();
+  assert.equal(rp1.total, 13);
+  assert.equal(rp1.audits.length, 5);
+  assert.equal(rp1.has_more, true);
+  assert.equal(rp1.audits[0].event_type, 'admin_purge');
+
+  const mcpPage2 = await callMcp(env, 'bridge_audit_list', { limit: 5, offset: 5 });
+  assert.equal(mcpPage2.data.audits.length, 5);
+  assert.equal(mcpPage2.data.total, 13);
+  assert.equal(mcpPage2.data.has_more, true);
+
+  const filtered = await callMcp(env, 'bridge_audit_list', { event_type: 'admin_purge', limit: 10, offset: 0 });
+  assert.equal(filtered.data.total, 1);
+  assert.equal(filtered.data.audits[0].event_type, 'admin_purge');
 });

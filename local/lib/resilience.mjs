@@ -1,5 +1,21 @@
 export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, goose: 1, antigravity: 2, gemini: 3, 'workers-ai': 5 });
 
+export const CLOUD_ONLY_TARGET_AGENTS = new Set([
+  'workers-ai',
+  'gemini',
+  'antigravity-cloud',
+  'github-runner',
+  'antigravity-runner',
+  'chemeng-cloud',
+]);
+
+export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
+
+export function isHelperFailureOutput(value) {
+  const text = String(value ?? '').trim();
+  return !text || HELPER_FAILURE_RE.test(text);
+}
+
 export class ProviderSemaphore {
   #active = new Map();
   #waiting = new Map();
@@ -44,8 +60,39 @@ export class ProviderCircuitBreaker {
   }
 }
 
-export function sanitizeProviderError(value, secrets = []) {
-  let text = String(value ?? '').replace(/#< CLIXML[\s\S]*$/i, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
-  for (const secret of secrets) if (secret) text = text.replaceAll(secret, '[REDACTED]');
-  return text.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]').replace(/\b(?:ghp_|github_pat_|xoxb-|xapp-|AIza)[\w-]{12,}/g, '[REDACTED]').slice(0, 2048);
+export function sanitizeProviderError(value, secrets = [], maxLength = 2048) {
+  let text = String(value ?? '')
+    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  for (const secret of secrets) if (typeof secret === 'string' && secret.length >= 6) text = text.replaceAll(secret, '[REDACTED]');
+  text = text
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:ghp_|github_pat_|xox[baprs]-|xapp-|AIza|sk-|ntn_)[\w-]{12,}/g, '[REDACTED]')
+    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]');
+  if (text.length <= maxLength) return text;
+  return text.slice(-maxLength);
+}
+
+export function buildDiagnosticErrorDetails({
+  provider = null,
+  stage = 'exec',
+  mode = 'ask',
+  exitCode = null,
+  rootCause = '',
+  stderr = '',
+  stdout = '',
+  secrets = [],
+} = {}) {
+  const cleanRoot = sanitizeProviderError(rootCause || stderr || stdout, secrets, 1024);
+  const details = {
+    provider,
+    stage,
+    mode,
+    ...(exitCode !== null && exitCode !== undefined ? { exit_code: Number(exitCode) } : {}),
+    root_cause: cleanRoot,
+  };
+  if (stderr) details.stderr_tail = sanitizeProviderError(stderr, secrets, 800);
+  if (stdout) details.stdout_tail = sanitizeProviderError(stdout, secrets, 800);
+  return details;
 }

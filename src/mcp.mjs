@@ -240,6 +240,19 @@ export async function handleMcpRequest({
           },
         },
         {
+          name: 'bridge_audit_list',
+          description: 'List paginated immutable audit_events entries (admin/operator telemetry beyond the 5-item status window).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              event_type: { type: 'string', description: 'Optional audit event_type filter (e.g. admin_purge, succeeded).' },
+              limit: { type: 'integer', minimum: 1, maximum: 100 },
+              offset: { type: 'integer', minimum: 0 },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
           name: 'bridge_control',
           description: 'Read or update the BridgeState emergency control mode (RUNNING, PAUSED, STOPPED).',
           inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['RUNNING', 'PAUSED', 'STOPPED'] } }, additionalProperties: false },
@@ -279,6 +292,16 @@ export async function handleMcpRequest({
           offset: args.offset ?? 0,
         });
         value = Array.isArray(listed) ? { jobs: listed, total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false } : listed;
+      } else if (name === 'bridge_audit_list') {
+        if (typeof doState.listAudits !== 'function') {
+          value = { audits: [], total: 0, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
+        } else {
+          value = await doState.listAudits({
+            eventType: args.event_type ?? null,
+            limit: args.limit ?? 50,
+            offset: args.offset ?? 0,
+          });
+        }
       } else if (name === 'bridge_control') {
         value = args.mode ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };
       } else if (name === 'search') {

@@ -219,3 +219,45 @@ test('bridge-doctor discovers Goose from a platform-native install directory', {
     assert.equal(JSON.parse(result.stdout).goose, 'goose v1.61.1');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('F1: helper exit-1 and pre-start failures never report succeeded and preserve >400-char sanitized diagnostics', async () => {
+  const longDetail = `The local execution helper exited with status 1 before Node started. No command stderr was captured. #< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress"><AV>Boot</AV></Obj></Objs>\x1B[31mBearer super-secret-jwt-123456\x1B[0m ${'diagnostic-stack-context-detail '.repeat(22)}`;
+  const codexHelperFail = await runChatgptCodex('audit helper', { runner: async () => longDetail });
+  assert.equal(codexHelperFail.status, 'failed');
+  assert.ok(codexHelperFail.error.length > 400 && codexHelperFail.error.length <= 2048);
+  assert.doesNotMatch(codexHelperFail.error, /CLIXML|<Objs|\x1B\[|super-secret-jwt-123456/);
+  assert.equal(codexHelperFail.error_details.provider, 'codex');
+
+  let completedPayload;
+  const daemonOutcome = await processClaimedJob({
+    secret: 'fixture-secret',
+    job: { idempotency_key: 'f1-helper-fail', lease_token: 9, payload: { task: 'run' }, decision: { mode: 'ask' } },
+    request: async (route, _secret, body) => {
+      if (route === '/jobs/complete') { completedPayload = body; return { status: 'retry_wait' }; }
+      return { ok: true };
+    },
+    route: async () => ({ status: 'succeeded', provider: 'codex', output: longDetail }),
+  });
+  assert.equal(daemonOutcome.status, 'retry_wait');
+  assert.equal(completedPayload.ok, false);
+  assert.equal(completedPayload.output, '');
+  assert.ok(completedPayload.error.length > 400);
+  assert.doesNotMatch(completedPayload.error, /CLIXML|<Objs|super-secret-jwt-123456/);
+  assert.equal(completedPayload.error_details.stage, 'local-exec');
+  assert.ok(completedPayload.error_details.root_cause.length > 400);
+});
+
+test('F2: local daemon refuses executing cloud-only targets even if handed directly', async () => {
+  for (const cloudTarget of ['workers-ai', 'gemini', 'antigravity-cloud', 'github-runner', 'chemeng-cloud']) {
+    let routed = false;
+    const outcome = await processClaimedJob({
+      secret: 'fixture-secret',
+      job: { idempotency_key: `skip-${cloudTarget}`, target_agent: cloudTarget, lease_token: 1, payload: { task: 'ping' } },
+      request: async () => { throw new Error('Should not call worker endpoints'); },
+      route: async () => { routed = true; return { status: 'succeeded', output: 'NO' }; },
+    });
+    assert.equal(routed, false);
+    assert.equal(outcome.status, 'skipped_cloud_only');
+    assert.equal(outcome.skipped, true);
+  }
+});
