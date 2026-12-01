@@ -5,7 +5,7 @@ import path from 'node:path';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
-import { drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
+import { createDaemonWebSocketClient, drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
 test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async () => {
   const result = await runChatgptCodex('اقتباس " \' ` $() && || ;', { runner: async (provider, task, options) => {
@@ -160,4 +160,30 @@ test('rejected completion removes pending output and reports the conflict', asyn
     assert.equal(result.status, 'completion_rejected');
     assert.deepEqual(await readdir(outputDir), []);
   } finally { await rmdir(outputDir); }
+});
+
+test('daemon connects authenticated /ws/daemon and wakes immediate job claim on job_available', async () => {
+  const sockets = [];
+  const wakes = [];
+  const timers = [];
+  class FakeWebSocket {
+    constructor(url, options) { this.url = url; this.options = options; this.listeners = {}; sockets.push(this); }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+    send(value) { this.sent = value; }
+    close() {}
+    emit(name, event = {}) { this.listeners[name]?.(event); }
+  }
+  const client = createDaemonWebSocketClient({
+    workerUrl: 'https://bridge.test', secret: 'not-logged', WebSocketImpl: FakeWebSocket,
+    onWake: reason => wakes.push(reason), pingIntervalMs: 100, setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer: () => {},
+  });
+  assert.equal(sockets[0].url, 'wss://bridge.test/ws/daemon');
+  assert.deepEqual(sockets[0].options, { headers: { authorization: 'Bearer not-logged' } });
+  sockets[0].emit('open');
+  sockets[0].emit('message', { data: JSON.stringify({ type: 'job_available', idempotency_key: 'wake-test' }) });
+  assert.deepEqual(wakes, ['connected', 'job_available']);
+  let immediateClaims = 0;
+  for (const wake of wakes) if (wake === 'job_available') immediateClaims += 1;
+  assert.equal(immediateClaims, 1);
+  client.close();
 });

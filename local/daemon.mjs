@@ -8,6 +8,44 @@ import { sanitizeProviderError } from './lib/resilience.mjs';
 const workspace = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(process.env.HOME ?? '/tmp', 'ai-workspace'));
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
+
+export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebSocketImpl = globalThis.WebSocket, onWake = () => {}, onState = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, random = Math.random, pingIntervalMs = 25_000, watchdogMs = 60_000 } = {}) {
+  if (!secret) throw new Error('Bridge secret is required');
+  let socket = null, stopped = false, connected = false, attempt = 0, lastPong = now(), reconnectTimer = null;
+  let pingTimer = null;
+  const wsUrl = workerUrl.replace(/^http/i, 'ws') + '/ws/daemon';
+  const scheduleReconnect = () => {
+    if (stopped || reconnectTimer) return;
+    connected = false; onState({ connected: false });
+    reconnectTimer = setTimer(() => { reconnectTimer = null; connect(); }, fullJitterBackoff(attempt++, 1000, 60_000, random));
+  };
+  const connect = () => {
+    if (stopped || socket || typeof WebSocketImpl !== 'function') return;
+    try {
+      const ws = new WebSocketImpl(wsUrl, { headers: { authorization: `Bearer ${secret}` } }); socket = ws;
+      const add = (type, fn) => ws.addEventListener ? ws.addEventListener(type, fn) : ws.on?.(type, fn);
+      add('open', () => { connected = true; attempt = 0; lastPong = now(); onState({ connected: true }); onWake('connected'); });
+      add('message', event => {
+        const data = event?.data ?? event;
+        if (data === 'pong' || data?.toString?.() === 'pong') { lastPong = now(); return; }
+        try { if (JSON.parse(String(data))?.type === 'job_available') onWake('job_available'); } catch {}
+      });
+      const closed = () => { if (socket === ws) socket = null; scheduleReconnect(); };
+      add('close', closed); add('error', closed);
+    } catch { socket = null; scheduleReconnect(); }
+  };
+  const ping = () => {
+    if (stopped) return;
+    if (connected && socket) {
+      if (now() - lastPong > watchdogMs) { const stale = socket; socket = null; connected = false; try { stale.terminate?.(); stale.close?.(); } catch {} scheduleReconnect(); }
+      else try { socket.send('ping'); } catch { scheduleReconnect(); }
+    }
+    pingTimer = setTimer(ping, pingIntervalMs);
+  };
+  connect(); pingTimer = setTimer(ping, pingIntervalMs);
+  return { get connected() { return connected; }, get url() { return wsUrl; }, reconnect: connect, close() { stopped = true; clearTimer(pingTimer); if (reconnectTimer) clearTimer(reconnectTimer); try { socket?.close?.(); } catch {} socket = null; connected = false; } };
+}
 
 export function prepareRuntimeEnvironment(env = process.env, platform = process.platform, base = workspace) {
   env.CODEX_HOME = path.join(base, 'home', '.codex');
@@ -149,16 +187,33 @@ async function main() {
   const secret = await readBridgeSecret();
   const logDir = path.join(workspace, 'logs');
   await mkdir(logDir, { recursive: true });
-  for (;;) {
+  let wakeRequested = true;
+  let draining = false;
+  let lastPoll = 0;
+  createDaemonWebSocketClient({ secret, onWake: () => { wakeRequested = true; } });
+  const runDrain = async () => {
+    if (draining) return;
+    draining = true;
     try {
       const count = await drainConcurrentJobs({ secret, onResult: async result => {
         const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret])}` : '';
         await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${result.idempotency_key} status=${result.status}${error}\n`);
       } });
-      if (count === 0) await sleep(60_000);
+      if (count === 0) lastPoll = Date.now();
+    } finally { draining = false; }
+  };
+  for (;;) {
+    try {
+      const now = Date.now();
+      if (wakeRequested || now - lastPoll >= 60_000) {
+        wakeRequested = false;
+        lastPoll = now;
+        void runDrain().catch(error => appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
+      }
+      await sleep(1000);
     } catch (error) {
       await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
-      await sleep(60_000);
+      await sleep(5000);
     }
   }
 }
