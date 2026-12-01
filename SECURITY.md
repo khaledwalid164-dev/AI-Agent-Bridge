@@ -1,7 +1,9 @@
 # Security Policy
 
 ## Reporting a Vulnerability
-This repository is currently **Private** while historical commit audits and token rotations complete. Do **not** open public issues containing secrets, webhook signing keys, or raw stack traces. Report security issues directly to the repository owner (`@khaledwalid164-dev`).
+Please do **not** open public issues containing exploit details, secrets, webhook signing keys, personal data, or raw stack traces. Use GitHub's private vulnerability reporting for this repository when available; otherwise contact the repository owner (`@khaledwalid164-dev`) privately. Include the affected commit or version, impact, and reproducible steps, but redact credentials and customer data. The maintainer will acknowledge reports and coordinate a fix and disclosure timeline with the reporter.
+
+Never commit credentials, tokens, OAuth files, `.env` files, or local runtime state. If a credential is exposed, revoke or rotate it immediately; removing it from the current tree does not remove it from Git history.
 
 ## Security Controls Enforced
 - **Fail-Closed Ingress:** All webhook endpoints validate cryptographic HMAC signatures (`verifyBridgeHmac`, `verifySlackSignature`, `verifyNotionSignature`, Linear SHA-256 hex) and 32 KiB body caps before Durable Object storage.

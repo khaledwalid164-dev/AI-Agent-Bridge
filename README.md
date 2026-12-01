@@ -1,6 +1,6 @@
 # AI-Agent-Bridge
 
-AI-Agent-Bridge is a zero-cost, event-driven control plane for authenticated agent tasks. Git stores code and approved decisions; the Cloudflare SQLite Durable Object stores operational task state. Slack, Notion, and email act as authenticated triggers or read-only projections.
+AI-Agent-Bridge v3.3 is a zero-cost, event-driven control plane for authenticated agent tasks. Git stores code and approved decisions; the Cloudflare SQLite Durable Object stores operational task state. Slack, Notion, and email act as authenticated triggers or read-only projections. Local Windows runtime data, temporary files, logs, and worktrees are confined to `E:\AI-Workspace` by the supplied setup and runtime configuration.
 
 ## Architecture
 
@@ -63,6 +63,8 @@ Authenticate with `npx wrangler login`, then configure each required Worker secr
 
 - Health: <https://ai-agent-bridge.khaledwalid164.workers.dev/health>
 - A2A agent card: <https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent-card.json>
+- A2A public signing keys: <https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/jwks.json>
+- MCP Streamable HTTP: `POST /mcp` (OAuth 2.1 authorization code with PKCE)
 - Slack ingress: `/webhooks/slack`
 - Email ingress: `/webhooks/email`
 - Notion ingress: `/webhooks/notion`
@@ -84,6 +86,8 @@ Run the live preflight with `npm run doctor`.
 
 ## ChatGPT, cloud, and local execution
 
+The Worker serves MCP Streamable HTTP JSON-RPC and OAuth 2.1 discovery/PKCE endpoints. A2A v1.0 agent-card responses use detached ES256 JWS signatures; the matching public key is served from `/.well-known/jwks.json`. Cloud execution is event-driven and quota-bound: GitHub Actions is not an always-on runner, while the optional Oracle Always Free deployment depends on account and capacity eligibility. The local Windows daemon uses `E:\AI-Workspace` for operational data, caches, logs, and worktrees; it runs only while the machine is available.
+
 | Path | Role | Availability and cost guardrail |
 |---|---|---|
 | Cloudflare Edge + SQLite Durable Object | Signed ingress, OAuth MCP, durable queue, Workers AI fallback | Free-tier quotas apply; no paid Workers plan assumed |
@@ -92,5 +96,7 @@ Run the live preflight with `npm run doctor`.
 | Optional Oracle VM | Local daemon on an Always Free eligible ARM instance | Requires an available free instance and the owner's own authenticated CLI sessions; no availability guarantee |
 | ChatGPT custom MCP | OAuth access to Bridge tools | Current OpenAI documentation requires a supported Business or Enterprise/Edu workspace; Plus alone is insufficient |
 | A2A v1.0 and ChemEng MCP | Signed agent discovery and local engineering calculations | JWS private key stays in Worker secrets; engineering tools run locally |
+
+For optional open-access literature lookup in the ChemEng showcase, use [`cyanheads/openalex-mcp-server`](https://github.com/cyanheads/openalex-mcp-server). No OpenAlex service is required by the core bridge.
 
 For the credentialless adapter demo, run `node --test test/chatgpt-codex-bridge.test.mjs test/chatgpt-oauth-mcp.test.mjs`. The full routing CLI is `node local/bridge-router.mjs --provider chatgpt --mode ask --task "Summarize bridge status"`; it requires a signed-in Codex CLI. See [ChatGPT integration](docs/chatgpt-integration.md) for the current product limitation and OAuth setup.
