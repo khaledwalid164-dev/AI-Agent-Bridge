@@ -54,13 +54,13 @@ jobs:
           "$install_dir/goose" --version
 
       - name: Setup Python ChemEng stack when requested
-        if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' }}
+        if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' || inputs.target_agent == 'chemeng-cloud' }}
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - name: Install CoolProp for ChemEng cloud jobs
-        if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' }}
+        if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' || inputs.target_agent == 'chemeng-cloud' }}
         run: pip install --no-cache-dir CoolProp thermo chemicals
 
       - name: Execute cloud task & report back to Bridge Worker
@@ -78,7 +78,10 @@ jobs:
         run: |
           node --input-type=module - << 'EOF'
           const started = Date.now();
-          const { execFileSync } = await import('node:child_process');
+          const { execFile } = await import('node:child_process');
+          const { promisify } = await import('node:util');
+          const runFile = promisify(execFile);
+          const { sanitizeProviderError } = await import('./local/lib/resilience.mjs');
           const { appendFileSync } = await import('node:fs');
           let ok = false;
           let output = '';
@@ -91,7 +94,7 @@ jobs:
           }
           let heartbeatBusy = false;
           const heartbeat = setInterval(async () => {
-            if (heartbeatBusy) return;
+            if (!bridgeJob || heartbeatBusy) return;
             heartbeatBusy = true;
             try {
               await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/heartbeat', {
@@ -105,14 +108,14 @@ jobs:
           try {
             if (provider === 'goose') {
               if (!process.env.GOOGLE_API_KEY) throw new Error('GEMINI_API_KEY GitHub Secret is not configured');
-              output = execFileSync('goose', [
+              output = (await runFile('goose', [
                 'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
                 '--model', process.env.GOOSE_MODEL || 'gemini-3.1-flash-lite', '--text', process.env.TASK_TEXT,
-              ], { encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024 }).trim();
+              ], { encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024, shell: false })).stdout.trim();
               ok = Boolean(output);
               if (!ok) error = 'Goose returned empty output';
             } else if (provider === 'chemeng-cloud') {
-              output = execFileSync('python3', ['-c', 'import json, CoolProp.CoolProp as CP; T=CP.PropsSI("T","P",101325.0,"Q",0,"Water"); print(json.dumps({"T_sat_K":round(T,4),"status":"CLOUD_CHEMENG_OK"}))'], { encoding: 'utf8' }).trim();
+              output = (await runFile('python3', ['-c', 'import json, CoolProp.CoolProp as CP; T=CP.PropsSI("T","P",101325.0,"Q",0,"Water"); print(json.dumps({"T_sat_K":round(T,4),"status":"CLOUD_CHEMENG_OK"}))'], { encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
               ok = true;
             } else if (process.env.GEMINI_API_KEY) {
               provider = 'gemini';
@@ -129,9 +132,11 @@ jobs:
               error = 'No cloud executor configured in runner';
             }
           } catch (err) {
-            error = String(err.message || err).slice(0, 1500);
+            error = sanitizeProviderError(err.message || err, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]);
           }
           clearInterval(heartbeat);
+          output = sanitizeProviderError(output, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY], 8000);
+          error = error ? sanitizeProviderError(error, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]) : null;
 
           if (!bridgeJob) {
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;
@@ -158,4 +163,5 @@ jobs:
             })
           });
           if (!completed.ok) throw new Error(`Bridge completion HTTP ${completed.status}`);
+          if (!ok) throw new Error(error || 'Cloud task failed');
           EOF

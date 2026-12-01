@@ -11,6 +11,25 @@ import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from
 import { routeLocalTask } from '../local/bridge-router.mjs';
 import { createDaemonWebSocketClient, drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
+test('Codex nonzero exit preserves sanitized stderr through router and daemon completion', async () => {
+  let completion;
+  await processClaimedJob({
+    secret: 'diagnostic-fixture-secret',
+    job: { idempotency_key: 'diagnostic-chain', target_agent: 'codex', lease_token: 1, payload: { task: 'diagnostic' }, decision: {} },
+    request: async (route, secret, body) => { completion = body; return { status: 'retry_wait' }; },
+    route: (task, options) => routeLocalTask(task, { ...options, runner: async () => {
+      const error = new Error('Controlled command failure');
+      error.exitCode = 7;
+      error.stderr = '\u001b[31m' + 'real diagnostic context '.repeat(28) + '\u001b[0m';
+      throw error;
+    } }),
+  });
+  assert.equal(completion.ok, false);
+  assert.equal(completion.error_details.exit_code, 7);
+  assert.ok(completion.error_details.stderr_tail.length > 400);
+  assert.doesNotMatch(completion.error_details.stderr_tail, /\u001b\[/);
+});
+
 test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async () => {
   const result = await runChatgptCodex('اقتباس " \' ` $() && || ;', { runner: async (provider, task, options) => {
     assert.equal(provider.name, 'codex');
