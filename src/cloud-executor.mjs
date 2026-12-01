@@ -98,6 +98,9 @@ async function runWorkersAiDirect({ env, task, startedAt }) {
 export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false } = {}) {
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
+  if (target === 'goose') {
+    return daemonsConnected === 0;
+  }
   if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
     return Boolean(env.GEMINI_API_KEY || env.AI);
   }
@@ -107,8 +110,8 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
     return Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO);
   }
-  if (target === 'auto') {
-    return daemonsConnected === 0 && Boolean(env.GEMINI_API_KEY || env.AI);
+  if (target === 'auto' || target === 'codex') {
+    return daemonsConnected === 0;
   }
   if (target === 'chatgpt') {
     return daemonsConnected === 0 && Boolean(fallback) && Boolean(env.GEMINI_API_KEY || env.AI);
@@ -131,31 +134,96 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     return null;
   }
 
+  if (target === 'goose' && daemonsConnected === 0) {
+    let dispatchError = null;
+    if (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO) {
+      try {
+        return await dispatchGitHubCloudRunner({ job, leaseToken, env, fetchImpl });
+      } catch (error) {
+        dispatchError = error;
+      }
+    }
+    if (env.GEMINI_API_KEY) {
+      try {
+        const gemini = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl });
+        return {
+          ...gemini,
+          provider: 'gemini',
+          output: `[Cloud fallback: GitHub Actions Goose runner was unavailable; Gemini handled this task.]\n\n${gemini.output}`,
+          fallbackNote: dispatchError ? 'GitHub Actions Goose dispatch failed; Gemini handled the task.' : 'GitHub Actions Goose runner is not configured; Gemini handled the task.',
+        };
+      } catch (error) {
+        if (!env.AI) throw error;
+      }
+    }
+    if (env.AI) {
+      const result = await runWorkersAiDirect({ env, task: job.task, startedAt });
+      return {
+        ...result,
+        output: `[Cloud fallback: GitHub Actions Goose and Gemini were unavailable; Workers AI handled this task.]\n\n${result.output}`,
+        fallbackNote: 'GitHub Actions Goose and Gemini were unavailable; Workers AI handled the task.',
+      };
+    }
+    if (dispatchError) throw new Error(`Goose cloud dispatch failed and no Gemini or Workers AI fallback is configured: ${dispatchError.message}`);
+    throw new Error('Local Goose was offline and no GitHub runner, Gemini, or Workers AI fallback is configured.');
+  }
+
   const wantsCloudGemini =
     target === 'gemini' ||
     target === 'gemini-api' ||
     target === 'antigravity-cloud' ||
     (target === 'antigravity' && daemonsConnected === 0) ||
-    (target === 'auto' && daemonsConnected === 0) ||
+    ((target === 'auto' || target === 'codex') && daemonsConnected === 0) ||
     (target === 'chatgpt' && job.fallback && daemonsConnected === 0);
 
   if (!wantsCloudGemini) {
     return null;
   }
 
-  if (env.GEMINI_API_KEY) {
+  const offlineLocalTarget = target === 'codex' || target === 'auto';
+  if (env.GEMINI_API_KEY && offlineLocalTarget) {
     try {
       const agyRes = await executeAntigravityCloud({
         prompt: job.task,
         mode: job.mode || 'router',
-        model: env.GEMINI_MODEL || null,
+        models: [env.ANTIGRAVITY_MODEL || 'gemini-2.5-flash'],
         env,
         fetchImpl,
       });
       return {
         ...agyRes,
-        provider: target === 'gemini' || target === 'gemini-api' ? 'gemini' : 'antigravity-cloud',
+        provider: 'antigravity-cloud',
+        output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Antigravity Cloud completed this task.]\n\n${agyRes.output}`,
       };
+    } catch (geminiErr) {
+      try {
+        const geminiRes = await executeAntigravityCloud({
+          prompt: job.task,
+          mode: job.mode || 'router',
+          models: [env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite'],
+          env,
+          fetchImpl,
+        });
+        return {
+          ...geminiRes,
+          provider: 'gemini',
+          output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Gemini handled this task after the Antigravity Cloud attempt.]\n\n${geminiRes.output}`,
+        };
+      } catch (fallbackErr) {
+        if (!env.AI) throw new Error(`Local ${target} runtime was offline; Antigravity Cloud and Gemini fallbacks failed: ${geminiErr?.message ?? geminiErr}; ${fallbackErr?.message ?? fallbackErr}`);
+        const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt });
+        return {
+          ...workersResult,
+          output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task after Antigravity Cloud and Gemini fallback attempts.]\n\n${workersResult.output}`,
+        };
+      }
+    }
+  }
+
+  if (env.GEMINI_API_KEY) {
+    try {
+      const agyRes = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', model: env.GEMINI_MODEL || null, env, fetchImpl });
+      return { ...agyRes, provider: target === 'gemini' || target === 'gemini-api' ? 'gemini' : 'antigravity-cloud' };
     } catch (geminiErr) {
       if (!env.AI) throw geminiErr;
       return runWorkersAiDirect({ env, task: job.task, startedAt });
@@ -163,7 +231,18 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   }
 
   if (env.AI) {
-    return runWorkersAiDirect({ env, task: job.task, startedAt });
+    const result = await runWorkersAiDirect({ env, task: job.task, startedAt });
+    if (offlineLocalTarget) {
+      return {
+        ...result,
+        output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task.]\n\n${result.output}`,
+      };
+    }
+    return result;
+  }
+
+  if (offlineLocalTarget) {
+    throw new Error(`Local ${target === 'codex' ? 'Codex' : 'agent'} was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured.`);
   }
 
   return null;

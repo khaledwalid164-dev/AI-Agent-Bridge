@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeOnCloud } from '../src/cloud-executor.mjs';
+import { executeOnCloud, isCloudEligible } from '../src/cloud-executor.mjs';
 
 test('cloud-executor runs workers-ai directly when AI binding exists', async () => {
   const res = await executeOnCloud({
@@ -12,11 +12,76 @@ test('cloud-executor runs workers-ai directly when AI binding exists', async () 
   assert.equal(res.output, 'CLOUD-24X7-OK');
 });
 
-test('cloud-executor returns null for local-only agents like codex', async () => {
+test('cloud-executor keeps connected Codex local and fails fast when offline with no cloud provider', async () => {
   const res = await executeOnCloud({
     env: {},
     job: { idempotency_key: 'k2', mode: 'router', target_agent: 'codex', task: 'check repo' },
-    leaseToken: 1
+    leaseToken: 1,
+    daemonsConnected: 1,
   });
   assert.equal(res, null);
+  await assert.rejects(
+    executeOnCloud({ env: {}, job: { idempotency_key: 'k2-offline', target_agent: 'codex', task: 'check repo' }, daemonsConnected: 0 }),
+    /Local Codex was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured/,
+  );
+});
+
+test('offline Goose routes to the GitHub Actions runner and preserves the Goose target', async () => {
+  assert.equal(isCloudEligible({ targetAgent: 'goose', daemonsConnected: 0, env: { GITHUB_DISPATCH_TOKEN: 'test-token', GITHUB_REPO: 'owner/repo' } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'goose', daemonsConnected: 1, env: { GITHUB_DISPATCH_TOKEN: 'test-token', GITHUB_REPO: 'owner/repo' } }), false);
+  let requestBody;
+  const result = await executeOnCloud({
+    env: { GITHUB_DISPATCH_TOKEN: 'test-token', GITHUB_REPO: 'owner/repo' },
+    job: { idempotency_key: 'goose-job', target_agent: 'goose', task: 'Summarize this task' },
+    leaseToken: 8,
+    daemonsConnected: 0,
+    fetchImpl: async (_url, init) => { requestBody = JSON.parse(init.body); return new Response(null, { status: 204 }); },
+  });
+  assert.equal(result.provider, 'github-runner');
+  assert.equal(result.asyncDispatched, true);
+  assert.equal(requestBody.client_payload.target_agent, 'goose');
+});
+
+test('offline Goose falls back to Gemini when GitHub dispatch fails', async () => {
+  const result = await executeOnCloud({
+    env: { GITHUB_DISPATCH_TOKEN: 'test-token', GITHUB_REPO: 'owner/repo', GEMINI_API_KEY: 'test-gemini-key' },
+    job: { idempotency_key: 'goose-fallback', target_agent: 'goose', task: 'Answer briefly' },
+    daemonsConnected: 0,
+    fetchImpl: async url => {
+      if (String(url).includes('/dispatches')) return new Response('', { status: 503 });
+      return Response.json({ candidates: [{ content: { parts: [{ text: 'GEMINI-FALLBACK-OK' }] } }] });
+    },
+  });
+  assert.equal(result.provider, 'gemini');
+  assert.match(result.output, /GitHub Actions Goose runner was unavailable/);
+  assert.match(result.output, /GEMINI-FALLBACK-OK/);
+  await assert.rejects(
+    executeOnCloud({ env: {}, job: { idempotency_key: 'goose-no-provider', target_agent: 'goose', task: 'Answer' }, daemonsConnected: 0 }),
+    /Local Goose was offline and no GitHub runner, Gemini, or Workers AI fallback is configured/,
+  );
+});
+
+test('offline Codex uses Antigravity, Gemini, then Workers AI with an explicit offline note', async () => {
+  const modelCalls = [];
+  const result = await executeOnCloud({
+    env: { GEMINI_API_KEY: 'test-gemini-key', AI: { run: async () => ({ response: 'WORKERS-AI-LAST-RESORT' }) } },
+    job: { idempotency_key: 'codex-offline', target_agent: 'codex', task: 'Answer briefly' },
+    daemonsConnected: 0,
+    fetchImpl: async url => {
+      modelCalls.push(String(url));
+      return new Response('provider unavailable', { status: 503 });
+    },
+  });
+  assert.equal(isCloudEligible({ targetAgent: 'codex', daemonsConnected: 0, env: { AI: {} } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'codex', daemonsConnected: 1, env: { AI: {} } }), false);
+  assert.equal(modelCalls.length, 2);
+  assert.match(modelCalls[0], /gemini-2\.5-flash:generateContent/);
+  assert.match(modelCalls[1], /gemini-3\.1-flash-lite:generateContent/);
+  assert.equal(result.provider, 'workers-ai');
+  assert.match(result.output, /local Codex was offline/);
+  assert.match(result.output, /WORKERS-AI-LAST-RESORT/);
+  await assert.rejects(
+    executeOnCloud({ env: {}, job: { idempotency_key: 'codex-no-provider', target_agent: 'codex', task: 'Answer' }, daemonsConnected: 0 }),
+    /Local Codex was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured/,
+  );
 });
