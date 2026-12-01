@@ -1,8 +1,28 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { runProvider, runBuilderReviewer, routeTask, PROVIDERS } from '../../scripts/bridge-router.mjs';
 import { sanitizeProviderError } from '../lib/resilience.mjs';
 
 const readOnlyModes = new Set(['ask', 'plan', 'review', 'council']);
+
+function authArgs() {
+  const home = process.env.CODEX_HOME;
+  return home && existsSync(path.join(home, 'auth.json')) ? ['-c', 'cli_auth_credentials_store="file"'] : [];
+}
+
+async function executeBuilderCommand(command, args, cwd) {
+  if (command === 'codex') {
+    return runProvider({ name: 'codex', command: 'codex', args: () => [...authArgs(), 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'] }, args[1], { cwd });
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    let error = '';
+    child.stderr.on('data', chunk => { error += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(error || `${command} exited ${code}`)));
+  });
+}
 
 async function collectDiff(worktree) {
   return new Promise((resolve, reject) => {
@@ -31,7 +51,7 @@ export async function runChatgptCodex(task, { mode = 'ask', worktree, runner = r
   if (!readOnlyModes.has(mode) && mode !== 'builder-reviewer') throw new Error(`Unsupported mode: ${mode}`);
   if (mode === 'builder-reviewer') {
     try {
-      const result = await builderRun(task, { ...options, ...(worktree ? { worktree } : {}), getDiff, review });
+      const result = await builderRun(task, { ...options, ...(worktree ? { worktree } : {}), getDiff, review, exec: options.exec ?? executeBuilderCommand });
       return result.approved === true
         ? { status: 'succeeded', approved: true, provider: 'codex', output: JSON.stringify(result) }
         : { status: 'blocked', approved: false, provider: 'codex', reason: String(result.feedback ?? 'Reviewer did not approve') };
@@ -41,9 +61,7 @@ export async function runChatgptCodex(task, { mode = 'ask', worktree, runner = r
   }
   const provider = {
     name: 'codex', command: 'codex',
-    args: () => mode === 'builder-reviewer'
-      ? ['exec', '--skip-git-repo-check', '-']
-      : ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
+    args: () => [...authArgs(), 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
   };
   try {
     const output = await runner(provider, task, { ...options, cwd: mode === 'builder-reviewer' ? worktree : options.cwd });

@@ -2,6 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { runChatgptCodex } from './providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './lib/resilience.mjs';
+import { sanitizeProviderError } from './lib/resilience.mjs';
 import { routeTask } from '../scripts/bridge-router.mjs';
 
 export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
@@ -49,5 +50,5 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
+  main().catch(error => { process.stderr.write(`${sanitizeProviderError(error.message, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY])}\n`); process.exitCode = 1; });
 }

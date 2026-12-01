@@ -56,9 +56,9 @@ export async function bridgeRequest(route, secret, body = {}, request = fetch) {
   return data;
 }
 
-export async function processClaimedJob({ secret, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000 } = {}) {
+export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000 } = {}) {
   if (!secret) throw new Error('Bridge secret is required');
-  const { job } = await request('/jobs/claim-next', secret);
+  const job = suppliedJob ?? (await request('/jobs/claim-next', secret)).job;
   if (!job) return null;
   const key = job.idempotency_key;
   const lease = job.lease_token;
@@ -104,6 +104,26 @@ export async function processClaimedJob({ secret, request = bridgeRequest, route
   return { idempotency_key: key, status: completed.status ?? (succeeded ? 'succeeded' : 'failed') };
 }
 
+export async function drainConcurrentJobs({ secret, request = bridgeRequest, processJob = processClaimedJob, maxConcurrent = 5, onResult = async () => {} } = {}) {
+  if (!secret) throw new Error('Bridge secret is required');
+  const limit = Math.min(5, Math.max(1, Math.floor(Number(maxConcurrent) || 1)));
+  const active = new Set();
+  let claimed = 0;
+  for (;;) {
+    while (active.size < limit) {
+      const { job } = await request('/jobs/claim-next', secret);
+      if (!job) break;
+      claimed += 1;
+      const running = Promise.resolve().then(() => processJob({ secret, request, job }))
+        .then(result => onResult(result), error => onResult({ idempotency_key: job.idempotency_key, status: 'error', error }))
+        .finally(() => active.delete(running));
+      active.add(running);
+    }
+    if (!active.size) return claimed;
+    await Promise.race(active);
+  }
+}
+
 async function main() {
   prepareRuntimeEnvironment();
   await Promise.all(['home/.codex', 'tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
@@ -112,9 +132,11 @@ async function main() {
   await mkdir(logDir, { recursive: true });
   for (;;) {
     try {
-      const result = await processClaimedJob({ secret });
-      if (result) await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${result.idempotency_key} status=${result.status}\n`);
-      else await sleep(60_000);
+      const count = await drainConcurrentJobs({ secret, onResult: async result => {
+        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret])}` : '';
+        await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${result.idempotency_key} status=${result.status}${error}\n`);
+      } });
+      if (count === 0) await sleep(60_000);
     } catch (error) {
       await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
       await sleep(60_000);

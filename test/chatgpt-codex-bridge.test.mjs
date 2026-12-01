@@ -3,7 +3,7 @@ import test from 'node:test';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
-import { prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
+import { drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
 test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async () => {
   const result = await runChatgptCodex('اقتباس " \' ` $() && || ;', { runner: async (provider, task, options) => {
@@ -106,4 +106,23 @@ test('daemon confines Codex, npm, temp and state paths to E on Windows', () => {
   }
   assert.match(env.PATH, /Goose/);
   assert.match(env.PATH, /npm-global/);
+});
+
+test('burst drain claims distinct jobs with bounded concurrent execution', async () => {
+  const pending = Array.from({ length: 4 }, (_, i) => ({ idempotency_key: `job-${i}` }));
+  let active = 0;
+  let peak = 0;
+  const claimed = await drainConcurrentJobs({
+    secret: 'fixture-secret', maxConcurrent: 2,
+    request: async () => ({ job: pending.shift() ?? null }),
+    processJob: async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      active -= 1;
+      return { status: 'succeeded' };
+    },
+  });
+  assert.equal(claimed, 4);
+  assert.equal(peak, 2);
 });
