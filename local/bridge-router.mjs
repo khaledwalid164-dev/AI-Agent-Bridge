@@ -30,7 +30,13 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
     if (canonical === 'chatgpt' || canonical === 'codex') {
       const result = await runChatgptCodex(task, { mode, runner, ...options });
-      if (result.status === 'failed') throw new Error(result.error);
+      if (result.status === 'failed') {
+        const error = new Error(result.error);
+        error.exitCode = result.error_details?.exit_code;
+        error.stderr = result.error_details?.stderr_tail ?? '';
+        error.stdout = result.error_details?.stdout_tail ?? '';
+        throw error;
+      }
       return result;
     }
     const result = await routeTask(task, { targetAgent: provider === 'antigravity' ? 'agy' : provider, ...options });
