@@ -9,6 +9,30 @@ const workspace = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win3
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+export function prepareRuntimeEnvironment(env = process.env, platform = process.platform, base = workspace) {
+  env.CODEX_HOME = path.join(base, 'home', '.codex');
+  env.TEMP = path.join(base, 'tmp');
+  env.TMP = path.join(base, 'tmp');
+  env.NPM_CONFIG_CACHE = path.join(base, 'npm-cache');
+  env.BRIDGE_STATE_DIR = path.join(base, 'state');
+  env.BRIDGE_TEMP_DIR = path.join(base, 'tmp');
+  if (platform === 'win32') {
+    const additions = [
+      'E:\\Downloads\\Goose\\resources\\bin',
+      path.join(base, 'npm-global'),
+      path.join(env.USERPROFILE ?? '', '.local', 'bin'),
+      path.join(env.APPDATA ?? '', 'npm'),
+    ];
+    const seen = new Set();
+    env.PATH = [...additions, ...(env.PATH ?? '').split(';')].filter(dir => {
+      if (!dir || seen.has(dir.toLowerCase())) return false;
+      seen.add(dir.toLowerCase());
+      return true;
+    }).join(';');
+  }
+  return env;
+}
+
 export async function readBridgeSecret() {
   if (process.env.BRIDGE_SECRET) return process.env.BRIDGE_SECRET;
   const candidates = [process.env.BRIDGE_SECRET_FILE, path.join(workspace, 'secrets', 'bridge-secret.txt')].filter(Boolean);
@@ -81,6 +105,8 @@ export async function processClaimedJob({ secret, request = bridgeRequest, route
 }
 
 async function main() {
+  prepareRuntimeEnvironment();
+  await Promise.all(['home/.codex', 'tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
   const secret = await readBridgeSecret();
   const logDir = path.join(workspace, 'logs');
   await mkdir(logDir, { recursive: true });

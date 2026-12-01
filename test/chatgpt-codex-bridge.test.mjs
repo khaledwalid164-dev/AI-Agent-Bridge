@@ -3,7 +3,7 @@ import test from 'node:test';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
-import { processClaimedJob } from '../local/daemon.mjs';
+import { prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
 test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async () => {
   const result = await runChatgptCodex('اقتباس " \' ` $() && || ;', { runner: async (provider, task, options) => {
@@ -97,4 +97,13 @@ test('daemon renews the claimed lease during a slow provider run and completes i
   const complete = calls.find(call => call.path === '/jobs/complete');
   assert.equal(complete.body.ok, false);
   assert.equal(complete.body.blocked, true);
+});
+
+test('daemon confines Codex, npm, temp and state paths to E on Windows', () => {
+  const env = prepareRuntimeEnvironment({ PATH: 'C:\\Windows', USERPROFILE: 'C:\\Users\\test', APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }, 'win32', 'E:\\AI-Workspace');
+  for (const name of ['CODEX_HOME', 'TEMP', 'TMP', 'NPM_CONFIG_CACHE', 'BRIDGE_STATE_DIR', 'BRIDGE_TEMP_DIR']) {
+    assert.match(env[name], /^E:/);
+  }
+  assert.match(env.PATH, /Goose/);
+  assert.match(env.PATH, /npm-global/);
 });
