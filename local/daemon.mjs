@@ -114,10 +114,10 @@ async function main() {
     try {
       const result = await processClaimedJob({ secret });
       if (result) await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${result.idempotency_key} status=${result.status}\n`);
-      else await sleep(15_000);
+      else await sleep(60_000);
     } catch (error) {
       await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
-      await sleep(15_000);
+      await sleep(60_000);
     }
   }
 }

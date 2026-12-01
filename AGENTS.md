@@ -1,7 +1,7 @@
 # AI-Agent-Bridge — Shared Engineering Contract
 
 ## Non-Negotiable Invariants
-1. **Strict `$0` Budget:** Cloudflare Workers Free, Workers AI Free, Gemini Free, GitHub Actions Free, ChatGPT Plus OAuth, and MIT/Apache-2.0/BSD OSS only. Keep `traces.enabled = false` and `logs.invocation_logs = false` in `wrangler.jsonc`.
+1. **Strict `$0` Budget:** Cloudflare Workers Free, Workers AI Free, eligible Gemini Free usage, finite GitHub Actions free minutes, existing Codex CLI subscription login, and MIT/Apache-2.0/BSD OSS only. A ChatGPT Plus subscription alone does not establish custom MCP access. Keep `traces.enabled = false` and `logs.invocation_logs = false` in `wrangler.jsonc`.
 2. **Strict `E:\AI-Workspace\` Isolation:** Never write caches, logs, venvs, models, temp files, or git worktrees to `C:\`.
 3. **Zero Secrets & Zero Fabrication:** Never print, log, or commit API keys, bearer tokens, or OAuth PINs. Never claim a test or deploy passed without real command output.
 4. **No Test Tampering:** Never pass a verification gate by deleting, skipping, or weakening existing assertions. If `AGENTS.md` conflicts with live source code, trust the code and flag the drift.
