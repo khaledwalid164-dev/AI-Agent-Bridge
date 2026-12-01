@@ -74,9 +74,22 @@ export async function verifyBearerOrOAuthToken(request, env, state) {
   return { authorized: false };
 }
 
+export const EXPOSE_HEADERS = 'WWW-Authenticate, Retry-After, X-Queue-Depth';
+
 export function buildWwwAuthenticateHeader(origin) {
   const base = origin || 'https://ai-agent-bridge.khaledwalid164.workers.dev';
   return `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`;
+}
+
+function oauthJson(data, status = 200, extraHeaders = {}) {
+  return Response.json(data, {
+    status,
+    headers: {
+      'access-control-allow-origin': '*',
+      'access-control-expose-headers': EXPOSE_HEADERS,
+      ...extraHeaders,
+    },
+  });
 }
 
 async function parseOAuthBody(request) {
@@ -120,8 +133,21 @@ export async function handleOAuthRequest(request, env, getState) {
   const path = url.pathname;
   const issuer = env.OAUTH_ISSUER || url.origin;
 
+  if (request.method === 'OPTIONS' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-authorization-server' || path === '/oauth/register' || path === '/oauth/token')) {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+        'access-control-allow-headers': 'Authorization, Content-Type, Accept',
+        'access-control-expose-headers': EXPOSE_HEADERS,
+        'access-control-max-age': '86400',
+      },
+    });
+  }
+
   if (request.method === 'GET' && path === '/.well-known/oauth-protected-resource') {
-    return Response.json({
+    return oauthJson({
       resource: `${issuer}/mcp`,
       authorization_servers: [issuer],
       bearer_methods_supported: ['header'],
@@ -130,7 +156,7 @@ export async function handleOAuthRequest(request, env, getState) {
   }
 
   if (request.method === 'GET' && path === '/.well-known/oauth-authorization-server') {
-    return Response.json({
+    return oauthJson({
       issuer,
       authorization_endpoint: `${issuer}/oauth/authorize`,
       token_endpoint: `${issuer}/oauth/token`,
@@ -250,12 +276,12 @@ export async function handleOAuthRequest(request, env, getState) {
     const tokenHash = await sha256Hex(accessToken);
     const expiresAt = new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString();
     await getState().storeOAuthToken({ tokenHash, clientId: String(body.client_id), scope: consumed.scope, expiresAt });
-    return Response.json({
+    return oauthJson({
       access_token: accessToken,
       token_type: 'Bearer',
       expires_in: TOKEN_TTL_SECONDS,
       scope: consumed.scope,
-    }, { status: 200, headers: { 'cache-control': 'no-store' } });
+    }, 200, { 'cache-control': 'no-store' });
   }
 
   return null;

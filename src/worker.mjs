@@ -321,19 +321,43 @@ export class BridgeState extends DurableObject {
     };
   }
 
-  purgeJobs({ statuses = ['dead_letter', 'retry_wait', 'running', 'queued'], prefixes = [], actor = 'admin' } = {}) {
+  purgeJobs({ statuses, prefixes, status, prefix, olderThan = null, olderThanMs = null, actor = 'admin' } = {}) {
     const allowedStatuses = new Set(['queued', 'running', 'retry_wait', 'blocked', 'succeeded', 'dead_letter']);
-    const validStatuses = (Array.isArray(statuses) ? statuses : []).filter(s => allowedStatuses.has(s));
-    const safePrefixes = (Array.isArray(prefixes) ? prefixes : []).filter(p => typeof p === 'string' && p.length > 0);
+    const rawStatuses = statuses ?? (status !== undefined ? [status] : undefined);
+    const hasExplicitStatusFilter = rawStatuses !== undefined;
+    const requestedStatuses = rawStatuses ?? ['dead_letter', 'retry_wait', 'running', 'queued'];
+    const validStatuses = (Array.isArray(requestedStatuses) ? requestedStatuses : [requestedStatuses])
+      .filter(s => typeof s === 'string' && allowedStatuses.has(s));
+    const rawPrefixes = prefixes ?? (prefix !== undefined ? [prefix] : []);
+    const safePrefixes = (Array.isArray(rawPrefixes) ? rawPrefixes : [rawPrefixes])
+      .filter(p => typeof p === 'string' && p.length > 0);
     const now = Date.now();
+    let cutoffTs = null;
+    if (olderThanMs !== null && olderThanMs !== undefined && Number.isFinite(Number(olderThanMs)) && Number(olderThanMs) >= 0) {
+      cutoffTs = now - Number(olderThanMs);
+    } else if (olderThan !== null && olderThan !== undefined && olderThan !== '') {
+      const m = typeof olderThan === 'string' ? olderThan.trim().match(/^(\d+)\s*(ms|s|m|h|d)$/i) : null;
+      if (m) {
+        const mult = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2].toLowerCase()];
+        cutoffTs = now - Number(m[1]) * mult;
+      } else if (Number.isFinite(Number(olderThan))) {
+        cutoffTs = Number(olderThan);
+      } else {
+        const parsedTs = Date.parse(String(olderThan));
+        if (Number.isFinite(parsedTs)) cutoffTs = parsedTs;
+      }
+    }
     const auditId = crypto.randomUUID();
     return this.ctx.storage.transactionSync(() => {
       const all = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,provider,target_agent,reply_target,last_error,error_details,result_json,execution_plane,updated_at FROM jobs ORDER BY updated_at ASC').toArray();
-      const matched = all.filter(row => {
-        const statusOk = validStatuses.length === 0 || validStatuses.includes(row.status);
-        const prefixOk = safePrefixes.length === 0 || safePrefixes.some(p => row.idempotency_key.startsWith(p));
-        return statusOk && prefixOk;
-      });
+      const matched = (hasExplicitStatusFilter && validStatuses.length === 0)
+        ? []
+        : all.filter(row => {
+            const statusOk = validStatuses.length === 0 || validStatuses.includes(row.status);
+            const prefixOk = safePrefixes.length === 0 || safePrefixes.some(p => row.idempotency_key.startsWith(p));
+            const ageOk = cutoffTs === null || row.updated_at <= cutoffTs;
+            return statusOk && prefixOk && ageOk;
+          });
       for (const row of matched) {
         this.ctx.storage.sql.exec('DELETE FROM jobs WHERE idempotency_key=?', row.idempotency_key);
       }
@@ -341,7 +365,12 @@ export class BridgeState extends DurableObject {
         agent: actor,
         status: 'completed',
         source: actor,
-        extra: { audit_id: auditId, deleted_count: matched.length, filter: { statuses: validStatuses, prefixes: safePrefixes }, ts: now },
+        extra: {
+          audit_id: auditId,
+          deleted_count: matched.length,
+          filter: { statuses: validStatuses, prefixes: safePrefixes, older_than_cutoff: cutoffTs },
+          ts: now,
+        },
       }, now);
       return { purged: matched.length, audit_id: auditId, archived: matched };
     });

@@ -1,5 +1,17 @@
 import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
-import { buildWwwAuthenticateHeader, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+
+const MCP_CORS_HEADERS = {
+  'access-control-allow-origin': '*',
+  'access-control-expose-headers': EXPOSE_HEADERS,
+};
+
+function mcpJson(body, init = {}) {
+  return Response.json(body, {
+    ...init,
+    headers: { ...MCP_CORS_HEADERS, ...(init.headers ?? {}) },
+  });
+}
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
 const VALID_TARGET_AGENTS = ['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt'];
@@ -107,26 +119,46 @@ export async function handleMcpRequest({
   validateTargetAgent,
 }) {
   const url = new URL(request.url);
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...MCP_CORS_HEADERS,
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+        'access-control-allow-headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version',
+        'access-control-max-age': '86400',
+      },
+    });
+  }
   const doState = state();
   const auth = await verifyBearerOrOAuthToken(request, env, doState);
   if (!auth.authorized) {
     return new Response('Unauthorized', {
       status: 401,
-      headers: { 'www-authenticate': buildWwwAuthenticateHeader(url.origin) },
+      headers: {
+        ...MCP_CORS_HEADERS,
+        'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin),
+      },
+    });
+  }
+  if (request.method !== 'POST') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { ...MCP_CORS_HEADERS, allow: 'POST, OPTIONS' },
     });
   }
   if (request.headers.get('accept') && !request.headers.get('accept').includes('application/json') && !request.headers.get('accept').includes('text/event-stream')) {
-    return new Response('Unsupported Accept header', { status: 406 });
+    return new Response('Unsupported Accept header', { status: 406, headers: MCP_CORS_HEADERS });
   }
   const parsed = await readJsonBounded(request);
   if (!parsed.ok) {
-    return Response.json({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status === 413 ? 413 : 400 });
+    return mcpJson({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status === 413 ? 413 : 400 });
   }
   const body = parsed.data;
   if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
-    return Response.json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
+    return mcpJson({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
   }
-  if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+  if (body.method === 'notifications/initialized') return new Response(null, { status: 202, headers: MCP_CORS_HEADERS });
 
   let result;
   if (body.method === 'initialize') {
@@ -302,15 +334,15 @@ export async function handleMcpRequest({
         else if (value?.queue_full) value = { error: 'QUEUE_FULL', queue_depth: value.queue_depth, max_queued: value.max_queued, retry_after_sec: 30 };
         else await scheduleCloudExecutionIfEligible({ env, ctx, state, key: args.idempotency_key, decision, dispatchResult: value });
       } else {
-        return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });
+        return mcpJson({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });
       }
     } catch (error) {
       value = { error: error.message };
     }
     result = { content: [{ type: 'text', text: JSON.stringify(value) }], isError: Boolean(value?.error || value?.conflict) };
   } else {
-    return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } }, { status: 200 });
+    return mcpJson({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } }, { status: 200 });
   }
-  if (body.id === undefined) return new Response(null, { status: 202 });
-  return Response.json({ jsonrpc: '2.0', id: body.id, result });
+  if (body.id === undefined) return new Response(null, { status: 202, headers: MCP_CORS_HEADERS });
+  return mcpJson({ jsonrpc: '2.0', id: body.id, result });
 }

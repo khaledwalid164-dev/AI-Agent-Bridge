@@ -120,17 +120,23 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       const slice = filtered.slice(safeOffset, safeOffset + safeLimit);
       return { jobs: slice, total: filtered.length, limit: safeLimit, offset: safeOffset, has_more: safeOffset + slice.length < filtered.length };
     },
-    purgeJobs: async ({ statuses = ['dead_letter', 'retry_wait', 'running', 'queued'] } = {}) => {
+    purgeJobs: async ({ statuses = ['dead_letter', 'retry_wait', 'running', 'queued'], prefixes = [], olderThanMs = null } = {}) => {
+      const validStatuses = Array.isArray(statuses) ? statuses : [];
+      const safePrefixes = Array.isArray(prefixes) ? prefixes : [];
+      const cutoff = olderThanMs != null ? Date.now() - Number(olderThanMs) : null;
       let purged = 0;
       for (const [k, j] of jobs.entries()) {
-        if (statuses.includes(j.status)) {
+        const sOk = validStatuses.length === 0 || validStatuses.includes(j.status);
+        const pOk = safePrefixes.length === 0 || safePrefixes.some(p => k.startsWith(p));
+        const aOk = cutoff === null || j.updated_at <= cutoff;
+        if (sOk && pOk && aOk) {
           jobs.delete(k);
           purged += 1;
         }
       }
       seq += 1;
       const auditId = `audit-${seq}`;
-      audits.push({ id: auditId, event_type: 'admin_purge', actor: 'admin-api', details: { deleted_count: purged, filter: { statuses } }, created_at: new Date().toISOString() });
+      audits.push({ id: auditId, event_type: 'admin_purge', actor: 'admin-api', details: { deleted_count: purged, filter: { statuses: validStatuses, prefixes: safePrefixes, older_than_cutoff: cutoff } }, created_at: new Date().toISOString() });
       return { purged, audit_id: auditId, archived: [] };
     },
   };
@@ -372,4 +378,40 @@ test('10. bridge_dispatch accepts provider/prompt aliases and status/result acce
     mode: 'solo',
   });
   assert.equal(replayCanonical.data.deduplicated, true);
+});
+
+test('11. purge-jobs supports singular status/prefix filters and ctx.waitUntil drains auto/workers-ai when daemons_connected=0', async () => {
+  const waitPromises = [];
+  const ctx = { waitUntil: p => waitPromises.push(p) };
+  const env = createMemoryBridgeEnv('RUNNING', 0, {
+    AI: { run: async (_m, input) => ({ response: `DRAIN:${input.messages[1].content}` }) },
+  });
+
+  // Drain auto and workers-ai via /inbox when daemons_connected === 0
+  for (const [key, agent] of [['drain-auto-1', 'auto'], ['drain-wai-1', 'workers-ai']]) {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const body = JSON.stringify({ idempotency_key: key, task: `run ${key}`, target_agent: agent });
+    const mac = createHmac('sha256', BRIDGE_SECRET).update(`${ts}.${body}`).digest('hex');
+    const r = await handleIngress(new Request('https://bridge.test/inbox', {
+      method: 'POST', headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': `sha256=${mac}` }, body,
+    }), env, ctx);
+    assert.equal(r.status, 200);
+  }
+  await Promise.all(waitPromises);
+  assert.equal((await env._state.jobStatus('drain-auto-1')).status, 'succeeded');
+  assert.equal((await env._state.jobStatus('drain-wai-1')).status, 'succeeded');
+
+  // Enqueue two codex jobs in PAUSED mode and verify singular status + prefix filter purges only matching prefix
+  await env._state.setControlMode('PAUSED');
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'temp-1', task: 'a', target_agent: 'codex' });
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'keep-1', task: 'b', target_agent: 'codex' });
+  const purgeRes = await handleIngress(new Request('https://bridge.test/admin/purge-jobs', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'queued', prefix: 'temp-' }),
+  }), env);
+  assert.equal(purgeRes.status, 200);
+  assert.equal((await purgeRes.json()).purged, 1);
+  assert.equal(await env._state.jobStatus('temp-1'), null);
+  assert.equal((await env._state.jobStatus('keep-1')).status, 'queued');
 });

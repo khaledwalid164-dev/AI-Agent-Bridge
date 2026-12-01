@@ -1,6 +1,6 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
 import { assertPublicUrl, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
-import { handleOAuthRequest, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+import { EXPOSE_HEADERS, handleOAuthRequest, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
@@ -255,7 +255,17 @@ export async function handleIngress(request, env, ctx = null) {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
-    return Response.json(await state().purgeJobs({ statuses: parsed.data?.statuses, prefixes: parsed.data?.prefixes, actor: 'admin-api' }));
+    const d = parsed.data ?? {};
+    const statuses = d.statuses ?? (d.status !== undefined ? [d.status] : undefined);
+    const prefixes = d.prefixes ?? (d.prefix !== undefined ? [d.prefix] : undefined);
+    const olderThanMs = d.older_than_ms ?? (d.older_than_seconds !== undefined ? Number(d.older_than_seconds) * 1000 : null);
+    return Response.json(await state().purgeJobs({
+      statuses,
+      prefixes,
+      olderThan: d.older_than ?? d.before ?? null,
+      olderThanMs,
+      actor: 'admin-api',
+    }));
   }
   if (request.method === 'POST' && path === '/ai/complete') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
@@ -301,7 +311,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (result?.queue_full) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32003, message: 'QUEUE_FULL' } }, {
           status: 429,
-          headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued) },
+          headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued), 'access-control-expose-headers': EXPOSE_HEADERS },
         });
       }
       if (result?.conflict) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Idempotency conflict' } }, { status: 409 });
@@ -524,7 +534,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (result.queue_full) {
       return Response.json({ error: 'QUEUE_FULL', queue_depth: result.queue_depth, max_queued: result.max_queued, retry_after_sec: 30 }, {
         status: 429,
-        headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued) },
+        headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued), 'access-control-expose-headers': EXPOSE_HEADERS },
       });
     }
     if (result.conflict) return Response.json({ error: 'Idempotency key was already used for a different task' }, { status: 409 });
@@ -559,7 +569,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     return Response.json({ ok: true, deduplicated: !claimed });
   }
-  if (request.method === 'POST' && path === '/mcp') {
+  if (path === '/mcp') {
     return handleMcpRequest({
       request,
       env,

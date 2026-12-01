@@ -132,4 +132,21 @@ test('issued OAuth token invokes MCP tools and revoked token receives metadata c
   const revoked = await f.call('/mcp', { method: 'POST', headers: { authorization: `Bearer ${issued.access_token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) });
   assert.equal(revoked.status, 401);
   assert.equal(revoked.headers.get('www-authenticate'), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+  assert.equal(revoked.headers.get('access-control-expose-headers'), 'WWW-Authenticate, Retry-After, X-Queue-Depth');
+});
+
+test('unauthenticated POST /mcp ({}), GET /mcp, and OPTIONS /mcp expose RFC 9728 WWW-Authenticate and CORS headers', async () => {
+  const f = fixture();
+  const emptyPost = await f.call('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(emptyPost.status, 401);
+  assert.equal(emptyPost.headers.get('www-authenticate'), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+  assert.equal(emptyPost.headers.get('access-control-expose-headers'), 'WWW-Authenticate, Retry-After, X-Queue-Depth');
+
+  const unauthGet = await f.call('/mcp', { method: 'GET' });
+  assert.equal(unauthGet.status, 401);
+  assert.equal(unauthGet.headers.get('www-authenticate'), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+
+  const preflight = await f.call('/mcp', { method: 'OPTIONS' });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-expose-headers'), 'WWW-Authenticate, Retry-After, X-Queue-Depth');
 });
