@@ -20,7 +20,7 @@ const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_LOG_BACKUPS = 3;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export const RUNTIME_FAILURE_RE = /CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
+export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
 
 const modeAliases = Object.freeze({
   code: 'router',
@@ -51,13 +51,17 @@ async function log(message) {
 
 function safeDiagnostic(value) {
   return String(value ?? 'unknown')
+    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:xapp|xoxb|xoxp)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
-    .replace(/\b(?:ghp_|github_pat_|ntn_)[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]')
+    .replace(/\b(?:ghp_|github_pat_|ntn_|sk-)[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]')
     .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
     .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
-    .slice(0, 400);
+    .trim()
+    .slice(-2048);
 }
 
 function parseRouterJson(stdout) {

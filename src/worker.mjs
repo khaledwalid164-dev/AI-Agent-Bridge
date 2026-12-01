@@ -3,7 +3,7 @@ import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import { handleIngress } from './ingress.mjs';
 import { canonicalJsonStringify } from './security.mjs';
-import { sanitizeDiagnosticError } from './cloud-executor.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE } from './cloud-executor.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
@@ -59,13 +59,19 @@ export class BridgeState extends DurableObject {
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_claim ON jobs (status, next_run_at, updated_at, idempotency_key)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
     this.ctx.storage.sql.exec(`
-      CREATE TRIGGER IF NOT EXISTS trg_no_false_success_update
+      DROP TRIGGER IF EXISTS trg_no_false_success_update;
+      CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider ON jobs
       WHEN NEW.status = 'succeeded' AND (
         NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null') OR
         NEW.last_error IS NOT NULL OR
         NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR
-        NEW.result_json LIKE '%"approved":false%' OR NEW.result_json LIKE '%"approved": false%'
+        NEW.result_json LIKE '%"approved":false%' OR NEW.result_json LIKE '%"approved": false%' OR
+        LOWER(NEW.result_json) LIKE '%local execution helper exited%' OR
+        LOWER(NEW.result_json) LIKE '%before node started%' OR
+        LOWER(NEW.result_json) LIKE '%no command stderr was captured%' OR
+        LOWER(NEW.result_json) LIKE '%createprocesswithlogonw failed%' OR
+        LOWER(NEW.result_json) LIKE '%provisioning service is unavailable%'
       )
       BEGIN
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');
@@ -376,11 +382,44 @@ export class BridgeState extends DurableObject {
     });
   }
 
+  listAudits({ limit = 50, offset = 0, eventType = null } = {}) {
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const clauses = [];
+    const params = [];
+    if (typeof eventType === 'string' && eventType.trim()) {
+      clauses.push('event_type = ?');
+      params.push(eventType.trim());
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const total = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM audit_events ${where}`, ...params).toArray()[0]?.total ?? 0;
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT seq, event_type, source, detail, recorded_at FROM audit_events ${where} ORDER BY seq DESC LIMIT ? OFFSET ?`,
+      ...params, safeLimit, safeOffset,
+    ).toArray();
+    const audits = rows.map(a => ({
+      id: String(a.seq),
+      event_type: a.event_type,
+      actor: a.source,
+      details: safeJsonParse(a.detail, null),
+      created_at: new Date(a.recorded_at).toISOString(),
+    }));
+    return {
+      audits,
+      total,
+      limit: safeLimit,
+      offset: safeOffset,
+      has_more: safeOffset + audits.length < total,
+    };
+  }
+
   claimNextJob(options = {}) {
     const now = Date.now();
     if (this.controlMode() !== 'RUNNING') return null;
     const leaseMs = Math.max(30_000, Number(options.leaseMs) || DEFAULT_JOB_LEASE_MS);
     const targetAgent = typeof options.targetAgent === 'string' && options.targetAgent && options.targetAgent !== 'auto' ? options.targetAgent : null;
+    if (targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent)) return null;
+    const cloudListSql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
     return this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         "UPDATE jobs SET status=CASE WHEN attempts>=3 THEN 'dead_letter' ELSE 'retry_wait' END, next_run_at=CASE WHEN attempts>=3 THEN NULL ELSE ? END, lease_until=NULL, last_error=COALESCE(last_error, 'Worker lease expired before completion'), updated_at=? WHERE status='running' AND lease_until IS NOT NULL AND lease_until<=?",
@@ -388,7 +427,7 @@ export class BridgeState extends DurableObject {
       );
       const selectSql = targetAgent
         ? "SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?) ORDER BY updated_at,idempotency_key LIMIT 1"
-        : "SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 ORDER BY updated_at,idempotency_key LIMIT 1";
+        : `SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`;
       const rows = targetAgent
         ? this.ctx.storage.sql.exec(`UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',next_run_at=NULL,lease_until=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target`, now + leaseMs, now, now, targetAgent).toArray()
         : this.ctx.storage.sql.exec(`UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',next_run_at=NULL,lease_until=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target`, now + leaseMs, now, now).toArray();
@@ -437,7 +476,8 @@ export class BridgeState extends DurableObject {
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
       const plane = execution_plane || row.execution_plane || 'local-daemon';
       const approvedFalse = (() => { try { const parsed = JSON.parse(String(output)); return parsed?.approved === false || parsed?.ok === false; } catch { return false; } })();
-      if (ok && (!String(output).trim() || error || !provider || approvedFalse)) return { updated: false, invalid_success: true };
+      const invalidHelperOutput = HELPER_FAILURE_RE.test(String(output));
+      if (ok && (!String(output).trim() || error || !provider || approvedFalse || invalidHelperOutput)) return { updated: false, invalid_success: true };
       if (ok) {
         this.ctx.storage.sql.exec(
           "UPDATE jobs SET status='succeeded',result_json=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",

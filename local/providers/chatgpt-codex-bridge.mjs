@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { runProvider, runBuilderReviewer, routeTask, PROVIDERS } from '../../scripts/bridge-router.mjs';
-import { sanitizeProviderError } from '../lib/resilience.mjs';
+import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
 
 const readOnlyModes = new Set(['ask', 'plan', 'review', 'council']);
 
@@ -65,9 +65,27 @@ export async function runChatgptCodex(task, { mode = 'ask', worktree, runner = r
   };
   try {
     const output = await runner(provider, task, { ...options, cwd: mode === 'builder-reviewer' ? worktree : options.cwd });
-    if (!String(output).trim()) throw new Error('Codex returned empty output');
+    if (isHelperFailureOutput(output)) {
+      throw new Error(String(output ?? '').trim() || 'Codex returned empty or helper-failure output');
+    }
     return { status: 'succeeded', provider: 'codex', output: String(output) };
   } catch (error) {
-    return { status: 'failed', provider: 'codex', error: sanitizeProviderError(error?.message ?? error, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]) };
+    const secrets = [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY];
+    const rawMsg = error?.message ?? error;
+    return {
+      status: 'failed',
+      provider: 'codex',
+      error: sanitizeProviderError(rawMsg, secrets),
+      error_details: buildDiagnosticErrorDetails({
+        provider: 'codex',
+        stage: 'codex-exec',
+        mode,
+        exitCode: error?.exitCode ?? null,
+        rootCause: rawMsg,
+        stderr: error?.stderr ?? '',
+        stdout: error?.stdout ?? '',
+        secrets,
+      }),
+    };
   }
 }

@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/prom
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { routeLocalTask } from './bridge-router.mjs';
-import { sanitizeProviderError } from './lib/resilience.mjs';
+import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, isHelperFailureOutput, sanitizeProviderError } from './lib/resilience.mjs';
 
 const workspace = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(process.env.HOME ?? '/tmp', 'ai-workspace'));
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
@@ -99,6 +99,9 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const job = suppliedJob ?? (await request('/jobs/claim-next', secret)).job;
   if (!job) return null;
   const key = job.idempotency_key;
+  if (CLOUD_ONLY_TARGET_AGENTS.has(job.target_agent)) {
+    return { idempotency_key: key, status: 'skipped_cloud_only', skipped: true, target_agent: job.target_agent };
+  }
   const lease = job.lease_token;
   const task = String(job.payload?.task ?? job.decision?.task ?? '');
   const mode = job.decision?.mode === 'builder-reviewer' ? 'builder-reviewer' : (job.decision?.mode === 'council' ? 'council' : 'ask');
@@ -114,19 +117,49 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     finally { heartbeatInFlight = false; }
   };
   const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
+  const secrets = [secret, process.env.GEMINI_API_KEY];
   let result;
   try {
     result = await route(task, { provider, mode });
-    if (result.status === 'succeeded' && !String(result.output ?? '').trim()) throw new Error('Provider returned empty output');
+    if (result.status === 'succeeded' && isHelperFailureOutput(result.output)) {
+      throw new Error(String(result.output ?? '').trim() || 'Provider returned empty output');
+    }
     if (result.status === 'succeeded') {
       let verdict = null;
       try { verdict = JSON.parse(String(result.output)); } catch {}
       if (verdict?.approved === false || verdict?.ok === false) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       }
+    } else if (result.status === 'failed') {
+      result = {
+        ...result,
+        error: sanitizeProviderError(result.error ?? 'Provider failed', secrets),
+        error_details: result.error_details ?? buildDiagnosticErrorDetails({
+          provider: result.provider ?? provider,
+          stage: 'local-exec',
+          mode,
+          rootCause: result.error ?? 'Provider failed',
+          secrets,
+        }),
+      };
     }
   } catch (error) {
-    result = { status: 'failed', provider, error: sanitizeProviderError(error?.message ?? error, [secret, process.env.GEMINI_API_KEY]) };
+    const rawMsg = error?.message ?? error;
+    result = {
+      status: 'failed',
+      provider,
+      error: sanitizeProviderError(rawMsg, secrets),
+      error_details: buildDiagnosticErrorDetails({
+        provider,
+        stage: 'local-exec',
+        mode,
+        exitCode: error?.exitCode ?? null,
+        rootCause: rawMsg,
+        stderr: error?.stderr ?? '',
+        stdout: error?.stdout ?? '',
+        secrets,
+      }),
+    };
   } finally { clearInterval(timer); }
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return { idempotency_key: key, status: 'stale_lease' };
@@ -148,6 +181,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     blocked: result.status === 'blocked',
     output: succeeded ? result.output : '',
     error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
+    error_details: succeeded ? null : (result.error_details ?? null),
     provider: result.provider ?? provider,
     latency_ms: Date.now() - started,
   }); } catch (error) {

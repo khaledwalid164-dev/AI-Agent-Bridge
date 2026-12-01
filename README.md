@@ -64,11 +64,14 @@ Authenticate with `npx wrangler login`, then configure each required Worker secr
 - Health: <https://ai-agent-bridge.khaledwalid164.workers.dev/health>
 - A2A agent card: <https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent-card.json>
 - A2A public signing keys: <https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/jwks.json>
-- MCP Streamable HTTP: `POST /mcp` (OAuth 2.1 authorization code with PKCE)
+- MCP Streamable HTTP: `POST /mcp` (OAuth 2.1 authorization code with PKCE; includes `bridge_audit_list` for paginated audit logs beyond the 5-event status window)
+- Admin audit logs (authenticated): `GET /admin/audits?limit=50&offset=0`
 - Slack ingress: `/webhooks/slack`
 - Email ingress: `/webhooks/email`
 - Notion ingress: `/webhooks/notion`
 - Single command inbox: `/inbox`; operational dashboard: `/status`; signed email lease: `/email/route`.
+
+> **Queue backpressure semantics:** When queued jobs hit `MAX_QUEUED_JOBS` (`50`), HTTP REST endpoints (`/inbox`, `/a2a`) return HTTP `429` with `Retry-After: 30` and `X-Queue-Depth`, whereas MCP `bridge_dispatch` returns JSON-RPC `isError: true` (`{"error":"QUEUE_FULL",...}`) on HTTP `200` per the MCP Streamable HTTP specification.
 
 ## One directive, six modes
 

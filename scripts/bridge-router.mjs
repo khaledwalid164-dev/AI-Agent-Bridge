@@ -16,8 +16,8 @@ const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
 const PREFERRED_SECRET_PATH = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
 const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 
-export const RUNTIME_FAILURE_RE = /CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
-const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
+export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
+const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|local execution helper exited|before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
 
 function assertValidOutput(providerName, stdout, stderr = '') {
   const out = String(stdout ?? '').trim();
@@ -223,7 +223,14 @@ export async function runProvider(provider, task, options = {}) {
       child.on('close', code => {
         clearTimeout(timer);
         if (timedOut) return reject(new Error(`${provider.name} timed out after ${timeoutMs}ms`));
-        if (code !== 0) return reject(new Error(stderr || stdout || `${provider.name} exited ${code}`));
+        if (code !== 0) {
+          const combined = [stderr.trim(), stdout.trim()].filter(Boolean).join('\n') || `${provider.name} exited ${code}`;
+          const err = new Error(combined);
+          err.exitCode = code;
+          err.stderr = stderr;
+          err.stdout = stdout;
+          return reject(err);
+        }
         try {
           assertValidOutput(provider.name, stdout, stderr);
           return resolve(stdout);

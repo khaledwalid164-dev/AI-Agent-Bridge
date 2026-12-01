@@ -251,6 +251,17 @@ export async function handleIngress(request, env, ctx = null) {
     if (daemonAuthorized()) return Response.json(full);
     return Response.json({ ok: true, control_mode: full.control_mode ?? 'RUNNING', daemons_connected: full.daemons_connected ?? 0, jobs: full.jobs, dead_letter: full.dead_letter });
   }
+  if (request.method === 'GET' && path === '/admin/audits') {
+    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const limit = Number(url.searchParams.get('limit') ?? 50);
+    const offset = Number(url.searchParams.get('offset') ?? 0);
+    const eventType = url.searchParams.get('event_type') || null;
+    const doState = state();
+    if (typeof doState.listAudits !== 'function') {
+      return Response.json({ audits: [], total: 0, limit: 50, offset: 0, has_more: false });
+    }
+    return Response.json(await doState.listAudits({ limit, offset, eventType }));
+  }
   if (request.method === 'POST' && path === '/admin/purge-jobs') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
@@ -336,7 +347,7 @@ export async function handleIngress(request, env, ctx = null) {
     const job = await state().jobStatus(body.idempotency_key);
     return job ? Response.json({ job }) : Response.json({ error: 'Job not found' }, { status: 404 });
   }
-  if (request.method === 'POST' && path === '/jobs/claim-next') {
+  if (request.method === 'POST' && (path === '/jobs/claim-next' || path === '/jobs/claim')) {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
@@ -379,7 +390,15 @@ export async function handleIngress(request, env, ctx = null) {
       execution_plane: body.execution_plane ?? null,
     });
     if (!result.updated) {
-      return Response.json({ error: result.stale_lease ? 'Stale lease token; job was reclaimed' : 'Job is missing or not running', stale_lease: Boolean(result.stale_lease) }, { status: 409 });
+      return Response.json({
+        error: result.stale_lease
+          ? 'Stale lease token; job was reclaimed'
+          : result.invalid_success
+            ? 'Invalid or helper-failure output cannot mark job succeeded'
+            : 'Job is missing or not running',
+        stale_lease: Boolean(result.stale_lease),
+        invalid_success: Boolean(result.invalid_success),
+      }, { status: 409 });
     }
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
