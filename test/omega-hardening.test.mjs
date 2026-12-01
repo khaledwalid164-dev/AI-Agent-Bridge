@@ -342,3 +342,34 @@ test('9. standalone antigravity-adapter serves A2A card and MCP tools with zero 
     globalThis.fetch = origFetch;
   }
 });
+
+test('10. bridge_dispatch accepts provider/prompt aliases and status/result accept job_id/id', async () => {
+  const env = createMemoryBridgeEnv('RUNNING', 0, {
+    AI: { run: async (_m, input) => ({ response: `ECHO:${input.messages[1].content}` }) },
+  });
+  const res = await callMcp(env, 'bridge_dispatch', {
+    idempotency_key: 'alias-job-1',
+    prompt: 'hello via alias',
+    provider: 'workers-ai',
+    mode: 'solo',
+  });
+  assert.equal(res.data.status, 'queued');
+
+  const statusByJobId = await callMcp(env, 'bridge_job_status', { job_id: 'alias-job-1' });
+  assert.equal(statusByJobId.data.status, 'succeeded');
+  assert.equal(statusByJobId.data.provider, 'workers-ai');
+  assert.equal(statusByJobId.data.target_agent, 'workers-ai');
+  assert.equal(statusByJobId.data.output, 'ECHO:hello via alias');
+
+  const resultById = await callMcp(env, 'bridge_job_result', { id: 'alias-job-1' });
+  assert.equal(resultById.data.idempotency_key, 'alias-job-1');
+  assert.equal(resultById.data.output, 'ECHO:hello via alias');
+
+  const replayCanonical = await callMcp(env, 'bridge_dispatch', {
+    idempotency_key: 'alias-job-1',
+    task: 'hello via alias',
+    target_agent: 'workers-ai',
+    mode: 'solo',
+  });
+  assert.equal(replayCanonical.data.deduplicated, true);
+});

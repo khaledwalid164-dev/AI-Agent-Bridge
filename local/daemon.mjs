@@ -80,6 +80,13 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   try {
     result = await route(task, { provider, mode });
     if (result.status === 'succeeded' && !String(result.output ?? '').trim()) throw new Error('Provider returned empty output');
+    if (result.status === 'succeeded') {
+      let verdict = null;
+      try { verdict = JSON.parse(String(result.output)); } catch {}
+      if (verdict?.approved === false || verdict?.ok === false) {
+        result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
+      }
+    }
   } catch (error) {
     result = { status: 'failed', provider, error: sanitizeProviderError(error?.message ?? error, [secret, process.env.GEMINI_API_KEY]) };
   } finally { clearInterval(timer); }

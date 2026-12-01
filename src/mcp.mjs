@@ -143,11 +143,12 @@ export async function handleMcpRequest({
           inputSchema: {
             type: 'object',
             properties: {
-              idempotency_key: { type: 'string' },
-              task: { type: 'string' },
+              idempotency_key: { type: 'string', description: 'Unique idempotency key for this job.' },
+              task: { type: 'string', description: 'Task prompt to execute (canonical; alias: prompt).' },
+              prompt: { type: 'string', description: 'Alias for task.' },
               mode: { type: 'string', enum: VALID_MODES },
-              target_agent: { type: 'string', enum: VALID_TARGET_AGENTS },
-              provider: { type: 'string', enum: VALID_TARGET_AGENTS },
+              target_agent: { type: 'string', enum: VALID_TARGET_AGENTS, description: 'Target executor (canonical; alias: provider).' },
+              provider: { type: 'string', enum: VALID_TARGET_AGENTS, description: 'Alias for target_agent.' },
               fallback: { type: 'boolean' },
               reply_target: { type: 'string' },
             },
@@ -166,8 +167,32 @@ export async function handleMcpRequest({
             additionalProperties: false,
           },
         },
-        { name: 'bridge_job_status', description: 'Read the exact status and result for one dispatched job.', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'string' } }, required: ['idempotency_key'], additionalProperties: false } },
-        { name: 'bridge_job_result', description: 'Read the exact completion output, provider, and error for one dispatched job.', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'string' } }, required: ['idempotency_key'], additionalProperties: false } },
+        {
+          name: 'bridge_job_status',
+          description: 'Read the exact status and result for one dispatched job (accepts idempotency_key, job_id, or id).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              idempotency_key: { type: 'string', description: 'Canonical job key.' },
+              job_id: { type: 'string', description: 'Alias for idempotency_key.' },
+              id: { type: 'string', description: 'Alias for idempotency_key.' },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: 'bridge_job_result',
+          description: 'Read the exact completion output, provider, and error for one dispatched job (accepts idempotency_key, job_id, or id).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              idempotency_key: { type: 'string', description: 'Canonical job key.' },
+              job_id: { type: 'string', description: 'Alias for idempotency_key.' },
+              id: { type: 'string', description: 'Alias for idempotency_key.' },
+            },
+            additionalProperties: false,
+          },
+        },
         {
           name: 'bridge_jobs_list',
           description: 'List paginated jobs optionally filtered by status or provider.',
@@ -211,8 +236,9 @@ export async function handleMcpRequest({
         value = await doState.releaseEmail(args.lease_id, { ok: args.ok !== false, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
         if (!value.released) value = { error: 'Lease not found or already released' };
       } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
-        if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
-        value = await doState.jobStatus(args.idempotency_key) ?? { error: 'Job not found' };
+        const lookupKey = args.idempotency_key ?? args.job_id ?? args.id;
+        if (typeof lookupKey !== 'string' || !lookupKey) throw new Error('idempotency_key is required');
+        value = await doState.jobStatus(lookupKey) ?? { error: 'Job not found' };
       } else if (name === 'bridge_jobs_list') {
         const listed = await doState.listJobs({
           status: args.status ?? null,
@@ -251,8 +277,9 @@ export async function handleMcpRequest({
         }
       } else if (name === 'bridge_dispatch') {
         if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
-        validateTaskSize(args.task);
-        const mode = resolveValidMode(args.mode, extractCommandPrefix(args.task));
+        const rawTask = args.task ?? args.prompt;
+        validateTaskSize(rawTask);
+        const mode = resolveValidMode(args.mode, extractCommandPrefix(rawTask));
         const replyTarget = validateReplyTarget(args.reply_target);
         const requestedAgent = args.target_agent ?? args.provider;
         const targetAgent = validateTargetAgent(requestedAgent);
@@ -260,7 +287,7 @@ export async function handleMcpRequest({
         const decision = {
           mode,
           source: 'mcp',
-          task: args.task,
+          task: rawTask,
           ...(targetAgent ? { target_agent: targetAgent } : {}),
           ...(fallback ? { fallback: true } : {}),
           ...(replyTarget ? { reply_target: replyTarget } : {}),
@@ -268,7 +295,7 @@ export async function handleMcpRequest({
         value = await doState.dispatchEvent(
           args.idempotency_key,
           'mcp',
-          { task: args.task, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) },
+          { task: rawTask, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) },
           decision,
         );
         if (value?.blocked) value = { error: 'Bridge control mode is STOPPED' };

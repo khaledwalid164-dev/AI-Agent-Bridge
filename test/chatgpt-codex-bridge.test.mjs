@@ -126,3 +126,21 @@ test('burst drain claims distinct jobs with bounded concurrent execution', async
   assert.equal(claimed, 4);
   assert.equal(peak, 2);
 });
+
+test('daemon blocks JSON approved:false instead of persisting a false success', async () => {
+  let completion;
+  const result = await processClaimedJob({
+    secret: 'fixture-secret',
+    job: { idempotency_key: 'reject-review', lease_token: 2, payload: { task: 'review' } },
+    request: async (route, secret, body) => {
+      assert.equal(secret, 'fixture-secret');
+      if (route === '/jobs/complete') { completion = body; return { status: 'blocked' }; }
+      throw new Error(`Unexpected route ${route}`);
+    },
+    route: async () => ({ status: 'succeeded', provider: 'codex', output: '{"approved":false}' }),
+  });
+  assert.equal(result.status, 'blocked');
+  assert.equal(completion.ok, false);
+  assert.equal(completion.blocked, true);
+  assert.equal(completion.output, '');
+});
