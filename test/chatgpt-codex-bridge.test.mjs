@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, readdir, rmdir } from 'node:fs/promises';
+import path from 'node:path';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
@@ -143,4 +145,19 @@ test('daemon blocks JSON approved:false instead of persisting a false success', 
   assert.equal(completion.ok, false);
   assert.equal(completion.blocked, true);
   assert.equal(completion.output, '');
+});
+
+test('rejected completion removes pending output and reports the conflict', async () => {
+  const base = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : '/tmp';
+  const outputDir = await mkdtemp(path.join(base, 'bridge-lease-test-'));
+  try {
+    const result = await processClaimedJob({
+      secret: 'fixture-secret', outputDir,
+      job: { idempotency_key: 'stale-job', lease_token: 4, payload: { task: 'run' } },
+      route: async () => ({ status: 'succeeded', provider: 'codex', output: 'valid result' }),
+      request: async route => { if (route === '/jobs/complete') throw new Error('HTTP 409 stale lease'); throw new Error('Unexpected route'); },
+    });
+    assert.equal(result.status, 'completion_rejected');
+    assert.deepEqual(await readdir(outputDir), []);
+  } finally { await rmdir(outputDir); }
 });

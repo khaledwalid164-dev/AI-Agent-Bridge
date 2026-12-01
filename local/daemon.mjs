@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { routeLocalTask } from './bridge-router.mjs';
@@ -93,12 +93,17 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return { idempotency_key: key, status: 'stale_lease' };
   const succeeded = result.status === 'succeeded';
+  let pendingFile = null;
+  let finalFile = null;
   if (succeeded) {
     await mkdir(outputDir, { recursive: true });
     const filename = `${key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100)}.md`;
-    await writeFile(path.join(outputDir, filename), `# Bridge task result\n\n${result.output}\n`, 'utf8');
+    finalFile = path.join(outputDir, filename);
+    pendingFile = path.join(outputDir, `${filename}.${lease ?? 'none'}.pending`);
+    await writeFile(pendingFile, `# Bridge task result\n\n${result.output}\n`, 'utf8');
   }
-  const completed = await request('/jobs/complete', secret, {
+  let completed;
+  try { completed = await request('/jobs/complete', secret, {
     idempotency_key: key,
     lease_token: lease,
     ok: succeeded,
@@ -107,7 +112,14 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
     provider: result.provider ?? provider,
     latency_ms: Date.now() - started,
-  });
+  }); } catch (error) {
+    if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
+    return { idempotency_key: key, status: 'completion_rejected', error: sanitizeProviderError(error?.message ?? error, [secret]) };
+  }
+  if (pendingFile) {
+    try { await rename(pendingFile, finalFile); }
+    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret]) }; }
+  }
   return { idempotency_key: key, status: completed.status ?? (succeeded ? 'succeeded' : 'failed') };
 }
 
