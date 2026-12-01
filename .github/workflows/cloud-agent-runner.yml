@@ -19,7 +19,7 @@ jobs:
 
       - name: Setup Python ChemEng stack when requested
         if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -36,7 +36,7 @@ jobs:
           TASK_TEXT: ${{ github.event.client_payload.task }}
           TARGET_AGENT: ${{ github.event.client_payload.target_agent }}
         run: |
-          node - << 'EOF'
+          node --input-type=module - << 'EOF'
           const started = Date.now();
           let ok = false;
           let output = '';
