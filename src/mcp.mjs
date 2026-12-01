@@ -1,0 +1,289 @@
+import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
+import { buildWwwAuthenticateHeader, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+
+const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
+const VALID_TARGET_AGENTS = ['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt'];
+
+export async function runCloudExecutionForJob({ env, state, key, decision, daemonsConnected = null }) {
+  try {
+    const doState = state();
+    let mode = decision?.control_mode;
+    let connected = daemonsConnected;
+    if (mode === undefined || connected === null) {
+      if (typeof doState.status === 'function') {
+        const st = await doState.status();
+        mode = mode ?? st.control_mode;
+        connected = connected ?? (st.daemons_connected ?? 0);
+      } else {
+        mode = mode ?? 'RUNNING';
+        connected = connected ?? 0;
+      }
+    }
+    if (mode !== 'RUNNING') return null;
+
+    const targetAgent = decision?.target_agent || 'auto';
+    const fallback = Boolean(decision?.fallback);
+    if (!isCloudEligible({ targetAgent, daemonsConnected: connected, env, fallback })) return null;
+    if (typeof doState.claimJobForCloud !== 'function') return null;
+
+    const claimed = await doState.claimJobForCloud(key, 'cloudflare-edge');
+    if (!claimed) return null;
+
+    try {
+      const execResult = await executeOnCloud({
+        env,
+        job: {
+          idempotency_key: key,
+          mode: decision?.mode || 'router',
+          target_agent: targetAgent,
+          fallback,
+          task: decision?.task || claimed.payload?.task || '',
+        },
+        leaseToken: claimed.lease_token,
+        daemonsConnected: connected,
+      });
+      if (!execResult) return null;
+      if (execResult.asyncDispatched) {
+        await doState.markCloudDispatched?.(key, {
+          provider: execResult.provider,
+          executionPlane: execResult.executionPlane || 'github-cloud',
+        });
+        return execResult;
+      }
+      await doState.completeJob(key, {
+        ok: true,
+        output: execResult.output,
+        provider: execResult.provider,
+        lease_token: claimed.lease_token,
+        latency_ms: execResult.latencyMs,
+        execution_plane: execResult.executionPlane || 'cloudflare-edge',
+      });
+      return execResult;
+    } catch (err) {
+      await doState.completeJob(key, {
+        ok: false,
+        error: err?.message ?? String(err),
+        error_details: {
+          provider: targetAgent,
+          stage: 'cloud-executor',
+          root_cause: err?.message ?? String(err),
+        },
+        provider: targetAgent,
+        lease_token: claimed.lease_token,
+        execution_plane: 'cloudflare-edge',
+      });
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+export function scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult }) {
+  if (!dispatchResult || dispatchResult.deduplicated || dispatchResult.conflict || dispatchResult.blocked || dispatchResult.queue_full) {
+    return;
+  }
+  const run = runCloudExecutionForJob({
+    env,
+    state,
+    key,
+    decision: { ...decision, control_mode: dispatchResult.control_mode },
+    daemonsConnected: dispatchResult.daemons_connected ?? null,
+  });
+  if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(run);
+  return run;
+}
+
+export async function handleMcpRequest({
+  request,
+  env,
+  ctx = null,
+  state,
+  readJsonBounded,
+  validateTaskSize,
+  resolveValidMode,
+  extractCommandPrefix,
+  validateReplyTarget,
+  validateTargetAgent,
+}) {
+  const url = new URL(request.url);
+  const doState = state();
+  const auth = await verifyBearerOrOAuthToken(request, env, doState);
+  if (!auth.authorized) {
+    return new Response('Unauthorized', {
+      status: 401,
+      headers: { 'www-authenticate': buildWwwAuthenticateHeader(url.origin) },
+    });
+  }
+  if (request.headers.get('accept') && !request.headers.get('accept').includes('application/json') && !request.headers.get('accept').includes('text/event-stream')) {
+    return new Response('Unsupported Accept header', { status: 406 });
+  }
+  const parsed = await readJsonBounded(request);
+  if (!parsed.ok) {
+    return Response.json({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status === 413 ? 413 : 400 });
+  }
+  const body = parsed.data;
+  if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
+    return Response.json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
+  }
+  if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+
+  let result;
+  if (body.method === 'initialize') {
+    const supported = ['2026-07-28', '2025-03-26'];
+    const protocolVersion = supported.includes(body.params?.protocolVersion) ? body.params.protocolVersion : '2025-03-26';
+    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.3.0' } };
+  } else if (body.method === 'tools/list') {
+    result = {
+      tools: [
+        { name: 'bridge_status', description: 'Read the BridgeState status dashboard.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+        {
+          name: 'bridge_dispatch',
+          description: 'Enqueue an authorized task in BridgeState (executes immediately on cloud when eligible and RUNNING).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              idempotency_key: { type: 'string' },
+              task: { type: 'string' },
+              mode: { type: 'string', enum: VALID_MODES },
+              target_agent: { type: 'string', enum: VALID_TARGET_AGENTS },
+              provider: { type: 'string', enum: VALID_TARGET_AGENTS },
+              fallback: { type: 'boolean' },
+              reply_target: { type: 'string' },
+            },
+            required: ['idempotency_key', 'task'],
+            additionalProperties: false,
+          },
+        },
+        { name: 'bridge_email_route', description: 'Lease the least-utilized available email provider.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+        {
+          name: 'bridge_email_release',
+          description: 'Release a leased email provider slot and optionally record send completion.',
+          inputSchema: {
+            type: 'object',
+            properties: { lease_id: { type: 'string' }, ok: { type: 'boolean' }, message_id: { type: 'string' }, rate_limited: { type: 'boolean' } },
+            required: ['lease_id'],
+            additionalProperties: false,
+          },
+        },
+        { name: 'bridge_job_status', description: 'Read the exact status and result for one dispatched job.', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'string' } }, required: ['idempotency_key'], additionalProperties: false } },
+        { name: 'bridge_job_result', description: 'Read the exact completion output, provider, and error for one dispatched job.', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'string' } }, required: ['idempotency_key'], additionalProperties: false } },
+        {
+          name: 'bridge_jobs_list',
+          description: 'List paginated jobs optionally filtered by status or provider.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              status: { type: 'string', enum: ['queued', 'running', 'retry_wait', 'blocked', 'succeeded', 'dead_letter'] },
+              provider: { type: 'string' },
+              limit: { type: 'integer', minimum: 1, maximum: 100 },
+              offset: { type: 'integer', minimum: 0 },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: 'bridge_control',
+          description: 'Read or update the BridgeState emergency control mode (RUNNING, PAUSED, STOPPED).',
+          inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['RUNNING', 'PAUSED', 'STOPPED'] } }, additionalProperties: false },
+        },
+        {
+          name: 'search',
+          description: 'ChatGPT-compatible search across Bridge jobs and status.',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+        },
+        {
+          name: 'fetch',
+          description: 'ChatGPT-compatible fetch for a specific Bridge job by ID.',
+          inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+        },
+      ],
+    };
+  } else if (body.method === 'tools/call') {
+    const name = body.params?.name;
+    const args = body.params?.arguments ?? {};
+    let value;
+    try {
+      if (name === 'bridge_status') value = await doState.status();
+      else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
+      else if (name === 'bridge_email_release') {
+        if (typeof args.lease_id !== 'string' || !args.lease_id) throw new Error('lease_id is required');
+        value = await doState.releaseEmail(args.lease_id, { ok: args.ok !== false, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
+        if (!value.released) value = { error: 'Lease not found or already released' };
+      } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
+        if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
+        value = await doState.jobStatus(args.idempotency_key) ?? { error: 'Job not found' };
+      } else if (name === 'bridge_jobs_list') {
+        const listed = await doState.listJobs({
+          status: args.status ?? null,
+          provider: args.provider ?? null,
+          limit: args.limit ?? 50,
+          offset: args.offset ?? 0,
+        });
+        value = Array.isArray(listed) ? { jobs: listed, total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false } : listed;
+      } else if (name === 'bridge_control') {
+        value = args.mode ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };
+      } else if (name === 'search') {
+        const q = String(args.query ?? '').trim().toLowerCase();
+        const listed = await doState.listJobs({ limit: 50, offset: 0 });
+        const jobs = Array.isArray(listed) ? listed : (listed?.jobs ?? []);
+        const matches = jobs
+          .filter(j => !q || `${j.idempotency_key} ${j.status} ${j.provider ?? ''} ${j.target_agent ?? ''} ${j.error ?? ''}`.toLowerCase().includes(q))
+          .slice(0, 20)
+          .map(j => ({
+            id: j.idempotency_key,
+            title: `${j.idempotency_key} [${j.status}] (${j.provider || j.target_agent || 'auto'})`,
+            url: `${url.origin}/mcp?job=${encodeURIComponent(j.idempotency_key)}`,
+          }));
+        value = { results: matches };
+      } else if (name === 'fetch') {
+        if (typeof args.id !== 'string' || !args.id) throw new Error('id is required');
+        const job = await doState.jobStatus(args.id);
+        if (!job) value = { error: 'Job not found' };
+        else {
+          value = {
+            id: job.idempotency_key,
+            title: `${job.idempotency_key} [${job.status}]`,
+            text: JSON.stringify(job, null, 2),
+            url: `${url.origin}/mcp?job=${encodeURIComponent(job.idempotency_key)}`,
+            metadata: { status: job.status, provider: job.provider, execution_plane: job.execution_plane },
+          };
+        }
+      } else if (name === 'bridge_dispatch') {
+        if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
+        validateTaskSize(args.task);
+        const mode = resolveValidMode(args.mode, extractCommandPrefix(args.task));
+        const replyTarget = validateReplyTarget(args.reply_target);
+        const requestedAgent = args.target_agent ?? args.provider;
+        const targetAgent = validateTargetAgent(requestedAgent);
+        const fallback = Boolean(args.fallback);
+        const decision = {
+          mode,
+          source: 'mcp',
+          task: args.task,
+          ...(targetAgent ? { target_agent: targetAgent } : {}),
+          ...(fallback ? { fallback: true } : {}),
+          ...(replyTarget ? { reply_target: replyTarget } : {}),
+        };
+        value = await doState.dispatchEvent(
+          args.idempotency_key,
+          'mcp',
+          { task: args.task, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) },
+          decision,
+        );
+        if (value?.blocked) value = { error: 'Bridge control mode is STOPPED' };
+        else if (value?.queue_full) value = { error: 'QUEUE_FULL', queue_depth: value.queue_depth, max_queued: value.max_queued, retry_after_sec: 30 };
+        else await scheduleCloudExecutionIfEligible({ env, ctx, state, key: args.idempotency_key, decision, dispatchResult: value });
+      } else {
+        return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });
+      }
+    } catch (error) {
+      value = { error: error.message };
+    }
+    result = { content: [{ type: 'text', text: JSON.stringify(value) }], isError: Boolean(value?.error || value?.conflict) };
+  } else {
+    return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } }, { status: 200 });
+  }
+  if (body.id === undefined) return new Response(null, { status: 202 });
+  return Response.json({ jsonrpc: '2.0', id: body.id, result });
+}

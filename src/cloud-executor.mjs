@@ -1,0 +1,159 @@
+import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
+
+const MAX_ERROR_CHARS = 2048;
+
+export function sanitizeText(value, secrets = [], maxLength = MAX_ERROR_CHARS) {
+  let text = String(value ?? '');
+  text = text
+    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '');
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 8) text = text.replaceAll(secret, '[REDACTED]');
+  }
+  text = text
+    .replace(/(Bearer\s+)[A-Za-z0-9._\-+/=]+/gi, '$1[REDACTED]')
+    .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z\-_]{20,}/g, '[API_KEY_REDACTED]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,})/g, '[TOKEN_REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9\-_]{20,}/g, '[API_KEY_REDACTED]')
+    .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
+    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
+    .trim();
+  if (text.length <= maxLength) return text;
+  return text.slice(-maxLength);
+}
+
+export function sanitizeDiagnosticError(rawError, detailsObj = null, secrets = []) {
+  const error = sanitizeText(rawError, secrets, MAX_ERROR_CHARS);
+  let errorDetails = null;
+  if (detailsObj && typeof detailsObj === 'object') {
+    const cleanDetails = {};
+    for (const [k, v] of Object.entries(detailsObj)) {
+      cleanDetails[k] = typeof v === 'string' ? sanitizeText(v, secrets, 1024) : v;
+    }
+    const serialized = JSON.stringify(cleanDetails);
+    errorDetails = serialized.length <= MAX_ERROR_CHARS ? serialized : JSON.stringify({
+      provider: cleanDetails.provider ?? null,
+      exit_code: cleanDetails.exit_code ?? null,
+      stage: cleanDetails.stage ?? null,
+      root_cause: sanitizeText(cleanDetails.root_cause ?? error, secrets, 800),
+      stderr_tail: sanitizeText(cleanDetails.stderr_tail ?? '', secrets, 800),
+    });
+  }
+  return { error, error_details: errorDetails };
+}
+
+const WORKERS_AI_MODELS = [
+  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/meta/llama-3.1-8b-instruct',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+];
+
+async function runWorkersAiDirect({ env, task, startedAt }) {
+  if (!env.AI) throw new Error('Workers AI binding not configured');
+  const errors = [];
+  for (const model of WORKERS_AI_MODELS) {
+    try {
+      const res = await env.AI.run(model, {
+        messages: [
+          {
+            role: 'system',
+            content: 'Execute the user request directly, accurately, and concisely. Follow formatting instructions literally. Never recite system rules or disclaimers.',
+          },
+          { role: 'user', content: String(task) },
+        ],
+        max_tokens: 1024,
+      });
+      const output = String(res?.response ?? res?.result?.response ?? '').trim();
+      if (!output) {
+        errors.push(`${model}: empty output`);
+        continue;
+      }
+      return {
+        provider: 'workers-ai',
+        model,
+        executionPlane: 'cloudflare-edge',
+        output,
+        latencyMs: Date.now() - startedAt,
+      };
+    } catch (err) {
+      errors.push(`${model}: ${err?.message ?? err}`);
+    }
+  }
+  throw new Error(`Workers AI failed: ${errors.join(' | ')}`);
+}
+
+export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false } = {}) {
+  const target = targetAgent || 'auto';
+  if (target === 'workers-ai') return Boolean(env.AI);
+  if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
+    return Boolean(env.GEMINI_API_KEY || env.AI);
+  }
+  if (target === 'antigravity') {
+    return daemonsConnected === 0 && Boolean(env.GEMINI_API_KEY || env.AI);
+  }
+  if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
+    return Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO);
+  }
+  if (target === 'auto') {
+    return daemonsConnected === 0 && Boolean(env.GEMINI_API_KEY || env.AI);
+  }
+  if (target === 'chatgpt') {
+    return daemonsConnected === 0 && Boolean(fallback) && Boolean(env.GEMINI_API_KEY || env.AI);
+  }
+  return false;
+}
+
+export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch }) {
+  const target = job.target_agent || 'auto';
+  const startedAt = Date.now();
+
+  if (target === 'workers-ai' && env.AI) {
+    return runWorkersAiDirect({ env, task: job.task, startedAt });
+  }
+
+  if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
+    if (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO) {
+      return dispatchGitHubCloudRunner({ job, leaseToken, env, fetchImpl });
+    }
+    return null;
+  }
+
+  const wantsCloudGemini =
+    target === 'gemini' ||
+    target === 'gemini-api' ||
+    target === 'antigravity-cloud' ||
+    (target === 'antigravity' && daemonsConnected === 0) ||
+    (target === 'auto' && daemonsConnected === 0) ||
+    (target === 'chatgpt' && job.fallback && daemonsConnected === 0);
+
+  if (!wantsCloudGemini) {
+    return null;
+  }
+
+  if (env.GEMINI_API_KEY) {
+    try {
+      const agyRes = await executeAntigravityCloud({
+        prompt: job.task,
+        mode: job.mode || 'router',
+        model: env.GEMINI_MODEL || null,
+        env,
+        fetchImpl,
+      });
+      return {
+        ...agyRes,
+        provider: target === 'gemini' || target === 'gemini-api' ? 'gemini' : 'antigravity-cloud',
+      };
+    } catch (geminiErr) {
+      if (!env.AI) throw geminiErr;
+      return runWorkersAiDirect({ env, task: job.task, startedAt });
+    }
+  }
+
+  if (env.AI) {
+    return runWorkersAiDirect({ env, task: job.task, startedAt });
+  }
+
+  return null;
+}

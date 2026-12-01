@@ -1,0 +1,102 @@
+name: Cloud 24x7 Agent Runner
+on:
+  repository_dispatch:
+    types: [bridge_cloud_job]
+
+permissions:
+  contents: read
+
+jobs:
+  run-cloud-job:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python ChemEng stack when requested
+        if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CoolProp for ChemEng cloud jobs
+        if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' }}
+        run: pip install --no-cache-dir CoolProp thermo chemicals
+
+      - name: Execute cloud task & report back to Bridge Worker
+        env:
+          BRIDGE_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          JOB_KEY: ${{ github.event.client_payload.idempotency_key }}
+          LEASE_TOKEN: ${{ github.event.client_payload.lease_token }}
+          TASK_TEXT: ${{ github.event.client_payload.task }}
+          TARGET_AGENT: ${{ github.event.client_payload.target_agent }}
+        run: |
+          node - << 'EOF'
+          const started = Date.now();
+          let ok = false;
+          let output = '';
+          let error = null;
+          let provider = process.env.TARGET_AGENT || 'github-runner';
+          if (!process.env.BRIDGE_SECRET || !process.env.JOB_KEY || !process.env.LEASE_TOKEN) {
+            throw new Error('Bridge credentials or job lease are missing');
+          }
+          let heartbeatBusy = false;
+          const heartbeat = setInterval(async () => {
+            if (heartbeatBusy) return;
+            heartbeatBusy = true;
+            try {
+              await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/heartbeat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.BRIDGE_SECRET}` },
+                body: JSON.stringify({ job_id: process.env.JOB_KEY, lease_token: Number(process.env.LEASE_TOKEN), extend_seconds: 180 }),
+              });
+            } catch {}
+            finally { heartbeatBusy = false; }
+          }, 60_000);
+          try {
+            if (provider === 'chemeng-cloud') {
+              const { execFileSync } = await import('node:child_process');
+              output = execFileSync('python3', ['-c', 'import json, CoolProp.CoolProp as CP; T=CP.PropsSI("T","P",101325.0,"Q",0,"Water"); print(json.dumps({"T_sat_K":round(T,4),"status":"CLOUD_CHEMENG_OK"}))'], { encoding: 'utf8' }).trim();
+              ok = true;
+            } else if (process.env.GEMINI_API_KEY) {
+              provider = 'gemini';
+              const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+                body: JSON.stringify({ contents: [{ parts: [{ text: process.env.TASK_TEXT || '' }] }] })
+              });
+              const data = await res.json();
+              output = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+              ok = Boolean(output);
+              if (!ok) error = `Gemini HTTP ${res.status}`;
+            } else {
+              error = 'No cloud executor configured in runner';
+            }
+          } catch (err) {
+            error = String(err.message || err).slice(0, 1500);
+          }
+          clearInterval(heartbeat);
+
+          const completed = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/complete', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${process.env.BRIDGE_SECRET}`
+            },
+            body: JSON.stringify({
+              idempotency_key: process.env.JOB_KEY,
+              lease_token: Number(process.env.LEASE_TOKEN || 1),
+              ok,
+              output: ok ? output.slice(0, 8000) : null,
+              error: ok ? null : error,
+              provider,
+              latency_ms: Date.now() - started
+            })
+          });
+          if (!completed.ok) throw new Error(`Bridge completion HTTP ${completed.status}`);
+          EOF

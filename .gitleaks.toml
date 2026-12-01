@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic GitHub token in historical CI canary fixture only"
+paths = ['^\.github/workflows/test\.yml$']
+regexes = ['ghp_1234567890abcdef1234567890abcdef1234']

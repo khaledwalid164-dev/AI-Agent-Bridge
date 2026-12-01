@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
+import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
+import { routeLocalTask } from '../local/bridge-router.mjs';
+import { processClaimedJob } from '../local/daemon.mjs';
+
+test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async () => {
+  const result = await runChatgptCodex('اقتباس " \' ` $() && || ;', { runner: async (provider, task, options) => {
+    assert.equal(provider.name, 'codex');
+    assert.deepEqual(provider.args(), ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']);
+    assert.equal(task, 'اقتباس " \' ` $() && || ;');
+    assert.equal(options.cwd, undefined);
+    return 'OK';
+  } });
+  assert.deepEqual(result, { status: 'succeeded', provider: 'codex', output: 'OK' });
+});
+
+test('builder-reviewer cannot claim success without worktree and verified review', async () => {
+  const result = await runChatgptCodex('fix', { mode: 'builder-reviewer', builderRun: async () => ({ approved: false, feedback: 'No diff' }) });
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.approved, false);
+  const approved = await runChatgptCodex('fix', { mode: 'builder-reviewer', builderRun: async (task, options) => {
+    assert.equal(task, 'fix');
+    assert.equal(typeof options.getDiff, 'function');
+    assert.equal(typeof options.review, 'function');
+    return { approved: true, iterations: 1 };
+  } });
+  assert.equal(approved.status, 'succeeded');
+});
+
+test('provider semaphore enforces one active chatgpt call', async () => {
+  const semaphore = new ProviderSemaphore();
+  let release;
+  const first = semaphore.withPermit('chatgpt', () => new Promise(resolve => { release = resolve; }));
+  let secondStarted = false;
+  const second = semaphore.withPermit('chatgpt', async () => { secondStarted = true; });
+  await Promise.resolve();
+  assert.equal(semaphore.active('chatgpt'), 1);
+  assert.equal(secondStarted, false);
+  release();
+  await Promise.all([first, second]);
+  assert.equal(secondStarted, true);
+});
+
+test('circuit breaker opens after three failures then recovers after 120 seconds', async () => {
+  let now = 0;
+  const breaker = new ProviderCircuitBreaker({ clock: () => now });
+  for (let i = 0; i < 3; i++) await assert.rejects(breaker.run('codex', async () => { throw new Error('failed'); }));
+  assert.equal(breaker.isOpen('codex'), true);
+  await assert.rejects(breaker.run('codex', async () => 'unexpected'), /circuit open/);
+  now = 120_000;
+  assert.equal(await breaker.run('codex', async () => 'OK'), 'OK');
+});
+
+test('provider errors strip CLIXML, ANSI, and configured secrets', async () => {
+  const redacted = sanitizeProviderError('\x1b[31mproblem\x1b[0m secret-value #< CLIXML<token>', ['secret-value']);
+  assert.equal(redacted, 'problem [REDACTED] ');
+  const failed = await runChatgptCodex('test', { runner: async () => { throw new Error('Bearer unsafe-value'); } });
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'Bearer [REDACTED]');
+});
+
+test('local router sends chatgpt tasks to the Codex session', async () => {
+  const result = await routeLocalTask('test', { provider: 'chatgpt', runner: async () => 'routed' });
+  assert.equal(result.provider, 'codex');
+  assert.equal(result.output, 'routed');
+});
+
+test('daemon renews the claimed lease during a slow provider run and completes it', async () => {
+  const calls = [];
+  const request = async (path, secret, body) => {
+    assert.equal(secret, 'fixture-secret');
+    calls.push({ path, body });
+    if (path === '/jobs/claim-next') return { job: { idempotency_key: 'test-lease', lease_token: 7, payload: { task: 'run' }, decision: { mode: 'router' } } };
+    if (path === '/jobs/complete') return { status: 'blocked' };
+    return { ok: true };
+  };
+  const result = await processClaimedJob({
+    secret: 'fixture-secret', request, heartbeatMs: 5,
+    outputDir: 'E:\\AI-Workspace\\outputs',
+    route: async () => { await new Promise(resolve => setTimeout(resolve, 25)); return { status: 'blocked', provider: 'codex', reason: 'no review' }; },
+  });
+  assert.equal(result.status, 'blocked');
+  assert.ok(calls.some(call => call.path === '/jobs/heartbeat' && call.body.lease_token === 7));
+  const complete = calls.find(call => call.path === '/jobs/complete');
+  assert.equal(complete.body.ok, false);
+  assert.equal(complete.body.blocked, true);
+});

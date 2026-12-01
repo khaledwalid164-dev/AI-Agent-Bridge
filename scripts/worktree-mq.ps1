@@ -47,6 +47,15 @@ try {
     $oldMain = (git -C $PrimaryRoot rev-parse "refs/heads/$BaseBranch").Trim()
     $treeOid = (git -C $PrimaryRoot merge-tree --write-tree $oldMain $Branch | Select-Object -First 1).Trim()
     if ($LASTEXITCODE -ne 0) { throw "Merge conflict on $Branch" }
+    $seen = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @(git -C $PrimaryRoot ls-tree -r --name-only $treeOid)) {
+      if ($seen.ContainsKey($p) -and $seen[$p] -cne $p) { throw "NTFS case collision: $($seen[$p]) vs $p" }
+      $seen[$p] = $p
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'git ls-tree failed' }
+    if (@(git -C $PrimaryRoot worktree list --porcelain) -contains "branch refs/heads/$BaseBranch") {
+      throw "Base branch $BaseBranch is checked out; refusing to leave its worktree stale"
+    }
     $newCommit = (git -C $PrimaryRoot commit-tree $treeOid -p $oldMain -p (git -C $PrimaryRoot rev-parse $Branch).Trim() -m "Merge $Branch via worktree-mq").Trim()
     git -C $PrimaryRoot update-ref "refs/heads/$BaseBranch" $newCommit $oldMain
     if ($LASTEXITCODE -ne 0) { throw "CAS update-ref failed on $BaseBranch" }

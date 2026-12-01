@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e40bc5795e2a4c
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Run Bridge Protocol & Security Unit Suite

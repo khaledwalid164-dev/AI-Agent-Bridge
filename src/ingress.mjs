@@ -1,9 +1,11 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
 import { assertPublicUrl, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { handleOAuthRequest, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'gemini', 'goose', 'workers-ai']);
+const validTargetAgents = new Set(['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt']);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',
@@ -82,7 +84,7 @@ async function readJsonBounded(request, limit = maxBytes) {
 
 function envSecrets(env) {
   return Object.entries(env ?? {})
-    .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY/i.test(name) && typeof value === 'string')
+    .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
     .map(([, value]) => value);
 }
 
@@ -162,7 +164,8 @@ async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummar
   return { delivered: false, channel: null };
 }
 
-async function processTelegramUpdate(update, env, doState) {
+async function processTelegramUpdate(update, env, ctx, state) {
+  const doState = state();
   const message = update?.message;
   if (!message || !env.TELEGRAM_ALLOWED_CHAT_ID || String(message.chat?.id ?? '') !== String(env.TELEGRAM_ALLOWED_CHAT_ID)) {
     return;
@@ -192,12 +195,14 @@ async function processTelegramUpdate(update, env, doState) {
   if (!text) return;
   const eventId = `tg-${update.update_id ?? message.message_id}`;
   const prefix = extractCommandPrefix(text);
-  await doState.dispatchEvent(
+  const decision = { mode: resolveValidMode(null, prefix), source: 'telegram-voice', task: text };
+  const dispatched = await doState.dispatchEvent(
     eventId,
     'telegram',
     { task: text, chat_id: message.chat.id, message_id: message.message_id },
-    { mode: resolveValidMode(null, prefix), source: 'telegram-voice', task: text },
+    decision,
   );
+  await scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
 }
 
 export async function handleIngress(request, env, ctx = null) {
@@ -205,6 +210,9 @@ export async function handleIngress(request, env, ctx = null) {
   const path = url.pathname;
   const state = () => env.BRIDGE_STATE.getByName('project');
   const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
+
+  const oauthResponse = await handleOAuthRequest(request, env, state);
+  if (oauthResponse) return oauthResponse;
 
   if (request.method === 'GET' && path === '/health') {
     return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
@@ -247,7 +255,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
-    return Response.json(await state().purgeJobs({ statuses: parsed.data?.statuses, prefixes: parsed.data?.prefixes }));
+    return Response.json(await state().purgeJobs({ statuses: parsed.data?.statuses, prefixes: parsed.data?.prefixes, actor: 'admin-api' }));
   }
   if (request.method === 'POST' && path === '/ai/complete') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
@@ -261,7 +269,8 @@ export async function handleIngress(request, env, ctx = null) {
     return text ? Response.json({ ok: true, model, output: String(text) }) : Response.json({ error: 'Workers AI returned empty response' }, { status: 502 });
   }
   if (request.method === 'POST' && path === '/a2a') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const auth = await verifyBearerOrOAuthToken(request, env, state());
+    if (!auth.authorized) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status });
     const body = parsed.data;
@@ -281,13 +290,22 @@ export async function handleIngress(request, env, ctx = null) {
       try {
         validateTaskSize(text);
         mode = resolveValidMode(params.mode, extractCommandPrefix(text));
-        targetAgent = validateTargetAgent(params.target_agent);
+        targetAgent = validateTargetAgent(params.target_agent ?? params.provider);
         replyTarget = validateReplyTarget(params.reply_target);
       } catch (err) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: err.message } }, { status: 400 });
       }
-      const result = await state().dispatchEvent(key, 'a2a', { task: text, target_agent: targetAgent, reply_target: replyTarget }, { mode, source: 'a2a', ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) });
+      const decision = { mode, source: 'a2a', task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) };
+      const result = await state().dispatchEvent(key, 'a2a', { task: text, target_agent: targetAgent, reply_target: replyTarget }, decision);
+      if (result?.blocked) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32002, message: 'Bridge control mode is STOPPED' } }, { status: 503 });
+      if (result?.queue_full) {
+        return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32003, message: 'QUEUE_FULL' } }, {
+          status: 429,
+          headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued) },
+        });
+      }
       if (result?.conflict) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Idempotency conflict' } }, { status: 409 });
+      await scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
       return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: { id: key, status: { state: result.status }, deduplicated: result.deduplicated } });
     }
     if (body.method === 'tasks/get') {
@@ -318,6 +336,19 @@ export async function handleIngress(request, env, ctx = null) {
       : await state().claimNextJob();
     return Response.json({ job });
   }
+  if (request.method === 'POST' && path === '/jobs/heartbeat') {
+    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const parsed = await readJsonBounded(request);
+    if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+    const body = parsed.data;
+    const key = body?.job_id || body?.idempotency_key;
+    if (typeof key !== 'string' || !key || body?.lease_token === undefined || body?.lease_token === null) {
+      return Response.json({ error: 'job_id and lease_token are required' }, { status: 400 });
+    }
+    const res = await state().heartbeatJob(key, { lease_token: body.lease_token, extend_seconds: body.extend_seconds ?? 180 });
+    if (!res.ok) return Response.json({ error: res.error }, { status: 409 });
+    return Response.json(res);
+  }
   if (request.method === 'POST' && path === '/jobs/complete') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
@@ -331,9 +362,11 @@ export async function handleIngress(request, env, ctx = null) {
       blocked: body.blocked === true,
       output: body.output ?? '',
       error: body.error ?? '',
+      error_details: body.error_details ?? null,
       provider: body.provider ?? null,
       lease_token: body.lease_token ?? null,
       latency_ms: body.latency_ms ?? null,
+      execution_plane: body.execution_plane ?? null,
     });
     if (!result.updated) {
       return Response.json({ error: result.stale_lease ? 'Stale lease token; job was reclaimed' : 'Job is missing or not running', stale_lease: Boolean(result.stale_lease) }, { status: 409 });
@@ -441,7 +474,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
-    const task = processTelegramUpdate(parsed.data, env, state());
+    const task = processTelegramUpdate(parsed.data, env, ctx, state);
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
     else await task;
     return Response.json({ ok: true });
@@ -479,15 +512,23 @@ export async function handleIngress(request, env, ctx = null) {
     try {
       validateTaskSize(text);
       mode = resolveValidMode(payload.mode, prefix);
-      targetAgent = validateTargetAgent(payload.target_agent);
+      targetAgent = validateTargetAgent(payload.target_agent ?? payload.provider);
       replyTarget = validateReplyTarget(payload.reply_target);
     } catch (err) {
       return Response.json({ error: err.message }, { status: 400 });
     }
-    const decision = { mode, source: prefix ? 'prefix-rule' : (payload.mode ? 'explicit-mode' : 'default'), task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) };
+    const fallback = Boolean(payload.fallback);
+    const decision = { mode, source: prefix ? 'prefix-rule' : (payload.mode ? 'explicit-mode' : 'default'), task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) };
     const result = await state().dispatchEvent(key, 'inbox', payload, decision);
     if (result.blocked) return Response.json({ error: 'Bridge control mode is STOPPED' }, { status: 503 });
+    if (result.queue_full) {
+      return Response.json({ error: 'QUEUE_FULL', queue_depth: result.queue_depth, max_queued: result.max_queued, retry_after_sec: 30 }, {
+        status: 429,
+        headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued) },
+      });
+    }
     if (result.conflict) return Response.json({ error: 'Idempotency key was already used for a different task' }, { status: 409 });
+    await scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
     return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision });
   }
   if (request.method === 'POST' && path === '/webhooks/linear') {
@@ -512,116 +553,25 @@ export async function handleIngress(request, env, ctx = null) {
       const task = String(payload.task || payload.data?.title || payload.action || 'Linear webhook event');
       const prefix = extractCommandPrefix(task);
       const issueId = payload.data?.id ? `linear:${payload.data.id}` : null;
-      await doState.dispatchEvent(delivery, 'linear', { ...payload, task }, { mode: resolveValidMode(null, prefix), source: 'linear-webhook', task, ...(issueId ? { reply_target: issueId } : {}) });
+      const decision = { mode: resolveValidMode(null, prefix), source: 'linear-webhook', task, ...(issueId ? { reply_target: issueId } : {}) };
+      const dispatched = await doState.dispatchEvent(delivery, 'linear', { ...payload, task }, decision);
+      await scheduleCloudExecutionIfEligible({ env, ctx, state, key: delivery, decision, dispatchResult: dispatched });
     }
     return Response.json({ ok: true, deduplicated: !claimed });
   }
   if (request.method === 'POST' && path === '/mcp') {
-    const auth = request.headers.get('authorization') || '';
-    if (!env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(auth, `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
-    if (request.headers.get('accept') && !request.headers.get('accept').includes('application/json') && !request.headers.get('accept').includes('text/event-stream')) {
-      return new Response('Unsupported Accept header', { status: 406 });
-    }
-    const parsed = await readJsonBounded(request);
-    if (!parsed.ok) return Response.json({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status === 413 ? 413 : 400 });
-    const body = parsed.data;
-    if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
-      return Response.json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
-    }
-    if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
-    let result;
-    if (body.method === 'initialize') {
-      const supported = ['2026-07-28', '2025-03-26'];
-      const protocolVersion = supported.includes(body.params?.protocolVersion) ? body.params.protocolVersion : '2025-03-26';
-      result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.0.0' } };
-    } else if (body.method === 'tools/list') {
-      result = {
-        tools: [
-          { name: 'bridge_status', description: 'Read the BridgeState status dashboard.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-          {
-            name: 'bridge_dispatch',
-            description: 'Enqueue an authorized task in BridgeState.',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                idempotency_key: { type: 'string' },
-                task: { type: 'string' },
-                mode: { type: 'string', enum: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] },
-                target_agent: { type: 'string', enum: ['auto', 'codex', 'gemini', 'goose', 'workers-ai'] },
-                reply_target: { type: 'string' },
-              },
-              required: ['idempotency_key', 'task'],
-              additionalProperties: false,
-            },
-          },
-          { name: 'bridge_email_route', description: 'Lease the least-utilized available email provider.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-          {
-            name: 'bridge_email_release',
-            description: 'Release a leased email provider slot and optionally record send completion.',
-            inputSchema: {
-              type: 'object',
-              properties: { lease_id: { type: 'string' }, ok: { type: 'boolean' }, message_id: { type: 'string' }, rate_limited: { type: 'boolean' } },
-              required: ['lease_id'],
-              additionalProperties: false,
-            },
-          },
-          { name: 'bridge_job_status', description: 'Read the exact status and result for one dispatched job.', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'string' } }, required: ['idempotency_key'], additionalProperties: false } },
-          { name: 'bridge_job_result', description: 'Read the exact completion output, provider, and error for one dispatched job.', inputSchema: { type: 'object', properties: { idempotency_key: { type: 'string' } }, required: ['idempotency_key'], additionalProperties: false } },
-          {
-            name: 'bridge_jobs_list',
-            description: 'List recent jobs optionally filtered by status.',
-            inputSchema: {
-              type: 'object',
-              properties: { status: { type: 'string', enum: ['queued', 'running', 'retry_wait', 'succeeded', 'dead_letter'] }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
-              additionalProperties: false,
-            },
-          },
-          {
-            name: 'bridge_control',
-            description: 'Read or update the BridgeState emergency control mode (RUNNING, PAUSED, STOPPED).',
-            inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['RUNNING', 'PAUSED', 'STOPPED'] } }, additionalProperties: false },
-          },
-        ],
-      };
-    } else if (body.method === 'tools/call') {
-      const name = body.params?.name;
-      const args = body.params?.arguments ?? {};
-      let value;
-      try {
-        if (name === 'bridge_status') value = await state().status();
-        else if (name === 'bridge_email_route') value = await state().routeEmail() ?? { error: 'providers unavailable' };
-        else if (name === 'bridge_email_release') {
-          if (typeof args.lease_id !== 'string' || !args.lease_id) throw new Error('lease_id is required');
-          value = await state().releaseEmail(args.lease_id, { ok: args.ok !== false, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
-          if (!value.released) value = { error: 'Lease not found or already released' };
-        } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
-          if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
-          value = await state().jobStatus(args.idempotency_key) ?? { error: 'Job not found' };
-        } else if (name === 'bridge_jobs_list') {
-          value = { jobs: await state().listJobs({ status: args.status ?? null, limit: args.limit ?? 20 }) };
-        } else if (name === 'bridge_control') {
-          value = args.mode ? await state().setControlMode(args.mode) : { mode: await state().controlMode() };
-        } else if (name === 'bridge_dispatch') {
-          if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
-          validateTaskSize(args.task);
-          const mode = resolveValidMode(args.mode, extractCommandPrefix(args.task));
-          const replyTarget = validateReplyTarget(args.reply_target);
-          const targetAgent = validateTargetAgent(args.target_agent);
-          value = await state().dispatchEvent(
-            args.idempotency_key,
-            'mcp',
-            { task: args.task, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) },
-            { mode, source: 'mcp', ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) },
-          );
-          if (value?.blocked) value = { error: 'Bridge control mode is STOPPED' };
-        } else return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });
-      } catch (error) {
-        value = { error: error.message };
-      }
-      result = { content: [{ type: 'text', text: JSON.stringify(value) }], isError: Boolean(value?.error || value?.conflict) };
-    } else return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } }, { status: 200 });
-    if (body.id === undefined) return new Response(null, { status: 202 });
-    return Response.json({ jsonrpc: '2.0', id: body.id, result });
+    return handleMcpRequest({
+      request,
+      env,
+      ctx,
+      state,
+      readJsonBounded,
+      validateTaskSize,
+      resolveValidMode,
+      extractCommandPrefix,
+      validateReplyTarget,
+      validateTargetAgent,
+    });
   }
   if (path === '/webhooks/email' || path === '/webhooks/notion') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
@@ -653,12 +603,14 @@ export async function handleIngress(request, env, ctx = null) {
         const text = String(payload.task || payload.text || payload.subject || payload.type || `${isEmail ? 'Email' : 'Notion'} webhook ${eventId}`);
         const prefix = extractCommandPrefix(text);
         const notionPage = !isEmail && payload.entity?.id ? `notion:${payload.entity.id}` : null;
-        await doState.dispatchEvent(
+        const decision = { mode: resolveValidMode(null, prefix), source: isEmail ? 'email-webhook' : 'notion-webhook', task: text, ...(notionPage ? { reply_target: notionPage } : {}) };
+        const dispatched = await doState.dispatchEvent(
           eventId,
           isEmail ? 'email' : 'notion',
           { ...payload, task: text },
-          { mode: resolveValidMode(null, prefix), source: isEmail ? 'email-webhook' : 'notion-webhook', task: text, ...(notionPage ? { reply_target: notionPage } : {}) },
+          decision,
         );
+        await scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
       }
       return Response.json(claimed ? { ok: true, event_id: eventId } : { ok: true, deduped: true });
     } catch (error) {
@@ -694,16 +646,17 @@ export async function handleIngress(request, env, ctx = null) {
     const recorded = await doState.recordSlackEvent(event);
     if (recorded && typeof doState.dispatchEvent === 'function' && event.text?.trim()) {
       const prefix = extractCommandPrefix(event.text);
-      await doState.dispatchEvent(
+      const decision = { mode: resolveValidMode(null, prefix), source: 'slack-webhook', task: event.text, reply_target: event.threadTimestamp };
+      const dispatched = await doState.dispatchEvent(
         event.eventId,
         'slack',
         { task: event.text, slackUserId: event.slackUserId, threadTimestamp: event.threadTimestamp },
-        { mode: resolveValidMode(null, prefix), source: 'slack-webhook', task: event.text, reply_target: event.threadTimestamp },
+        decision,
       );
+      await scheduleCloudExecutionIfEligible({ env, ctx, state, key: event.eventId, decision, dispatchResult: dispatched });
     }
     return new Response(null, { status: 200 });
   } catch {
     return new Response(null, { status: 503 });
   }
 }
-

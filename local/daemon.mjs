@@ -1,0 +1,101 @@
+import { existsSync } from 'node:fs';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { routeLocalTask } from './bridge-router.mjs';
+import { sanitizeProviderError } from './lib/resilience.mjs';
+
+const workspace = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(process.env.HOME ?? '/tmp', 'ai-workspace'));
+const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function readBridgeSecret() {
+  if (process.env.BRIDGE_SECRET) return process.env.BRIDGE_SECRET;
+  const candidates = [process.env.BRIDGE_SECRET_FILE, path.join(workspace, 'secrets', 'bridge-secret.txt')].filter(Boolean);
+  if (process.platform === 'win32') candidates.push(path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt'));
+  for (const file of candidates) if (existsSync(file)) {
+    const secret = (await readFile(file, 'utf8')).trim();
+    if (secret) return secret;
+  }
+  throw new Error('Bridge secret is unavailable');
+}
+
+export async function bridgeRequest(route, secret, body = {}, request = fetch) {
+  const response = await request(endpoint + route, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`${route} HTTP ${response.status}`);
+  return data;
+}
+
+export async function processClaimedJob({ secret, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000 } = {}) {
+  if (!secret) throw new Error('Bridge secret is required');
+  const { job } = await request('/jobs/claim-next', secret);
+  if (!job) return null;
+  const key = job.idempotency_key;
+  const lease = job.lease_token;
+  const task = String(job.payload?.task ?? job.decision?.task ?? '');
+  const mode = job.decision?.mode === 'builder-reviewer' ? 'builder-reviewer' : (job.decision?.mode === 'council' ? 'council' : 'ask');
+  const provider = job.target_agent && job.target_agent !== 'auto' ? job.target_agent : 'chatgpt';
+  const started = Date.now();
+  let heartbeatInFlight = false;
+  let leaseLost = false;
+  const heartbeat = async () => {
+    if (heartbeatInFlight || leaseLost || lease == null) return;
+    heartbeatInFlight = true;
+    try { await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 }); }
+    catch { leaseLost = true; }
+    finally { heartbeatInFlight = false; }
+  };
+  const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
+  let result;
+  try {
+    result = await route(task, { provider, mode });
+    if (result.status === 'succeeded' && !String(result.output ?? '').trim()) throw new Error('Provider returned empty output');
+  } catch (error) {
+    result = { status: 'failed', provider, error: sanitizeProviderError(error?.message ?? error, [secret, process.env.GEMINI_API_KEY]) };
+  } finally { clearInterval(timer); }
+  while (heartbeatInFlight) await sleep(10);
+  if (leaseLost) return { idempotency_key: key, status: 'stale_lease' };
+  const succeeded = result.status === 'succeeded';
+  if (succeeded) {
+    await mkdir(outputDir, { recursive: true });
+    const filename = `${key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100)}.md`;
+    await writeFile(path.join(outputDir, filename), `# Bridge task result\n\n${result.output}\n`, 'utf8');
+  }
+  const completed = await request('/jobs/complete', secret, {
+    idempotency_key: key,
+    lease_token: lease,
+    ok: succeeded,
+    blocked: result.status === 'blocked',
+    output: succeeded ? result.output : '',
+    error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
+    provider: result.provider ?? provider,
+    latency_ms: Date.now() - started,
+  });
+  return { idempotency_key: key, status: completed.status ?? (succeeded ? 'succeeded' : 'failed') };
+}
+
+async function main() {
+  const secret = await readBridgeSecret();
+  const logDir = path.join(workspace, 'logs');
+  await mkdir(logDir, { recursive: true });
+  for (;;) {
+    try {
+      const result = await processClaimedJob({ secret });
+      if (result) await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${result.idempotency_key} status=${result.status}\n`);
+      else await sleep(15_000);
+    } catch (error) {
+      await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
+      await sleep(15_000);
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch(error => { process.stderr.write(`${sanitizeProviderError(error?.message ?? error)}\n`); process.exitCode = 1; });
+}

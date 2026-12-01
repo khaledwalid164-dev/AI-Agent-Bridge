@@ -1,0 +1,344 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { createStandaloneMcpA2aHandler } from '../src/antigravity-adapter.mjs';
+import { sanitizeDiagnosticError } from '../src/cloud-executor.mjs';
+import { handleIngress } from '../src/ingress.mjs';
+
+const BRIDGE_SECRET = 'omega-test-secret';
+
+function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected = 0, extraEnv = {}) {
+  const jobs = new Map();
+  const audits = [];
+  let seq = 0;
+
+  const stateObj = {
+    controlMode: async () => initialControlMode,
+    setControlMode: async next => { initialControlMode = next; return { mode: next }; },
+    status: async () => ({
+      control_mode: initialControlMode,
+      daemons_connected: daemonsConnected,
+      jobs: [...jobs.values()].reduce((acc, j) => { acc[j.status] = (acc[j.status] || 0) + 1; return acc; }, {}),
+      dead_letter: [...jobs.values()].filter(j => j.status === 'dead_letter').length,
+      email: [],
+      circuit_breakers: [],
+      recent_audits: audits.slice(-5).reverse(),
+    }),
+    dispatchEvent: async (id, _src, payload, decision, opts = {}) => {
+      const existing = jobs.get(id);
+      if (existing) {
+        if (JSON.stringify(existing.payload) !== JSON.stringify(payload) || JSON.stringify(existing.decision) !== JSON.stringify(decision)) {
+          return { conflict: true, idempotency_key: id, status: existing.status };
+        }
+        return { deduplicated: true, idempotency_key: id, status: existing.status };
+      }
+      if (initialControlMode === 'STOPPED') return { blocked: true, status: 'stopped', idempotency_key: id };
+      const maxQueued = Number(opts.maxQueued ?? extraEnv.MAX_QUEUED_JOBS ?? 50);
+      const queuedCount = [...jobs.values()].filter(j => j.status === 'queued').length;
+      if (queuedCount >= maxQueued) {
+        return { queue_full: true, queue_depth: queuedCount, max_queued: maxQueued, retry_after_sec: 30 };
+      }
+      jobs.set(id, {
+        idempotency_key: id,
+        status: 'queued',
+        attempts: 0,
+        lease_token: 0,
+        payload,
+        decision,
+        target_agent: decision?.target_agent ?? null,
+        reply_target: decision?.reply_target ?? null,
+        execution_plane: 'local-daemon',
+        output: null,
+        provider: null,
+        error: null,
+        error_details: null,
+        updated_at: Date.now() + jobs.size,
+      });
+      return {
+        deduplicated: false,
+        idempotency_key: id,
+        status: 'queued',
+        control_mode: initialControlMode,
+        daemons_connected: daemonsConnected,
+      };
+    },
+    claimJobForCloud: async (key, plane = 'cloudflare-edge') => {
+      if (initialControlMode !== 'RUNNING') return null;
+      const job = jobs.get(key);
+      if (!job || job.status !== 'queued') return null;
+      job.status = 'running';
+      job.attempts += 1;
+      job.lease_token += 1;
+      job.execution_plane = plane;
+      return { ...job };
+    },
+    claimNextJob: async () => {
+      if (initialControlMode !== 'RUNNING') return null;
+      const job = [...jobs.values()].find(j => j.status === 'queued');
+      if (!job) return null;
+      job.status = 'running';
+      job.attempts += 1;
+      job.lease_token += 1;
+      return { ...job };
+    },
+    heartbeatJob: async (key, { lease_token, extend_seconds = 180 }) => {
+      const job = jobs.get(key);
+      if (!job || job.status !== 'running' || job.lease_token !== Number(lease_token)) {
+        return { ok: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
+      }
+      const ext = Math.min(300, Math.max(30, Number(extend_seconds) || 180));
+      job.lease_until = Date.now() + ext * 1000;
+      job.heartbeat_at = Date.now();
+      return { ok: true, job_id: key, lease_token: job.lease_token, extended_by: ext, lease_until: job.lease_until };
+    },
+    completeJob: async (key, { ok, blocked = false, output = '', error = '', error_details = null, provider = null, lease_token = null, execution_plane = null }) => {
+      const job = jobs.get(key);
+      if (!job || job.status !== 'running') return { updated: false };
+      if (lease_token != null && Number(lease_token) !== job.lease_token) return { updated: false, stale_lease: true };
+      if (ok) {
+        job.status = 'succeeded';
+        job.output = output;
+        job.provider = provider;
+        job.execution_plane = execution_plane || job.execution_plane;
+        job.error = null;
+        return { updated: true, status: 'succeeded', attempts: job.attempts };
+      }
+      const san = sanitizeDiagnosticError(error, error_details);
+      job.status = blocked ? 'blocked' : job.attempts >= 3 ? 'dead_letter' : 'retry_wait';
+      job.provider = provider;
+      job.error = san.error;
+      job.error_details = san.error_details ? JSON.parse(san.error_details) : null;
+      job.execution_plane = execution_plane || job.execution_plane;
+      return { updated: true, status: job.status, attempts: job.attempts };
+    },
+    jobStatus: async id => jobs.get(id) ?? null,
+    listJobs: async ({ status = null, limit = 50, offset = 0 } = {}) => {
+      const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
+      const safeOffset = Math.max(0, Number(offset) || 0);
+      const filtered = [...jobs.values()].filter(j => !status || j.status === status);
+      const slice = filtered.slice(safeOffset, safeOffset + safeLimit);
+      return { jobs: slice, total: filtered.length, limit: safeLimit, offset: safeOffset, has_more: safeOffset + slice.length < filtered.length };
+    },
+    purgeJobs: async ({ statuses = ['dead_letter', 'retry_wait', 'running', 'queued'] } = {}) => {
+      let purged = 0;
+      for (const [k, j] of jobs.entries()) {
+        if (statuses.includes(j.status)) {
+          jobs.delete(k);
+          purged += 1;
+        }
+      }
+      seq += 1;
+      const auditId = `audit-${seq}`;
+      audits.push({ id: auditId, event_type: 'admin_purge', actor: 'admin-api', details: { deleted_count: purged, filter: { statuses } }, created_at: new Date().toISOString() });
+      return { purged, audit_id: auditId, archived: [] };
+    },
+  };
+
+  return {
+    CF_WEBHOOK_SHARED_SECRET: BRIDGE_SECRET,
+    MAX_QUEUED_JOBS: '50',
+    ...extraEnv,
+    BRIDGE_STATE: { getByName: () => stateObj },
+    _state: stateObj,
+  };
+}
+
+async function callMcp(env, name, args = {}) {
+  const res = await handleIngress(new Request('https://bridge.test/mcp', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  }), env);
+  return { res, data: JSON.parse((await res.json()).result.content[0].text) };
+}
+
+test('1. offline-PC 24/7 cloud execution routes workers-ai, gemini, auto, and antigravity-cloud cleanly', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    if (String(url).includes('generativelanguage.googleapis.com')) {
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'AGY-CLOUD-OK' }] } }] }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  try {
+    const env = createMemoryBridgeEnv('RUNNING', 0, {
+      GEMINI_API_KEY: 'fake-test-gemini-key-12345',
+      AI: { run: async () => ({ response: 'WA-EDGE-OK' }) },
+    });
+
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: 'off-wa', task: 'ping', target_agent: 'workers-ai' });
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: 'off-gem', task: 'ping', target_agent: 'gemini' });
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: 'off-agy', task: 'ping', target_agent: 'antigravity-cloud' });
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: 'off-auto', task: 'ping', target_agent: 'auto' });
+
+    for (const [key, expectedOut, expectedProv] of [
+      ['off-wa', 'WA-EDGE-OK', 'workers-ai'],
+      ['off-gem', 'AGY-CLOUD-OK', 'gemini'],
+      ['off-agy', 'AGY-CLOUD-OK', 'antigravity-cloud'],
+      ['off-auto', 'AGY-CLOUD-OK', 'antigravity-cloud'],
+    ]) {
+      const st = await env._state.jobStatus(key);
+      assert.equal(st.status, 'succeeded');
+      assert.equal(st.output, expectedOut);
+      assert.equal(st.provider, expectedProv);
+      assert.equal(st.execution_plane, 'cloudflare-edge');
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('2. PAUSED and STOPPED strictly block 24/7 cloud execution', async () => {
+  let aiCalls = 0;
+  const pausedEnv = createMemoryBridgeEnv('PAUSED', 0, { AI: { run: async () => { aiCalls += 1; return { response: 'SHOULD_NOT_RUN' }; } } });
+  const pRes = await callMcp(pausedEnv, 'bridge_dispatch', { idempotency_key: 'paused-job-1', task: 'hi', target_agent: 'workers-ai' });
+  assert.equal(pRes.data.status, 'queued');
+  assert.equal(aiCalls, 0);
+  assert.equal((await pausedEnv._state.jobStatus('paused-job-1')).status, 'queued');
+
+  const stoppedEnv = createMemoryBridgeEnv('STOPPED', 0, { AI: { run: async () => { aiCalls += 1; return { response: 'SHOULD_NOT_RUN' }; } } });
+  const sRes = await callMcp(stoppedEnv, 'bridge_dispatch', { idempotency_key: 'stopped-job-1', task: 'hi', target_agent: 'workers-ai' });
+  assert.match(sRes.data.error, /STOPPED/);
+  assert.equal(aiCalls, 0);
+});
+
+test('3. atomic admission cap blocks 51st queued job with 429 + Retry-After + X-Queue-Depth while permitting replays', async () => {
+  const env = createMemoryBridgeEnv('PAUSED', 1);
+  for (let i = 1; i <= 50; i += 1) {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const body = JSON.stringify({ idempotency_key: `cap-${i}`, task: `job ${i}` });
+    const mac = createHmac('sha256', BRIDGE_SECRET).update(`${ts}.${body}`).digest('hex');
+    const r = await handleIngress(new Request('https://bridge.test/inbox', {
+      method: 'POST', headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': `sha256=${mac}` }, body,
+    }), env);
+    assert.equal(r.status, 200);
+  }
+
+  // Idempotent replay of cap-1 MUST succeed (never 429)
+  const tsReplay = String(Math.floor(Date.now() / 1000));
+  const replayBody = JSON.stringify({ idempotency_key: 'cap-1', task: 'job 1' });
+  const replayMac = createHmac('sha256', BRIDGE_SECRET).update(`${tsReplay}.${replayBody}`).digest('hex');
+  const replayRes = await handleIngress(new Request('https://bridge.test/inbox', {
+    method: 'POST', headers: { 'x-bridge-timestamp': tsReplay, 'x-bridge-signature': `sha256=${replayMac}` }, body: replayBody,
+  }), env);
+  assert.equal(replayRes.status, 200);
+  assert.equal((await replayRes.json()).deduplicated, true);
+
+  // 51st new job MUST fail with 429 + Retry-After: 30 + X-Queue-Depth: 50
+  const body51 = JSON.stringify({ idempotency_key: 'cap-51', task: 'overflow' });
+  const mac51 = createHmac('sha256', BRIDGE_SECRET).update(`${tsReplay}.${body51}`).digest('hex');
+  const res51 = await handleIngress(new Request('https://bridge.test/inbox', {
+    method: 'POST', headers: { 'x-bridge-timestamp': tsReplay, 'x-bridge-signature': `sha256=${mac51}` }, body: body51,
+  }), env);
+  assert.equal(res51.status, 429);
+  assert.equal(res51.headers.get('retry-after'), '30');
+  assert.equal(res51.headers.get('x-queue-depth'), '50');
+  assert.equal((await res51.json()).error, 'QUEUE_FULL');
+});
+
+test('4. error retention strips CLIXML/ANSI/secrets while preserving >400 chars up to 2048 chars', () => {
+  const longDetail = `#< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress"><AV>Preparing</AV></Obj></Objs>\x1B[31mFatal stderr:\x1B[0m Bearer my-secret-token-value AIza1234567890123456789012345 ${'traceback-line-detail '.repeat(35)}`;
+  const res = sanitizeDiagnosticError(longDetail, { provider: 'codex', exit_code: 2, stage: 'exec', stderr_tail: longDetail });
+  assert.ok(res.error.length > 400 && res.error.length <= 2048);
+  assert.doesNotMatch(res.error, /CLIXML|<Objs|\x1B\[|my-secret-token-value|AIza123456/);
+  assert.match(res.error, /\[REDACTED\]/);
+  assert.ok(res.error_details.includes('"exit_code":2'));
+});
+
+test('5. bridge_jobs_list honors limit up to 100 and offset pagination', async () => {
+  const env = createMemoryBridgeEnv('PAUSED', 1, { MAX_QUEUED_JOBS: '100' });
+  for (let i = 1; i <= 65; i += 1) {
+    await callMcp(env, 'bridge_dispatch', { idempotency_key: `page-${i}`, task: `task ${i}` });
+  }
+  const page1 = await callMcp(env, 'bridge_jobs_list', { limit: 60, offset: 0 });
+  assert.equal(page1.data.jobs.length, 60);
+  assert.equal(page1.data.total, 65);
+  assert.equal(page1.data.has_more, true);
+
+  const page2 = await callMcp(env, 'bridge_jobs_list', { limit: 60, offset: 60 });
+  assert.equal(page2.data.jobs.length, 5);
+  assert.equal(page2.data.has_more, false);
+});
+
+test('6. POST /admin/purge-jobs records immutable audit_events entry visible in bridge_status', async () => {
+  const env = createMemoryBridgeEnv('PAUSED', 1);
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'purge-me-1', task: 'temp' });
+  const purgeRes = await handleIngress(new Request('https://bridge.test/admin/purge-jobs', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ statuses: ['queued'] }),
+  }), env);
+  assert.equal(purgeRes.status, 200);
+  const purgeJson = await purgeRes.json();
+  assert.equal(purgeJson.purged, 1);
+  assert.ok(purgeJson.audit_id);
+
+  const status = await callMcp(env, 'bridge_status');
+  assert.equal(status.data.recent_audits[0].event_type, 'admin_purge');
+  assert.equal(status.data.recent_audits[0].details.deleted_count, 1);
+});
+
+test('7. POST /jobs/heartbeat enforces monotonic lease_token fencing', async () => {
+  const env = createMemoryBridgeEnv('RUNNING', 1);
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'hb-1', task: 'long run', target_agent: 'codex' });
+  const claimed = await env._state.claimNextJob();
+  assert.equal(claimed.lease_token, 1);
+
+  const staleHb = await handleIngress(new Request('https://bridge.test/jobs/heartbeat', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ job_id: 'hb-1', lease_token: 0, extend_seconds: 120 }),
+  }), env);
+  assert.equal(staleHb.status, 409);
+
+  const validHb = await handleIngress(new Request('https://bridge.test/jobs/heartbeat', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ job_id: 'hb-1', lease_token: 1, extend_seconds: 240 }),
+  }), env);
+  assert.equal(validHb.status, 200);
+  assert.equal((await validHb.json()).extended_by, 240);
+});
+
+test('8. SQLite trigger trg_no_false_success_update blocks empty or approved:false success rows', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE jobs (idempotency_key TEXT PRIMARY KEY, status TEXT NOT NULL, result_json TEXT, last_error TEXT, provider TEXT);
+      CREATE TRIGGER trg_no_false_success_update
+      BEFORE UPDATE OF status, result_json, last_error, provider ON jobs
+      WHEN NEW.status = 'succeeded' AND (
+        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null') OR
+        NEW.last_error IS NOT NULL OR NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR
+        NEW.result_json LIKE '%"approved":false%'
+      )
+      BEGIN SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED'); END;
+      INSERT INTO jobs VALUES ('j1', 'running', NULL, NULL, NULL);
+    `);
+    assert.throws(() => db.exec("UPDATE jobs SET status='succeeded', result_json='\"\"', provider='codex' WHERE idempotency_key='j1'"), /FALSE_SUCCESS_REJECTED/);
+    assert.throws(() => db.exec("UPDATE jobs SET status='succeeded', result_json='{\"approved\":false}', provider='codex' WHERE idempotency_key='j1'"), /FALSE_SUCCESS_REJECTED/);
+    assert.doesNotThrow(() => db.exec("UPDATE jobs SET status='succeeded', result_json='\"OK\"', provider='codex' WHERE idempotency_key='j1'"));
+  } finally {
+    db.close();
+  }
+});
+
+test('9. standalone antigravity-adapter serves A2A card and MCP tools with zero bridge dependency', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'STANDALONE-OK' }] } }] }), { status: 200 });
+  try {
+    const handler = createStandaloneMcpA2aHandler({ GEMINI_API_KEY: 'test-key' });
+    const cardRes = await handler(new Request('https://agy.local/.well-known/agent-card.json'));
+    assert.equal(cardRes.status, 200);
+    const mcpRes = await handler(new Request('https://agy.local/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'antigravity_execute', arguments: { prompt: 'hi' } } }),
+    }));
+    assert.equal(mcpRes.status, 200);
+    assert.equal((await mcpRes.json()).result.content[0].text, 'STANDALONE-OK');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

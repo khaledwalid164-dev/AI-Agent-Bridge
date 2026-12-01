@@ -81,3 +81,16 @@ Supported modes are `solo`, `router`, `council`, `builder-reviewer`, `parallel-r
 Run `node --test`. The Worker verifies Slack HMAC and replay windows before storage. Bridge webhook signatures use a timestamped HMAC; Notion uses its signature header. The Worker does not trust webhook text as authorization. See [ARCHITECTURE.md](ARCHITECTURE.md), [ATTRIBUTION.md](ATTRIBUTION.md), and [deployment notes](DEPLOYMENT.md).
 
 Run the live preflight with `npm run doctor`.
+
+## ChatGPT, cloud, and local execution
+
+| Path | Role | Availability and cost guardrail |
+|---|---|---|
+| Cloudflare Edge + SQLite Durable Object | Signed ingress, OAuth MCP, durable queue, Workers AI fallback | Free-tier quotas apply; no paid Workers plan assumed |
+| GitHub Actions cloud runner | Optional dispatched Gemini or ChemEng execution | Private repository Actions minutes are finite; this is event-driven, not an always-on VM |
+| Native Windows daemon | Local Codex, Goose, Gemini, and other installed CLIs | Runs only while the PC is on and signed-in providers are available |
+| Optional Oracle VM | Local daemon on an Always Free eligible ARM instance | Requires an available free instance and the owner's own authenticated CLI sessions; no availability guarantee |
+| ChatGPT custom MCP | OAuth access to Bridge tools | Current OpenAI documentation requires a supported Business or Enterprise/Edu workspace; Plus alone is insufficient |
+| A2A v1.0 and ChemEng MCP | Signed agent discovery and local engineering calculations | JWS private key stays in Worker secrets; engineering tools run locally |
+
+For the credentialless adapter demo, run `node --test test/chatgpt-codex-bridge.test.mjs test/chatgpt-oauth-mcp.test.mjs`. The full routing CLI is `node local/bridge-router.mjs --provider chatgpt --mode ask --task "Summarize bridge status"`; it requires a signed-in Codex CLI. See [ChatGPT integration](docs/chatgpt-integration.md) for the current product limitation and OAuth setup.

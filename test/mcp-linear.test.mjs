@@ -39,10 +39,10 @@ function env(){
 
 test('MCP initialize negotiates a supported protocol version',async()=>{
  const res=await handleIngress(req({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}}),env());
- assert.equal(res.status,200);const json=await res.json();assert.equal(json.result.protocolVersion,'2025-03-26');assert.deepEqual(json.result.capabilities,{tools:{}});assert.equal(json.result.serverInfo.version,'3.0.0');
+ assert.equal(res.status,200);const json=await res.json();assert.equal(json.result.protocolVersion,'2025-03-26');assert.deepEqual(json.result.capabilities,{tools:{}});assert.equal(json.result.serverInfo.version,'3.3.0');
 });
 test('MCP tools/list includes complete schemas',async()=>{
- const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_control']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
+ const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_control','search','fetch']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
  assert.deepEqual(tools[1].inputSchema.required,['idempotency_key','task']);
 });
 test('MCP tools/call executes status, durable dispatch, provenance, release, and control',async()=>{
