@@ -193,7 +193,8 @@ test('daemon connects authenticated /ws/daemon and wakes immediate job claim on 
 });
 
 test('bridge-doctor discovers Goose from the bundled Windows install path', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'bridge-doctor-test-'));
+  const testTempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
+  const root = mkdtempSync(path.join(testTempRoot, 'bridge-doctor-test-'));
   const home = path.join(root, 'user');
   const install = path.join(root, 'Goose', 'resources', 'bin');
   const nodeBin = path.join(root, 'nodebin');
