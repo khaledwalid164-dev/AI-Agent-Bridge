@@ -216,6 +216,6 @@ test('bridge-doctor discovers Goose from a platform-native install directory', {
     }
     const result = spawnSync(process.execPath, [doctor, '--json', '--offline'], { cwd: path.join(root, 'repo'), env: { ...env, PATH: process.env.PATH }, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.match(result.stdout, /"goose": "1\.61\.1"/);
+    assert.equal(JSON.parse(result.stdout).goose, 'goose v1.61.1');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
