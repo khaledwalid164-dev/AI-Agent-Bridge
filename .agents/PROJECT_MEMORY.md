@@ -1,53 +1,21 @@
 # AI-Agent-Bridge — Shared Permanent Memory ($0 Multi-Agent OS)
 
-> Canonical source of truth across Codex, Antigravity, Goose, Git hooks, and CI.
-> Always read this file and `.agents/target-invariants.json` before editing.
+> Startup contract for Antigravity, Codex, Goose, Git hooks, and CI. Consult `.agents/SYSTEM_BLUEPRINT_A_TO_Z.md` on demand for deep internals.
 
-## 1. North Star Target
-Always-on **strict `$0`** autonomous multi-agent control plane connecting Cloudflare Workers Free + SQLite Durable Object (`BridgeState`) + Free Workers AI / Gemini Free / GitHub Actions Free to local Windows (`E:\AI-Workspace\`) and optional Oracle Always Free (`ARM`) CLI daemons. Zero paid Workers ($5/mo), Containers, Dynamic Workers, KV churn, or paid tracing.
+## A. North Star Vision
+A **`$0`**, **24/7**, self-healing, cryptographically verified personal AI Operating System bridging cloud surfaces (**ChatGPT Business**, **ChatGPT Dots**, **Gemini**, **GitHub Actions**, **Cloudflare Edge**) with local execution on Khaled Walid's **HP ZBook 15 G6** (**Codex**, **Antigravity**, **Goose**, local Python **ChemEng Cantera/CoolProp/PyCalphad/OpenAlex**) through one unified **MCP + A2A v1.0 + OAuth 2.1** backbone.
 
-## 2. Canonical External & Repo Identifiers
-- **GitHub Repo:** `khaledwalid164-dev/AI-Agent-Bridge` (default branch `main`, Worker `https://ai-agent-bridge.khaledwalid164.workers.dev`)
-- **Notion Hub:** `4261aa68-f3c5-81ae-baa2-c829bef3eeb3`
-- **Notion Apps Map:** `4271aa68-f3c5-812a-a4ab-d999782b43e5`
-- **Notion DB Vars (`wrangler.jsonc`):** Daily Ops `4271aa68f3c581479357d556b1b1efa6`, Content Pipeline `4271aa68f3c581b99f60e049c90eac6a`, Agent Ledger `4271aa68f3c58198bcf6eebf1a0a8e4c`
-- **Slack Channel:** `C0CML04BXS6` (`socket_mode_enabled = false`, Events API `/webhooks/slack`)
-- **Linear Reference:** `P-KHA-1` (`LINEAR_WEBHOOK_SECRET` configured)
+## B. Core Production Architecture
+- **Edge Control Plane (`https://ai-agent-bridge.khaledwalid164.workers.dev`):** Cloudflare Worker + SQLite Durable Object `BridgeState`, `11` live MCP tools at `/mcp` (`bridge_status`, `bridge_dispatch`, `bridge_email_route`, `bridge_email_release`, `bridge_job_status`, `bridge_job_result`, `bridge_jobs_list`, `bridge_audit_list`, `bridge_control`, `search`, `fetch`), OAuth 2.1 PKCE `S256` + `offline_access` + rotating SHA-256 `refresh_token` + RFC 9207 `iss` + CIMD/DCR, `ES256` JWS A2A Card & `/.well-known/jwks.json`, atomic `MAX_QUEUED_JOBS = 50` cap, monotonic `lease_token` fencing, and SQLite trigger `trg_no_false_success_update`.
+- **Local Execution Plane:** Hibernating WebSocket daemon (`/ws/daemon`) on Windows 11 strictly isolated to `E:\AI-Workspace\`, DPAPI vault (`E:\AI-Workspace\secrets\master-keys.dpapi` + `.agents/vault-manifest.json` + `use-vault-secret.ps1`), multi-harness Drift-Guardian (`scripts/drift-guardian.mjs`), and `gitleaks` zero-leak gate.
+- **Canonical Workspace IDs:** GitHub `khaledwalid164-dev/AI-Agent-Bridge` (MIT), Notion Hub `4261aa68-f3c5-81ae-baa2-c829bef3eeb3`, Apps Map `4271aa68-f3c5-812a-a4ab-d999782b43e5`, Notion DBs (`4271aa68f3c581479357d556b1b1efa6`, `4271aa68f3c581b99f60e049c90eac6a`, `4271aa68f3c58198bcf6eebf1a0a8e4c`), Slack `C0CML04BXS6` (`socket_mode_enabled = false`), Linear `P-KHA-1`, ChemEng Python (`E:\AI-Workspace\venvs\chemeng`).
 
-## 3. Ground-Truth 22-Component Inventory Status
+## C. Ground-Truth 22-Component Status Summary
+- **LIVE (`8`):** Cloudflare Worker Core (`BridgeState` DO + ingress), MCP Streamable HTTP (`11` tools), A2A v1.0 (`ES256` JWS + JWKS), WebSocket Daemon (`ws/daemon`), Workers AI, Gemini (Edge + CLI), Codex CLI, Goose (`1.61.1` local + headless cloud fallback).
+- **PARTIAL (`10`):** ChatGPT OAuth 2.1 Connector (CIMD/DCR/refresh live; Business/Enterprise UI required), Antigravity (`antigravity-cloud` live; local `agy` CLI missing), ChemEng Core (`server.py` tested; not auto-spawned by dynamic gateway), GitHub Actions Runner (`cloud-agent-runner.yml` unverified end-to-end live), Notion (inbound live; `NOTION_TOKEN` missing), Gmail & Outlook (DO quota brokers only), Instinct (`POST /webhooks/email` live; forwarder pending), Telegram (`BOT_TOKEN`/`GROQ_API_KEY` missing), Linear (inbound live; `LINEAR_API_KEY` missing).
+- **DISABLED (`1`):** Slack (`/webhooks/slack` & `/hitl/request` return `503` without `SLACK_TEAM_ID`, `SLACK_APP_ID`, `SLACK_BOT_TOKEN`).
+- **EXTERNAL / RECIPES (`3`):** OpenAlex (`cyanheads/openalex-mcp-server`), Granola (`granola-weekly-archive.yaml`), Muse / External MCP Clients.
 
-### LIVE (8)
-1. **Cloudflare Worker Core (`src/worker.mjs`, `src/ingress.mjs`)**: `BridgeState` SQLite DO, atomic `MAX_QUEUED_JOBS=50` backpressure (`429` REST / `isError:true` MCP), `audit_events` pagination, `$0` telemetry lock.
-2. **MCP Streamable HTTP (`src/mcp.mjs`)**: Live `/mcp` exposing `11` tools (`bridge_status`, `bridge_dispatch`, `bridge_email_route`, `bridge_email_release`, `bridge_job_status`, `bridge_job_result`, `bridge_jobs_list`, `bridge_audit_list`, `bridge_control`, `search`, `fetch`).
-3. **A2A v1.0 & JWS (`src/security.mjs`, `src/ingress.mjs`)**: Detached `ES256` JWS signed `/.well-known/agent-card.json` + `/.well-known/jwks.json` + `/a2a`.
-4. **WebSocket Daemon (`scripts/local-daemon.mjs`, `local/daemon.mjs`)**: Hibernating `/ws/daemon` ping/pong + immediate wake + polling fallback.
-5. **Workers AI (`src/cloud-executor.mjs`)**: Free `@cf/meta/llama-*` edge execution & `/ai/complete`.
-6. **Gemini (`src/antigravity-adapter.mjs`, `src/cloud-executor.mjs`)**: Live Edge API (`GEMINI_API_KEY`) & local `gemini.ps1` CLI.
-7. **Codex (`local/providers/chatgpt-codex-bridge.mjs`, `scripts/bridge-router.mjs`)**: Subscription CLI execution (`E:\AI-Workspace\home\.codex`) + Edge cloud fallback when offline.
-8. **Goose (`E:\Downloads\Goose\resources\bin\goose.exe`, `cloud-agent-runner.yml`)**: Local `1.61.1` CLI + recipes + headless GitHub Actions fallback.
-
-### PARTIAL (10)
-9. **ChatGPT OAuth 2.1 (`src/oauth-mcp.mjs`)**: RFC 9728/8414/7591 + PKCE `S256` live; custom MCP UI requires Business/Enterprise/Edu workspace.
-10. **Antigravity (`agy` / `antigravity-cloud`)**: `antigravity-cloud` Edge Gemini engine live; local `agy` CLI missing on host; legacy `src/providers.mjs` disabled.
-11. **ChemEng Core MCP (`plugins/chemeng-core-mcp/server.py`)**: Tested (`3/3`) in `E:\AI-Workspace\venvs\chemeng`; not auto-spawned by `mcp-dynamic-gateway.mjs`.
-12. **GitHub Actions Runner (`.github/workflows/cloud-agent-runner.yml`)**: Workflow & `GITHUB_DISPATCH_TOKEN` configured; requires repo secrets & end-to-end live verification.
-13. **Notion (`POST /webhooks/notion`)**: Inbound HMAC verified; `NOTION_TOKEN` missing from Worker secrets for outbound comments/DB sync.
-14. **Gmail (`BridgeState.email_providers`)**: Lease & quota accounting only (`350/day`); no native Gmail API/SMTP sender.
-15. **Outlook (`BridgeState.email_providers`)**: Quota accounting (`150/day`) + external Goose MS365 MCP config; no native Worker Graph sender.
-16. **Instinct Email Trigger (`POST /webhooks/email`)**: Worker HMAC receiver live; local poller/forwarder under active integration.
-17. **Telegram (`POST /webhooks/telegram`)**: Route + Groq Whisper logic implemented; bot/Groq secrets unconfigured on Worker.
-18. **Linear (`POST /webhooks/linear`)**: Inbound HMAC + dedupe live; `LINEAR_API_KEY` missing for outbound issue comments.
-
-### DISABLED (1)
-19. **Slack (`POST /webhooks/slack`, `/hitl/request`)**: `SLACK_SIGNING_SECRET` set, but missing `SLACK_TEAM_ID`, `SLACK_APP_ID`, `SLACK_BOT_TOKEN` → returns `503`.
-
-### EXTERNAL / RECIPES (3)
-20. **OpenAlex (`cyanheads/openalex-mcp-server`)**: Optional external MCP referenced in `README.md` & `chemeng-research-and-calc.yaml`.
-21. **Granola (`granola-weekly-archive.yaml`)**: External Goose MCP recipe reference (`mcp.granola.ai`).
-22. **Muse / External MCP Clients**: Zero repo code; external clients connect via `/mcp` or `/inbox`.
-
-## 4. Non-Negotiable Engineering Invariants
-1. **Strict `$0` Telemetry:** `wrangler.jsonc` keeps `observability.logs.invocation_logs: false`, `traces.enabled: false`, `traces.persist: false`, DO SQLite only, no KV/Containers.
-2. **Strict `E:\AI-Workspace\` Isolation:** Never write caches, worktrees, temp dirs, logs, models, or secrets under the `C:` drive.
-3. **DPAPI Vault Secrets:** Real keys stay in `E:\AI-Workspace\secrets\master-keys.dpapi` via `use-vault-secret.ps1`; only non-secret `.agents/vault-manifest.json` lives in git. Never print or commit secrets or `.codex/auth.json`.
-4. **Zero Guessing & One-Shot Verification:** Inspect target files directly, use `shell: false`, never skip/weaken tests, and run `node scripts/drift-guardian.mjs --mode=stop` + `node --test` + `gitleaks` before completion.
+## D. Live Roadmap & Standing Invariants
+- **Active Roadmap:** Merge Drift-Guardian PR #7 → review/merge OAuth CIMD PR #9 (`dfd8a7bb` live) → connect ChatGPT Business & ChatGPT Dots → integrate Instinct email forwarder & Proof B → keep all verification gates green (`node --test`, evals, `drift-guardian`, `bridge-doctor`, `gitleaks`).
+- **Invariants:** Keep `wrangler.jsonc` `$0` locks (`invocation_logs: false`, `traces.enabled: false`, `traces.persist: false`, no KV/Containers), keep all local data under `E:\AI-Workspace\`, obey `.agents/AGENT_TEAM_PROTOCOL.md`, update `.agents/HANDOFF_LOG.md`, and run `node scripts/drift-guardian.mjs --mode=stop` before finishing.

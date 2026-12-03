@@ -83,7 +83,7 @@ test('2. wrangler.jsonc trace-enabled or kv_namespaces drift fails loudly with h
   }
 });
 
-test('3. scanDiffText blocks secrets, openrouter.ai, C:\\AI-Workspace, and .agents/workflows/', () => {
+test('3. scanDiffText blocks secrets, paid proxies, C-drive workspace paths, and deprecated paths', () => {
   const invariants = loadInvariants(REPO_ROOT);
   const fakeGh = 'ghp_' + '1234567890abcdef1234567890abcdef1234';
   const fakeOr = ['openrouter', 'ai'].join('.');
