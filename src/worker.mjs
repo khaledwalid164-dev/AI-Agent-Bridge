@@ -41,8 +41,9 @@ export class BridgeState extends DurableObject {
       CREATE TABLE IF NOT EXISTS email_leases (lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS hitl_approvals (approval_id TEXT PRIMARY KEY, job_key TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, message_ts TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
       CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL, expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
     `);
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);
@@ -56,6 +57,10 @@ export class BridgeState extends DurableObject {
     if (!hasColumn('execution_plane')) this.ctx.storage.sql.exec("ALTER TABLE jobs ADD COLUMN execution_plane TEXT DEFAULT 'local-daemon'");
     if (!hasColumn('error_details')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN error_details TEXT');
     if (!hasColumn('heartbeat_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN heartbeat_at INTEGER');
+    const oauthCodeColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_codes)').toArray();
+    if (!oauthCodeColumns.some(column => column.name === 'audience')) this.ctx.storage.sql.exec("ALTER TABLE oauth_codes ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
+    const oauthTokenColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_tokens)').toArray();
+    if (!oauthTokenColumns.some(column => column.name === 'audience')) this.ctx.storage.sql.exec("ALTER TABLE oauth_tokens ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_claim ON jobs (status, next_run_at, updated_at, idempotency_key)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
     this.ctx.storage.sql.exec(`
@@ -531,10 +536,10 @@ export class BridgeState extends DurableObject {
     return { client_id: row.client_id, client_name: row.client_name, redirect_uris: safeJsonParse(row.redirect_uris_json, []), created_at: row.created_at };
   }
 
-  createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, expiresAt }) {
+  createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, audience = '', expiresAt }) {
     this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, expires_at, used) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
-      code, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, expiresAt,
+      'INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, audience, expires_at, used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      code, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, audience, expiresAt,
     );
     return { ok: true };
   }
@@ -542,30 +547,48 @@ export class BridgeState extends DurableObject {
   consumeOAuthCode({ code, clientId, redirectUri, computedChallenge }) {
     const nowIso = new Date().toISOString();
     return this.ctx.storage.transactionSync(() => {
-      const row = this.ctx.storage.sql.exec('SELECT code, client_id, redirect_uri, code_challenge, scope, expires_at, used FROM oauth_codes WHERE code=?', code).toArray()[0];
+      const row = this.ctx.storage.sql.exec('SELECT code, client_id, redirect_uri, code_challenge, scope, audience, expires_at, used FROM oauth_codes WHERE code=?', code).toArray()[0];
       if (!row || row.used !== 0) return { ok: false, reason: 'Authorization code already used or invalid' };
       if (row.client_id !== clientId || row.redirect_uri !== redirectUri) return { ok: false, reason: 'Client or redirect_uri mismatch' };
       if (row.expires_at <= nowIso) return { ok: false, reason: 'Authorization code expired' };
       if (row.code_challenge !== computedChallenge) return { ok: false, reason: 'PKCE verification failed' };
       this.ctx.storage.sql.exec('UPDATE oauth_codes SET used = 1 WHERE code=?', code);
-      return { ok: true, scope: row.scope };
+      return { ok: true, scope: row.scope, audience: row.audience };
     });
   }
 
-  storeOAuthToken({ tokenHash, clientId, scope, expiresAt }) {
+  storeOAuthToken({ tokenHash, clientId, scope, audience = '', expiresAt, refreshTokenHash = null, refreshExpiresAt = null }) {
     const createdAt = new Date().toISOString();
     this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_tokens (token_hash, client_id, scope, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, 0, ?)',
-      tokenHash, clientId, scope, expiresAt, createdAt,
+      'INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
+      tokenHash, clientId, scope, audience, expiresAt, createdAt,
+    );
+    if (refreshTokenHash && refreshExpiresAt) this.ctx.storage.sql.exec(
+      'INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
+      refreshTokenHash, clientId, scope, audience, refreshExpiresAt, createdAt,
     );
     return { ok: true };
   }
 
+  rotateOAuthRefreshToken({ refreshTokenHash, newAccessTokenHash, newRefreshTokenHash, clientId, audience = null, accessExpiresAt, refreshExpiresAt }) {
+    const nowIso = new Date().toISOString();
+    const createdAt = nowIso;
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, consumed FROM oauth_refresh_tokens WHERE token_hash=?', refreshTokenHash).toArray()[0];
+      if (!row || row.consumed !== 0 || row.expires_at <= nowIso || row.client_id !== clientId || (audience && row.audience !== audience)) return { ok: false };
+      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0', refreshTokenHash);
+      if (updated.rowsWritten !== 1) return { ok: false };
+      this.ctx.storage.sql.exec('INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)', newAccessTokenHash, row.client_id, row.scope, row.audience, accessExpiresAt, createdAt);
+      this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)', newRefreshTokenHash, row.client_id, row.scope, row.audience, refreshExpiresAt, createdAt);
+      return { ok: true, scope: row.scope, audience: row.audience };
+    });
+  }
+
   verifyOAuthToken(tokenHash) {
     const nowIso = new Date().toISOString();
-    const row = this.ctx.storage.sql.exec('SELECT client_id, scope, expires_at, revoked FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+    const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, revoked FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
     if (!row || row.revoked !== 0 || row.expires_at <= nowIso) return { valid: false };
-    return { valid: true, client_id: row.client_id, scope: row.scope };
+    return { valid: true, client_id: row.client_id, scope: row.scope, audience: row.audience };
   }
 
   status() {

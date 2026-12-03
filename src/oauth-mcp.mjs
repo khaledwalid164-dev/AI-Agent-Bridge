@@ -54,7 +54,7 @@ function validateRedirectUri(rawUri) {
   return assertPublicUrl(rawUri);
 }
 
-export async function verifyBearerOrOAuthToken(request, env, state) {
+export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null) {
   const auth = request.headers.get('authorization') || '';
   if (!auth.toLowerCase().startsWith('bearer ')) {
     return { authorized: false };
@@ -67,7 +67,7 @@ export async function verifyBearerOrOAuthToken(request, env, state) {
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
     const verified = await state.verifyOAuthToken(tokenHash);
-    if (verified?.valid) {
+    if (verified?.valid && (!expectedAudience || verified.audience === expectedAudience)) {
       return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id };
     }
   }
@@ -102,7 +102,7 @@ async function parseOAuthBody(request) {
   return JSON.parse(raw || '{}');
 }
 
-function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, errorMessage = '' }) {
+function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, resource, errorMessage = '' }) {
   return `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-Agent-Bridge OAuth Consent</title></head>
@@ -119,6 +119,7 @@ function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, c
     <input type="hidden" name="code_challenge_method" value="${escapeHtml(codeChallengeMethod)}">
     <input type="hidden" name="scope" value="${escapeHtml(scope)}">
     <input type="hidden" name="state" value="${escapeHtml(stateParam)}">
+    <input type="hidden" name="resource" value="${escapeHtml(resource)}">
     <label style="display:block;margin:12px 0">Owner PIN
       <input type="password" name="pin" required autocomplete="off" style="display:block;width:100%;padding:8px;margin-top:6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#fff">
     </label>
@@ -151,7 +152,7 @@ export async function handleOAuthRequest(request, env, getState) {
       resource: `${issuer}/mcp`,
       authorization_servers: [issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control'],
+      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'],
     });
   }
 
@@ -162,10 +163,12 @@ export async function handleOAuthRequest(request, env, getState) {
       token_endpoint: `${issuer}/oauth/token`,
       registration_endpoint: `${issuer}/oauth/register`,
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
       code_challenge_methods_supported: ['S256'],
-      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control'],
+      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'],
+      authorization_response_iss_parameter_supported: true,
+      client_id_metadata_document_supported: true,
     });
   }
 
@@ -209,6 +212,7 @@ export async function handleOAuthRequest(request, env, getState) {
     const codeChallengeMethod = params.code_challenge_method || 'S256';
     const scope = params.scope || 'mcp:read mcp:write';
     const stateParam = params.state || '';
+    const resource = `${issuer}/mcp`;
 
     if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !codeChallenge || !clientId || !redirectUri) {
       return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, code_challenge, and S256' }, { status: 400 });
@@ -216,6 +220,9 @@ export async function handleOAuthRequest(request, env, getState) {
     const client = await getState().getOAuthClient(clientId);
     if (!client || !client.redirect_uris.includes(redirectUri)) {
       return Response.json({ error: 'invalid_client', error_description: 'Unknown client_id or unregistered redirect_uri' }, { status: 400 });
+    }
+    if (params.resource && params.resource !== resource) {
+      return Response.json({ error: 'invalid_target', error_description: 'resource must identify this MCP server' }, { status: 400 });
     }
 
     if (request.method === 'GET') {
@@ -227,6 +234,7 @@ export async function handleOAuthRequest(request, env, getState) {
         codeChallengeMethod,
         scope,
         stateParam,
+        resource,
       }), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
 
@@ -241,16 +249,18 @@ export async function handleOAuthRequest(request, env, getState) {
         codeChallengeMethod,
         scope,
         stateParam,
+        resource,
         errorMessage: 'Invalid Owner PIN.',
       }), { status: 403, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
 
     const code = randomBase64Url(32);
     const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
-    await getState().createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod: 'S256', scope, expiresAt });
+    await getState().createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod: 'S256', scope, audience: resource, expiresAt });
     const target = new URL(redirectUri);
     target.searchParams.set('code', code);
     if (stateParam) target.searchParams.set('state', stateParam);
+    target.searchParams.set('iss', issuer);
     return new Response(null, { status: 302, headers: { location: target.toString(), 'cache-control': 'no-store' } });
   }
 
@@ -258,6 +268,24 @@ export async function handleOAuthRequest(request, env, getState) {
     let body;
     try { body = await parseOAuthBody(request); } catch {
       return Response.json({ error: 'invalid_request' }, { status: 400 });
+    }
+    if (body.grant_type === 'refresh_token') {
+      if (!body.refresh_token || !body.client_id) return Response.json({ error: 'invalid_request' }, { status: 400 });
+      const refreshHash = await sha256Hex(String(body.refresh_token));
+      const accessToken = `ab_oauth_${randomTokenHex(32)}`;
+      const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
+      const audience = body.resource ? String(body.resource) : null;
+      const rotated = await getState().rotateOAuthRefreshToken({
+        refreshTokenHash: refreshHash,
+        newAccessTokenHash: await sha256Hex(accessToken),
+        newRefreshTokenHash: await sha256Hex(refreshToken),
+        clientId: String(body.client_id),
+        audience,
+        accessExpiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
+        refreshExpiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+      if (!rotated?.ok) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      return oauthJson({ access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: TOKEN_TTL_SECONDS, scope: rotated.scope, resource: rotated.audience }, 200, { 'cache-control': 'no-store' });
     }
     if (body.grant_type !== 'authorization_code' || !body.code || !body.client_id || !body.redirect_uri || !body.code_verifier) {
       return Response.json({ error: 'invalid_request', error_description: 'authorization_code, code, client_id, redirect_uri, and code_verifier are required' }, { status: 400 });
@@ -275,12 +303,15 @@ export async function handleOAuthRequest(request, env, getState) {
     const accessToken = `ab_oauth_${randomTokenHex(32)}`;
     const tokenHash = await sha256Hex(accessToken);
     const expiresAt = new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString();
-    await getState().storeOAuthToken({ tokenHash, clientId: String(body.client_id), scope: consumed.scope, expiresAt });
+    const refreshToken = consumed.scope.split(/\s+/).includes('offline_access') ? `ab_oauth_refresh_${randomTokenHex(32)}` : null;
+    await getState().storeOAuthToken({ tokenHash, clientId: String(body.client_id), scope: consumed.scope, audience: consumed.audience, expiresAt, refreshTokenHash: refreshToken ? await sha256Hex(refreshToken) : null, refreshExpiresAt: refreshToken ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString() : null });
     return oauthJson({
       access_token: accessToken,
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
       token_type: 'Bearer',
       expires_in: TOKEN_TTL_SECONDS,
       scope: consumed.scope,
+      resource: consumed.audience,
     }, 200, { 'cache-control': 'no-store' });
   }
 
