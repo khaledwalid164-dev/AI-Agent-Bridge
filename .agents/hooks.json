@@ -38,6 +38,43 @@
       }
     ]
   },
+  "agent-live-sync": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/agent-live-sync.mjs --harness=antigravity --mode=session-start",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/agent-live-sync.mjs --harness=antigravity --mode=pre-tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/agent-live-sync.mjs --harness=antigravity --mode=stop",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  },
   "drift-guardian": {
     "enabled": true,
     "SessionStart": [

@@ -329,3 +329,112 @@ test('CIMD rejects SSRF URLs, metadata client_id mismatch, unregistered redirect
     globalThis.fetch = origFetch;
   }
 });
+
+test('E2E ChatGPT CIMD with client_secret_post auth method, omitted scope, trailing-slash resource, form token exchange, and /mcp tools/list', async () => {
+  const cimdClientId = 'https://chatgpt.com/connector/oauth/e2e-client.json';
+  const cimdCallback = 'https://chatgpt.com/connector/oauth/cb-e2e-001';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    if (String(url) === cimdClientId) {
+      return Response.json({
+        client_id: cimdClientId,
+        client_name: 'ChatGPT E2E CIMD',
+        redirect_uris: [cimdCallback],
+        token_endpoint_auth_method: 'client_secret_post',
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  try {
+    const f = fixture();
+    const verifier = 'e2e-cimd-pkce-verifier-with-lots-of-entropy-9876543210';
+    const challenge = await sha256Base64Url(verifier);
+
+    const consent = await f.call(`/oauth/authorize?${new URLSearchParams({
+      client_id: cimdClientId,
+      redirect_uri: cimdCallback,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      resource: `${origin}/mcp/`,
+      state: 'e2e-state',
+    })}`);
+    assert.equal(consent.status, 200);
+
+    const approve = await f.call('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cimdClientId,
+        redirect_uri: cimdCallback,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: `${origin}/mcp/`,
+        state: 'e2e-state',
+        pin: ownerPin,
+      }),
+    });
+    assert.equal(approve.status, 302);
+    const redirected = new URL(approve.headers.get('location'));
+    assert.equal(redirected.searchParams.get('iss'), origin);
+    const code = redirected.searchParams.get('code');
+
+    const tokenRes = await f.call('/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: cimdClientId,
+        redirect_uri: cimdCallback,
+        code,
+        code_verifier: verifier,
+      }),
+    });
+    assert.equal(tokenRes.status, 200);
+    const issued = await tokenRes.json();
+    assert.match(issued.access_token, /^ab_oauth_[a-f0-9]{64}$/);
+    assert.match(issued.refresh_token, /^ab_oauth_refresh_[a-f0-9]{64}$/);
+    assert.match(issued.scope, /\boffline_access\b/);
+
+    const toolsRes = await f.call('/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${issued.access_token}`, accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(toolsRes.status, 200);
+    const toolsJson = await toolsRes.json();
+    assert.ok(toolsJson.result.tools.some(t => t.name === 'bridge_dispatch'));
+
+    const rotRes = await f.call('/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: cimdClientId,
+        refresh_token: issued.refresh_token,
+        resource: `${origin}/mcp/`,
+      }),
+    });
+    assert.equal(rotRes.status, 200);
+    const rotated = await rotRes.json();
+    assert.notEqual(rotated.refresh_token, issued.refresh_token);
+
+    const replayRes = await f.postJson('/oauth/token', {
+      grant_type: 'refresh_token',
+      client_id: cimdClientId,
+      refresh_token: issued.refresh_token,
+    });
+    assert.equal(replayRes.status, 400);
+
+    f.tokens.get(await sha256Hex(issued.access_token)).revoked = true;
+    const revRes = await f.call('/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${issued.access_token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    assert.equal(revRes.status, 401);
+    assert.equal(revRes.headers.get('www-authenticate'), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

@@ -73,6 +73,16 @@ function readInput() {
   return new Promise(resolve => {
     const chunks = [];
     let size = 0;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.pause();
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const timer = setTimeout(finish, 100);
+    timer.unref?.();
     process.stdin.on('data', chunk => {
       if (size < 1_048_576) {
         const part = Buffer.from(chunk).subarray(0, 1_048_576 - size);
@@ -80,8 +90,8 @@ function readInput() {
         size += part.length;
       }
     });
-    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    process.stdin.on('error', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    process.stdin.on('end', finish);
+    process.stdin.on('error', finish);
     process.stdin.resume(); // Continue draining even after the bounded buffer is full.
   });
 }

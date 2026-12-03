@@ -8,6 +8,12 @@
 - Worker version `dfd8a7bb` was supplied in the task as the live version identifier; it was not independently queried during this handoff. Recheck the deployed version before using this as current release evidence.
 - Trace persistence and invocation logging remain disabled in `wrangler.jsonc`; no KV namespace was introduced by these merges.
 
+## 2026-12-03 — Real-time sync, OAuth CIMD radical fix, and E:\ skill stack
+
+- Added `scripts/agent-live-sync.mjs` + `test/agent-live-sync.test.mjs`, wired `SessionStart`/`PreToolUse`/`Stop` hooks in `.agents/hooks.json` and `E:\AI-Workspace\codex-home\hooks.json`, and updated `AGENTS.md` + `scripts/install-codex-guardian-hooks.ps1`.
+- Applied radical OAuth 2.1 CIMD fix in `src/oauth-mcp.mjs` + E2E tests in `test/chatgpt-oauth-mcp.test.mjs` (`node --test`: 96 pass / 0 fail / 1 skip; `evals`: 5 pass; `gitleaks` & `betterleaks`: 0 leaks; `drift-guardian`: PASS).
+- Added 13 non-overlapping Antigravity skills under `.agents/skills/` and installed `rtk`, `betterleaks`, `ctxharness`, `mergetrain` + Codex skills on `E:\AI-Workspace\`.
+
 ## Handoff discipline
 
 Append dated evidence only after observing it. Never include secret values, OAuth codes, private keys, or vault contents. Distinguish merged source from deployed Worker state.

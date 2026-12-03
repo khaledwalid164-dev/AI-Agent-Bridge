@@ -1,0 +1,512 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
+const HARNESSES = new Set(['antigravity', 'codex', 'goose', 'cli', 'ci']);
+const LOCK_TTL_MS = 30 * 60 * 1000;
+const STDIN_TIMEOUT_MS = 40;
+const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>)\s*\S+/i;
+
+function parseArgs(argv) {
+  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '' };
+  for (let i = 0; i < argv.length; i += 1) {
+    const m = /^--(mode|harness|repo|target|task)(?:=(.*))?$/.exec(argv[i]);
+    if (!m) continue;
+    out[m[1]] = m[2] !== undefined ? m[2] : (argv[i + 1] ?? '');
+  }
+  return out;
+}
+
+function resolveDefaultRepo(explicitRepo) {
+  if (explicitRepo) return path.resolve(explicitRepo);
+  const cwd = process.cwd();
+  if (existsSync(path.join(cwd, '.git')) || existsSync(path.join(cwd, '.agents'))) return cwd;
+  return DEFAULT_ROOT;
+}
+
+function readInputNonBlocking(timeoutMs = STDIN_TIMEOUT_MS) {
+  if (process.stdin.isTTY) return Promise.resolve('');
+  return new Promise(resolve => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.removeAllListeners('data');
+      process.stdin.removeAllListeners('end');
+      process.stdin.removeAllListeners('error');
+      process.stdin.pause();
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    process.stdin.on('data', chunk => {
+      if (size < 262_144) {
+        const part = Buffer.from(chunk).subarray(0, 262_144 - size);
+        chunks.push(part);
+        size += part.length;
+      }
+    });
+    process.stdin.on('end', finish);
+    process.stdin.on('error', finish);
+    process.stdin.resume();
+  });
+}
+
+async function safeGit(repo, args) {
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd: repo,
+      encoding: 'utf8',
+      shell: false,
+      timeout: 3000,
+      windowsHide: true,
+    });
+    return stdout;
+  } catch {
+    return '';
+  }
+}
+
+async function safeReadText(filePath, fallback = '') {
+  try {
+    return await readFile(filePath, 'utf8');
+  } catch {
+    return fallback;
+  }
+}
+
+function parseJsonc(raw) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+}
+
+function parseWorktrees(raw) {
+  const items = [];
+  let cur = null;
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) {
+      if (cur) items.push(cur);
+      cur = null;
+      continue;
+    }
+    if (line.startsWith('worktree ')) {
+      cur = { path: line.slice(9).trim(), head: '', branch: '' };
+    } else if (cur && line.startsWith('HEAD ')) {
+      cur.head = line.slice(5).trim().slice(0, 7);
+    } else if (cur && line.startsWith('branch ')) {
+      cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
+    } else if (cur && line === 'detached') {
+      cur.branch = 'detached';
+    }
+  }
+  if (cur) items.push(cur);
+  return items;
+}
+
+function parseHandoffLines(raw, limit = 10) {
+  const entries = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('- ')) entries.push(trimmed.slice(2).trim());
+  }
+  return entries.slice(-limit);
+}
+
+function parseVaultKeyNames(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed.keys) ? parsed.keys : [];
+    return list.map(k => ({ name: String(k.name), configured: Boolean(k.configured) }));
+  } catch {
+    return [];
+  }
+}
+
+async function listDirNames(dirPath, filterFn = () => true) {
+  try {
+    const entries = await readdir(dirPath, { withFileTypes: true });
+    return entries.filter(filterFn).map(e => e.name).sort();
+  } catch {
+    return [];
+  }
+}
+
+function checkWranglerGuardrails(raw) {
+  try {
+    const cfg = parseJsonc(raw);
+    const logsOff = cfg.observability?.logs?.invocation_logs === false;
+    const tracesOff = cfg.observability?.traces?.enabled === false;
+    const persistOff = cfg.observability?.traces?.persist === false;
+    const noKv = !Object.hasOwn(cfg, 'kv_namespaces');
+    const hasDo = (cfg.durable_objects?.bindings ?? []).some(b => b.class_name === 'BridgeState');
+    return {
+      zero_cost_ok: logsOff && tracesOff && persistOff && noKv && hasDo,
+      invocation_logs: cfg.observability?.logs?.invocation_logs ?? null,
+      traces_enabled: cfg.observability?.traces?.enabled ?? null,
+      traces_persist: cfg.observability?.traces?.persist ?? null,
+      kv_namespaces: Object.hasOwn(cfg, 'kv_namespaces'),
+      durable_object_bridge: hasDo,
+    };
+  } catch {
+    return { zero_cost_ok: false, error: 'wrangler.jsonc missing or invalid' };
+  }
+}
+
+function normalizeLocks(rawJson, nowMs) {
+  try {
+    const parsed = JSON.parse(rawJson);
+    const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.locks) ? parsed.locks : []);
+    return arr.filter(lock => {
+      if (!lock || typeof lock !== 'object') return false;
+      const exp = lock.expires_at ? Date.parse(lock.expires_at) : (Date.parse(lock.updated_at || lock.created_at || '') + LOCK_TTL_MS);
+      return Number.isFinite(exp) && exp > nowMs;
+    });
+  } catch {
+    return [];
+  }
+}
+
+function partnerOf(harness) {
+  if (harness === 'antigravity') return 'codex';
+  if (harness === 'codex') return 'antigravity';
+  return null;
+}
+
+function inferLastPartnerActivity(commits, handoffs, harness) {
+  const partner = partnerOf(harness);
+  const matchingHandoff = partner
+    ? [...handoffs].reverse().find(h => h.toLowerCase().includes(partner))
+    : handoffs.at(-1);
+  return {
+    latest_commit: commits[0] || 'none',
+    latest_handoff: matchingHandoff || handoffs.at(-1) || 'none',
+  };
+}
+
+function parsePendingTasks(projectMemoryRaw) {
+  const pending = [];
+  for (const line of projectMemoryRaw.split(/\r?\n/)) {
+    if (/\|\s*(?:PARTIAL|DISABLED)\s*\|/.test(line)) {
+      const cells = line.split('|').map(s => s.trim()).filter(Boolean);
+      if (cells.length >= 3) pending.push(`${cells[1]} (${cells[2]})`);
+    }
+  }
+  return pending.slice(0, 8);
+}
+
+function parseToolPayload(inputRaw) {
+  if (!inputRaw) return { raw: '', command: '', targetPath: '', cwd: '' };
+  try {
+    const parsed = JSON.parse(inputRaw);
+    const ti = parsed.tool_input && typeof parsed.tool_input === 'object' ? parsed.tool_input : {};
+    return {
+      raw: inputRaw,
+      toolName: String(parsed.tool_name || ''),
+      command: String(parsed.command || ti.command || ti.cmd || ''),
+      targetPath: String(ti.Path || ti.path || ti.TargetFile || ti.file_path || ''),
+      cwd: String(parsed.cwd || ti.cwd || ''),
+    };
+  } catch {
+    return { raw: inputRaw, toolName: '', command: inputRaw, targetPath: '', cwd: '' };
+  }
+}
+
+function renderMarkdown(state) {
+  const worktreeLines = state.git.worktrees.length
+    ? state.git.worktrees.map(w => `- \`${w.branch || 'detached'}\` (${w.head || '?'}) -> \`${w.path}\``).join('\n')
+    : '- none';
+  const statusLines = state.git.status.length ? state.git.status.slice(0, 12).map(s => `- \`${s}\``).join('\n') : '- clean';
+  const lockLines = state.locks.length
+    ? state.locks.map(l => `- **${l.owner}** owns \`${l.target}\` until \`${l.expires_at}\` (${l.task || 'active work'})`).join('\n')
+    : '- none';
+  const handoffLines = state.handoffs.length ? state.handoffs.slice(-5).map(h => `- ${h}`).join('\n') : '- none';
+  const keyNames = state.vault_keys.map(k => `${k.name}:${k.configured ? 'SET' : 'EMPTY'}`).join(', ') || 'none';
+  return [
+    '# Live Workspace State',
+    `Updated: \`${state.updated_at}\` | Harness: \`${state.harness}\` | Branch: \`${state.git.branch || 'detached'}\` | Guardrails $0: \`${state.wrangler.zero_cost_ok ? 'PASS' : 'FAIL'}\``,
+    '',
+    '## Active Worktrees',
+    worktreeLines,
+    '',
+    '## Working Tree Changes',
+    statusLines,
+    '',
+    '## Active Locks (30m TTL)',
+    lockLines,
+    '',
+    '## Recent Commits',
+    ...(state.git.commits.slice(0, 5).map(c => `- \`${c}\``)),
+    '',
+    '## Recent Handoffs',
+    handoffLines,
+    '',
+    '## Tooling & Vault Keys (Names Only)',
+    `- Vault keys: ${keyNames}`,
+    `- E:\\ binaries: ${state.workspace.binaries.join(', ') || 'none'}`,
+    `- Antigravity skills: ${state.workspace.antigravity_skills.join(', ') || 'none'}`,
+    `- Codex skills: ${state.workspace.codex_skills.join(', ') || 'none'}`,
+    '',
+  ].join('\n');
+}
+
+function buildCompactSummary(state) {
+  const activeLockText = state.locks.length
+    ? state.locks.map(l => `${l.owner}@${path.basename(l.target)}`).join(', ')
+    : 'none';
+  return [
+    `[LIVE-SYNC ${state.harness}] branch=${state.git.branch || 'detached'}`,
+    `partner_latest="${state.partner.latest_commit}"`,
+    `dirty=${state.git.status.length}`,
+    `worktrees=${state.git.worktrees.length}`,
+    `locks=${activeLockText}`,
+    `guardrails_$0=${state.wrangler.zero_cost_ok ? 'OK' : 'WARN'}`,
+    `pending=${state.pending_tasks.length}`,
+  ].join(' | ');
+}
+
+function detectLockConflict({ harness, locks, primaryRepo, repo, payload }) {
+  const partner = partnerOf(harness);
+  if (!partner) return null;
+  const partnerLocks = locks.filter(l => String(l.owner).toLowerCase() === partner);
+  if (partnerLocks.length === 0) return null;
+  const normalizedPrimary = path.resolve(primaryRepo).toLowerCase();
+  const normalizedRepo = path.resolve(repo).toLowerCase();
+  const normalizedTarget = payload.targetPath ? path.resolve(repo, payload.targetPath).toLowerCase() : '';
+  const touchesPrimary = normalizedRepo === normalizedPrimary || (normalizedTarget && normalizedTarget.startsWith(normalizedPrimary));
+  const mutates = Boolean(normalizedTarget) || MUTATING_GIT_OR_FS_RE.test(payload.command || '');
+  if (!touchesPrimary || !mutates) return null;
+  return partnerLocks.find(l => path.resolve(l.target || primaryRepo).toLowerCase() === normalizedPrimary) || partnerLocks[0];
+}
+
+async function writeStateFiles(targets, state, md) {
+  const jsonText = `${JSON.stringify(state, null, 2)}\n`;
+  await Promise.all(targets.flatMap(dir => [
+    mkdir(path.join(dir, '.agents'), { recursive: true }).then(() => Promise.all([
+      writeFile(path.join(dir, '.agents', 'LIVE_WORKSPACE_STATE.json'), jsonText, 'utf8'),
+      writeFile(path.join(dir, '.agents', 'LIVE_WORKSPACE_STATE.md'), md, 'utf8'),
+    ])),
+  ]));
+}
+
+async function updateLockFile(lockPath, updater) {
+  const nowMs = Date.now();
+  const existing = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs);
+  const next = updater(existing, nowMs);
+  await mkdir(path.dirname(lockPath), { recursive: true });
+  await writeFile(lockPath, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`, 'utf8');
+  return next;
+}
+
+export async function runLiveSync({
+  repo,
+  mode = 'session-start',
+  harness = 'cli',
+  input = '',
+  workspaceRoot = process.env.AI_WORKSPACE_ROOT || 'E:\\AI-Workspace',
+  now = () => new Date(),
+  target = '',
+  task = '',
+} = {}) {
+  const activeRepo = resolveDefaultRepo(repo);
+  if (!MODES.has(mode)) throw new Error(`Unknown mode: ${mode}`);
+  if (!HARNESSES.has(harness)) throw new Error(`Unknown harness: ${harness}`);
+
+  const nowDate = now();
+  const nowMs = nowDate.getTime();
+  const [statusRaw, wtRaw, logRaw, handoffRaw, vaultRaw, wranglerRaw, projMemRaw, binList, agySkills, codexSkills] = await Promise.all([
+    safeGit(activeRepo, ['status', '--short', '--branch']),
+    safeGit(activeRepo, ['worktree', 'list', '--porcelain']),
+    safeGit(activeRepo, ['log', '-n', '8', '--oneline']),
+    safeReadText(path.join(activeRepo, '.agents', 'HANDOFF_LOG.md')),
+    safeReadText(path.join(activeRepo, '.agents', 'vault-manifest.json')),
+    safeReadText(path.join(activeRepo, 'wrangler.jsonc')),
+    safeReadText(path.join(activeRepo, '.agents', 'PROJECT_MEMORY.md')),
+    listDirNames(path.join(workspaceRoot, 'bin'), e => e.isFile() && /\.(?:exe|cmd|ps1|bat)$/i.test(e.name)),
+    listDirNames(path.join(activeRepo, '.agents', 'skills'), e => e.isDirectory()),
+    listDirNames(path.join(workspaceRoot, 'codex-home', 'skills'), e => e.isDirectory()),
+  ]);
+
+  const rawStatusLines = statusRaw.split(/\r?\n/).map(s => s.trimEnd()).filter(Boolean);
+  let branchName = 'detached';
+  const statusLines = [];
+  for (const line of rawStatusLines) {
+    if (line.startsWith('## ')) {
+      const b = line.slice(3).split('...')[0].trim();
+      branchName = b.startsWith('HEAD ') || b === 'No commits yet on ' ? 'detached' : b.replace(/^No commits yet on /, '');
+    } else {
+      statusLines.push(line);
+    }
+  }
+
+  const worktrees = parseWorktrees(wtRaw);
+  const primaryRepo = worktrees[0]?.path ? path.resolve(worktrees[0].path) : activeRepo;
+  const lockDirRepo = existsSync(path.join(primaryRepo, '.agents')) ? primaryRepo : activeRepo;
+  const lockPath = path.join(lockDirRepo, '.agents', 'ACTIVE_LOCKS.json');
+  const prevStateRaw = await safeReadText(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.json'));
+
+  let vaultData = vaultRaw;
+  if (!vaultData && primaryRepo !== activeRepo) {
+    vaultData = await safeReadText(path.join(primaryRepo, '.agents', 'vault-manifest.json'));
+  }
+
+  let locks;
+  if (mode === 'lock') {
+    const lockTarget = path.resolve(target || activeRepo);
+    locks = await updateLockFile(lockPath, (cur, t) => [
+      ...cur.filter(l => !(l.owner === harness && path.resolve(l.target).toLowerCase() === lockTarget.toLowerCase())),
+      { owner: harness, target: lockTarget, task: task || 'active edit', created_at: new Date(t).toISOString(), expires_at: new Date(t + LOCK_TTL_MS).toISOString() },
+    ]);
+  } else if (mode === 'unlock') {
+    const lockTarget = path.resolve(target || activeRepo);
+    locks = await updateLockFile(lockPath, cur =>
+      cur.filter(l => !(l.owner === harness && path.resolve(l.target).toLowerCase() === lockTarget.toLowerCase()))
+    );
+  } else {
+    locks = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs);
+  }
+
+  const commits = logRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const handoffs = parseHandoffLines(handoffRaw, 10);
+
+  let handoffAppended = false;
+  if (mode === 'stop') {
+    let prevHead = '';
+    try { prevHead = JSON.parse(prevStateRaw)?.git?.head_commit || ''; } catch {}
+    const headCommit = commits[0] || '';
+    const changedFiles = statusLines
+      .filter(line => !line.endsWith('.agents/HANDOFF_LOG.md') && !line.endsWith('.agents/LIVE_WORKSPACE_STATE.json') && !line.endsWith('.agents/LIVE_WORKSPACE_STATE.md'))
+      .map(line => line.slice(3).trim())
+      .filter(Boolean);
+    const hasChanges = changedFiles.length > 0 || (headCommit && prevHead && headCommit !== prevHead);
+    const alreadyLogged = handoffs.some(line => (headCommit && line.includes(headCommit.split(' ')[0])) && changedFiles.length === 0);
+    if (hasChanges && !alreadyLogged) {
+      const scope = changedFiles.length
+        ? `modified ${changedFiles.slice(0, 5).join(', ')}${changedFiles.length > 5 ? ` (+${changedFiles.length - 5} more)` : ''}`
+        : `commit ${headCommit}`;
+      const entry = `- [${nowDate.toISOString()}] (${harness}) branch \`${branchName}\`: ${scope}.`;
+      const handoffPath = path.join(activeRepo, '.agents', 'HANDOFF_LOG.md');
+      const prefix = handoffRaw && !handoffRaw.endsWith('\n') ? '\n' : '';
+      await appendFile(handoffPath, `${prefix}${entry}\n`, 'utf8');
+      handoffs.push(entry.slice(2));
+      handoffAppended = true;
+    }
+  }
+
+  const state = {
+    schema_version: '1.0',
+    updated_at: nowDate.toISOString(),
+    harness,
+    mode,
+    active_repo: activeRepo,
+    primary_repo: primaryRepo,
+    git: {
+      branch: branchName,
+      head_commit: commits[0] || '',
+      status: statusLines,
+      worktrees,
+      commits,
+    },
+    locks,
+    handoffs: handoffs.slice(-10),
+    partner: inferLastPartnerActivity(commits, handoffs, harness),
+    pending_tasks: parsePendingTasks(projMemRaw),
+    vault_keys: parseVaultKeyNames(vaultData),
+    workspace: {
+      binaries: binList,
+      antigravity_skills: agySkills,
+      codex_skills: codexSkills,
+    },
+    wrangler: checkWranglerGuardrails(wranglerRaw),
+    handoff_appended: handoffAppended,
+  };
+
+  const md = renderMarkdown(state);
+  const targets = mode === 'session-start' || mode === 'stop' || mode === 'brief'
+    ? (primaryRepo !== activeRepo && existsSync(primaryRepo) ? [activeRepo, primaryRepo] : [activeRepo])
+    : [activeRepo];
+  await writeStateFiles(targets, state, md);
+
+  const payload = parseToolPayload(input);
+  const conflict = mode === 'pre-tool'
+    ? detectLockConflict({ harness, locks, primaryRepo, repo: activeRepo, payload })
+    : null;
+
+  return {
+    pass: !conflict,
+    conflict,
+    summary: buildCompactSummary(state),
+    state,
+  };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const input = await readInputNonBlocking();
+  const result = await runLiveSync({
+    repo: args.repo,
+    mode: args.mode,
+    harness: args.harness,
+    input,
+    target: args.target,
+    task: args.task,
+  });
+
+  if (args.mode === 'pre-tool') {
+    if (args.harness === 'antigravity') {
+      const msg = result.conflict
+        ? `[LIVE-SYNC LOCK CONFLICT] ${result.conflict.owner} holds an active lock on ${result.conflict.target} (${result.conflict.task}). Work in E:\\AI-Workspace\\worktrees\\<task>.`
+        : '';
+      process.stdout.write(`${JSON.stringify(result.pass ? { allow_tool: true } : { allow_tool: false, deny_reason: msg })}\n`);
+      process.exitCode = 0;
+      return;
+    }
+    if (!result.pass) {
+      process.stderr.write(`[LIVE-SYNC LOCK CONFLICT] ${result.conflict.owner} holds an active lock on ${result.conflict.target}. Use E:\\AI-Workspace\\worktrees\\<task>.\n`);
+      process.exitCode = args.harness === 'codex' ? 2 : 1;
+      return;
+    }
+    return;
+  }
+
+  process.stdout.write(`${result.summary}\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await main();
+}
