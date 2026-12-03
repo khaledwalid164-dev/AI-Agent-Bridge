@@ -32,3 +32,6 @@
 - Local Windows daemon, CLI routers & Dynamic MCP Gateway: `scripts/` & `local/`
 - ChemEng CoolProp MCP showcase (`E:\AI-Workspace\venvs\chemeng`): `plugins/chemeng-core-mcp/`
 - Modular scoped rules: `.agents/rules/*.md`
+- On-demand full architecture: `.agents/SYSTEM_BLUEPRINT_A_TO_Z.md`.
+- Cross-agent ownership and coordination: `.agents/AGENT_TEAM_PROTOCOL.md`.
+- Dated merge/deployment handoffs: `.agents/HANDOFF_LOG.md`.
