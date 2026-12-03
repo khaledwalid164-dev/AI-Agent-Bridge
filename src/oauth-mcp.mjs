@@ -5,6 +5,30 @@ const CODE_TTL_MS = 180 * 1000;
 const TOKEN_TTL_SECONDS = 2_592_000; // 30 days
 const CIMD_MAX_BYTES = 65_536;
 const CIMD_TIMEOUT_MS = 5000;
+const DEFAULT_SCOPE = 'mcp:read mcp:write offline_access';
+const ALLOWED_CIMD_AUTH_METHODS = new Set(['none', 'client_secret_post', 'client_secret_basic', 'private_key_jwt']);
+
+function normalizeResourceUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/\/+$/, '');
+}
+
+function normalizeScope(rawScope) {
+  const parts = String(rawScope ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return DEFAULT_SCOPE;
+  return [...new Set(parts)].join(' ');
+}
+
+function fromBase64Url(input) {
+  const norm = String(input).replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
 function toBase64Url(bytes) {
   let bin = '';
@@ -146,8 +170,8 @@ async function resolveOAuthClient(clientId, redirectUri, state, env) {
   }
 
   const authMethod = metadata.token_endpoint_auth_method;
-  if (authMethod !== undefined && authMethod !== null && authMethod !== 'none') {
-    return { ok: false, errorCode: 'cimd_unsupported_auth_method', errorDescription: 'CIMD clients must use token_endpoint_auth_method "none" with PKCE S256' };
+  if (authMethod !== undefined && authMethod !== null && !ALLOWED_CIMD_AUTH_METHODS.has(authMethod)) {
+    return { ok: false, errorCode: 'cimd_unsupported_auth_method', errorDescription: `Unsupported token_endpoint_auth_method: ${authMethod}` };
   }
 
   if (!Array.isArray(metadata.redirect_uris) || metadata.redirect_uris.length === 0) {
@@ -175,10 +199,73 @@ async function resolveOAuthClient(clientId, redirectUri, state, env) {
       client_id: clientId,
       client_name: clientName,
       redirect_uris: validUris,
-      token_endpoint_auth_method: 'none',
+      token_endpoint_auth_method: authMethod || 'none',
+      jwks: metadata.jwks ?? null,
+      jwks_uri: metadata.jwks_uri ?? null,
       cimd: true,
     },
   };
+}
+
+async function verifyClientAssertionIfPresent(body, issuer, state, env) {
+  if (!body?.client_assertion && !body?.client_assertion_type) return { ok: true };
+  if (body.client_assertion_type !== 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer' || typeof body.client_assertion !== 'string') {
+    return { ok: false, reason: 'Invalid client_assertion_type or missing client_assertion' };
+  }
+  const parts = body.client_assertion.split('.');
+  if (parts.length !== 3) return { ok: false, reason: 'Malformed JWT client_assertion' };
+  let header;
+  let claims;
+  try {
+    header = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[0])));
+    claims = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
+  } catch {
+    return { ok: false, reason: 'Invalid JSON in client_assertion' };
+  }
+  const clientId = String(body.client_id || claims?.sub || claims?.iss || '');
+  if (!clientId || claims?.iss !== clientId || claims?.sub !== clientId) {
+    return { ok: false, reason: 'client_assertion iss/sub mismatch' };
+  }
+  const audList = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
+  if (!audList.includes(issuer) && !audList.includes(`${issuer}/oauth/token`)) {
+    return { ok: false, reason: 'client_assertion aud mismatch' };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof claims?.exp !== 'number' || claims.exp <= nowSec - 30) {
+    return { ok: false, reason: 'client_assertion expired' };
+  }
+  let keys = [];
+  if (/^https:\/\//i.test(clientId)) {
+    const resolved = await resolveOAuthClient(clientId, 'https://chatgpt.com/connector_platform_oauth_redirect', state, env).catch(() => null);
+    const c = resolved?.client;
+    if (c?.jwks?.keys && Array.isArray(c.jwks.keys)) keys = c.jwks.keys;
+    else if (typeof c?.jwks_uri === 'string') {
+      try {
+        const jwksUrl = assertPublicUrl(c.jwks_uri);
+        const fetchFn = env?.CIMD_FETCH ?? fetch;
+        const r = await fetchFn(jwksUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
+        if (r.ok) {
+          const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
+          if (Array.isArray(j?.keys)) keys = j.keys;
+        }
+      } catch {}
+    }
+  }
+  const sigBytes = fromBase64Url(parts[2]);
+  const signingInput = enc.encode(`${parts[0]}.${parts[1]}`);
+  for (const jwk of keys) {
+    if (header.kid && jwk.kid && jwk.kid !== header.kid) continue;
+    try {
+      if (header.alg === 'ES256' && jwk.kty === 'EC') {
+        const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+        if (await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sigBytes, signingInput)) return { ok: true };
+      } else if (header.alg === 'RS256' && jwk.kty === 'RSA') {
+        const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+        if (await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, sigBytes, signingInput)) return { ok: true };
+      }
+    } catch {}
+  }
+  return { ok: false, reason: 'Unable to verify client_assertion signature' };
 }
 
 export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null) {
@@ -194,7 +281,9 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
     const verified = await state.verifyOAuthToken(tokenHash);
-    if (verified?.valid && (!expectedAudience || verified.audience === expectedAudience)) {
+    const expectedNorm = normalizeResourceUrl(expectedAudience);
+    const verifiedNorm = normalizeResourceUrl(verified?.audience);
+    if (verified?.valid && (!expectedNorm || verifiedNorm === expectedNorm)) {
       return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id };
     }
   }
@@ -223,10 +312,23 @@ async function parseOAuthBody(request) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
   const raw = await request.text();
   if (raw.length > 32768) throw new Error('Payload too large');
-  if (contentType.includes('application/x-www-form-urlencoded')) {
-    return Object.fromEntries(new URLSearchParams(raw).entries());
+  let parsed;
+  if (contentType.includes('application/x-www-form-urlencoded') || (raw.trim() && !raw.trim().startsWith('{') && !raw.trim().startsWith('['))) {
+    parsed = Object.fromEntries(new URLSearchParams(raw).entries());
+  } else {
+    parsed = JSON.parse(raw || '{}');
   }
-  return JSON.parse(raw || '{}');
+  const auth = request.headers.get('authorization') || '';
+  if (!parsed.client_id && auth.toLowerCase().startsWith('basic ')) {
+    try {
+      const decoded = atob(auth.slice(6).trim());
+      const colonIdx = decoded.indexOf(':');
+      if (colonIdx > 0) {
+        parsed.client_id = decodeURIComponent(decoded.slice(0, colonIdx));
+      }
+    } catch {}
+  }
+  return parsed;
 }
 
 function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, resource, errorMessage = '' }) {
@@ -337,9 +439,9 @@ export async function handleOAuthRequest(request, env, getState) {
     const responseType = params.response_type || (request.method === 'POST' ? 'code' : '');
     const codeChallenge = params.code_challenge || '';
     const codeChallengeMethod = params.code_challenge_method || 'S256';
-    const scope = params.scope || 'mcp:read mcp:write';
+    const scope = normalizeScope(params.scope);
     const stateParam = params.state || '';
-    const resource = `${issuer}/mcp`;
+    const resource = normalizeResourceUrl(`${issuer}/mcp`);
 
     if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !codeChallenge || !clientId || !redirectUri) {
       return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, code_challenge, and S256' }, { status: 400 });
@@ -353,7 +455,8 @@ export async function handleOAuthRequest(request, env, getState) {
       }, 400);
     }
     const client = resolved.client;
-    if (params.resource && params.resource !== resource) {
+    const requestedResource = normalizeResourceUrl(params.resource);
+    if (requestedResource && requestedResource !== resource) {
       return Response.json({ error: 'invalid_target', error_description: 'resource must identify this MCP server' }, { status: 400 });
     }
 
@@ -401,12 +504,16 @@ export async function handleOAuthRequest(request, env, getState) {
     try { body = await parseOAuthBody(request); } catch {
       return Response.json({ error: 'invalid_request' }, { status: 400 });
     }
+    const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, getState(), env);
+    if (!assertionCheck.ok) {
+      return Response.json({ error: 'invalid_client', error_description: assertionCheck.reason }, { status: 401 });
+    }
     if (body.grant_type === 'refresh_token') {
       if (!body.refresh_token || !body.client_id) return Response.json({ error: 'invalid_request' }, { status: 400 });
       const refreshHash = await sha256Hex(String(body.refresh_token));
       const accessToken = `ab_oauth_${randomTokenHex(32)}`;
       const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
-      const audience = body.resource ? String(body.resource) : null;
+      const audience = body.resource ? normalizeResourceUrl(String(body.resource)) : null;
       const rotated = await getState().rotateOAuthRefreshToken({
         refreshTokenHash: refreshHash,
         newAccessTokenHash: await sha256Hex(accessToken),

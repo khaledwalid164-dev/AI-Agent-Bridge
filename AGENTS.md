@@ -1,8 +1,8 @@
 # AI-Agent-Bridge — Shared Engineering Contract
 
 ## Required pre-edit and finish gate
-- Before any edit, read `.agents/PROJECT_MEMORY.md` and `.agents/target-invariants.json`; treat dated evidence as historical until freshly verified.
-- Before finishing, run `node scripts/drift-guardian.mjs --mode=stop` and report its actual result.
+- **Mandatory Live Sync First:** Before ANY task, read `.agents/LIVE_WORKSPACE_STATE.md` + `.agents/HANDOFF_LOG.md` + `.agents/PROJECT_MEMORY.md` and `.agents/target-invariants.json` (and run `node scripts/agent-live-sync.mjs --mode=session-start` if state is stale) to verify what the partner agent just completed and continue seamlessly without conflict; treat dated evidence as historical until freshly verified.
+- Before finishing, run `node scripts/drift-guardian.mjs --mode=stop` and `node scripts/agent-live-sync.mjs --mode=stop`, and report their actual results.
 
 ## Non-Negotiable Invariants
 1. **Strict `$0` Budget:** Cloudflare Workers Free, Workers AI Free, eligible Gemini Free usage, finite GitHub Actions free minutes, existing Codex CLI subscription login, and MIT/Apache-2.0/BSD OSS only. A ChatGPT Plus subscription alone does not establish custom MCP access. Keep `traces.enabled = false`, `traces.persist = false`, and `logs.invocation_logs = false` in `wrangler.jsonc`.

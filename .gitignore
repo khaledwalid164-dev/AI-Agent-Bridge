@@ -14,3 +14,6 @@ coverage/
 .wrangler/
 __pycache__/
 *.pyc
+.agents/LIVE_WORKSPACE_STATE.json
+.agents/LIVE_WORKSPACE_STATE.md
+.agents/ACTIVE_LOCKS.json
