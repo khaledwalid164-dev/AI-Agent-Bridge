@@ -3,6 +3,8 @@ import { assertPublicUrl, timingSafeEqual } from './security.mjs';
 const enc = new TextEncoder();
 const CODE_TTL_MS = 180 * 1000;
 const TOKEN_TTL_SECONDS = 2_592_000; // 30 days
+const CIMD_MAX_BYTES = 65_536;
+const CIMD_TIMEOUT_MS = 5000;
 
 function toBase64Url(bytes) {
   let bin = '';
@@ -52,6 +54,131 @@ function validateRedirectUri(rawUri) {
     return url.toString();
   }
   return assertPublicUrl(rawUri);
+}
+
+async function readBoundedResponseText(response, maxBytes = CIMD_MAX_BYTES) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    if (enc.encode(text).byteLength > maxBytes) throw new Error('CIMD metadata exceeds 64 KB limit');
+    return text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let size = 0;
+  let out = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return out + decoder.decode();
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error('CIMD metadata exceeds 64 KB limit');
+      out += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function resolveOAuthClient(clientId, redirectUri, state, env) {
+  const stored = await state.getOAuthClient(clientId);
+  if (stored) {
+    if (!stored.redirect_uris?.includes(redirectUri)) {
+      return { ok: false, errorCode: 'unregistered_redirect_uri', errorDescription: 'Unknown client_id or unregistered redirect_uri' };
+    }
+    return { ok: true, client: stored };
+  }
+
+  if (!/^https?:\/\//i.test(clientId)) {
+    return { ok: false, errorCode: 'unknown_client', errorDescription: 'Unknown client_id or unregistered redirect_uri' };
+  }
+
+  let safeClientUrl;
+  try {
+    safeClientUrl = assertPublicUrl(clientId);
+    const parsed = new URL(safeClientUrl);
+    if (parsed.username || parsed.password || parsed.hash) {
+      throw new Error('CIMD client_id must not contain credentials or fragments');
+    }
+  } catch (err) {
+    return { ok: false, errorCode: 'cimd_ssrf_blocked', errorDescription: err?.message || 'CIMD client_id URL rejected' };
+  }
+
+  let res;
+  try {
+    const fetchFn = env?.CIMD_FETCH ?? fetch;
+    res = await fetchFn(safeClientUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(CIMD_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return { ok: false, errorCode: 'cimd_fetch_failed', errorDescription: `Failed to fetch CIMD metadata: ${err?.name === 'TimeoutError' ? 'timeout' : 'network error'}` };
+  }
+
+  if (res.status >= 300 && res.status < 400) {
+    return { ok: false, errorCode: 'cimd_redirect_blocked', errorDescription: 'CIMD metadata endpoint must not redirect' };
+  }
+  if (!res.ok) {
+    return { ok: false, errorCode: 'cimd_fetch_http_error', errorDescription: `CIMD metadata endpoint returned HTTP ${res.status}` };
+  }
+
+  let rawText;
+  try {
+    rawText = await readBoundedResponseText(res, CIMD_MAX_BYTES);
+  } catch (err) {
+    return { ok: false, errorCode: 'cimd_metadata_too_large', errorDescription: err?.message || 'CIMD metadata too large' };
+  }
+
+  let metadata;
+  try {
+    metadata = JSON.parse(rawText);
+  } catch {
+    return { ok: false, errorCode: 'cimd_invalid_json', errorDescription: 'CIMD metadata document is not valid JSON' };
+  }
+
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return { ok: false, errorCode: 'cimd_invalid_metadata', errorDescription: 'CIMD metadata must be a JSON object' };
+  }
+  if (metadata.client_id !== clientId) {
+    return { ok: false, errorCode: 'cimd_client_id_mismatch', errorDescription: 'CIMD metadata client_id does not match request client_id' };
+  }
+
+  const authMethod = metadata.token_endpoint_auth_method;
+  if (authMethod !== undefined && authMethod !== null && authMethod !== 'none') {
+    return { ok: false, errorCode: 'cimd_unsupported_auth_method', errorDescription: 'CIMD clients must use token_endpoint_auth_method "none" with PKCE S256' };
+  }
+
+  if (!Array.isArray(metadata.redirect_uris) || metadata.redirect_uris.length === 0) {
+    return { ok: false, errorCode: 'cimd_missing_redirect_uris', errorDescription: 'CIMD metadata must declare non-empty redirect_uris' };
+  }
+
+  let validUris;
+  try {
+    validUris = metadata.redirect_uris.map(validateRedirectUri);
+  } catch {
+    return { ok: false, errorCode: 'cimd_invalid_redirect_uri', errorDescription: 'CIMD metadata contains an unsafe redirect_uri' };
+  }
+
+  if (!validUris.includes(redirectUri) && !metadata.redirect_uris.includes(redirectUri)) {
+    return { ok: false, errorCode: 'cimd_redirect_uri_mismatch', errorDescription: 'Requested redirect_uri is not listed in CIMD metadata' };
+  }
+
+  const clientName = typeof metadata.client_name === 'string' && metadata.client_name.trim()
+    ? metadata.client_name.trim().slice(0, 120)
+    : safeClientUrl;
+
+  return {
+    ok: true,
+    client: {
+      client_id: clientId,
+      client_name: clientName,
+      redirect_uris: validUris,
+      token_endpoint_auth_method: 'none',
+      cimd: true,
+    },
+  };
 }
 
 export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null) {
@@ -217,10 +344,15 @@ export async function handleOAuthRequest(request, env, getState) {
     if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !codeChallenge || !clientId || !redirectUri) {
       return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, code_challenge, and S256' }, { status: 400 });
     }
-    const client = await getState().getOAuthClient(clientId);
-    if (!client || !client.redirect_uris.includes(redirectUri)) {
-      return Response.json({ error: 'invalid_client', error_description: 'Unknown client_id or unregistered redirect_uri' }, { status: 400 });
+    const resolved = await resolveOAuthClient(clientId, redirectUri, getState(), env);
+    if (!resolved.ok) {
+      return oauthJson({
+        error: 'invalid_client',
+        error_code: resolved.errorCode,
+        error_description: resolved.errorDescription,
+      }, 400);
     }
+    const client = resolved.client;
     if (params.resource && params.resource !== resource) {
       return Response.json({ error: 'invalid_target', error_description: 'resource must identify this MCP server' }, { status: 400 });
     }

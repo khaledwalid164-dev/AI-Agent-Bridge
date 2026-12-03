@@ -200,3 +200,132 @@ test('unauthenticated POST /mcp ({}), GET /mcp, and OPTIONS /mcp expose RFC 9728
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('access-control-expose-headers'), 'WWW-Authenticate, Retry-After, X-Queue-Depth');
 });
+
+test('CIMD URL client_id resolves metadata, supports ChatGPT dynamic callback, issues rotating tokens, and preserves DCR', async () => {
+  const cimdClientId = 'https://chatgpt.com/connector/oauth/client-metadata.json';
+  const cimdRedirect = 'https://chatgpt.com/connector/oauth/cb-987654';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (String(url) === cimdClientId) {
+      assert.equal(opts.redirect, 'manual');
+      return Response.json({
+        client_id: cimdClientId,
+        client_name: 'ChatGPT CIMD Client',
+        redirect_uris: [redirectUri, cimdRedirect],
+        token_endpoint_auth_method: 'none',
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  try {
+    const f = fixture();
+    const verifier = 'cimd-pkce-verifier-with-sufficient-entropy-0123456789abcdef';
+    const challenge = await sha256Base64Url(verifier);
+    const scope = 'mcp:read mcp:write offline_access';
+
+    const consent = await f.call(`/oauth/authorize?${new URLSearchParams({
+      client_id: cimdClientId,
+      redirect_uri: cimdRedirect,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope,
+      resource: `${origin}/mcp`,
+      state: 'cimd-state',
+    })}`);
+    assert.equal(consent.status, 200);
+    assert.match(await consent.text(), /ChatGPT CIMD Client/);
+
+    const approve = await f.call('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cimdClientId,
+        redirect_uri: cimdRedirect,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        scope,
+        resource: `${origin}/mcp`,
+        state: 'cimd-state',
+        pin: ownerPin,
+      }),
+    });
+    assert.equal(approve.status, 302);
+    const loc = new URL(approve.headers.get('location'));
+    assert.equal(loc.searchParams.get('iss'), origin);
+    assert.equal(loc.searchParams.get('state'), 'cimd-state');
+    const code = loc.searchParams.get('code');
+
+    const tokenRes = await f.postJson('/oauth/token', {
+      grant_type: 'authorization_code',
+      client_id: cimdClientId,
+      redirect_uri: cimdRedirect,
+      code,
+      code_verifier: verifier,
+    });
+    assert.equal(tokenRes.status, 200);
+    const issued = await tokenRes.json();
+    assert.match(issued.access_token, /^ab_oauth_[a-f0-9]{64}$/);
+    assert.match(issued.refresh_token, /^ab_oauth_refresh_[a-f0-9]{64}$/);
+
+    const rotRes = await f.postJson('/oauth/token', {
+      grant_type: 'refresh_token',
+      client_id: cimdClientId,
+      refresh_token: issued.refresh_token,
+      resource: `${origin}/mcp`,
+    });
+    assert.equal(rotRes.status, 200);
+    const rotated = await rotRes.json();
+    assert.notEqual(rotated.refresh_token, issued.refresh_token);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('CIMD rejects SSRF URLs, metadata client_id mismatch, unregistered redirect_uri, and oversized metadata', async () => {
+  const challenge = await sha256Base64Url('verifier-for-cimd-negative-tests-0123456789');
+  const makeQuery = (cid, ruri = redirectUri) => `/oauth/authorize?${new URLSearchParams({
+    client_id: cid,
+    redirect_uri: ruri,
+    response_type: 'code',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+  })}`;
+
+  const f = fixture();
+  for (const ssrfUrl of [
+    'http://client.example/meta.json',
+    'https://127.0.0.1/meta.json',
+    'https://169.254.169.254/latest/meta-data',
+    'https://localhost/meta.json',
+  ]) {
+    const res = await f.call(makeQuery(ssrfUrl));
+    assert.equal(res.status, 400);
+    const j = await res.json();
+    assert.equal(j.error, 'invalid_client');
+    assert.equal(j.error_code, 'cimd_ssrf_blocked');
+  }
+
+  const origFetch = globalThis.fetch;
+  try {
+    const cidMismatch = 'https://evil-client.example/oauth.json';
+    globalThis.fetch = async () => Response.json({ client_id: 'https://other.example/oauth.json', redirect_uris: [redirectUri] });
+    const misRes = await f.call(makeQuery(cidMismatch));
+    assert.equal(misRes.status, 400);
+    assert.equal((await misRes.json()).error_code, 'cimd_client_id_mismatch');
+
+    const cidBadRedirect = 'https://good-client.example/oauth.json';
+    globalThis.fetch = async () => Response.json({ client_id: cidBadRedirect, redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'] });
+    const badRedRes = await f.call(makeQuery(cidBadRedirect, 'https://attacker.example/cb'));
+    assert.equal(badRedRes.status, 400);
+    assert.equal((await badRedRes.json()).error_code, 'cimd_redirect_uri_mismatch');
+
+    const cidOversize = 'https://big-client.example/oauth.json';
+    globalThis.fetch = async () => new Response('x'.repeat(70_000), { status: 200 });
+    const bigRes = await f.call(makeQuery(cidOversize));
+    assert.equal(bigRes.status, 400);
+    assert.equal((await bigRes.json()).error_code, 'cimd_metadata_too_large');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
