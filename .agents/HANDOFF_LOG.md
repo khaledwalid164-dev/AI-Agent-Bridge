@@ -14,6 +14,12 @@
 - Applied radical OAuth 2.1 CIMD fix in `src/oauth-mcp.mjs` + E2E tests in `test/chatgpt-oauth-mcp.test.mjs` (`node --test`: 96 pass / 0 fail / 1 skip; `evals`: 5 pass; `gitleaks` & `betterleaks`: 0 leaks; `drift-guardian`: PASS).
 - Added 13 non-overlapping Antigravity skills under `.agents/skills/` and installed `rtk`, `betterleaks`, `ctxharness`, `mergetrain` + Codex skills on `E:\AI-Workspace\`.
 
+## 2026-12-03 — PowerShell telemetry and partner-state MCP extension
+
+- `origin/main` advanced to `5a8920337ab288cf51678237d6cf89c427c2daa3` during this task and already contains `scripts/agent-live-sync.mjs`; this branch extends that implementation instead of replacing it. The Antigravity worktree `E:\AI-Workspace\worktrees\live-sync-oauth` was not edited.
+- The extension adds sanitized PowerShell history (latest 10 entries) to the existing JSON/Markdown snapshots and MCP tool `sync_read_partner_state`. Runtime snapshots are ignored by Git because they contain local command context.
+- The all-ref Gitleaks scan reports two `generic-api-key` findings at `.agents/skills/workers-best-practices/references/configuration.md:82` in commits `669f30a7709401f189c17f5dc3083d5e3df6a8a3` and `5a8920337ab288cf51678237d6cf89c427c2daa3`. Values were not displayed or allowlisted; review whether the documented example is synthetic before claiming a zero-finding historical scan.
+
 ## Handoff discipline
 
 Append dated evidence only after observing it. Never include secret values, OAuth codes, private keys, or vault contents. Distinguish merged source from deployed Worker state.

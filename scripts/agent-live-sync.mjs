@@ -2,9 +2,11 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import readline from 'node:readline';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readRecentShellHistory } from './live-workspace-state.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -257,6 +259,9 @@ function renderMarkdown(state) {
     : '- none';
   const handoffLines = state.handoffs.length ? state.handoffs.slice(-5).map(h => `- ${h}`).join('\n') : '- none';
   const keyNames = state.vault_keys.map(k => `${k.name}:${k.configured ? 'SET' : 'EMPTY'}`).join(', ') || 'none';
+  const shellHistoryLines = state.user_shell_history.length
+    ? state.user_shell_history.map(entry => `| ${entry.timestamp_utc.replaceAll('|', '\\|')} | ${entry.exit_code} | ${entry.cwd.replaceAll('|', '\\|')} | ${entry.command.replaceAll('|', '\\|').replaceAll('\n', ' ')} |`).join('\n')
+    : '| — | — | — | No recent commands |';
   return [
     '# Live Workspace State',
     `Updated: \`${state.updated_at}\` | Harness: \`${state.harness}\` | Branch: \`${state.git.branch || 'detached'}\` | Guardrails $0: \`${state.wrangler.zero_cost_ok ? 'PASS' : 'FAIL'}\``,
@@ -275,6 +280,11 @@ function renderMarkdown(state) {
     '',
     '## Recent Handoffs',
     handoffLines,
+    '',
+    '## Recent PowerShell Activity (Sanitized, latest 10)',
+    '| UTC | Exit code | Working directory | Command |',
+    '|---|---:|---|---|',
+    shellHistoryLines,
     '',
     '## Tooling & Vault Keys (Names Only)',
     `- Vault keys: ${keyNames}`,
@@ -342,6 +352,7 @@ export async function runLiveSync({
   now = () => new Date(),
   target = '',
   task = '',
+  shellHistoryFile = undefined,
 } = {}) {
   const activeRepo = resolveDefaultRepo(repo);
   if (!MODES.has(mode)) throw new Error(`Unknown mode: ${mode}`);
@@ -349,7 +360,7 @@ export async function runLiveSync({
 
   const nowDate = now();
   const nowMs = nowDate.getTime();
-  const [statusRaw, wtRaw, logRaw, handoffRaw, vaultRaw, wranglerRaw, projMemRaw, binList, agySkills, codexSkills] = await Promise.all([
+  const [statusRaw, wtRaw, logRaw, handoffRaw, vaultRaw, wranglerRaw, projMemRaw, binList, agySkills, codexSkills, shellHistory] = await Promise.all([
     safeGit(activeRepo, ['status', '--short', '--branch']),
     safeGit(activeRepo, ['worktree', 'list', '--porcelain']),
     safeGit(activeRepo, ['log', '-n', '8', '--oneline']),
@@ -360,6 +371,7 @@ export async function runLiveSync({
     listDirNames(path.join(workspaceRoot, 'bin'), e => e.isFile() && /\.(?:exe|cmd|ps1|bat)$/i.test(e.name)),
     listDirNames(path.join(activeRepo, '.agents', 'skills'), e => e.isDirectory()),
     listDirNames(path.join(workspaceRoot, 'codex-home', 'skills'), e => e.isDirectory()),
+    readRecentShellHistory(shellHistoryFile, 10),
   ]);
 
   const rawStatusLines = statusRaw.split(/\r?\n/).map(s => s.trimEnd()).filter(Boolean);
@@ -446,6 +458,7 @@ export async function runLiveSync({
     handoffs: handoffs.slice(-10),
     partner: inferLastPartnerActivity(commits, handoffs, harness),
     pending_tasks: parsePendingTasks(projMemRaw),
+    user_shell_history: shellHistory,
     vault_keys: parseVaultKeyNames(vaultData),
     workspace: {
       binaries: binList,
@@ -507,6 +520,59 @@ async function main() {
   process.stdout.write(`${result.summary}\n`);
 }
 
+const MCP_PROTOCOL_VERSION = '2025-03-26';
+const PARTNER_STATE_TOOL = {
+  name: 'sync_read_partner_state',
+  description: 'Read current shared workspace state and the latest 10 sanitized PowerShell commands.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+};
+
+async function handleMcpRequest(message) {
+  if (!message || message.jsonrpc !== '2.0') return null;
+  if (message.method?.startsWith('notifications/')) return null;
+  const respond = result => ({ jsonrpc: '2.0', id: message.id, result });
+  if (message.method === 'initialize') {
+    return respond({ protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge-live-sync', version: '1.0.0' } });
+  }
+  if (message.method === 'ping') return respond({});
+  if (message.method === 'tools/list') return respond({ tools: [PARTNER_STATE_TOOL] });
+  if (message.method === 'tools/call') {
+    if (message.params?.name !== PARTNER_STATE_TOOL.name) {
+      return { jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Unknown tool' } };
+    }
+    try {
+      const result = await runLiveSync({
+        repo: process.env.BRIDGE_REPO_PATH || DEFAULT_ROOT,
+        mode: 'brief',
+        harness: 'codex',
+        workspaceRoot: process.env.AI_WORKSPACE_ROOT || 'E:\\AI-Workspace',
+        shellHistoryFile: process.env.BRIDGE_SHELL_HISTORY_PATH,
+      });
+      return respond({ content: [{ type: 'text', text: JSON.stringify({ summary: result.summary, state: result.state }) }], isError: false });
+    } catch (error) {
+      const kind = error?.code || error?.name || 'Error';
+      return respond({ content: [{ type: 'text', text: `Partner state unavailable (${String(kind).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'Error'}).` }], isError: true });
+    }
+  }
+  if (message.id !== undefined) return { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } };
+  return null;
+}
+
+export function startMcpServer() {
+  const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let serial = Promise.resolve();
+  input.on('line', line => {
+    serial = serial.then(async () => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      const response = await handleMcpRequest(message);
+      if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
+    }).catch(() => {});
+  });
+  return input;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  await main();
+  if (process.argv.includes('--mcp')) startMcpServer();
+  else await main();
 }
