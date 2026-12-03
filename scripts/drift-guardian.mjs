@@ -23,6 +23,7 @@ function safeGit(repo, args) {
       cwd: repo,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      shell: false,
       timeout: 12_000,
       windowsHide: true,
     });
@@ -204,6 +205,8 @@ async function checkLive(invariant, fetchImpl, errors) {
 
 export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', input = '', env = process.env, fetchImpl = fetch } = {}) {
   const errors = [];
+  const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
+  if (!Number.isInteger(nodeMajor) || nodeMajor < 20) errors.push('Drift Guardian requires Node.js 20 or newer');
   if (!MODES.has(mode)) errors.push(`Unknown mode: ${mode}`);
   if (!HARNESSES.has(harness)) errors.push(`Unknown harness: ${harness}`);
   let invariant;
