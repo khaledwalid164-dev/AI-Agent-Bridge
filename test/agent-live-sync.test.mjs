@@ -6,9 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runLiveSync } from '../scripts/agent-live-sync.mjs';
+import { appendShellHistoryRecord } from '../scripts/live-workspace-state.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
+const dummyOpenAi = ['sk-', 'testsecret123456'].join('');
 
 function createFixtureRepo() {
   mkdirSync(tempRoot, { recursive: true });
@@ -49,6 +51,91 @@ test('session-start writes LIVE_WORKSPACE_STATE json/md with key names only and 
   const writtenMd = readFileSync(path.join(repo, '.agents/LIVE_WORKSPACE_STATE.md'), 'utf8');
   assert.equal(writtenJson.harness, 'antigravity');
   assert.match(writtenMd, /CLOUDFLARE_API_TOKEN:SET/);
+});
+
+test('workspace snapshots include at most ten re-scrubbed PowerShell history records', async t => {
+  const repo = createFixtureRepo();
+  const historyDir = mkdtempSync(path.join(tempRoot, 'powershell-history-'));
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(historyDir, { recursive: true, force: true }); });
+  const historyFile = path.join(historyDir, 'user-shell-history.jsonl');
+  for (let i = 0; i < 12; i += 1) {
+    await appendShellHistoryRecord(historyFile, {
+      timestamp_utc: `2026-12-03T00:00:${String(i).padStart(2, '0')}Z`,
+      cwd: 'E:\\AI-Workspace',
+      exit_ok: true,
+      exit_code: 0,
+      command: i === 11 ? `echo ${dummyOpenAi}` : `safe-command-${i}`,
+    });
+  }
+  const result = await runLiveSync({ repo, mode: 'session-start', harness: 'codex', workspaceRoot: tempRoot, shellHistoryFile: historyFile });
+  assert.equal(result.state.user_shell_history.length, 10);
+  assert.match(result.state.user_shell_history[0].command, /safe-command-2/);
+  assert.match(result.state.user_shell_history.at(-1).command, /\[REDACTED\]/);
+  const json = readFileSync(path.join(repo, '.agents/LIVE_WORKSPACE_STATE.json'), 'utf8');
+  const markdown = readFileSync(path.join(repo, '.agents/LIVE_WORKSPACE_STATE.md'), 'utf8');
+  assert.equal(json.includes(dummyOpenAi), false);
+  assert.equal(markdown.includes(dummyOpenAi), false);
+  assert.match(markdown, /Recent PowerShell Activity/);
+});
+
+test('PowerShell history writer redacts every configured credential format before JSONL persistence', async t => {
+  const historyDir = mkdtempSync(path.join(tempRoot, 'powershell-redaction-'));
+  t.after(() => rmSync(historyDir, { recursive: true, force: true }));
+  const historyFile = path.join(historyDir, 'user-shell-history.jsonl');
+  const credentials = [
+    ['sk-', 'testsecret123456'].join(''),
+    ['AIza', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345'].join(''),
+    ['github_pat_', 'abcdefghijklmnopqrstuv'].join(''),
+    ['ghp_', 'abcdefghijklmnopqr'].join(''),
+    ['re_', 'abcdefghijklm'].join(''),
+    ['xoxb-', '1234567890'].join(''),
+    ['Bearer', ' bearersecret'].join(''),
+    ['CLOUDFLARE_API_TOKEN=', 'cloudsecret'].join(''),
+    ['--token', ' commandsecret'].join(''),
+  ];
+  await appendShellHistoryRecord(historyFile, {
+    timestamp_utc: '2026-12-03T00:00:00Z', cwd: 'E:\\AI-Workspace', exit_ok: true, exit_code: 0,
+    command: `run ${credentials.join(' ')}`,
+  });
+  const raw = readFileSync(historyFile, 'utf8');
+  for (const credential of credentials) assert.equal(raw.includes(credential), false, `raw credential persisted: ${credential.slice(0, 4)}`);
+  assert.equal((raw.match(/\[REDACTED\]/g) || []).length, credentials.length);
+});
+
+test('stdio MCP exposes sync_read_partner_state with sanitized shell history', async t => {
+  const repo = createFixtureRepo();
+  const historyDir = mkdtempSync(path.join(tempRoot, 'powershell-mcp-history-'));
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(historyDir, { recursive: true, force: true }); });
+  const historyFile = path.join(historyDir, 'user-shell-history.jsonl');
+  await appendShellHistoryRecord(historyFile, {
+    timestamp_utc: '2026-12-03T00:00:00Z', cwd: 'E:\\AI-Workspace', exit_ok: true, exit_code: 0,
+    command: `echo ${dummyOpenAi}`,
+  });
+  const requests = [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sync_read_partner_state', arguments: {} } },
+  ].map(request => JSON.stringify(request)).join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp'], {
+    cwd: repo,
+    input: requests,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 10_000,
+    env: { ...process.env, BRIDGE_REPO_PATH: repo, BRIDGE_SHELL_HISTORY_PATH: historyFile, AI_WORKSPACE_ROOT: tempRoot },
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.equal(proc.stderr, '');
+  assert.equal(proc.stdout.includes(dummyOpenAi), false);
+  const messages = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(messages.find(message => message.id === 2).result.tools[0].name, 'sync_read_partner_state');
+  const call = messages.find(message => message.id === 3).result;
+  assert.equal(call.isError, false);
+  const state = JSON.parse(call.content[0].text).state;
+  assert.match(state.user_shell_history[0].command, /\[REDACTED\]/);
+  assert.equal(readFileSync(path.join(repo, '.agents/LIVE_WORKSPACE_STATE.json'), 'utf8').includes(dummyOpenAi), false);
+  assert.equal(readFileSync(path.join(repo, '.agents/LIVE_WORKSPACE_STATE.md'), 'utf8').includes(dummyOpenAi), false);
 });
 
 test('pre-tool blocks mutating operations when partner holds active lock and auto-expires stale locks after 30m', async t => {
