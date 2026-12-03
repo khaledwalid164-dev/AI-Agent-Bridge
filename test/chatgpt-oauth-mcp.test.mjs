@@ -20,12 +20,23 @@ function fixture() {
       const entry = codes.get(code);
       if (!entry || entry.used || entry.clientId !== clientId || entry.redirectUri !== uri || entry.expiresAt <= new Date().toISOString() || entry.codeChallenge !== computedChallenge) return { ok: false };
       entry.used = true;
-      return { ok: true, scope: entry.scope };
+      return { ok: true, scope: entry.scope, audience: entry.audience };
     },
-    storeOAuthToken: async data => tokens.set(data.tokenHash, { ...data, revoked: false }),
+    storeOAuthToken: async data => {
+      tokens.set(data.tokenHash, { ...data, revoked: false });
+      if (data.refreshTokenHash) refreshTokens.set(data.refreshTokenHash, { clientId: data.clientId, scope: data.scope, audience: data.audience, expiresAt: data.refreshExpiresAt, consumed: false });
+    },
+    rotateOAuthRefreshToken: async ({ refreshTokenHash, newAccessTokenHash, newRefreshTokenHash, clientId, audience, accessExpiresAt, refreshExpiresAt }) => {
+      const entry = refreshTokens.get(refreshTokenHash);
+      if (!entry || entry.consumed || entry.clientId !== clientId || (audience && entry.audience !== audience) || entry.expiresAt <= new Date().toISOString()) return { ok: false };
+      entry.consumed = true;
+      tokens.set(newAccessTokenHash, { tokenHash: newAccessTokenHash, clientId, scope: entry.scope, audience: entry.audience, expiresAt: accessExpiresAt, revoked: false });
+      refreshTokens.set(newRefreshTokenHash, { clientId, scope: entry.scope, audience: entry.audience, expiresAt: refreshExpiresAt, consumed: false });
+      return { ok: true, scope: entry.scope, audience: entry.audience };
+    },
     verifyOAuthToken: async hash => {
       const entry = tokens.get(hash);
-      return entry && !entry.revoked && entry.expiresAt > new Date().toISOString() ? { valid: true, client_id: entry.clientId, scope: entry.scope } : { valid: false };
+      return entry && !entry.revoked && entry.expiresAt > new Date().toISOString() ? { valid: true, client_id: entry.clientId, scope: entry.scope, audience: entry.audience } : { valid: false };
     },
     status: async () => ({ control_mode: 'RUNNING', jobs: { queued: jobs.size } }),
     listJobs: async () => [...jobs.values()],
@@ -36,25 +47,27 @@ function fixture() {
       return { status: 'queued', deduplicated: false, idempotency_key: key };
     },
   };
+  const refreshTokens = new Map();
   const env = { CF_OAUTH_OWNER_PIN: ownerPin, BRIDGE_STATE: { getByName: () => state } };
-  const call = (path, init = {}) => handleIngress(new Request(origin + path, init), env);
+  const call = (path, init = {}) => handleIngress(new Request(/^https?:\/\//.test(path) ? path : origin + path, init), env);
   const postJson = (path, body) => call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  return { call, postJson, tokens };
+  return { call, postJson, tokens, refreshTokens };
 }
 
-async function registerAndAuthorize(f, verifier = 'correct-verifier-with-enough-entropy-for-test-123456789') {
+async function registerAndAuthorize(f, verifier = 'correct-verifier-with-enough-entropy-for-test-123456789', scope = 'mcp:read mcp:write offline_access') {
   const registered = await f.postJson('/oauth/register', { client_name: 'ChatGPT', redirect_uris: [redirectUri] });
   assert.equal(registered.status, 201);
   const { client_id: clientId } = await registered.json();
   const challenge = await sha256Base64Url(verifier);
-  const consent = await f.call(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'csrf-test' })}`);
+  const consent = await f.call(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', scope, resource: `${origin}/mcp`, state: 'csrf-test' })}`);
   assert.equal(consent.status, 200);
-  const authorize = await f.call('/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read mcp:write', state: 'csrf-test', pin: ownerPin }) });
+  const authorize = await f.call('/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: 'S256', scope, resource: `${origin}/mcp`, state: 'csrf-test', pin: ownerPin }) });
   assert.equal(authorize.status, 302);
   const redirected = new URL(authorize.headers.get('location'));
   assert.equal(redirected.origin, 'https://chatgpt.com');
   assert.equal(redirected.searchParams.get('state'), 'csrf-test');
-  return { clientId, verifier, code: redirected.searchParams.get('code') };
+  assert.equal(redirected.searchParams.get('iss'), origin);
+  return { clientId, verifier, code: redirected.searchParams.get('code'), scope };
 }
 
 function tokenBody({ clientId, verifier, code }) {
@@ -67,7 +80,7 @@ test('OAuth resource and authorization server discovery expose RFC metadata', as
   const server = await f.call('/.well-known/oauth-authorization-server');
   assert.equal(resource.status, 200);
   assert.equal(server.status, 200);
-  assert.deepEqual(await resource.json(), { resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control'] });
+  assert.deepEqual(await resource.json(), { resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'] });
   const metadata = await server.json();
   assert.equal(metadata.issuer, origin);
   assert.equal(metadata.authorization_endpoint, `${origin}/oauth/authorize`);
@@ -75,7 +88,10 @@ test('OAuth resource and authorization server discovery expose RFC metadata', as
   assert.equal(metadata.registration_endpoint, `${origin}/oauth/register`);
   assert.ok(metadata.code_challenge_methods_supported.includes('S256'));
   assert.ok(metadata.response_types_supported.includes('code'));
-  assert.deepEqual(metadata.grant_types_supported, ['authorization_code']);
+  assert.deepEqual(metadata.grant_types_supported, ['authorization_code', 'refresh_token']);
+  assert.equal(metadata.authorization_response_iss_parameter_supported, true);
+  assert.equal(metadata.client_id_metadata_document_supported, true);
+  assert.ok(metadata.scopes_supported.includes('offline_access'));
 });
 
 test('dynamic registration accepts ChatGPT redirect and rejects unsafe redirect', async () => {
@@ -100,11 +116,45 @@ test('PKCE S256 rejects wrong verifier and code replay while issuing valid beare
   assert.equal(valid.status, 200);
   const issued = await valid.json();
   assert.match(issued.access_token, /^ab_oauth_[a-f0-9]{64}$/);
+  assert.match(issued.refresh_token, /^ab_oauth_refresh_[a-f0-9]{64}$/);
+  assert.equal(issued.resource, `${origin}/mcp`);
   assert.equal(issued.token_type, 'Bearer');
   assert.equal(f.tokens.size, 1);
   const replay = await f.postJson('/oauth/token', tokenBody(auth));
   assert.equal(replay.status, 400);
   assert.equal((await replay.json()).error, 'invalid_grant');
+});
+
+test('OAuth refresh tokens are hashed, rotate atomically, bind resource, and reject replay', async () => {
+  const f = fixture();
+  const auth = await registerAndAuthorize(f);
+  const initial = await (await f.postJson('/oauth/token', tokenBody(auth))).json();
+  const originalRefreshHash = await sha256Hex(initial.refresh_token);
+  assert.ok(f.refreshTokens.has(originalRefreshHash));
+  assert.notEqual(originalRefreshHash, initial.refresh_token);
+
+  const wrongResource = await f.postJson('/oauth/token', { grant_type: 'refresh_token', client_id: auth.clientId, refresh_token: initial.refresh_token, resource: 'https://evil.example/mcp' });
+  assert.equal(wrongResource.status, 400);
+  const rotatedResponse = await f.postJson('/oauth/token', { grant_type: 'refresh_token', client_id: auth.clientId, refresh_token: initial.refresh_token, resource: `${origin}/mcp` });
+  assert.equal(rotatedResponse.status, 200);
+  const rotated = await rotatedResponse.json();
+  assert.ok(rotated.access_token);
+  assert.ok(rotated.refresh_token);
+  assert.equal(rotated.resource, `${origin}/mcp`);
+  const replay = await f.postJson('/oauth/token', { grant_type: 'refresh_token', client_id: auth.clientId, refresh_token: initial.refresh_token });
+  assert.equal(replay.status, 400);
+});
+
+test('OAuth access token is rejected by a different protected resource audience', async () => {
+  const f = fixture();
+  const auth = await registerAndAuthorize(f);
+  const issued = await (await f.postJson('/oauth/token', tokenBody(auth))).json();
+  const response = await f.call('https://other-bridge.test/mcp', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${issued.access_token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(response.status, 401);
 });
 
 test('issued OAuth token invokes MCP tools and revoked token receives metadata challenge', async () => {
@@ -149,4 +199,133 @@ test('unauthenticated POST /mcp ({}), GET /mcp, and OPTIONS /mcp expose RFC 9728
   const preflight = await f.call('/mcp', { method: 'OPTIONS' });
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('access-control-expose-headers'), 'WWW-Authenticate, Retry-After, X-Queue-Depth');
+});
+
+test('CIMD URL client_id resolves metadata, supports ChatGPT dynamic callback, issues rotating tokens, and preserves DCR', async () => {
+  const cimdClientId = 'https://chatgpt.com/connector/oauth/client-metadata.json';
+  const cimdRedirect = 'https://chatgpt.com/connector/oauth/cb-987654';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (String(url) === cimdClientId) {
+      assert.equal(opts.redirect, 'manual');
+      return Response.json({
+        client_id: cimdClientId,
+        client_name: 'ChatGPT CIMD Client',
+        redirect_uris: [redirectUri, cimdRedirect],
+        token_endpoint_auth_method: 'none',
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  try {
+    const f = fixture();
+    const verifier = 'cimd-pkce-verifier-with-sufficient-entropy-0123456789abcdef';
+    const challenge = await sha256Base64Url(verifier);
+    const scope = 'mcp:read mcp:write offline_access';
+
+    const consent = await f.call(`/oauth/authorize?${new URLSearchParams({
+      client_id: cimdClientId,
+      redirect_uri: cimdRedirect,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope,
+      resource: `${origin}/mcp`,
+      state: 'cimd-state',
+    })}`);
+    assert.equal(consent.status, 200);
+    assert.match(await consent.text(), /ChatGPT CIMD Client/);
+
+    const approve = await f.call('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cimdClientId,
+        redirect_uri: cimdRedirect,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        scope,
+        resource: `${origin}/mcp`,
+        state: 'cimd-state',
+        pin: ownerPin,
+      }),
+    });
+    assert.equal(approve.status, 302);
+    const loc = new URL(approve.headers.get('location'));
+    assert.equal(loc.searchParams.get('iss'), origin);
+    assert.equal(loc.searchParams.get('state'), 'cimd-state');
+    const code = loc.searchParams.get('code');
+
+    const tokenRes = await f.postJson('/oauth/token', {
+      grant_type: 'authorization_code',
+      client_id: cimdClientId,
+      redirect_uri: cimdRedirect,
+      code,
+      code_verifier: verifier,
+    });
+    assert.equal(tokenRes.status, 200);
+    const issued = await tokenRes.json();
+    assert.match(issued.access_token, /^ab_oauth_[a-f0-9]{64}$/);
+    assert.match(issued.refresh_token, /^ab_oauth_refresh_[a-f0-9]{64}$/);
+
+    const rotRes = await f.postJson('/oauth/token', {
+      grant_type: 'refresh_token',
+      client_id: cimdClientId,
+      refresh_token: issued.refresh_token,
+      resource: `${origin}/mcp`,
+    });
+    assert.equal(rotRes.status, 200);
+    const rotated = await rotRes.json();
+    assert.notEqual(rotated.refresh_token, issued.refresh_token);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('CIMD rejects SSRF URLs, metadata client_id mismatch, unregistered redirect_uri, and oversized metadata', async () => {
+  const challenge = await sha256Base64Url('verifier-for-cimd-negative-tests-0123456789');
+  const makeQuery = (cid, ruri = redirectUri) => `/oauth/authorize?${new URLSearchParams({
+    client_id: cid,
+    redirect_uri: ruri,
+    response_type: 'code',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+  })}`;
+
+  const f = fixture();
+  for (const ssrfUrl of [
+    'http://client.example/meta.json',
+    'https://127.0.0.1/meta.json',
+    'https://169.254.169.254/latest/meta-data',
+    'https://localhost/meta.json',
+  ]) {
+    const res = await f.call(makeQuery(ssrfUrl));
+    assert.equal(res.status, 400);
+    const j = await res.json();
+    assert.equal(j.error, 'invalid_client');
+    assert.equal(j.error_code, 'cimd_ssrf_blocked');
+  }
+
+  const origFetch = globalThis.fetch;
+  try {
+    const cidMismatch = 'https://evil-client.example/oauth.json';
+    globalThis.fetch = async () => Response.json({ client_id: 'https://other.example/oauth.json', redirect_uris: [redirectUri] });
+    const misRes = await f.call(makeQuery(cidMismatch));
+    assert.equal(misRes.status, 400);
+    assert.equal((await misRes.json()).error_code, 'cimd_client_id_mismatch');
+
+    const cidBadRedirect = 'https://good-client.example/oauth.json';
+    globalThis.fetch = async () => Response.json({ client_id: cidBadRedirect, redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'] });
+    const badRedRes = await f.call(makeQuery(cidBadRedirect, 'https://attacker.example/cb'));
+    assert.equal(badRedRes.status, 400);
+    assert.equal((await badRedRes.json()).error_code, 'cimd_redirect_uri_mismatch');
+
+    const cidOversize = 'https://big-client.example/oauth.json';
+    globalThis.fetch = async () => new Response('x'.repeat(70_000), { status: 200 });
+    const bigRes = await f.call(makeQuery(cidOversize));
+    assert.equal(bigRes.status, 400);
+    assert.equal((await bigRes.json()).error_code, 'cimd_metadata_too_large');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

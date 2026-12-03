@@ -131,7 +131,7 @@ export async function handleMcpRequest({
     });
   }
   const doState = state();
-  const auth = await verifyBearerOrOAuthToken(request, env, doState);
+  const auth = await verifyBearerOrOAuthToken(request, env, doState, `${env.OAUTH_ISSUER || url.origin}/mcp`);
   if (!auth.authorized) {
     return new Response('Unauthorized', {
       status: 401,

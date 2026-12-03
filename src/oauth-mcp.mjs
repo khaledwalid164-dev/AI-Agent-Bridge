@@ -3,6 +3,8 @@ import { assertPublicUrl, timingSafeEqual } from './security.mjs';
 const enc = new TextEncoder();
 const CODE_TTL_MS = 180 * 1000;
 const TOKEN_TTL_SECONDS = 2_592_000; // 30 days
+const CIMD_MAX_BYTES = 65_536;
+const CIMD_TIMEOUT_MS = 5000;
 
 function toBase64Url(bytes) {
   let bin = '';
@@ -54,7 +56,132 @@ function validateRedirectUri(rawUri) {
   return assertPublicUrl(rawUri);
 }
 
-export async function verifyBearerOrOAuthToken(request, env, state) {
+async function readBoundedResponseText(response, maxBytes = CIMD_MAX_BYTES) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    if (enc.encode(text).byteLength > maxBytes) throw new Error('CIMD metadata exceeds 64 KB limit');
+    return text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let size = 0;
+  let out = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return out + decoder.decode();
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error('CIMD metadata exceeds 64 KB limit');
+      out += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function resolveOAuthClient(clientId, redirectUri, state, env) {
+  const stored = await state.getOAuthClient(clientId);
+  if (stored) {
+    if (!stored.redirect_uris?.includes(redirectUri)) {
+      return { ok: false, errorCode: 'unregistered_redirect_uri', errorDescription: 'Unknown client_id or unregistered redirect_uri' };
+    }
+    return { ok: true, client: stored };
+  }
+
+  if (!/^https?:\/\//i.test(clientId)) {
+    return { ok: false, errorCode: 'unknown_client', errorDescription: 'Unknown client_id or unregistered redirect_uri' };
+  }
+
+  let safeClientUrl;
+  try {
+    safeClientUrl = assertPublicUrl(clientId);
+    const parsed = new URL(safeClientUrl);
+    if (parsed.username || parsed.password || parsed.hash) {
+      throw new Error('CIMD client_id must not contain credentials or fragments');
+    }
+  } catch (err) {
+    return { ok: false, errorCode: 'cimd_ssrf_blocked', errorDescription: err?.message || 'CIMD client_id URL rejected' };
+  }
+
+  let res;
+  try {
+    const fetchFn = env?.CIMD_FETCH ?? fetch;
+    res = await fetchFn(safeClientUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(CIMD_TIMEOUT_MS),
+    });
+  } catch (err) {
+    return { ok: false, errorCode: 'cimd_fetch_failed', errorDescription: `Failed to fetch CIMD metadata: ${err?.name === 'TimeoutError' ? 'timeout' : 'network error'}` };
+  }
+
+  if (res.status >= 300 && res.status < 400) {
+    return { ok: false, errorCode: 'cimd_redirect_blocked', errorDescription: 'CIMD metadata endpoint must not redirect' };
+  }
+  if (!res.ok) {
+    return { ok: false, errorCode: 'cimd_fetch_http_error', errorDescription: `CIMD metadata endpoint returned HTTP ${res.status}` };
+  }
+
+  let rawText;
+  try {
+    rawText = await readBoundedResponseText(res, CIMD_MAX_BYTES);
+  } catch (err) {
+    return { ok: false, errorCode: 'cimd_metadata_too_large', errorDescription: err?.message || 'CIMD metadata too large' };
+  }
+
+  let metadata;
+  try {
+    metadata = JSON.parse(rawText);
+  } catch {
+    return { ok: false, errorCode: 'cimd_invalid_json', errorDescription: 'CIMD metadata document is not valid JSON' };
+  }
+
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return { ok: false, errorCode: 'cimd_invalid_metadata', errorDescription: 'CIMD metadata must be a JSON object' };
+  }
+  if (metadata.client_id !== clientId) {
+    return { ok: false, errorCode: 'cimd_client_id_mismatch', errorDescription: 'CIMD metadata client_id does not match request client_id' };
+  }
+
+  const authMethod = metadata.token_endpoint_auth_method;
+  if (authMethod !== undefined && authMethod !== null && authMethod !== 'none') {
+    return { ok: false, errorCode: 'cimd_unsupported_auth_method', errorDescription: 'CIMD clients must use token_endpoint_auth_method "none" with PKCE S256' };
+  }
+
+  if (!Array.isArray(metadata.redirect_uris) || metadata.redirect_uris.length === 0) {
+    return { ok: false, errorCode: 'cimd_missing_redirect_uris', errorDescription: 'CIMD metadata must declare non-empty redirect_uris' };
+  }
+
+  let validUris;
+  try {
+    validUris = metadata.redirect_uris.map(validateRedirectUri);
+  } catch {
+    return { ok: false, errorCode: 'cimd_invalid_redirect_uri', errorDescription: 'CIMD metadata contains an unsafe redirect_uri' };
+  }
+
+  if (!validUris.includes(redirectUri) && !metadata.redirect_uris.includes(redirectUri)) {
+    return { ok: false, errorCode: 'cimd_redirect_uri_mismatch', errorDescription: 'Requested redirect_uri is not listed in CIMD metadata' };
+  }
+
+  const clientName = typeof metadata.client_name === 'string' && metadata.client_name.trim()
+    ? metadata.client_name.trim().slice(0, 120)
+    : safeClientUrl;
+
+  return {
+    ok: true,
+    client: {
+      client_id: clientId,
+      client_name: clientName,
+      redirect_uris: validUris,
+      token_endpoint_auth_method: 'none',
+      cimd: true,
+    },
+  };
+}
+
+export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null) {
   const auth = request.headers.get('authorization') || '';
   if (!auth.toLowerCase().startsWith('bearer ')) {
     return { authorized: false };
@@ -67,7 +194,7 @@ export async function verifyBearerOrOAuthToken(request, env, state) {
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
     const verified = await state.verifyOAuthToken(tokenHash);
-    if (verified?.valid) {
+    if (verified?.valid && (!expectedAudience || verified.audience === expectedAudience)) {
       return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id };
     }
   }
@@ -102,7 +229,7 @@ async function parseOAuthBody(request) {
   return JSON.parse(raw || '{}');
 }
 
-function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, errorMessage = '' }) {
+function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, resource, errorMessage = '' }) {
   return `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-Agent-Bridge OAuth Consent</title></head>
@@ -119,6 +246,7 @@ function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, c
     <input type="hidden" name="code_challenge_method" value="${escapeHtml(codeChallengeMethod)}">
     <input type="hidden" name="scope" value="${escapeHtml(scope)}">
     <input type="hidden" name="state" value="${escapeHtml(stateParam)}">
+    <input type="hidden" name="resource" value="${escapeHtml(resource)}">
     <label style="display:block;margin:12px 0">Owner PIN
       <input type="password" name="pin" required autocomplete="off" style="display:block;width:100%;padding:8px;margin-top:6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#fff">
     </label>
@@ -151,7 +279,7 @@ export async function handleOAuthRequest(request, env, getState) {
       resource: `${issuer}/mcp`,
       authorization_servers: [issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control'],
+      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'],
     });
   }
 
@@ -162,10 +290,12 @@ export async function handleOAuthRequest(request, env, getState) {
       token_endpoint: `${issuer}/oauth/token`,
       registration_endpoint: `${issuer}/oauth/register`,
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
       code_challenge_methods_supported: ['S256'],
-      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control'],
+      scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'],
+      authorization_response_iss_parameter_supported: true,
+      client_id_metadata_document_supported: true,
     });
   }
 
@@ -209,13 +339,22 @@ export async function handleOAuthRequest(request, env, getState) {
     const codeChallengeMethod = params.code_challenge_method || 'S256';
     const scope = params.scope || 'mcp:read mcp:write';
     const stateParam = params.state || '';
+    const resource = `${issuer}/mcp`;
 
     if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !codeChallenge || !clientId || !redirectUri) {
       return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, code_challenge, and S256' }, { status: 400 });
     }
-    const client = await getState().getOAuthClient(clientId);
-    if (!client || !client.redirect_uris.includes(redirectUri)) {
-      return Response.json({ error: 'invalid_client', error_description: 'Unknown client_id or unregistered redirect_uri' }, { status: 400 });
+    const resolved = await resolveOAuthClient(clientId, redirectUri, getState(), env);
+    if (!resolved.ok) {
+      return oauthJson({
+        error: 'invalid_client',
+        error_code: resolved.errorCode,
+        error_description: resolved.errorDescription,
+      }, 400);
+    }
+    const client = resolved.client;
+    if (params.resource && params.resource !== resource) {
+      return Response.json({ error: 'invalid_target', error_description: 'resource must identify this MCP server' }, { status: 400 });
     }
 
     if (request.method === 'GET') {
@@ -227,6 +366,7 @@ export async function handleOAuthRequest(request, env, getState) {
         codeChallengeMethod,
         scope,
         stateParam,
+        resource,
       }), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
 
@@ -241,16 +381,18 @@ export async function handleOAuthRequest(request, env, getState) {
         codeChallengeMethod,
         scope,
         stateParam,
+        resource,
         errorMessage: 'Invalid Owner PIN.',
       }), { status: 403, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
 
     const code = randomBase64Url(32);
     const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
-    await getState().createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod: 'S256', scope, expiresAt });
+    await getState().createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod: 'S256', scope, audience: resource, expiresAt });
     const target = new URL(redirectUri);
     target.searchParams.set('code', code);
     if (stateParam) target.searchParams.set('state', stateParam);
+    target.searchParams.set('iss', issuer);
     return new Response(null, { status: 302, headers: { location: target.toString(), 'cache-control': 'no-store' } });
   }
 
@@ -258,6 +400,24 @@ export async function handleOAuthRequest(request, env, getState) {
     let body;
     try { body = await parseOAuthBody(request); } catch {
       return Response.json({ error: 'invalid_request' }, { status: 400 });
+    }
+    if (body.grant_type === 'refresh_token') {
+      if (!body.refresh_token || !body.client_id) return Response.json({ error: 'invalid_request' }, { status: 400 });
+      const refreshHash = await sha256Hex(String(body.refresh_token));
+      const accessToken = `ab_oauth_${randomTokenHex(32)}`;
+      const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
+      const audience = body.resource ? String(body.resource) : null;
+      const rotated = await getState().rotateOAuthRefreshToken({
+        refreshTokenHash: refreshHash,
+        newAccessTokenHash: await sha256Hex(accessToken),
+        newRefreshTokenHash: await sha256Hex(refreshToken),
+        clientId: String(body.client_id),
+        audience,
+        accessExpiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
+        refreshExpiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+      if (!rotated?.ok) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      return oauthJson({ access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: TOKEN_TTL_SECONDS, scope: rotated.scope, resource: rotated.audience }, 200, { 'cache-control': 'no-store' });
     }
     if (body.grant_type !== 'authorization_code' || !body.code || !body.client_id || !body.redirect_uri || !body.code_verifier) {
       return Response.json({ error: 'invalid_request', error_description: 'authorization_code, code, client_id, redirect_uri, and code_verifier are required' }, { status: 400 });
@@ -275,12 +435,15 @@ export async function handleOAuthRequest(request, env, getState) {
     const accessToken = `ab_oauth_${randomTokenHex(32)}`;
     const tokenHash = await sha256Hex(accessToken);
     const expiresAt = new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString();
-    await getState().storeOAuthToken({ tokenHash, clientId: String(body.client_id), scope: consumed.scope, expiresAt });
+    const refreshToken = consumed.scope.split(/\s+/).includes('offline_access') ? `ab_oauth_refresh_${randomTokenHex(32)}` : null;
+    await getState().storeOAuthToken({ tokenHash, clientId: String(body.client_id), scope: consumed.scope, audience: consumed.audience, expiresAt, refreshTokenHash: refreshToken ? await sha256Hex(refreshToken) : null, refreshExpiresAt: refreshToken ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString() : null });
     return oauthJson({
       access_token: accessToken,
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
       token_type: 'Bearer',
       expires_in: TOKEN_TTL_SECONDS,
       scope: consumed.scope,
+      resource: consumed.audience,
     }, 200, { 'cache-control': 'no-store' });
   }
 
