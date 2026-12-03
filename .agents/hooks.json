@@ -1,14 +1,26 @@
 {
-  "secret-and-safety-gate": {
+  "drift-guardian": {
     "enabled": true,
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=session-start",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "run_command",
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const bad=/(A2A_JWS_PRIVATE_JWK|CF_OAUTH_OWNER_PIN)\\s*=\\s*[^\\s]/i.test(d);console.log(JSON.stringify(bad?{decision:'deny',reason:'Blocked inline secret assignment'}:{decision:'allow'}));});\"",
-            "timeout": 15
+            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=pre-tool",
+            "timeout": 20
           }
         ]
       }
@@ -31,8 +43,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"const{spawnSync}=require('child_process');const r=spawnSync('node',['--test'],{encoding:'utf8'});console.log(JSON.stringify(r.status===0?{decision:'allow'}:{decision:'continue',reason:'node --test failed'}));\"",
-            "timeout": 60
+            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=stop",
+            "timeout": 20
           }
         ]
       }

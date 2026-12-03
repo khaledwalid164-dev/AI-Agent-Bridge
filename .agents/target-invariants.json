@@ -1,0 +1,120 @@
+{
+  "schemaVersion": "1.0",
+  "requiredFiles": [
+    ".agents/PROJECT_MEMORY.md",
+    ".agents/target-invariants.json",
+    "AGENTS.md",
+    "wrangler.jsonc",
+    "scripts/drift-guardian.mjs"
+  ],
+  "projectMemoryMaxLines": 150,
+  "agentsMd": {
+    "maxBytes": 8192,
+    "requiredSubstrings": [
+      ".agents/PROJECT_MEMORY.md",
+      ".agents/target-invariants.json",
+      "drift-guardian.mjs"
+    ]
+  },
+  "forbiddenPaths": [
+    ".agents/workflows",
+    ".codex/auth.json",
+    "*.dpapi",
+    "master-keys.env"
+  ],
+  "forbiddenPathExtensions": [
+    ".env"
+  ],
+  "allowedEnvFiles": [
+    ".env.example"
+  ],
+  "wrangler": {
+    "observability": {
+      "logsInvocationLogs": false,
+      "tracesEnabled": false,
+      "tracesPersist": false
+    },
+    "forbiddenTopLevelKeys": [
+      "kv_namespaces",
+      "containers",
+      "unsafe_eval_binding",
+      "browser"
+    ],
+    "requiredDurableObjects": [
+      "BridgeState"
+    ]
+  },
+  "windowsEnv": {
+    "requiredPrefix": "E:\\AI-Workspace",
+    "checkedVars": [
+      "BRIDGE_LOG_DIR",
+      "BRIDGE_STATE_DIR",
+      "BRIDGE_TEMP_DIR",
+      "BRIDGE_WORKTREE_DIR",
+      "OLLAMA_MODELS",
+      "LLAMA_CACHE",
+      "HF_HOME",
+      "NPM_CONFIG_CACHE"
+    ]
+  },
+  "forbiddenDiffPatterns": [
+    {
+      "name": "github_token",
+      "pattern": "\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"
+    },
+    {
+      "name": "google_api_key",
+      "pattern": "\\bAIza[0-9A-Za-z\\-_]{20,}\\b"
+    },
+    {
+      "name": "openai_or_anthropic_key",
+      "pattern": "\\b(?:sk-[A-Za-z0-9\\-_]{20,}|sk-ant-[A-Za-z0-9\\-_]{20,})\\b"
+    },
+    {
+      "name": "slack_token",
+      "pattern": "\\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})\\b"
+    },
+    {
+      "name": "private_key_pem",
+      "pattern": "-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
+    },
+    {
+      "name": "oauth_bearer_token_literal",
+      "pattern": "\\bab_oauth_(?:refresh_)?[a-f0-9]{32,}\\b"
+    },
+    {
+      "name": "paid_openrouter_drift",
+      "pattern": "openrouter\\.ai"
+    },
+    {
+      "name": "c_drive_workspace_leak",
+      "pattern": "C:\\\\+AI-Workspace"
+    },
+    {
+      "name": "deprecated_workflows_path",
+      "pattern": "\\.agents[/\\\\]workflows[/\\\\]"
+    }
+  ],
+  "forbiddenCommandPatterns": [
+    {
+      "name": "force_flag",
+      "pattern": "(?:^|\\s)--force(?:\\s|=|$)"
+    },
+    {
+      "name": "wrangler_kv_paid_drift",
+      "pattern": "\\bwrangler(?:\\.cmd|\\.js)?\\s+kv\\b"
+    },
+    {
+      "name": "c_drive_workspace_path",
+      "pattern": "C:\\\\AI-Workspace"
+    },
+    {
+      "name": "direct_master_keys_env_dump",
+      "pattern": "(?:cat|type|Get-Content|gc)\\s+.*master-keys\\.env"
+    }
+  ],
+  "liveEndpoints": [
+    "https://ai-agent-bridge.khaledwalid164.workers.dev/health",
+    "https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/jwks.json"
+  ]
+}
