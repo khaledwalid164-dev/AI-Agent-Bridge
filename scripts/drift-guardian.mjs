@@ -1,0 +1,247 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const MODES = new Set(['session-start', 'pre-tool', 'stop', 'pre-commit', 'pre-push', 'ci', 'brief']);
+const HARNESSES = new Set(['codex', 'antigravity', 'goose', 'git', 'ci', 'cli']);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function parseArgs(argv) {
+  const result = { mode: 'brief', harness: 'cli', repo: ROOT };
+  for (const item of argv) {
+    const match = /^--(mode|harness|repo)(?:=|$)(.*)$/.exec(item);
+    if (match) result[match[1]] = match[2] || argv[argv.indexOf(item) + 1] || '';
+  }
+  return result;
+}
+
+function safeGit(repo, args) {
+  try {
+    return execFileSync('git', args, {
+      cwd: repo,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 12_000,
+      windowsHide: true,
+    });
+  } catch {
+    return '';
+  }
+}
+
+function compilePattern(source, flags) {
+  const insensitive = source.startsWith('(?i)');
+  return new RegExp(insensitive ? source.slice(4) : source, insensitive && !flags.includes('i') ? `${flags}i` : flags);
+}
+
+function parseJsonc(raw) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+}
+
+function readInput() {
+  if (process.stdin.isTTY) return Promise.resolve('');
+  return new Promise(resolve => {
+    const chunks = [];
+    let size = 0;
+    process.stdin.on('data', chunk => {
+      if (size < 1_048_576) {
+        const part = Buffer.from(chunk).subarray(0, 1_048_576 - size);
+        chunks.push(part);
+        size += part.length;
+      }
+    });
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    process.stdin.on('error', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    process.stdin.resume(); // Continue draining even after the bounded buffer is full.
+  });
+}
+
+function walkFiles(root, relative = '', out = []) {
+  let entries;
+  try { entries = readdirSync(path.join(root, relative), { withFileTypes: true }); } catch { return out; }
+  for (const entry of entries) {
+    const rel = path.posix.join(relative.replaceAll('\\', '/'), entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      out.push(...walkFiles(root, rel, []));
+    } else out.push(rel);
+  }
+  return out;
+}
+
+function checkPaths(repo, invariant, errors) {
+  const files = walkFiles(repo);
+  const normalized = files.map(file => file.replaceAll('\\', '/'));
+  for (const required of invariant.requiredFiles ?? []) {
+    if (!normalized.includes(required)) errors.push(`Required file missing: ${required}`);
+  }
+  for (const forbidden of invariant.forbiddenPaths ?? []) {
+    const matcher = forbidden.includes('*')
+      ? new RegExp(`^${forbidden.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i')
+      : null;
+    const found = normalized.find(file => matcher ? matcher.test(file) : file === forbidden || file.startsWith(`${forbidden}/`));
+    const forbiddenDir = forbidden === '.agents/workflows' && statSync(path.join(repo, '.agents', 'workflows'), { throwIfNoEntry: false })?.isDirectory();
+    if (found || forbiddenDir) errors.push(`Forbidden path present: ${found || forbidden}`);
+  }
+}
+
+function checkWrangler(repo, invariant, errors) {
+  let config;
+  try { config = parseJsonc(readFileSync(path.join(repo, 'wrangler.jsonc'), 'utf8')); }
+  catch { errors.push('wrangler.jsonc is missing or invalid JSONC'); return; }
+  const spec = invariant.wrangler ?? {};
+  if (config.observability?.logs?.invocation_logs !== spec['logs.invocation_logs']) errors.push('wrangler.jsonc observability.logs.invocation_logs must be false');
+  if (config.observability?.traces?.enabled !== spec['traces.enabled']) errors.push('wrangler.jsonc observability.traces.enabled must be false');
+  if (config.observability?.traces?.persist !== spec['traces.persist']) errors.push('wrangler.jsonc observability.traces.persist must be false');
+  if (spec.forbidKvNamespaces && Object.hasOwn(config, 'kv_namespaces')) errors.push('wrangler.jsonc must not declare kv_namespaces');
+  const bindings = config.durable_objects?.bindings ?? [];
+  if (!bindings.some(binding => binding.class_name === spec.durableObjectClass)) errors.push(`wrangler.jsonc must bind Durable Object ${spec.durableObjectClass}`);
+}
+
+function checkAgents(repo, errors) {
+  const agentsPath = path.join(repo, 'AGENTS.md');
+  try {
+    const data = readFileSync(agentsPath);
+    const content = data.toString('utf8');
+    if (data.byteLength >= 8192) errors.push('AGENTS.md must be smaller than 8 KB');
+    for (const pointer of ['.agents/PROJECT_MEMORY.md', '.agents/target-invariants.json', 'node scripts/drift-guardian.mjs --mode=stop']) {
+      if (!content.includes(pointer)) errors.push(`AGENTS.md missing required pointer: ${pointer}`);
+    }
+  } catch { errors.push('AGENTS.md is missing or unreadable'); }
+}
+
+function checkWindowsEnv(invariant, env, errors) {
+  if (process.platform !== 'win32') return;
+  const prefix = (invariant.windowsWorkspacePrefix ?? 'E:\\AI-Workspace\\').toLowerCase();
+  for (const name of invariant.windowsWorkspaceEnv ?? []) {
+    const value = env[name];
+    if (value && !value.toLowerCase().startsWith(prefix)) errors.push(`${name} must point under E:\\AI-Workspace`);
+  }
+}
+
+function changedText(repo, mode, env) {
+  const chunks = [];
+  if (mode === 'pre-commit') {
+    chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
+  } else if (mode === 'pre-push' || mode === 'ci') {
+    const base = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : (env.GITHUB_BASE_SHA || 'origin/main');
+    chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', `${base}...HEAD`, '--']));
+    if (!chunks[0]) chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD^', 'HEAD', '--']));
+  } else {
+    chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD', '--']));
+    chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
+  }
+  return chunks.filter(Boolean).join('\n');
+}
+
+function checkDiff(repo, mode, invariant, env, errors) {
+  let diff = changedText(repo, mode, env);
+  // Include untracked text files in stop/brief scans without modifying them.
+  if (mode === 'stop' || mode === 'brief' || mode === 'pre-tool') {
+    const untracked = safeGit(repo, ['ls-files', '--others', '--exclude-standard']);
+    for (const rel of untracked.split(/\r?\n/).filter(Boolean)) {
+      if (rel.endsWith('.dpapi')) continue;
+      try { diff += `\n${readFileSync(path.join(repo, rel), 'utf8')}`; } catch { /* binary or unreadable file */ }
+    }
+  }
+  for (const source of invariant.forbiddenDiffRegexes ?? []) {
+    let expression;
+    try { expression = compilePattern(source, 'g'); } catch { errors.push('Invalid forbidden diff expression in target invariants'); continue; }
+    if (expression.test(diff)) errors.push(`Forbidden diff pattern detected (${source})`);
+  }
+}
+
+function preToolCheck(input, invariant, errors) {
+  let command = input;
+  try {
+    const parsed = JSON.parse(input || '{}');
+    command = [parsed.command, parsed.tool_input?.command, parsed.tool_input?.cmd, JSON.stringify(parsed.tool_input ?? '')].filter(Boolean).join('\n');
+  } catch { /* raw command fallback */ }
+  for (const source of invariant.riskyCommandRegexes ?? []) {
+    try { if (compilePattern(source, 'i').test(command)) errors.push('Risky command blocked by target invariants'); }
+    catch { errors.push('Invalid risky-command expression in target invariants'); }
+  }
+}
+
+async function checkLive(invariant, fetchImpl, errors) {
+  for (const endpoint of invariant.liveEndpoints ?? []) {
+    try {
+      const response = await fetchImpl(endpoint, { signal: AbortSignal.timeout(6000) });
+      if (!response.ok) errors.push(`Live endpoint failed (${response.status}): ${new URL(endpoint).pathname}`);
+      await response.body?.cancel();
+    } catch { errors.push(`Live endpoint unreachable: ${new URL(endpoint).pathname}`); }
+  }
+}
+
+export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', input = '', env = process.env, fetchImpl = fetch } = {}) {
+  const errors = [];
+  if (!MODES.has(mode)) errors.push(`Unknown mode: ${mode}`);
+  if (!HARNESSES.has(harness)) errors.push(`Unknown harness: ${harness}`);
+  let invariant;
+  try { invariant = JSON.parse(readFileSync(path.join(repo, '.agents', 'target-invariants.json'), 'utf8')); }
+  catch { return { errors: ['Unable to load .agents/target-invariants.json'], pass: false }; }
+
+  checkPaths(repo, invariant, errors);
+  checkAgents(repo, errors);
+  checkWrangler(repo, invariant, errors);
+  checkWindowsEnv(invariant, env, errors);
+  checkDiff(repo, mode, invariant, env, errors);
+  if (mode === 'pre-tool') preToolCheck(input, invariant, errors);
+  if (mode === 'pre-push' || mode === 'ci') await checkLive(invariant, fetchImpl, errors);
+  return { errors, pass: errors.length === 0 };
+}
+
+function emit({ result, mode, harness }) {
+  if (harness === 'antigravity' && mode === 'pre-tool') {
+    const payload = result.pass ? { allow_tool: true } : { allow_tool: false, deny_reason: `[DRIFT-GUARDIAN BLOCKED] ${result.errors.join('; ')}` };
+    process.stdout.write(`${JSON.stringify(payload)}\n`);
+    return 0;
+  }
+  if (!result.pass) {
+    const headline = '[DRIFT-GUARDIAN REMINDER / BLOCKED]';
+    process.stderr.write(`${headline}\n${result.errors.map(error => `- ${error}`).join('\n')}\n`);
+    if (harness === 'codex' || harness === 'goose') return 2;
+    if (harness === 'git' || harness === 'ci') return 1;
+    return 1;
+  }
+  if (mode === 'brief') process.stdout.write('[DRIFT-GUARDIAN] PASS — memory, policy, Worker guardrails, paths, environment, and diff checks are aligned.\n');
+  return 0;
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const input = await readInput();
+  const result = await evaluate({ ...args, input });
+  process.exitCode = emit({ result, mode: args.mode, harness: args.harness });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) await main();

@@ -37,5 +37,42 @@
         ]
       }
     ]
+  },
+  "drift-guardian": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=session-start",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=pre-tool",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
   }
 }
