@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "requiredFiles": [
+    "AGENTS.md",
+    ".agents/PROJECT_MEMORY.md",
+    ".agents/target-invariants.json",
+    ".agents/hooks.json",
+    ".agents/plugins/drift-guardian/hooks/hooks.json",
+    "scripts/drift-guardian.mjs",
+    "scripts/install-codex-guardian-hooks.ps1",
+    ".githooks/pre-commit",
+    ".githooks/pre-push",
+    ".github/workflows/drift-guardian.yml",
+    "test/drift-guardian.test.mjs"
+  ],
+  "forbiddenPaths": [
+    ".agents\u002fworkflows",
+    ".codex/auth.json",
+    "*.dpapi"
+  ],
+  "wrangler": {
+    "logs.invocation_logs": false,
+    "traces.enabled": false,
+    "traces.persist": false,
+    "forbidKvNamespaces": true,
+    "durableObjectClass": "BridgeState"
+  },
+  "windowsWorkspacePrefix": "E:\\AI-Workspace\\",
+  "windowsWorkspaceEnv": [
+    "CODEX_HOME",
+    "RTK_DB_PATH",
+    "RTK_CONFIG_DIR",
+    "UV_TOOL_DIR",
+    "npm_config_prefix",
+    "npm_config_cache"
+  ],
+  "forbiddenDiffRegexes": [
+    "(?i)(?:xox[baprs]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,})",
+    "(?i)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+    "(?i)(?:api[_-]?key|client[_-]?secret|access[_-]?token|password)\\s*[:=]\\s*[\"']?[A-Za-z0-9/+_=-]{24,}",
+    "(?i)openrouter\\.ai",
+    "C:\\\\AI-Workspace",
+    "\\.agents(?:/|\\\\)workflows(?:/|\\\\)"
+  ],
+  "riskyCommandRegexes": [
+    "(?i)(?:^|\\s)--force(?:\\s|$)",
+    "(?i)wrangler\\s+kv(?:\\s|$)",
+    "(?i)C:\\\\AI-Workspace"
+  ],
+  "liveEndpoints": [
+    "https://ai-agent-bridge.khaledwalid164.workers.dev/health",
+    "https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/jwks.json"
+  ]
+}

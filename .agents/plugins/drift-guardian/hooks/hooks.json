@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/drift-guardian.mjs --harness=goose --mode=pre-tool",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/drift-guardian.mjs --harness=goose --mode=stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
