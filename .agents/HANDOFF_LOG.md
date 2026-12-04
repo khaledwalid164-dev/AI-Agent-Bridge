@@ -30,3 +30,15 @@
 ## Handoff discipline
 
 Append dated evidence only after observing it. Never include secret values, OAuth codes, private keys, or vault contents. Distinguish merged source from deployed Worker state.
+
+## 2026-12-04 — Groq and Telegram final live verification
+
+- `GROQ_API_KEY` was already configured in `master-keys.env`, DPAPI, and the vault manifest. The clipboard did not start with `gsk_`, so it was left unchanged. Groq `GET /openai/v1/models` returned HTTP 200 with 11 models; Cloudflare binding name is present. Authenticated `sync-master-vault.ps1 -SyncCloudflare` completed with exit 0; secret values were suppressed.
+- Telegram bot and webhook secrets are configured. With `TELEGRAM_ALLOWED_CHAT_ID` empty, `deleteWebhook` and `getUpdates` succeeded; the update list was empty, so no identity or chat ID was guessed or written. `setWebhook` was immediately restored, and `getWebhookInfo` confirms the Worker URL. A Khaled-authored message is still needed to populate the allowlist.
+- Fresh read-only checks passed for Worker MCP `bridge_status`, Slack `auth.test`, Notion `users/me` and the Hub/Apps Map pages, and Linear `viewer`. The ChatGPT-v5 custom client itself was not independently invoked during this pass; the Worker MCP endpoint was.
+
+## 2026-12-04 — Telegram allowlist poll follow-up
+
+- With `TELEGRAM_ALLOWED_CHAT_ID` empty, `deleteWebhook` succeeded and `getUpdates` was polled 9 times across 30 seconds; zero updates arrived, so no chat ID was inferred or written.
+- `setWebhook` was restored immediately with the configured secret token; a fresh `getWebhookInfo` confirmed the Worker URL. The allowlist remains empty in env, DPAPI manifest, and Cloudflare bindings.
+- The authenticated `sync-master-vault.ps1 -SyncCloudflare` run completed with exit 0. Telegram `sendMessage` was skipped because no verified destination exists. Khaled must send a private message to the bot before this final step can be completed.
