@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -54,7 +54,7 @@ test('session-start writes LIVE_WORKSPACE_STATE json/md with key names only and 
 test('pre-tool blocks mutating operations when partner holds active lock and auto-expires stale locks after 30m', async t => {
   const repo = createFixtureRepo();
   t.after(() => rmSync(repo, { recursive: true, force: true }));
-  const now = new Date('2026-12-03T18:00:00Z');
+  const now = new Date();
   writeFileSync(path.join(repo, '.agents/ACTIVE_LOCKS.json'), JSON.stringify({
     locks: [
       { owner: 'codex', target: repo, task: 'oauth refactor', expires_at: new Date(now.getTime() + 10 * 60_000).toISOString() },
