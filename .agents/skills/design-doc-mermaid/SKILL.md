@@ -44,7 +44,7 @@ flowchart TD
     Analyze -->|"system architecture, components"| Arch[Load Architecture Guide<br/>references/guides/diagrams/architecture-diagrams.md]
     Analyze -->|"API flow, interactions"| Sequence[Load Sequence Diagram Guide<br/>references/guides/diagrams/sequence-diagrams.md]
     Analyze -->|"class, ER, state, wiki, walkthrough"| WikiGuide[Load WikiTicket GitHub Guide<br/>references/guides/wiki-ticket-and-github.md]
-    Analyze -->|"code to diagram"| CodeToDiag[Load Code-to-Diagram Guide<br/>references/guides/code-to-diagram/ + examples/]
+    Analyze -->|"code to diagram"| CodeToDiag[Load Code-to-Diagram Guide<br/>references/guides/code-to-diagram/]
     Analyze -->|"design document, full docs"| DesignDoc[Load Design Document Template<br/>assets/*-design-template.md]
     Analyze -->|"unicode symbols, icons"| Unicode[Load Unicode Symbols Guide<br/>references/guides/unicode-symbols/guide.md]
     Analyze -->|"extract, validate, convert"| Scripts[Use Python Scripts<br/>scripts/extract_mermaid.py<br/>scripts/mermaid_to_image.py]
@@ -88,17 +88,11 @@ flowchart TD
 
 Default for WikiTicket and GitHub wiki is this skill, including `classDiagram`, `erDiagram`, and `stateDiagram-v2`. Do not send those to PlantUML. If GitHub fails to render C4 / architecture-beta / block-beta, fall back to `flowchart TD`.
 
-### Code-to-Diagram Guide & Examples
+### Code-to-Diagram Guide
 
 | Resource | Full Path | What It Provides |
 |----------|-----------|------------------|
 | **Master Guide** | `references/guides/code-to-diagram/README.md` | Complete workflow for analyzing any codebase and extracting diagrams |
-| **Spring Boot** | `examples/spring-boot/README.md` | Controller→Service→Repository architecture, deployment config, sequence from methods, activity from business logic |
-| **FastAPI** | `examples/fastapi/README.md` | Python async patterns, Pydantic models, dependency injection, cloud deployment |
-| **React** | `examples/react/README.md` | Component hierarchy, state management, data flow, build pipeline |
-| **Python ETL** | `examples/python-etl/README.md` | Data pipeline, transformation steps, error handling, scheduling |
-| **Node/Express** | `examples/node-webapp/README.md` | Middleware chain, route handlers, async patterns, deployment |
-| **Java Web App** | `examples/java-webapp/README.md` | Traditional MVC, servlet containers, WAR deployment |
 
 ### Design Document Templates
 
@@ -230,7 +224,7 @@ If the script is unavailable:
 4. **Validate:** `mmdc -i file.mmd -o file.png -b transparent`
 5. **On error:** Search `references/guides/troubleshooting.md` for matching error
 6. **If not found:** Use search tools in priority order above
-7. **Add reference:** `![Description](./diagrams/filename.png)`
+7. **Add reference:** link the generated image path (`./diagrams/filename.png`) in Markdown
 
 ### Pattern 6: Resilient Diagram Generation
 
@@ -252,7 +246,7 @@ If the script is unavailable:
        --json
    ```
 7. If validation fails → Apply troubleshooting fix → Retry
-8. On success → Add `![API Sequence](./diagrams/design_doc_01_sequence_api_sequence.png)` to markdown
+8. On success → Add the generated sequence diagram image link (`./diagrams/design_doc_01_sequence_api_sequence.png`) to markdown
 
 ## Unicode Semantic Symbols
 
@@ -335,7 +329,7 @@ echo "graph TD; A-->B" | python scripts/mermaid_to_image.py - output.png
 **Skill Decision Path:**
 ```
 1. Analyze: workflow, process → ACTIVITY DIAGRAM
-2. Load guide: guides/diagrams/activity-diagrams.md
+2. Load guide: references/guides/diagrams/activity-diagrams.md
 3. Find pattern: E-commerce checkout (template exists in guide)
 4. Generate using template + Unicode symbols
 5. Output activity diagram with decision points
@@ -351,12 +345,12 @@ echo "graph TD; A-->B" | python scripts/mermaid_to_image.py - output.png
 ```
 1. Analyze: Spring Boot, code provided → CODE-TO-DIAGRAM + SPRING BOOT
 2. Load guides:
-   - examples/spring-boot/README.md
-   - guides/diagrams/architecture-diagrams.md (for structure)
-   - guides/diagrams/sequence-diagrams.md (for method calls)
-   - guides/diagrams/activity-diagrams.md (for business logic)
+   - references/guides/code-to-diagram/README.md
+   - references/guides/diagrams/architecture-diagrams.md (for structure)
+   - references/guides/diagrams/sequence-diagrams.md (for method calls)
+   - references/guides/diagrams/activity-diagrams.md (for business logic)
 3. Generate multiple diagrams:
-   a. Architecture diagram from @RestController/@Service/@Repository annotations
+   a. Architecture diagram from controller/service/repository annotations
    b. Sequence diagram from method call chain
    c. Activity diagram from business logic flow
 4. Output all diagrams with explanations
@@ -372,8 +366,8 @@ echo "graph TD; A-->B" | python scripts/mermaid_to_image.py - output.png
 ```
 1. Analyze: infrastructure, GCP, Cloud Run → DEPLOYMENT DIAGRAM
 2. Load guides:
-   - guides/diagrams/deployment-diagrams.md
-   - examples/spring-boot/ or examples/fastapi/ (if code provided)
+   - references/guides/diagrams/deployment-diagrams.md
+   - references/guides/code-to-diagram/README.md (if code provided)
 3. Check for IaC files (Pulumi, Terraform, docker-compose)
 4. Generate deployment diagram with:
    - Cloud Run services with specs
@@ -470,10 +464,6 @@ design-doc-mermaid/
 | "API", "sequence", "interactions", "flow" | `references/guides/diagrams/sequence-diagrams.md` |
 | "class diagram", "ER", "state machine", "wiki", "walkthrough", "architecture doc" | `references/guides/wiki-ticket-and-github.md` plus the matching type guide |
 | "Confluence", "upload image", "PNG", "SVG" | `scripts/resilient_diagram.py` or `scripts/mermaid_to_image.py` |
-| "Spring Boot code" | `examples/spring-boot/` + relevant diagram guides |
-| "FastAPI code", "Python API" | `examples/fastapi/` + relevant diagram guides |
-| "React app", "frontend" | `examples/react/` + architecture guide |
-| "ETL", "data pipeline", "Python batch" | `examples/python-etl/` + activity guide |
 | "symbols", "unicode", "emoji" | `references/guides/unicode-symbols/guide.md` |
 | "syntax error", "diagram won't render", "troubleshoot" | `references/guides/troubleshooting.md` |
 | "extract diagrams" | `scripts/extract_mermaid.py` |
@@ -496,11 +486,11 @@ design-doc-mermaid/
 **New to Mermaid?** Start here:
 1. Read `references/guides/unicode-symbols/guide.md` for symbol meanings
 2. Read `references/guides/diagrams/activity-diagrams.md` for basic patterns
-3. Try examples in `examples/spring-boot/` or `examples/fastapi/`
+3. Try the workflow in `references/guides/code-to-diagram/README.md`
 4. Use `scripts/extract_mermaid.py --validate` to check your work
 
 **Need to document code?** Follow this:
-1. Identify your framework → Load relevant `examples/{framework}/`
+1. Analyze codebase structure using `references/guides/code-to-diagram/README.md`
 2. Match code pattern to diagram type
 3. Use templates from guide
 4. Validate with scripts
@@ -510,7 +500,7 @@ design-doc-mermaid/
 2. Fill in text sections
 3. Load diagram guides as needed for each section
 4. Use Unicode symbols throughout
-5. Save to `docs/design/` with timestamp
+5. Save the generated design document with timestamp
 
 ---
 

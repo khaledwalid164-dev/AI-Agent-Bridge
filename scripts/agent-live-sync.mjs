@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -15,8 +16,9 @@ const STDIN_TIMEOUT_MS = 40;
 const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>)\s*\S+/i;
 
 function parseArgs(argv) {
-  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '' };
+  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '', mcp: false };
   for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--mcp') { out.mcp = true; continue; }
     const m = /^--(mode|harness|repo|target|task)(?:=(.*))?$/.exec(argv[i]);
     if (!m) continue;
     out[m[1]] = m[2] !== undefined ? m[2] : (argv[i + 1] ?? '');
@@ -475,8 +477,65 @@ export async function runLiveSync({
   };
 }
 
+async function handleMcpMessage(msg, defaultRepo) {
+  if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return null;
+  if (msg.method === 'notifications/initialized' || msg.id === undefined) return null;
+  const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
+  if (msg.method === 'initialize') {
+    const protocolVersion = ['2025-03-26', '2024-11-05'].includes(msg.params?.protocolVersion)
+      ? msg.params.protocolVersion
+      : '2025-03-26';
+    return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'bridge-live-sync', version: '1.0.0' } });
+  }
+  if (msg.method === 'tools/list') {
+    return reply({
+      tools: [
+        { name: 'live_sync_status', description: 'Inspect live workspace state, active locks, worktrees, and partner commits.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' } }, additionalProperties: false } },
+        { name: 'live_sync_lock', description: 'Acquire a 30m TTL workspace lock for a branch/path.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' }, task: { type: 'string' } }, additionalProperties: false } },
+        { name: 'live_sync_unlock', description: 'Release a previously acquired workspace lock.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' } }, additionalProperties: false } },
+      ],
+    });
+  }
+  if (msg.method === 'tools/call') {
+    const name = msg.params?.name;
+    const args = msg.params?.arguments ?? {};
+    const modeMap = { live_sync_status: 'brief', live_sync_lock: 'lock', live_sync_unlock: 'unlock' };
+    if (!Object.hasOwn(modeMap, name)) {
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${name}` } };
+    }
+    const res = await runLiveSync({
+      repo: args.repo || defaultRepo,
+      mode: modeMap[name],
+      harness: HARNESSES.has(args.harness) ? args.harness : 'codex',
+      target: args.target || '',
+      task: args.task || '',
+    });
+    return reply({ content: [{ type: 'text', text: JSON.stringify({ summary: res.summary, locks: res.state.locks, branch: res.state.git.branch, worktrees: res.state.git.worktrees, guardrails_zero_cost: res.state.wrangler.zero_cost_ok }) }] });
+  }
+  return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
+}
+
+async function runMcpServer(defaultRepo) {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const msg = JSON.parse(trimmed);
+      const out = await handleMcpMessage(msg, defaultRepo);
+      if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
+    } catch (err) {
+      process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: err?.message || 'Parse error' } })}\n`);
+    }
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.mcp) {
+    await runMcpServer(args.repo);
+    return;
+  }
   const input = await readInputNonBlocking();
   const result = await runLiveSync({
     repo: args.repo,

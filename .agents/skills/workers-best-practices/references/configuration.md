@@ -79,7 +79,7 @@ Anti-pattern:
 ```jsonc
 {
   "vars": {
-    "API_KEY": "sk-live-abc123..."  // Secret in version control
+    "API_KEY": "<put-in-wrangler-secret-not-vars>"  // Secret in version control
   }
 }
 ```

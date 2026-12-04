@@ -93,3 +93,25 @@ test('stop mode appends 1-line timestamped handoff when working tree changed', a
   const log = readFileSync(path.join(repo, '.agents/HANDOFF_LOG.md'), 'utf8');
   assert.match(log, /\(antigravity\) branch .*: modified src-change\.txt\./);
 });
+
+test('mcp stdio mode answers initialize, tools/list, and live_sync_status cleanly', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const requests = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'live_sync_status', arguments: { repo, harness: 'codex' } } }),
+  ].join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp'], {
+    input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(responses.length, 3);
+  assert.equal(responses[0].result.serverInfo.name, 'bridge-live-sync');
+  assert.ok(responses[1].result.tools.some(tool => tool.name === 'live_sync_status'));
+  const statusPayload = JSON.parse(responses[2].result.content[0].text);
+  assert.equal(statusPayload.guardrails_zero_cost, true);
+  assert.match(statusPayload.summary, /\[LIVE-SYNC codex\]/);
+});

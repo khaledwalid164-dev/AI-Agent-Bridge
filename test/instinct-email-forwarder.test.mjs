@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { signEmail, forwardEmail } from '../scripts/instinct-email-forwarder.mjs';
+import { verifyBridgeHmac } from '../src/security.mjs';
+
+test('forwarder signs exact Unicode payload using live ingress contract', async () => {
+  const signed = signEmail({ message_id: 'fixture', subject: 'اختبار', sender: 'other' }, 'fixture-secret');
+  assert.equal(JSON.parse(signed.body).sender, 'instinct');
+  assert.equal(await verifyBridgeHmac({ rawBody: signed.body, timestamp: signed.headers['x-bridge-timestamp'], signature: signed.headers['x-bridge-signature'], secret: 'fixture-secret' }), true);
+  assert.throws(() => signEmail({}, 'fixture-secret'), /message_id/);
+  assert.throws(() => signEmail({ message_id: 'x', text: 'x'.repeat(32768) }, 'fixture-secret'), /32 KiB/);
+});
+test('forwarder rejects HTTP failure without disclosing response body', async () => {
+  await assert.rejects(forwardEmail({ message_id: 'fixture' }, { secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
+});

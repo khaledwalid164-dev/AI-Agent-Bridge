@@ -75,6 +75,12 @@ export function parseEnvelope(raw) {
   return envelope;
 }
 
+export const TERMINAL_STATUSES = Object.freeze(['COMPLETED', 'FAILED', 'CANCELLED']);
+
+export function isTerminalStatus(status) {
+  return TERMINAL_STATUSES.includes(String(status || '').toUpperCase());
+}
+
 export function assertTransition(current, next) {
   if (!Object.hasOwn(transitions, current) || !transitions[current].includes(next)) {
     throw new RangeError(`Invalid task transition from ${current} to ${next}`);

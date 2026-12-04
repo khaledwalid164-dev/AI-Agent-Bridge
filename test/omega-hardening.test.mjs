@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createStandaloneMcpA2aHandler } from '../src/antigravity-adapter.mjs';
-import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE } from '../src/cloud-executor.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, isTerminalFailure } from '../src/cloud-executor.mjs';
 import { handleIngress } from '../src/ingress.mjs';
 
 const BRIDGE_SECRET = 'omega-test-secret';
@@ -100,7 +100,7 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       job.heartbeat_at = Date.now();
       return { ok: true, job_id: key, lease_token: job.lease_token, extended_by: ext, lease_until: job.lease_until };
     },
-    completeJob: async (key, { ok, blocked = false, output = '', error = '', error_details = null, provider = null, lease_token = null, execution_plane = null }) => {
+    completeJob: async (key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = null, lease_token = null, execution_plane = null }) => {
       const job = jobs.get(key);
       if (!job || job.status !== 'running') return { updated: false };
       if (lease_token != null && Number(lease_token) !== job.lease_token) return { updated: false, stale_lease: true };
@@ -117,12 +117,13 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
         return { updated: true, status: 'succeeded', attempts: job.attempts };
       }
       const san = sanitizeDiagnosticError(error, error_details);
-      job.status = blocked ? 'blocked' : job.attempts >= 3 ? 'dead_letter' : 'retry_wait';
+      const terminalFailure = isTerminalFailure({ error, error_details, output, terminal });
+      job.status = blocked ? 'blocked' : (job.attempts >= 3 || terminalFailure) ? 'dead_letter' : 'retry_wait';
       job.provider = provider;
       job.error = san.error;
       job.error_details = san.error_details ? JSON.parse(san.error_details) : null;
       job.execution_plane = execution_plane || job.execution_plane;
-      return { updated: true, status: job.status, attempts: job.attempts };
+      return { updated: true, status: job.status, is_terminal_failure: terminalFailure, attempts: job.attempts };
     },
     jobStatus: async id => jobs.get(id) ?? null,
     listJobs: async ({ status = null, limit = 50, offset = 0 } = {}) => {
@@ -556,4 +557,38 @@ test('14. bridge_audit_list MCP tool and GET /admin/audits paginate >5 audit_eve
   const filtered = await callMcp(env, 'bridge_audit_list', { event_type: 'admin_purge', limit: 10, offset: 0 });
   assert.equal(filtered.data.total, 1);
   assert.equal(filtered.data.audits[0].event_type, 'admin_purge');
+});
+
+test('15. Proof B: is_terminal_failure classifies permanent failures directly to dead_letter and retains >400 up to 2048 sanitized chars', async () => {
+  assert.equal(isTerminalFailure({ error: 'invalid_api_key: check credentials' }), true);
+  assert.equal(isTerminalFailure({ error: 'temporary rate limit 429' }), false);
+  assert.equal(isTerminalFailure({ error: 'custom fatal', terminal: true }), true);
+
+  const env = createMemoryBridgeEnv('RUNNING', 1);
+  await callMcp(env, 'bridge_dispatch', { idempotency_key: 'proof-b-1', task: 'run job', target_agent: 'codex' });
+  const claim = await env._state.claimNextJob({ targetAgent: 'codex' });
+  assert.equal(claim.attempts, 1);
+
+  const longErr = `#< CLIXML\r\n<Objs Version="1.1.0.1"></Objs>CreateProcessWithLogonW failed: authentication_failed Bearer secret-tok-1234567890 ${'stackframe '.repeat(60)}`;
+  const comp = await handleIngress(new Request('https://bridge.test/jobs/complete', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      idempotency_key: 'proof-b-1',
+      ok: false,
+      provider: 'codex',
+      lease_token: claim.lease_token,
+      error: longErr,
+      error_details: { root_cause: 'CreateProcessWithLogonW failed', exit_code: 1, stderr_tail: longErr },
+    }),
+  }), env);
+  assert.equal(comp.status, 200);
+  const compJson = await comp.json();
+  assert.equal(compJson.status, 'dead_letter');
+  assert.equal(compJson.is_terminal_failure, true);
+
+  const st = await env._state.jobStatus('proof-b-1');
+  assert.equal(st.status, 'dead_letter');
+  assert.ok(st.error.length > 400 && st.error.length <= 2048);
+  assert.doesNotMatch(st.error, /CLIXML|secret-tok-1234567890/);
 });

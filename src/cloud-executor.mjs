@@ -13,6 +13,17 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
+export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable)/i;
+
+export function isTerminalFailure({ error = '', error_details = null, output = '', terminal = false } = {}) {
+  if (terminal === true) return true;
+  if (error_details && typeof error_details === 'object' && error_details.terminal === true) return true;
+  const combined = [error, typeof error_details === 'string' ? error_details : JSON.stringify(error_details ?? ''), output]
+    .filter(Boolean)
+    .join('\n');
+  return TERMINAL_FAILURE_RE.test(combined);
+}
+
 export function sanitizeText(value, secrets = [], maxLength = MAX_ERROR_CHARS) {
   let text = String(value ?? '');
   text = text
