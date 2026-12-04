@@ -42,3 +42,10 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - With `TELEGRAM_ALLOWED_CHAT_ID` empty, `deleteWebhook` succeeded and `getUpdates` was polled 9 times across 30 seconds; zero updates arrived, so no chat ID was inferred or written.
 - `setWebhook` was restored immediately with the configured secret token; a fresh `getWebhookInfo` confirmed the Worker URL. The allowlist remains empty in env, DPAPI manifest, and Cloudflare bindings.
 - The authenticated `sync-master-vault.ps1 -SyncCloudflare` run completed with exit 0. Telegram `sendMessage` was skipped because no verified destination exists. Khaled must send a private message to the bot before this final step can be completed.
+- [2026-12-04T03:41:00.046Z] (codex) branch `docs/telegram-allowlist-live-20261204`: commit b767f75 docs: record Telegram allowlist verification.
+
+## 2026-12-04 — Telegram allowlist second polling window
+
+- After Khaled indicated readiness, `deleteWebhook` succeeded and `getUpdates` was polled 12 times across the full 30-second window; no updates arrived. No chat ID was written to env, DPAPI, or Cloudflare.
+- `setWebhook` and the follow-up `getWebhookInfo` both succeeded with the expected Worker URL. `sync-master-vault.ps1 -SyncCloudflare` completed with exit 0.
+- `sendMessage` was not attempted because there is still no verified recipient ID.
