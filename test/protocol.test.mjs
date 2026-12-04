@@ -19,6 +19,10 @@ test('validates envelopes and rejects scope and loop violations', () => {
   }
 });
 
+test('recognizes Muse as an external MCP orchestrator identity', () => {
+  assert.deepEqual(parseEnvelope(JSON.stringify({ ...task, sender: 'muse', recipient: 'codex' })), { ...task, sender: 'muse', recipient: 'codex' });
+});
+
 test('requires an authenticated grant in addition to the sender label', () => {
   assert.throws(() => assertWithinGrant(task, null));
   const grant = {

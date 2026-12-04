@@ -5,7 +5,7 @@ import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt']);
+const validTargetAgents = new Set(['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse']);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',

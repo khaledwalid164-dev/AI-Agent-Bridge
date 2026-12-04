@@ -14,7 +14,16 @@ function mcpJson(body, init = {}) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-const VALID_TARGET_AGENTS = ['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt'];
+const VALID_TARGET_AGENTS = ['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse'];
+
+function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
+  if (!value || targetAgent !== 'muse' || value.status !== 'queued') return value;
+  return {
+    ...value,
+    execution_status: 'waiting_external_connector',
+    handoff: { orchestrator: 'muse', status: 'waiting_external_connector', direct_callback: false },
+  };
+}
 
 export async function runCloudExecutionForJob({ env, state, key, decision, daemonsConnected = null }) {
   try {
@@ -283,7 +292,7 @@ export async function handleMcpRequest({
       } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
         const lookupKey = args.idempotency_key ?? args.job_id ?? args.id;
         if (typeof lookupKey !== 'string' || !lookupKey) throw new Error('idempotency_key is required');
-        value = await doState.jobStatus(lookupKey) ?? { error: 'Job not found' };
+        value = addMuseHandoffMetadata(await doState.jobStatus(lookupKey) ?? { error: 'Job not found' });
       } else if (name === 'bridge_jobs_list') {
         const listed = await doState.listJobs({
           status: args.status ?? null,
@@ -355,6 +364,7 @@ export async function handleMcpRequest({
         );
         if (value?.blocked) value = { error: 'Bridge control mode is STOPPED' };
         else if (value?.queue_full) value = { error: 'QUEUE_FULL', queue_depth: value.queue_depth, max_queued: value.max_queued, retry_after_sec: 30 };
+        else if (targetAgent === 'muse') value = addMuseHandoffMetadata(value, targetAgent);
         else await scheduleCloudExecutionIfEligible({ env, ctx, state, key: args.idempotency_key, decision, dispatchResult: value });
       } else {
         return mcpJson({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });

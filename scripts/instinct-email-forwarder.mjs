@@ -22,19 +22,37 @@ export async function forwardEmail(payload, { secret, request = fetch, now } = {
   return { http_status: response.status, deduped: result.deduped === true };
 }
 
+export function dryRunEmail(payload, secret, now = Date.now()) {
+  const signed = signEmail(payload, secret, now);
+  return { dry_run: true, valid: true, payload_bytes: Buffer.byteLength(signed.body), signature_ready: true };
+}
+
+export async function resolveWebhookSecret({ env = process.env, read = readFile } = {}) {
+  const inMemory = env.CF_WEBHOOK_SHARED_SECRET || env.BRIDGE_MASTER_TOKEN;
+  if (inMemory) return inMemory;
+  const path = env.BRIDGE_SECRET_FILE ?? 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
+  return (await read(path, 'utf8')).trim();
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length && (args.length !== 2 || args[0] !== '--file')) throw new Error('Usage: node scripts/instinct-email-forwarder.mjs [--file email.json]');
+  let dryRun = false;
+  let inputFile = null;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--dry-run') dryRun = true;
+    else if (args[i] === '--file' && args[i + 1] && inputFile === null) inputFile = args[++i];
+    else throw new Error('Usage: node scripts/instinct-email-forwarder.mjs [--dry-run] [--file email.json]');
+  }
   let raw = '';
-  if (args.length) raw = await readFile(args[1], 'utf8');
+  if (inputFile) raw = await readFile(inputFile, 'utf8');
   else for await (const chunk of process.stdin) {
     raw += chunk.toString();
     if (Buffer.byteLength(raw) > 32768) throw new Error('Email exceeds 32 KiB');
   }
   if (Buffer.byteLength(raw) > 32768) throw new Error('Email exceeds 32 KiB');
-  let secret = process.env.CF_WEBHOOK_SHARED_SECRET;
-  if (!secret) secret = await readFile(process.env.BRIDGE_SECRET_FILE ?? 'E:\\AI-Workspace\\secrets\\bridge-secret.txt', 'utf8');
-  const result = await forwardEmail(JSON.parse(raw), { secret });
+  const secret = await resolveWebhookSecret();
+  const payload = JSON.parse(raw);
+  const result = dryRun ? dryRunEmail(payload, secret) : await forwardEmail(payload, { secret });
   process.stdout.write(JSON.stringify(result) + '\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

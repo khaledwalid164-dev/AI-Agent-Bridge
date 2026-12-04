@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { signEmail, forwardEmail } from '../scripts/instinct-email-forwarder.mjs';
+import { signEmail, forwardEmail, dryRunEmail, resolveWebhookSecret } from '../scripts/instinct-email-forwarder.mjs';
 import { verifyBridgeHmac } from '../src/security.mjs';
 
 test('forwarder signs exact Unicode payload using live ingress contract', async () => {
@@ -12,4 +12,17 @@ test('forwarder signs exact Unicode payload using live ingress contract', async 
 });
 test('forwarder rejects HTTP failure without disclosing response body', async () => {
   await assert.rejects(forwardEmail({ message_id: 'fixture' }, { secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
+});
+
+test('Instinct dry-run validates and signs without making a network request', () => {
+  assert.deepEqual(dryRunEmail({ message_id: 'dry-run-1', subject: 'Smoke only' }, 'fixture-secret', 1_800_000_000_000), {
+    dry_run: true, valid: true, payload_bytes: Buffer.byteLength('{"message_id":"dry-run-1","subject":"Smoke only","sender":"instinct"}'), signature_ready: true,
+  });
+});
+
+test('Instinct accepts the DPAPI wrapper environment variable without reading a secret file', async () => {
+  let fileRead = false;
+  const secret = await resolveWebhookSecret({ env: { BRIDGE_MASTER_TOKEN: 'vault-fixture-secret' }, read: async () => { fileRead = true; throw new Error('unexpected file read'); } });
+  assert.equal(secret, 'vault-fixture-secret');
+  assert.equal(fileRead, false);
 });
