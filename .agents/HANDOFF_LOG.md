@@ -14,6 +14,12 @@
 - Applied radical OAuth 2.1 CIMD fix in `src/oauth-mcp.mjs` + E2E tests in `test/chatgpt-oauth-mcp.test.mjs` (`node --test`: 96 pass / 0 fail / 1 skip; `evals`: 5 pass; `gitleaks` & `betterleaks`: 0 leaks; `drift-guardian`: PASS).
 - Added 13 non-overlapping Antigravity skills under `.agents/skills/` and installed `rtk`, `betterleaks`, `ctxharness`, `mergetrain` + Codex skills on `E:\AI-Workspace\`.
 
+## 2026-12-04 — Final closure, Proof B, Instinct forwarder, MCP bridge_sync, and full self-heal audit
+
+- Added `.gitleaksignore` + sanitized upstream doc snippet, added `.agents/vault-manifest.json` to `.gitignore`, integrated `scripts/instinct-email-forwarder.mjs` + `test/instinct-email-forwarder.test.mjs`, implemented `is_terminal_failure` Proof B across `src/cloud-executor.mjs`, `src/worker.mjs`, `src/ingress.mjs`, and `src/protocol.mjs` + test #15 in `test/omega-hardening.test.mjs`.
+- Self-healed `[mcp_servers.bridge_sync]` (`--mcp` stdio JSON-RPC server in `scripts/agent-live-sync.mjs`) and fixed 3 broken doc references in `.agents/skills/design-doc-mermaid/SKILL.md`.
+- Verified all 6 gates on `feat/final-closure`: `ctxharness doctor`: 14 PASS / 0 FAIL; `node --test`: 100 pass / 0 fail / 1 skip (101); `evals`: 5/5; `drift-guardian --harness=ci --mode=ci`: PASS; `gitleaks --log-opts='--all'` & `betterleaks`: 0 leaks.
+
 ## Handoff discipline
 
 Append dated evidence only after observing it. Never include secret values, OAuth codes, private keys, or vault contents. Distinguish merged source from deployed Worker state.

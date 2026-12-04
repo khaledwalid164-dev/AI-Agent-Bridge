@@ -3,7 +3,7 @@ import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import { handleIngress } from './ingress.mjs';
 import { canonicalJsonStringify } from './security.mjs';
-import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE } from './cloud-executor.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, isTerminalFailure } from './cloud-executor.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
@@ -469,7 +469,7 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  completeJob(key, { ok, blocked = false, output = '', error = '', error_details = null, provider = null, lease_token = null, latency_ms = null, execution_plane = null }) {
+  completeJob(key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = null, lease_token = null, latency_ms = null, execution_plane = null }) {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
@@ -491,15 +491,16 @@ export class BridgeState extends DurableObject {
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: plane }, now);
         return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
       }
-      const dead = row.attempts >= 3;
+      const terminalFailure = isTerminalFailure({ error, error_details, output, terminal });
+      const dead = row.attempts >= 3 || terminalFailure;
       const status = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
       const sanitized = sanitizeDiagnosticError(error, error_details, this.sensitiveValues);
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,provider=?,execution_plane=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
         status, provider, plane, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
       );
-      this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane }, now);
-      return { updated: true, status, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
+      this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure } }, now);
+      return { updated: true, status, is_terminal_failure: terminalFailure, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
     });
   }
 
@@ -644,14 +645,18 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  failJob(key, error) {
+  failJob(key, error, details = null, terminal = false) {
     const row = this.ctx.storage.sql.exec('SELECT attempts FROM jobs WHERE idempotency_key=?', key).toArray()[0];
     if (!row) return null;
     const attempts = row.attempts + 1;
-    const status = attempts >= 3 ? 'dead_letter' : 'retry_wait';
-    const sanitized = sanitizeDiagnosticError(error, null, this.sensitiveValues);
-    this.ctx.storage.sql.exec('UPDATE jobs SET attempts=?,status=?,last_error=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?', attempts, status, sanitized.error, status === 'retry_wait' ? Date.now() + attempts * 60000 : null, Date.now(), key);
-    return { attempts, status };
+    const terminalFailure = isTerminalFailure({ error, error_details: details, terminal });
+    const status = (attempts >= 3 || terminalFailure) ? 'dead_letter' : 'retry_wait';
+    const sanitized = sanitizeDiagnosticError(error, details, this.sensitiveValues);
+    this.ctx.storage.sql.exec(
+      'UPDATE jobs SET attempts=?,status=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
+      attempts, status, sanitized.error, sanitized.error_details, status === 'retry_wait' ? Date.now() + attempts * 60000 : null, Date.now(), key,
+    );
+    return { attempts, status, is_terminal_failure: terminalFailure };
   }
 
   pruneExpired(now = Date.now(), retentionMs = DEFAULT_RETENTION_MS) {

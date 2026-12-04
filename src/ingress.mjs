@@ -381,6 +381,7 @@ export async function handleIngress(request, env, ctx = null) {
     const result = await state().completeJob(body.idempotency_key, {
       ok: body.ok,
       blocked: body.blocked === true,
+      terminal: body.terminal === true || body.is_terminal_failure === true,
       output: body.output ?? '',
       error: body.error ?? '',
       error_details: body.error_details ?? null,
