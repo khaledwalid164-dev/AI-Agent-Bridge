@@ -20,6 +20,13 @@
 - Self-healed `[mcp_servers.bridge_sync]` (`--mcp` stdio JSON-RPC server in `scripts/agent-live-sync.mjs`) and fixed 3 broken doc references in `.agents/skills/design-doc-mermaid/SKILL.md`.
 - Verified all 6 gates on `feat/final-closure`: `ctxharness doctor`: 14 PASS / 0 FAIL; `node --test`: 100 pass / 0 fail / 1 skip (101); `evals`: 5/5; `drift-guardian --harness=ci --mode=ci`: PASS; `gitleaks --log-opts='--all'` & `betterleaks`: 0 leaks.
 
+
+## 2026-12-04 — Connector provisioning, ChatGPT publish, DPAPI/Cloudflare secret sync
+
+- ChatGPT Workspace plugin `AI-Agent-Bridge-v5` published (`admin.openai.com`) and tested live invoking `bridge_status`.
+- Synced `16` configured secrets via `E:\AI-Workspace\scripts\sync-master-vault.ps1 -SyncCloudflare` to DPAPI + Cloudflare Workers; live smoke probes passed for Slack (`auth.test` + `#chatgpt-instinct` `C0CML04BXS6` with `groups:read`), Notion (`users/me` + pages `4261aa68...` & `4271aa68...`), Linear (`viewer`), and Telegram webhook registration (`@s75ohjzmbot` -> `/webhooks/telegram`).
+- Remaining user actions: pass Cloudflare Turnstile in open Groq Create API Key modal (`GROQ_API_KEY`), and send `hi` (or set numeric `TELEGRAM_ALLOWED_CHAT_ID`) for `@s75ohjzmbot` now that webhook points to Cloudflare.
+
 ## Handoff discipline
 
 Append dated evidence only after observing it. Never include secret values, OAuth codes, private keys, or vault contents. Distinguish merged source from deployed Worker state.
