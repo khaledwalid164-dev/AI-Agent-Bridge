@@ -59,6 +59,19 @@ test('MCP tools/call executes status, durable dispatch, provenance, release, and
  const ctrl=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:74,method:'tools/call',params:{name:'bridge_control',arguments:{mode:'PAUSED'}}}),e)).json()).result.content[0].text);
  assert.equal(ctrl.mode,'PAUSED');
 });
+
+test('Muse dispatch exposes external handoff metadata and cannot be claimed locally', async () => {
+ const e=env();
+ const dispatch=await handleIngress(req({jsonrpc:'2.0',id:81,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'muse-handoff-1',task:'Run in connected Muse',target_agent:'muse'}}}),e);
+ const value=JSON.parse((await dispatch.json()).result.content[0].text);
+ assert.equal(value.status,'queued');
+ assert.equal(value.execution_status,'waiting_external_connector');
+ assert.deepEqual(value.handoff,{orchestrator:'muse',status:'waiting_external_connector',direct_callback:false});
+ const status=await handleIngress(req({jsonrpc:'2.0',id:82,method:'tools/call',params:{name:'bridge_job_status',arguments:{idempotency_key:'muse-handoff-1'}}}),e);
+ const current=JSON.parse((await status.json()).result.content[0].text);
+ assert.equal(current.execution_status,'waiting_external_connector');
+ assert.equal(current.handoff.orchestrator,'muse');
+});
 test('MCP rejects missing bearer auth',async()=>{const r=await handleIngress(new Request('https://bridge.test/mcp',{method:'POST',body:'{}'}),env());assert.equal(r.status,401);});
 test('job claim and completion endpoints require bearer auth and transition status',async()=>{
  const e=env();const dispatch=await handleIngress(req({jsonrpc:'2.0',id:8,method:'tools/call',params:{name:'bridge_dispatch',arguments:{idempotency_key:'queued-1',task:'run me'}}}),e);assert.equal(dispatch.status,200);

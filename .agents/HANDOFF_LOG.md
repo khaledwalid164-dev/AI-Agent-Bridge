@@ -49,3 +49,11 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - After Khaled indicated readiness, `deleteWebhook` succeeded and `getUpdates` was polled 12 times across the full 30-second window; no updates arrived. No chat ID was written to env, DPAPI, or Cloudflare.
 - `setWebhook` and the follow-up `getWebhookInfo` both succeeded with the expected Worker URL. `sync-master-vault.ps1 -SyncCloudflare` completed with exit 0.
 - `sendMessage` was not attempted because there is still no verified recipient ID.
+- [2026-12-04T03:46:19.644Z] (codex) branch `docs/telegram-allowlist-live-20261204`: commit 799d988 docs: record second Telegram polling attempt.
+
+## 2026-12-04 — Telegram, Instinct, and Muse closure attempt
+
+- Verified `@khaled_bridge_2026_bot` identity. `deleteWebhook` succeeded; a fresh 15-second `getUpdates` window returned no Khaled message. The Worker webhook was restored successfully. No allowlist ID was written and no confirmation was sent because no verified chat ID was available.
+- Instinct forwarder now accepts `BRIDGE_MASTER_TOKEN` from the DPAPI wrapper and has a no-network `--dry-run`. Dry-run passed; a benign signed live POST to `/webhooks/email` returned HTTP 200 (`deduped: false`). This verifies webhook ingestion only; it does not send or authenticate Gmail/Outlook mail.
+- Muse is now an accepted protocol identity and MCP target. Muse-targeted queued dispatches expose `waiting_external_connector` handoff metadata, and F2 excludes Muse jobs from local daemon claims. Source tests pass; live Worker deployment is pending the full verification gates and PR merge.
+- [2026-12-04T04:05:06.222Z] (codex) branch `docs/telegram-allowlist-live-20261204`: modified .agents/SYSTEM_BLUEPRINT_A_TO_Z.md, local/lib/resilience.mjs, scripts/instinct-email-forwarder.mjs, src/cloud-executor.mjs, src/ingress.mjs (+6 more).

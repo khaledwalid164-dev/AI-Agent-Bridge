@@ -17,7 +17,7 @@ const transitions = {
   CANCELLED: [],
 };
 
-const agents = new Set(['owner', 'bridge', 'chatgpt', 'codex', 'instinct', 'gemini', 'antigravity']);
+const agents = new Set(['owner', 'bridge', 'chatgpt', 'codex', 'instinct', 'gemini', 'antigravity', 'muse']);
 const types = new Set(['task', 'ack', 'result', 'review', 'handoff', 'error']);
 const priorities = new Set(['low', 'normal', 'high']);
 const id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;

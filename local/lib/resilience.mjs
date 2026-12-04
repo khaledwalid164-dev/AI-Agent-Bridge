@@ -7,6 +7,7 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'github-runner',
   'antigravity-runner',
   'chemeng-cloud',
+  'muse',
 ]);
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;

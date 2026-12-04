@@ -267,7 +267,7 @@ test('F1: helper exit-1 and pre-start failures never report succeeded and preser
 });
 
 test('F2: local daemon refuses executing cloud-only targets even if handed directly', async () => {
-  for (const cloudTarget of ['workers-ai', 'gemini', 'antigravity-cloud', 'github-runner', 'chemeng-cloud']) {
+  for (const cloudTarget of ['workers-ai', 'gemini', 'antigravity-cloud', 'github-runner', 'chemeng-cloud', 'muse']) {
     let routed = false;
     const outcome = await processClaimedJob({
       secret: 'fixture-secret',
