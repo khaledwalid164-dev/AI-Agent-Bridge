@@ -1,6 +1,7 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
 
 const MAX_ERROR_CHARS = 2048;
+export const MUSE_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'workers-ai',
@@ -14,7 +15,32 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
-export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable)/i;
+export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command/im;
+
+export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b)/i;
+
+export function detectFalseSuccessOutput(output, { mode = null } = {}) {
+  const text = String(output ?? '');
+  if (!text.trim()) return { invalid: true, reason: 'empty_output' };
+  if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
+  if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.approved === false || parsed.ok === false) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (typeof parsed.exit_code === 'number' && parsed.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
+      const verdict = String(parsed.verdict ?? parsed.status ?? '').toLowerCase();
+      if (verdict === 'rejected' || verdict === 'failed' || verdict === 'error') {
+        return { invalid: true, reason: `verdict_${verdict}` };
+      }
+    }
+  } catch {
+    if (mode === 'builder-reviewer' && /^\s*(?:VERDICT|STATUS)\s*:\s*REJECTED\b/im.test(text)) {
+      return { invalid: true, reason: 'review_rejected' };
+    }
+  }
+  return { invalid: false };
+}
 
 export function isTerminalFailure({ error = '', error_details = null, output = '', terminal = false } = {}) {
   if (terminal === true) return true;

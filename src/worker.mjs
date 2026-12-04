@@ -2,14 +2,19 @@ import { DurableObject } from 'cloudflare:workers';
 import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import { handleIngress } from './ingress.mjs';
-import { canonicalJsonStringify } from './security.mjs';
-import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, isTerminalFailure } from './cloud-executor.mjs';
+import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
 const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const MAINTENANCE_ALARM_MS = 6 * 60 * 60 * 1000;
 const MAX_AUDIT_ROWS = 1000;
+const MAX_OAUTH_CLIENTS = 100;
+const OAUTH_REG_WINDOW_MS = 10 * 60 * 1000;
+const OAUTH_REG_BUCKET_LIMIT = 20;
+const OAUTH_REG_GLOBAL_LIMIT = 60;
+const OAUTH_PIN_WINDOW_MS = 15 * 60 * 1000;
 const WS_STALE_MS = 120_000;
 
 function safeJsonParse(raw, fallback = null) {
@@ -44,6 +49,12 @@ export class BridgeState extends DurableObject {
       CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL, expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS oauth_consent_challenges (challenge_key TEXT PRIMARY KEY, nonce TEXT NOT NULL, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, scope TEXT NOT NULL, state_param TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS oauth_pin_attempts (bucket TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, first_failure_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS oauth_register_attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS oauth_used_jtis (jti TEXT PRIMARY KEY, client_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
+      INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
     `);
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);
@@ -57,11 +68,31 @@ export class BridgeState extends DurableObject {
     if (!hasColumn('execution_plane')) this.ctx.storage.sql.exec("ALTER TABLE jobs ADD COLUMN execution_plane TEXT DEFAULT 'local-daemon'");
     if (!hasColumn('error_details')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN error_details TEXT');
     if (!hasColumn('heartbeat_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN heartbeat_at INTEGER');
+    if (!hasColumn('handoff_expires_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN handoff_expires_at INTEGER');
+    if (!hasColumn('created_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN created_at INTEGER');
+    const hitlColumns = this.ctx.storage.sql.exec('PRAGMA table_info(hitl_approvals)').toArray();
+    const hasHitlCol = name => hitlColumns.some(c => c.name === name);
+    if (!hasHitlCol('task_hash')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN task_hash TEXT');
+    if (!hasHitlCol('expected_actor')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN expected_actor TEXT');
+    if (!hasHitlCol('expires_at')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN expires_at INTEGER');
+    if (!hasHitlCol('consumed')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0');
+    if (!hasHitlCol('consumed_at')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN consumed_at INTEGER');
+    const oauthClientCols = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_clients)').toArray();
+    const hasClientCol = name => oauthClientCols.some(c => c.name === name);
+    if (!hasClientCol('token_endpoint_auth_method')) this.ctx.storage.sql.exec("ALTER TABLE oauth_clients ADD COLUMN token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none'");
+    if (!hasClientCol('jwks_json')) this.ctx.storage.sql.exec('ALTER TABLE oauth_clients ADD COLUMN jwks_json TEXT');
+    if (!hasClientCol('jwks_uri')) this.ctx.storage.sql.exec('ALTER TABLE oauth_clients ADD COLUMN jwks_uri TEXT');
+    if (!hasClientCol('last_used_at')) this.ctx.storage.sql.exec('ALTER TABLE oauth_clients ADD COLUMN last_used_at TEXT');
     const oauthCodeColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_codes)').toArray();
     if (!oauthCodeColumns.some(column => column.name === 'audience')) this.ctx.storage.sql.exec("ALTER TABLE oauth_codes ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
     const oauthTokenColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_tokens)').toArray();
     if (!oauthTokenColumns.some(column => column.name === 'audience')) this.ctx.storage.sql.exec("ALTER TABLE oauth_tokens ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
+    if (!oauthTokenColumns.some(column => column.name === 'family_id')) this.ctx.storage.sql.exec('ALTER TABLE oauth_tokens ADD COLUMN family_id TEXT');
+    const oauthRefreshColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_refresh_tokens)').toArray();
+    if (!oauthRefreshColumns.some(column => column.name === 'family_id')) this.ctx.storage.sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN family_id TEXT');
+    if (!oauthRefreshColumns.some(column => column.name === 'revoked')) this.ctx.storage.sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_claim ON jobs (status, next_run_at, updated_at, idempotency_key)');
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_lease ON jobs (status, lease_until)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
     this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
@@ -72,6 +103,10 @@ export class BridgeState extends DurableObject {
         NEW.last_error IS NOT NULL OR
         NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR
         NEW.result_json LIKE '%"approved":false%' OR NEW.result_json LIKE '%"approved": false%' OR
+        NEW.result_json LIKE '%"ok":false%' OR NEW.result_json LIKE '%"ok": false%' OR
+        LOWER(NEW.result_json) LIKE '%module_not_found%' OR
+        LOWER(NEW.result_json) LIKE '%cannot find module%' OR
+        LOWER(NEW.result_json) LIKE '%traceback (most recent call last):%' OR
         LOWER(NEW.result_json) LIKE '%local execution helper exited%' OR
         LOWER(NEW.result_json) LIKE '%before node started%' OR
         LOWER(NEW.result_json) LIKE '%no command stderr was captured%' OR
@@ -141,12 +176,69 @@ export class BridgeState extends DurableObject {
       'INSERT INTO audit_events (task_id, event_type, source, detail, recorded_at) VALUES (NULL, ?, ?, ?, ?)',
       event, source, detail, now,
     );
+    this.ctx.storage.sql.exec(
+      "INSERT INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 1) ON CONFLICT(name) DO UPDATE SET value = value + 1",
+    );
   }
 
-  async scheduleMaintenance(now = Date.now()) {
+  async scheduleMaintenance(now = Date.now(), targetAt = null) {
     if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
+    const earliestLease = this.ctx.storage.sql.exec(
+      "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
+    ).toArray()[0]?.next_lease ?? null;
+    const earliestMuse = this.ctx.storage.sql.exec(
+      "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
+    ).toArray()[0]?.next_handoff ?? null;
+    const candidates = [now + MAINTENANCE_ALARM_MS];
+    if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
+    if (earliestLease != null) candidates.push(Math.max(now + 1000, earliestLease + 1000));
+    if (earliestMuse != null) candidates.push(Math.max(now + 1000, earliestMuse + 1000));
+    const desired = Math.min(...candidates);
     const current = await this.ctx.storage.getAlarm();
-    if (!current) await this.ctx.storage.setAlarm(now + MAINTENANCE_ALARM_MS);
+    if (!current || desired < current) await this.ctx.storage.setAlarm(desired);
+  }
+
+  sweepExpiredLeases(now = Date.now()) {
+    let swept = 0;
+    let museExpired = 0;
+    const expiredLeases = this.ctx.storage.sql.exec(
+      "SELECT idempotency_key, attempts, execution_plane, target_agent, provider FROM jobs WHERE status='running' AND lease_until IS NOT NULL AND lease_until<=?",
+      now,
+    ).toArray();
+    for (const row of expiredLeases) {
+      const dead = row.attempts >= 3;
+      const nextStatus = dead ? 'dead_letter' : 'retry_wait';
+      const nextRunAt = dead ? null : now + Math.min(300_000, Math.max(1, row.attempts) * 60_000);
+      this.ctx.storage.sql.exec(
+        "UPDATE jobs SET status=?, next_run_at=?, lease_until=NULL, last_error=COALESCE(last_error, 'Worker lease expired before completion'), updated_at=? WHERE idempotency_key=? AND status='running'",
+        nextStatus, nextRunAt, now, row.idempotency_key,
+      );
+      this.recordHopTelemetry(row.idempotency_key, 'lease_expired', {
+        agent: row.provider ?? row.target_agent ?? 'auto',
+        status: nextStatus,
+        source: row.execution_plane || 'bridge-maintenance',
+        extra: { stuck_detected: true, attempts: row.attempts },
+      }, now);
+      swept += 1;
+    }
+
+    const expiredMuse = this.ctx.storage.sql.exec(
+      "SELECT idempotency_key FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?",
+      now,
+    ).toArray();
+    for (const row of expiredMuse) {
+      this.ctx.storage.sql.exec(
+        "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error='Muse external handoff expired without connector callback/completion', updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
+        now, row.idempotency_key,
+      );
+      this.recordHopTelemetry(row.idempotency_key, 'muse_handoff_expired', {
+        agent: 'muse',
+        status: 'blocked',
+        source: 'bridge-maintenance',
+      }, now);
+      museExpired += 1;
+    }
+    return { swept, museExpired };
   }
 
   controlMode() {
@@ -178,7 +270,8 @@ export class BridgeState extends DurableObject {
   }
 
   enqueue(key, payload, decision) {
-    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO jobs (idempotency_key,payload_json,decision_json,status,updated_at) VALUES (?,?,?,\'queued\',?)', key, canonicalJsonStringify(payload), canonicalJsonStringify(decision), Date.now());
+    const now = Date.now();
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO jobs (idempotency_key,payload_json,decision_json,status,created_at,updated_at) VALUES (?,?,?,\'queued\',?,?)', key, canonicalJsonStringify(payload), canonicalJsonStringify(decision), now, now);
     return this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
   }
 
@@ -187,9 +280,12 @@ export class BridgeState extends DurableObject {
     const timestamp = Date.now();
     const targetAgent = decision?.target_agent ?? payload?.target_agent ?? null;
     const replyTarget = decision?.reply_target ?? payload?.reply_target ?? null;
-    const correlationId = decision?.correlation_id ?? payload?.correlation_id ?? null;
-    const executionPlane = options.executionPlane || 'local-daemon';
+    const correlationId = decision?.correlation_id ?? payload?.correlation_id ?? key;
+    const executionPlane = targetAgent === 'muse' ? 'muse-connector' : (options.executionPlane || 'local-daemon');
     const maxQueued = Math.max(1, Number(options.maxQueued ?? this.env.MAX_QUEUED_JOBS ?? 50));
+    const handoffExpiresAt = targetAgent === 'muse'
+      ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env.MUSE_HANDOFF_TTL_MS ?? MUSE_HANDOFF_TTL_MS))
+      : null;
 
     const outcome = this.ctx.storage.transactionSync(() => {
       const payloadJson = canonicalJsonStringify(payload);
@@ -219,29 +315,30 @@ export class BridgeState extends DurableObject {
         source, key, timestamp,
       );
       this.ctx.storage.sql.exec(
-        "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,updated_at) VALUES (?,?,?,'queued',?,?,?,?,?)",
-        key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, timestamp,
+        "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?)",
+        key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
       );
-      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source }, timestamp);
+      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: targetAgent === 'muse' ? { handoff_expires_at: handoffExpiresAt } : null }, timestamp);
       return {
         deduplicated: false,
         idempotency_key: key,
         status: 'queued',
+        ...(handoffExpiresAt ? { handoff_expires_at: handoffExpiresAt } : {}),
         control_mode: mode,
         daemons_connected: this.activeDaemonSockets(timestamp).length,
       };
     });
 
     if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full) {
-      this.broadcastJobAvailable(key, targetAgent);
-      this.ctx.waitUntil?.(this.scheduleMaintenance(timestamp).catch(() => {}));
+      if (targetAgent !== 'muse') this.broadcastJobAvailable(key, targetAgent);
+      this.ctx.waitUntil?.(this.scheduleMaintenance(timestamp, handoffExpiresAt ? handoffExpiresAt + 1000 : null).catch(() => {}));
     }
     return outcome;
   }
 
   claimJobForCloud(key, executionPlane = 'cloudflare-edge') {
     const now = Date.now();
-    return this.ctx.storage.transactionSync(() => {
+    const claimed = this.ctx.storage.transactionSync(() => {
       if (this.controlMode() !== 'RUNNING') return null;
       const rows = this.ctx.storage.sql.exec(
         "UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,lease_until=?,updated_at=? WHERE idempotency_key=? AND status='queued' RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target,execution_plane",
@@ -263,28 +360,35 @@ export class BridgeState extends DurableObject {
         execution_plane: row.execution_plane ?? executionPlane,
       };
     });
+    if (claimed) {
+      this.ctx.waitUntil?.(this.scheduleMaintenance(now, claimed.lease_until + 1000).catch(() => {}));
+    }
+    return claimed;
   }
 
   markCloudDispatched(key, { provider = 'github-runner', executionPlane = 'github-cloud', leaseMs = 600_000 } = {}) {
     const now = Date.now();
+    const leaseUntil = now + leaseMs;
     this.ctx.storage.sql.exec(
       "UPDATE jobs SET provider=?,execution_plane=?,lease_until=?,updated_at=? WHERE idempotency_key=? AND status='running'",
-      provider, executionPlane, now + leaseMs, now, key,
+      provider, executionPlane, leaseUntil, now, key,
     );
+    this.ctx.waitUntil?.(this.scheduleMaintenance(now, leaseUntil + 1000).catch(() => {}));
     return { updated: true, status: 'running', provider, execution_plane: executionPlane };
   }
 
   jobStatus(key) {
-    const row = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,lease_token,next_run_at,lease_until,heartbeat_at,last_error,error_details,result_json,provider,target_agent,reply_target,correlation_id,execution_plane,updated_at FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+    this.sweepExpiredLeases();
+    const row = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,next_run_at,lease_until,heartbeat_at,handoff_expires_at,last_error,error_details,result_json,provider,target_agent,reply_target,correlation_id,execution_plane,updated_at FROM jobs WHERE idempotency_key=?', key).toArray()[0];
     if (!row) return null;
     return {
       idempotency_key: row.idempotency_key,
       status: row.status,
       attempts: row.attempts,
-      lease_token: row.lease_token ?? 0,
       next_run_at: row.next_run_at,
       lease_until: row.lease_until ?? null,
       heartbeat_at: row.heartbeat_at ?? null,
+      ...(row.handoff_expires_at != null ? { handoff_expires_at: row.handoff_expires_at } : {}),
       error: row.last_error,
       error_details: safeJsonParse(row.error_details, null),
       output: safeJsonParse(row.result_json, null),
@@ -298,6 +402,7 @@ export class BridgeState extends DurableObject {
   }
 
   listJobs({ status = null, provider = null, limit = 50, offset = 0 } = {}) {
+    this.sweepExpiredLeases();
     const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
     const safeOffset = Math.max(0, Number(offset) || 0);
     const clauses = [];
@@ -307,17 +412,17 @@ export class BridgeState extends DurableObject {
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM jobs ${where}`, ...params).toArray()[0]?.total ?? 0;
     const rows = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,status,attempts,lease_token,provider,target_agent,reply_target,execution_plane,last_error,error_details,updated_at FROM jobs ${where} ORDER BY updated_at DESC, idempotency_key ASC LIMIT ? OFFSET ?`,
+      `SELECT idempotency_key,status,attempts,provider,target_agent,reply_target,correlation_id,execution_plane,last_error,error_details,updated_at FROM jobs ${where} ORDER BY updated_at DESC, idempotency_key ASC LIMIT ? OFFSET ?`,
       ...params, safeLimit, safeOffset,
     ).toArray();
     const jobs = rows.map(row => ({
       idempotency_key: row.idempotency_key,
       status: row.status,
       attempts: row.attempts,
-      lease_token: row.lease_token ?? 0,
       provider: row.provider ?? null,
       target_agent: row.target_agent ?? null,
       reply_target: row.reply_target ?? null,
+      correlation_id: row.correlation_id ?? null,
       execution_plane: row.execution_plane ?? 'local-daemon',
       error: row.last_error ?? null,
       error_details: safeJsonParse(row.error_details, null),
@@ -398,6 +503,7 @@ export class BridgeState extends DurableObject {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM audit_events ${where}`, ...params).toArray()[0]?.total ?? 0;
+    const totalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? total;
     const rows = this.ctx.storage.sql.exec(
       `SELECT seq, event_type, source, detail, recorded_at FROM audit_events ${where} ORDER BY seq DESC LIMIT ? OFFSET ?`,
       ...params, safeLimit, safeOffset,
@@ -412,6 +518,9 @@ export class BridgeState extends DurableObject {
     return {
       audits,
       total,
+      total_ever: Math.max(totalEver, total),
+      retained_limit: MAX_AUDIT_ROWS,
+      window_truncated: totalEver > total && !eventType,
       limit: safeLimit,
       offset: safeOffset,
       has_more: safeOffset + audits.length < total,
@@ -425,11 +534,8 @@ export class BridgeState extends DurableObject {
     const targetAgent = typeof options.targetAgent === 'string' && options.targetAgent && options.targetAgent !== 'auto' ? options.targetAgent : null;
     if (targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent)) return null;
     const cloudListSql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
-    return this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        "UPDATE jobs SET status=CASE WHEN attempts>=3 THEN 'dead_letter' ELSE 'retry_wait' END, next_run_at=CASE WHEN attempts>=3 THEN NULL ELSE ? END, lease_until=NULL, last_error=COALESCE(last_error, 'Worker lease expired before completion'), updated_at=? WHERE status='running' AND lease_until IS NOT NULL AND lease_until<=?",
-        now, now, now,
-      );
+    const claimed = this.ctx.storage.transactionSync(() => {
+      this.sweepExpiredLeases(now);
       const selectSql = targetAgent
         ? "SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?) ORDER BY updated_at,idempotency_key LIMIT 1"
         : `SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`;
@@ -451,6 +557,10 @@ export class BridgeState extends DurableObject {
         reply_target: row.reply_target ?? null,
       };
     });
+    if (claimed) {
+      this.ctx.waitUntil?.(this.scheduleMaintenance(now, claimed.lease_until + 1000).catch(() => {}));
+    }
+    return claimed;
   }
 
   heartbeatJob(key, { lease_token, extend_seconds = 180 } = {}) {
@@ -472,18 +582,23 @@ export class BridgeState extends DurableObject {
   completeJob(key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = null, lease_token = null, latency_ms = null, execution_plane = null }) {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
-      const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
       if (!row || row.status !== 'running') return { updated: false };
+      if (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token))) {
+        return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
+      }
       if (lease_token !== null && lease_token !== undefined && Number(lease_token) !== Number(row.lease_token)) {
         return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
       }
       const storedPayload = safeJsonParse(row.payload_json, {});
+      const storedDecision = safeJsonParse(row.decision_json, {});
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
       const plane = execution_plane || row.execution_plane || 'local-daemon';
-      const approvedFalse = (() => { try { const parsed = JSON.parse(String(output)); return parsed?.approved === false || parsed?.ok === false; } catch { return false; } })();
-      const invalidHelperOutput = HELPER_FAILURE_RE.test(String(output));
-      if (ok && (!String(output).trim() || error || !provider || approvedFalse || invalidHelperOutput)) return { updated: false, invalid_success: true };
       if (ok) {
+        const falseSuccess = detectFalseSuccessOutput(output, { mode: storedDecision?.mode });
+        if (error || !provider || falseSuccess.invalid) {
+          return { updated: false, invalid_success: true, reason: falseSuccess.reason || 'invalid_success' };
+        }
         this.ctx.storage.sql.exec(
           "UPDATE jobs SET status='succeeded',result_json=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
           JSON.stringify(output), provider, plane, now, key,
@@ -504,44 +619,211 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  createApproval({ approvalId, jobKey, action, channel, messageTs }) {
+  completeExternalHandoff(key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = 'muse', latency_ms = null, execution_plane = 'muse-connector' }) {
     const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status,payload_json,decision_json,reply_target,target_agent FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      if (!row || row.target_agent !== 'muse' || !['queued', 'retry_wait'].includes(row.status)) {
+        return { updated: false };
+      }
+      const storedPayload = safeJsonParse(row.payload_json, {});
+      const storedDecision = safeJsonParse(row.decision_json, {});
+      const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
+      if (ok) {
+        const falseSuccess = detectFalseSuccessOutput(output, { mode: storedDecision?.mode });
+        if (error || !provider || falseSuccess.invalid) {
+          return { updated: false, invalid_success: true, reason: falseSuccess.reason || 'invalid_success' };
+        }
+        this.ctx.storage.sql.exec(
+          "UPDATE jobs SET status='succeeded',attempts=attempts+1,result_json=?,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=NULL,error_details=NULL,updated_at=? WHERE idempotency_key=?",
+          JSON.stringify(output), provider, execution_plane, now, key,
+        );
+        this.recordHopTelemetry(key, 'muse_handoff_succeeded', { agent: provider, status: 'succeeded', latencyMs: latency_ms, source: execution_plane }, now);
+        return { updated: true, status: 'succeeded', attempts: row.attempts + 1, task: storedTask, reply_target: row.reply_target ?? null, execution_plane };
+      }
+      const nextStatus = blocked ? 'blocked' : (terminal || isTerminalFailure({ error, error_details, output, terminal })) ? 'dead_letter' : 'dead_letter';
+      const sanitized = sanitizeDiagnosticError(error || 'Muse external handoff failed', error_details, this.sensitiveValues);
+      this.ctx.storage.sql.exec(
+        'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,updated_at=? WHERE idempotency_key=?',
+        nextStatus, provider, execution_plane, sanitized.error, sanitized.error_details, now, key,
+      );
+      this.recordHopTelemetry(key, `muse_handoff_${nextStatus}`, { agent: provider, status: nextStatus, source: execution_plane }, now);
+      return { updated: true, status: nextStatus, attempts: row.attempts + 1, task: storedTask, reply_target: row.reply_target ?? null, execution_plane };
+    });
+  }
+
+  createApproval({ approvalId, jobKey, action, channel, messageTs, taskHash = null, expectedActor = null, expiresAt = null }) {
+    const now = Date.now();
+    const exp = expiresAt ?? (now + 15 * 60 * 1000);
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO hitl_approvals (approval_id, job_key, action, channel, message_ts, status, created_at) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)",
-      approvalId, jobKey, action, channel, messageTs, now,
+      "INSERT OR REPLACE INTO hitl_approvals (approval_id, job_key, action, channel, message_ts, status, task_hash, expected_actor, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, 0, ?)",
+      approvalId, jobKey, action, channel, messageTs, taskHash, expectedActor, exp, now,
     );
-    return { approval_id: approvalId, job_key: jobKey, channel, message_ts: messageTs, status: 'PENDING' };
+    return { approval_id: approvalId, job_key: jobKey, action, channel, message_ts: messageTs, status: 'PENDING', expires_at: exp };
   }
 
   resolveApproval(approvalId, { status, decidedBy }) {
     const now = Date.now();
-    const row = this.ctx.storage.sql.exec('SELECT approval_id, job_key, action, channel, message_ts, status FROM hitl_approvals WHERE approval_id=?', approvalId).toArray()[0];
-    if (!row) return null;
-    this.ctx.storage.sql.exec('UPDATE hitl_approvals SET status=?, decided_by=?, decided_at=? WHERE approval_id=?', status, decidedBy, now, approvalId);
-    this.recordHopTelemetry(row.job_key, `hitl_${status.toLowerCase()}`, { agent: decidedBy ?? 'human', status, source: 'slack-hitl' }, now);
-    return { ...row, status, decided_by: decidedBy, decided_at: now };
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT approval_id, job_key, action, channel, message_ts, status, expected_actor, expires_at FROM hitl_approvals WHERE approval_id=?', approvalId).toArray()[0];
+      if (!row) return null;
+      if (row.status !== 'PENDING') return { ...row, already_resolved: true };
+      if (row.expires_at != null && row.expires_at <= now) {
+        this.ctx.storage.sql.exec("UPDATE hitl_approvals SET status='EXPIRED', decided_at=? WHERE approval_id=?", now, approvalId);
+        return { ...row, status: 'EXPIRED', expired: true };
+      }
+      if (row.expected_actor && decidedBy !== row.expected_actor) {
+        return { ...row, actor_mismatch: true };
+      }
+      this.ctx.storage.sql.exec('UPDATE hitl_approvals SET status=?, decided_by=?, decided_at=? WHERE approval_id=?', status, decidedBy, now, approvalId);
+      this.recordHopTelemetry(row.job_key, `hitl_${status.toLowerCase()}`, { agent: decidedBy ?? 'human', status, source: 'slack-hitl' }, now);
+      return { ...row, status, decided_by: decidedBy, decided_at: now };
+    });
   }
 
-  registerOAuthClient({ clientId, clientName, redirectUris }) {
-    const createdAt = new Date().toISOString();
-    this.ctx.storage.sql.exec(
-      'INSERT OR REPLACE INTO oauth_clients (client_id, client_name, redirect_uris_json, created_at) VALUES (?, ?, ?, ?)',
-      clientId, clientName, JSON.stringify(redirectUris), createdAt,
-    );
-    return { client_id: clientId, client_name: clientName, redirect_uris: redirectUris, created_at: createdAt };
+  consumeApproval({ approvalId, jobKey, action, taskHash = null }) {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT approval_id, job_key, action, status, task_hash, expires_at, consumed FROM hitl_approvals WHERE approval_id=?', approvalId).toArray()[0];
+      if (!row) return { ok: false, reason: 'approval_not_found' };
+      if (row.consumed !== 0 || row.status !== 'APPROVED') return { ok: false, reason: 'approval_not_approved_or_consumed' };
+      if (row.expires_at != null && row.expires_at <= now) return { ok: false, reason: 'approval_expired' };
+      if (row.job_key !== jobKey || row.action !== action) return { ok: false, reason: 'approval_scope_mismatch' };
+      if (row.task_hash && (!taskHash || !timingSafeEqual(row.task_hash, taskHash))) return { ok: false, reason: 'approval_task_mismatch' };
+      const upd = this.ctx.storage.sql.exec('UPDATE hitl_approvals SET consumed=1, consumed_at=? WHERE approval_id=? AND consumed=0', now, approvalId);
+      if (upd.rowsWritten !== 1) return { ok: false, reason: 'approval_race_lost' };
+      this.recordHopTelemetry(jobKey, 'hitl_consumed', { agent: action, status: 'consumed', source: 'bridge-hitl' }, now);
+      return { ok: true };
+    });
+  }
+
+  registerOAuthClient({ clientId, clientName, redirectUris, tokenEndpointAuthMethod = 'none', jwks = null, jwksUri = null, rateLimitBucket = 'global' }) {
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    return this.ctx.storage.transactionSync(() => {
+      const bumpWindow = (bucket, limit) => {
+        const rec = this.ctx.storage.sql.exec('SELECT count, window_start FROM oauth_register_attempts WHERE bucket=?', bucket).toArray()[0];
+        if (!rec || (now - rec.window_start) >= OAUTH_REG_WINDOW_MS) {
+          this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_register_attempts (bucket, count, window_start) VALUES (?, 1, ?)', bucket, now);
+          return { allowed: true };
+        }
+        if (rec.count >= limit) {
+          const retryAfterSec = Math.max(1, Math.ceil((rec.window_start + OAUTH_REG_WINDOW_MS - now) / 1000));
+          return { allowed: false, retryAfterSec };
+        }
+        this.ctx.storage.sql.exec('UPDATE oauth_register_attempts SET count=count+1 WHERE bucket=?', bucket);
+        return { allowed: true };
+      };
+      const globalCheck = bumpWindow('__global__', OAUTH_REG_GLOBAL_LIMIT);
+      if (!globalCheck.allowed) return { ok: false, error: 'too_many_requests', error_description: 'Global OAuth client registration rate limit exceeded', retryAfterSec: globalCheck.retryAfterSec };
+      const bucketCheck = bumpWindow(rateLimitBucket || 'global', OAUTH_REG_BUCKET_LIMIT);
+      if (!bucketCheck.allowed) return { ok: false, error: 'too_many_requests', error_description: 'OAuth client registration rate limit exceeded', retryAfterSec: bucketCheck.retryAfterSec };
+
+      const unusedCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+      this.ctx.storage.sql.exec('DELETE FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ?', unusedCutoff);
+      const clientCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_clients').toArray()[0]?.c ?? 0;
+      if (clientCount >= MAX_OAUTH_CLIENTS) {
+        return { ok: false, error: 'client_limit_reached', error_description: 'Maximum registered OAuth client capacity reached', retryAfterSec: 300 };
+      }
+      this.ctx.storage.sql.exec(
+        'INSERT OR REPLACE INTO oauth_clients (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, jwks_json, jwks_uri, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)',
+        clientId, clientName, JSON.stringify(redirectUris), tokenEndpointAuthMethod, jwks ? JSON.stringify(jwks) : null, jwksUri, createdAt,
+      );
+      return { ok: true, client_id: clientId, client_name: clientName, redirect_uris: redirectUris, token_endpoint_auth_method: tokenEndpointAuthMethod, created_at: createdAt };
+    });
   }
 
   getOAuthClient(clientId) {
-    const row = this.ctx.storage.sql.exec('SELECT client_id, client_name, redirect_uris_json, created_at FROM oauth_clients WHERE client_id=?', clientId).toArray()[0];
+    const row = this.ctx.storage.sql.exec('SELECT client_id, client_name, redirect_uris_json, token_endpoint_auth_method, jwks_json, jwks_uri, created_at FROM oauth_clients WHERE client_id=?', clientId).toArray()[0];
     if (!row) return null;
-    return { client_id: row.client_id, client_name: row.client_name, redirect_uris: safeJsonParse(row.redirect_uris_json, []), created_at: row.created_at };
+    return {
+      client_id: row.client_id,
+      client_name: row.client_name,
+      redirect_uris: safeJsonParse(row.redirect_uris_json, []),
+      token_endpoint_auth_method: row.token_endpoint_auth_method || 'none',
+      jwks: safeJsonParse(row.jwks_json, null),
+      jwks_uri: row.jwks_uri ?? null,
+      created_at: row.created_at,
+    };
+  }
+
+  recordOAuthConsent({ challengeKey, nonce, clientId, redirectUri, codeChallenge, scope, stateParam = '', expiresAt }) {
+    const createdAt = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO oauth_consent_challenges (challenge_key, nonce, client_id, redirect_uri, code_challenge, scope, state_param, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+      challengeKey, nonce, clientId, redirectUri, codeChallenge, scope, stateParam, expiresAt, createdAt,
+    );
+    return { ok: true };
+  }
+
+  verifyOAuthConsent({ challengeKey, consentNonce = null }) {
+    const nowIso = new Date().toISOString();
+    const row = this.ctx.storage.sql.exec('SELECT nonce, expires_at, consumed FROM oauth_consent_challenges WHERE challenge_key=?', challengeKey).toArray()[0];
+    if (!row) return { ok: false, reason: 'consent_not_initiated' };
+    if (row.consumed !== 0) return { ok: false, reason: 'consent_already_consumed' };
+    if (row.expires_at <= nowIso) return { ok: false, reason: 'consent_expired' };
+    if (consentNonce && !timingSafeEqual(String(consentNonce), row.nonce)) {
+      return { ok: false, reason: 'consent_nonce_mismatch' };
+    }
+    return { ok: true };
+  }
+
+  consumeOAuthConsent(challengeKey) {
+    this.ctx.storage.sql.exec('UPDATE oauth_consent_challenges SET consumed=1 WHERE challenge_key=?', challengeKey);
+    return { ok: true };
+  }
+
+  checkOAuthPinRateLimit(bucket, now = Date.now()) {
+    for (const key of [bucket || 'ip:unknown', '__global__']) {
+      const rec = this.ctx.storage.sql.exec('SELECT locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
+      if (rec && rec.locked_until > now) {
+        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.locked_until - now) / 1000)) };
+      }
+    }
+    return { allowed: true };
+  }
+
+  recordOAuthPinFailure(bucket, now = Date.now()) {
+    const bump = (key, globalScale = 1) => {
+      const rec = this.ctx.storage.sql.exec('SELECT failures, first_failure_at, locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
+      const expired = !rec || (now - rec.first_failure_at) >= OAUTH_PIN_WINDOW_MS;
+      const failures = expired ? 1 : rec.failures + 1;
+      const firstFailureAt = expired ? now : rec.first_failure_at;
+      let lockedUntil = (!expired && rec.locked_until > now) ? rec.locked_until : 0;
+      const t1 = 5 * globalScale;
+      const t2 = 8 * globalScale;
+      const t3 = 10 * globalScale;
+      if (failures >= t3) lockedUntil = Math.max(lockedUntil, now + 900_000);
+      else if (failures >= t2) lockedUntil = Math.max(lockedUntil, now + 300_000);
+      else if (failures >= t1) lockedUntil = Math.max(lockedUntil, now + 60_000);
+      this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_pin_attempts (bucket, failures, first_failure_at, locked_until) VALUES (?, ?, ?, ?)', key, failures, firstFailureAt, lockedUntil);
+    };
+    this.ctx.storage.transactionSync(() => {
+      bump(bucket || 'ip:unknown', 1);
+      bump('__global__', 3);
+    });
+  }
+
+  resetOAuthPinFailures(bucket) {
+    this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE bucket=?', bucket || 'ip:unknown');
+  }
+
+  consumeOAuthJti({ jti, clientId, expiresAt }) {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
+      const res = this.ctx.storage.sql.exec('INSERT INTO oauth_used_jtis (jti, client_id, expires_at) VALUES (?, ?, ?) ON CONFLICT (jti) DO NOTHING', jti, clientId, expiresAt);
+      return { ok: res.rowsWritten === 1 };
+    });
   }
 
   createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, audience = '', expiresAt }) {
+    const nowIso = new Date().toISOString();
     this.ctx.storage.sql.exec(
       'INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, audience, expires_at, used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
       code, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, audience, expiresAt,
     );
+    this.ctx.storage.sql.exec('UPDATE oauth_clients SET last_used_at=? WHERE client_id=?', nowIso, clientId);
     return { ok: true };
   }
 
@@ -558,30 +840,66 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  storeOAuthToken({ tokenHash, clientId, scope, audience = '', expiresAt, refreshTokenHash = null, refreshExpiresAt = null }) {
+  storeOAuthToken({ tokenHash, clientId, scope, audience = '', expiresAt, refreshTokenHash = null, refreshExpiresAt = null, familyId = null }) {
     const createdAt = new Date().toISOString();
+    const fid = familyId || crypto.randomUUID();
     this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
-      tokenHash, clientId, scope, audience, expiresAt, createdAt,
+      'INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
+      tokenHash, clientId, scope, audience, expiresAt, fid, createdAt,
     );
     if (refreshTokenHash && refreshExpiresAt) this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
-      refreshTokenHash, clientId, scope, audience, refreshExpiresAt, createdAt,
+      'INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)',
+      refreshTokenHash, clientId, scope, audience, refreshExpiresAt, fid, createdAt,
     );
-    return { ok: true };
+    return { ok: true, family_id: fid };
   }
 
   rotateOAuthRefreshToken({ refreshTokenHash, newAccessTokenHash, newRefreshTokenHash, clientId, audience = null, accessExpiresAt, refreshExpiresAt }) {
     const nowIso = new Date().toISOString();
     const createdAt = nowIso;
     return this.ctx.storage.transactionSync(() => {
-      const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, consumed FROM oauth_refresh_tokens WHERE token_hash=?', refreshTokenHash).toArray()[0];
-      if (!row || row.consumed !== 0 || row.expires_at <= nowIso || row.client_id !== clientId || (audience && row.audience !== audience)) return { ok: false };
-      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0', refreshTokenHash);
+      const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, consumed, family_id, revoked FROM oauth_refresh_tokens WHERE token_hash=?', refreshTokenHash).toArray()[0];
+      if (!row) return { ok: false };
+      if (row.consumed !== 0 || row.revoked !== 0) {
+        if (row.family_id) {
+          this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id);
+          this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id);
+          this.recordHopTelemetry(null, 'oauth_refresh_replay_revoked', { agent: row.client_id, status: 'revoked', source: 'oauth', extra: { family_id: row.family_id } });
+        }
+        return { ok: false, family_revoked: Boolean(row.family_id) };
+      }
+      if (row.expires_at <= nowIso || row.client_id !== clientId || (audience && row.audience !== audience)) return { ok: false };
+      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0 AND revoked=0', refreshTokenHash);
       if (updated.rowsWritten !== 1) return { ok: false };
-      this.ctx.storage.sql.exec('INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)', newAccessTokenHash, row.client_id, row.scope, row.audience, accessExpiresAt, createdAt);
-      this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)', newRefreshTokenHash, row.client_id, row.scope, row.audience, refreshExpiresAt, createdAt);
-      return { ok: true, scope: row.scope, audience: row.audience };
+      const fid = row.family_id || crypto.randomUUID();
+      this.ctx.storage.sql.exec('INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)', newAccessTokenHash, row.client_id, row.scope, row.audience, accessExpiresAt, fid, createdAt);
+      this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)', newRefreshTokenHash, row.client_id, row.scope, row.audience, refreshExpiresAt, fid, createdAt);
+      return { ok: true, scope: row.scope, audience: row.audience, family_id: fid };
+    });
+  }
+
+  revokeOAuthToken({ tokenHash, tokenTypeHint = null }) {
+    return this.ctx.storage.transactionSync(() => {
+      let revokedCount = 0;
+      if (!tokenTypeHint || tokenTypeHint === 'access_token') {
+        const res = this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE token_hash=? AND revoked=0', tokenHash);
+        revokedCount += res.rowsWritten;
+      }
+      if (!tokenTypeHint || tokenTypeHint === 'refresh_token') {
+        const row = this.ctx.storage.sql.exec('SELECT family_id, client_id FROM oauth_refresh_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+        if (row) {
+          if (row.family_id) {
+            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id).rowsWritten;
+            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id).rowsWritten;
+          } else {
+            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE token_hash=?', tokenHash).rowsWritten;
+          }
+        }
+      }
+      if (revokedCount > 0) {
+        this.recordHopTelemetry(null, 'oauth_token_revoked', { agent: 'oauth', status: 'revoked', source: 'oauth', extra: { token_type_hint: tokenTypeHint, count: revokedCount } });
+      }
+      return { ok: true, revoked: revokedCount > 0 };
     });
   }
 
@@ -593,9 +911,12 @@ export class BridgeState extends DurableObject {
   }
 
   status() {
+    this.sweepExpiredLeases();
     const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
     const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now() - 86400000).toArray();
     const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
+    const auditTotalRetained = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+    const auditTotalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? auditTotalRetained;
     const wsConnected = this.activeDaemonSockets().length;
     return {
       control_mode: this.controlMode(),
@@ -605,6 +926,7 @@ export class BridgeState extends DurableObject {
       email,
       circuit_breakers: email.map(({ provider, cooldown_until }) => ({ provider, open: cooldown_until > Date.now(), cooldown_until })),
       recent_audits: audits.map(a => ({ id: String(a.seq), event_type: a.event_type, actor: a.source, details: safeJsonParse(a.detail, null), created_at: new Date(a.recorded_at).toISOString() })),
+      audit_window: { retained: auditTotalRetained, retained_limit: MAX_AUDIT_ROWS, total_ever: Math.max(auditTotalEver, auditTotalRetained) },
     };
   }
 
@@ -661,6 +983,7 @@ export class BridgeState extends DurableObject {
 
   pruneExpired(now = Date.now(), retentionMs = DEFAULT_RETENTION_MS) {
     const cutoff = now - retentionMs;
+    const nowIso = new Date(now).toISOString();
     return this.ctx.storage.transactionSync(() => {
       this.syncEmailInflight(now);
       const inbound = this.ctx.storage.sql.exec('DELETE FROM inbound_events WHERE received_at < ?', cutoff).rowsWritten;
@@ -668,14 +991,22 @@ export class BridgeState extends DurableObject {
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
       const jobs = this.ctx.storage.sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
       const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq NOT IN (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT ?)', MAX_AUDIT_ROWS).rowsWritten;
-      const oauthCodes = this.ctx.storage.sql.exec('DELETE FROM oauth_codes WHERE expires_at < ?', new Date(now).toISOString()).rowsWritten;
-      const oauthTokens = this.ctx.storage.sql.exec('DELETE FROM oauth_tokens WHERE expires_at < ?', new Date(now).toISOString()).rowsWritten;
+      const oauthCodes = this.ctx.storage.sql.exec('DELETE FROM oauth_codes WHERE expires_at < ?', nowIso).rowsWritten;
+      const oauthTokens = this.ctx.storage.sql.exec('DELETE FROM oauth_tokens WHERE expires_at < ?', nowIso).rowsWritten;
+      this.ctx.storage.sql.exec('DELETE FROM oauth_refresh_tokens WHERE expires_at < ?', nowIso);
+      this.ctx.storage.sql.exec('DELETE FROM oauth_consent_challenges WHERE expires_at < ?', nowIso);
+      this.ctx.storage.sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
+      this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE locked_until <= ? AND (first_failure_at + ?) < ?', now, OAUTH_PIN_WINDOW_MS, now);
+      this.ctx.storage.sql.exec('DELETE FROM oauth_register_attempts WHERE (window_start + ?) < ?', OAUTH_REG_WINDOW_MS, now);
       return { inbound, slack, emailLogs, jobs, audits, oauthCodes, oauthTokens };
     });
   }
 
   async alarm() {
     const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.sweepExpiredLeases(now);
+    });
     this.pruneExpired(now);
     await this.scheduleMaintenance(now);
   }

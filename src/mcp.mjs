@@ -1,5 +1,5 @@
 import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
-import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 
 const MCP_CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -13,15 +13,42 @@ function mcpJson(body, init = {}) {
   });
 }
 
+const TOOL_REQUIRED_SCOPE = Object.freeze({
+  bridge_status: 'mcp:read',
+  bridge_job_status: 'mcp:read',
+  bridge_job_result: 'mcp:read',
+  bridge_jobs_list: 'mcp:read',
+  bridge_audit_list: 'mcp:read',
+  search: 'mcp:read',
+  fetch: 'mcp:read',
+  bridge_dispatch: 'mcp:write',
+  bridge_email_route: 'mcp:write',
+  bridge_email_release: 'mcp:write',
+  bridge_control: 'bridge:control',
+});
+
+function sanitizePublicJob(job) {
+  if (!job || typeof job !== 'object') return job;
+  const { lease_token: _omittedLeaseToken, ...rest } = job;
+  return rest;
+}
+
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
 const VALID_TARGET_AGENTS = ['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse'];
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
-  if (!value || targetAgent !== 'muse' || value.status !== 'queued') return value;
+  if (!value || targetAgent !== 'muse') return value;
+  if (value.status === 'queued') {
+    return {
+      ...value,
+      execution_status: 'waiting_external_connector',
+      handoff: { orchestrator: 'muse', status: 'waiting_external_connector', direct_callback: false },
+    };
+  }
   return {
     ...value,
-    execution_status: 'waiting_external_connector',
-    handoff: { orchestrator: 'muse', status: 'waiting_external_connector', direct_callback: false },
+    execution_status: value.status === 'blocked' ? 'muse_handoff_expired' : value.status,
+    handoff: { orchestrator: 'muse', status: value.status === 'blocked' ? 'expired' : value.status, direct_callback: false },
   };
 }
 
@@ -63,7 +90,16 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         leaseToken: claimed.lease_token,
         daemonsConnected: connected,
       });
-      if (!execResult) return null;
+      if (!execResult) {
+        await doState.completeJob(key, {
+          ok: false,
+          error: `No cloud executor handled target_agent=${targetAgent}`,
+          provider: targetAgent,
+          lease_token: claimed.lease_token,
+          execution_plane: 'cloudflare-edge',
+        });
+        return null;
+      }
       if (execResult.asyncDispatched) {
         await doState.markCloudDispatched?.(key, {
           provider: execResult.provider,
@@ -281,6 +317,19 @@ export async function handleMcpRequest({
   } else if (body.method === 'tools/call') {
     const name = body.params?.name;
     const args = body.params?.arguments ?? {};
+    const requiredScope = Object.hasOwn(TOOL_REQUIRED_SCOPE, name) ? TOOL_REQUIRED_SCOPE[name] : null;
+    if (requiredScope && !hasRequiredScope(auth.scope, requiredScope)) {
+      return mcpJson({
+        jsonrpc: '2.0',
+        id: body.id ?? null,
+        error: { code: -32001, message: `Insufficient scope: requires ${requiredScope}` },
+      }, {
+        status: 403,
+        headers: {
+          'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: requiredScope }),
+        },
+      });
+    }
     let value;
     try {
       if (name === 'bridge_status') value = await doState.status();
@@ -292,7 +341,8 @@ export async function handleMcpRequest({
       } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
         const lookupKey = args.idempotency_key ?? args.job_id ?? args.id;
         if (typeof lookupKey !== 'string' || !lookupKey) throw new Error('idempotency_key is required');
-        value = addMuseHandoffMetadata(await doState.jobStatus(lookupKey) ?? { error: 'Job not found' });
+        const found = await doState.jobStatus(lookupKey);
+        value = addMuseHandoffMetadata(found ? sanitizePublicJob(found) : { error: 'Job not found' });
       } else if (name === 'bridge_jobs_list') {
         const listed = await doState.listJobs({
           status: args.status ?? null,
@@ -300,7 +350,11 @@ export async function handleMcpRequest({
           limit: args.limit ?? 50,
           offset: args.offset ?? 0,
         });
-        value = Array.isArray(listed) ? { jobs: listed, total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false } : listed;
+        if (Array.isArray(listed)) {
+          value = { jobs: listed.map(sanitizePublicJob), total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
+        } else {
+          value = { ...listed, jobs: (listed?.jobs ?? []).map(sanitizePublicJob) };
+        }
       } else if (name === 'bridge_audit_list') {
         if (typeof doState.listAudits !== 'function') {
           value = { audits: [], total: 0, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
@@ -316,7 +370,7 @@ export async function handleMcpRequest({
       } else if (name === 'search') {
         const q = String(args.query ?? '').trim().toLowerCase();
         const listed = await doState.listJobs({ limit: 50, offset: 0 });
-        const jobs = Array.isArray(listed) ? listed : (listed?.jobs ?? []);
+        const jobs = (Array.isArray(listed) ? listed : (listed?.jobs ?? [])).map(sanitizePublicJob);
         const matches = jobs
           .filter(j => !q || `${j.idempotency_key} ${j.status} ${j.provider ?? ''} ${j.target_agent ?? ''} ${j.error ?? ''}`.toLowerCase().includes(q))
           .slice(0, 20)
@@ -328,7 +382,7 @@ export async function handleMcpRequest({
         value = { results: matches };
       } else if (name === 'fetch') {
         if (typeof args.id !== 'string' || !args.id) throw new Error('id is required');
-        const job = await doState.jobStatus(args.id);
+        const job = sanitizePublicJob(await doState.jobStatus(args.id));
         if (!job) value = { error: 'Job not found' };
         else {
           value = {
