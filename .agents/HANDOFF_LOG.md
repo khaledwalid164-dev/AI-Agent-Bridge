@@ -57,3 +57,11 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - Instinct forwarder now accepts `BRIDGE_MASTER_TOKEN` from the DPAPI wrapper and has a no-network `--dry-run`. Dry-run passed; a benign signed live POST to `/webhooks/email` returned HTTP 200 (`deduped: false`). This verifies webhook ingestion only; it does not send or authenticate Gmail/Outlook mail.
 - Muse is now an accepted protocol identity and MCP target. Muse-targeted queued dispatches expose `waiting_external_connector` handoff metadata, and F2 excludes Muse jobs from local daemon claims. Source tests pass; live Worker deployment is pending the full verification gates and PR merge.
 - [2026-12-04T04:05:06.222Z] (codex) branch `docs/telegram-allowlist-live-20261204`: modified .agents/SYSTEM_BLUEPRINT_A_TO_Z.md, local/lib/resilience.mjs, scripts/instinct-email-forwarder.mjs, src/cloud-executor.mjs, src/ingress.mjs (+6 more).
+
+## 2026-12-04 — Merged Instinct and Muse closure deployment
+
+- PR #16 (`b27f688`) merged to `main` as `7a4ed01ecd8ae9ceaadf667809edd60132965a29`.
+- Deployed Worker version: `d23aa1e2-e14f-4b4a-aa28-e406eaa50deb`. Post-deploy probes: `/health` HTTP 200; authenticated MCP `tools/list` HTTP 200 and advertised `muse` for `bridge_dispatch`; authenticated `bridge_status` HTTP 200.
+- Main verification: `node --test` 104 passed / 0 failed / 1 skipped; zero-cost evals 5/5; Drift Guardian CI gate passed; full-history Gitleaks scanned 100 commits and found 0 leaks. The A-to-Z scanner reported `Muse: IN_CODE` and zero alerts.
+- Instinct dry-run passed and a benign signed email webhook forward returned HTTP 200. This proves the Worker webhook path only, not Gmail/Outlook account login or message sending.
+- Telegram bot identity matched `@khaled_bridge_2026_bot`; a 15-second update poll found no message from Khaled. The Worker webhook is restored, but `TELEGRAM_ALLOWED_CHAT_ID` remains empty and no confirmation message was sent.
