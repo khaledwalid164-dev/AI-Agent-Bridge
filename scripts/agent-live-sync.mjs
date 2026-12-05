@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -511,6 +511,118 @@ export async function runLiveSync({
   };
 }
 
+const BLOCKED_READ_DOC_RE = /(?:^|[\\/])(?:\.git|secrets|node_modules)(?:[\\/]|$)|\.(?:dpapi|key|pem|p12|pfx|jwk)$|(?:^|[\\/])\.env(?:\.|$)|credentials\.(?:ya?ml|json)$|id_(?:rsa|ed25519)/i;
+
+function sanitizeSingleLineNote(raw) {
+  return String(raw ?? '')
+    .replace(/[\x00-\x1F\x7F]+/g, ' ')
+    .replace(/`/g, "'")
+    .trim()
+    .slice(0, 500);
+}
+
+async function readConfinedProjectDoc(repoRoot, rawPath, { startLine = 1, maxLines = 200 } = {}) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    throw new Error('path is required');
+  }
+  const realRoot = await realpath(repoRoot);
+  const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(realRoot, rawPath);
+  const relCandidate = path.relative(realRoot, candidate);
+  if (!relCandidate || relCandidate.startsWith('..') || path.isAbsolute(relCandidate) || BLOCKED_READ_DOC_RE.test(relCandidate)) {
+    throw new Error('Access denied: path outside project repository or restricted path');
+  }
+  const realTarget = await realpath(candidate);
+  const rel = path.relative(realRoot, realTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || BLOCKED_READ_DOC_RE.test(rel)) {
+    throw new Error('Access denied: resolved target is outside project repository or restricted');
+  }
+  const text = await readFile(realTarget, 'utf8');
+  const lines = text.split(/\r?\n/);
+  const start = Math.max(1, Math.trunc(Number(startLine) || 1));
+  const count = Math.min(400, Math.max(1, Math.trunc(Number(maxLines) || 200)));
+  const slice = lines.slice(start - 1, start - 1 + count);
+  let body = slice.join('\n');
+  let charTruncated = false;
+  if (body.length > 24_000) {
+    body = body.slice(0, 24_000);
+    charTruncated = true;
+  }
+  return {
+    path: rel.replace(/\\/g, '/'),
+    total_lines: lines.length,
+    start_line: start,
+    end_line: Math.min(lines.length, start - 1 + slice.length),
+    truncated: charTruncated || (start - 1 + slice.length) < lines.length,
+    content: body,
+  };
+}
+
+async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
+  const [syncRes, memoryRaw, handoffRaw, invariantsRaw, topEntries, srcFiles, localFiles, scriptFiles, docFiles, agentFiles, pluginDirs, workflowFiles] = await Promise.all([
+    runLiveSync({ repo: repoRoot, mode: 'brief', harness }),
+    safeReadText(path.join(repoRoot, '.agents', 'PROJECT_MEMORY.md')),
+    safeReadText(path.join(repoRoot, '.agents', 'HANDOFF_LOG.md')),
+    safeReadText(path.join(repoRoot, '.agents', 'target-invariants.json')),
+    listDirNames(repoRoot),
+    listDirNames(path.join(repoRoot, 'src')),
+    listDirNames(path.join(repoRoot, 'local')),
+    listDirNames(path.join(repoRoot, 'scripts')),
+    listDirNames(path.join(repoRoot, 'docs')),
+    listDirNames(path.join(repoRoot, '.agents')),
+    listDirNames(path.join(repoRoot, 'plugins')),
+    listDirNames(path.join(repoRoot, '.github', 'workflows')),
+  ]);
+  const limit = Math.min(40, Math.max(1, Math.trunc(Number(recentHandoffCount) || 15)));
+  return {
+    summary: syncRes.summary,
+    live_state: {
+      active_repo: syncRes.state.active_repo,
+      primary_repo: syncRes.state.primary_repo,
+      branch: syncRes.state.git.branch,
+      head_commit: syncRes.state.git.head_commit,
+      commits: syncRes.state.git.commits,
+      status: syncRes.state.git.status,
+      worktrees: syncRes.state.git.worktrees,
+      locks: syncRes.state.locks,
+      partner: syncRes.state.partner,
+      vault_keys: syncRes.state.vault_keys,
+      guardrails_zero_cost: syncRes.state.wrangler.zero_cost_ok,
+    },
+    project_memory: memoryRaw.slice(0, 12_000),
+    recent_handoffs: parseHandoffLines(handoffRaw, limit),
+    target_invariants: invariantsRaw.slice(0, 4_000),
+    repo_map: {
+      top_level: topEntries,
+      src: srcFiles,
+      local: localFiles,
+      scripts: scriptFiles,
+      docs: docFiles,
+      agents_dir: agentFiles,
+      plugins: pluginDirs,
+      workflows: workflowFiles,
+      key_docs: ['README.md', 'AGENTS.md', 'docs/CLAIMS.md', '.agents/PROJECT_MEMORY.md', '.agents/HANDOFF_LOG.md', '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md', 'plugins/chemeng-core-mcp/README.md'],
+    },
+  };
+}
+
+async function appendLiveHandoffNote(repoRoot, harness, rawMessage) {
+  const cleanMsg = sanitizeSingleLineNote(rawMessage);
+  if (!cleanMsg) throw new Error('message is required');
+  const handoffPath = path.join(repoRoot, '.agents', 'HANDOFF_LOG.md');
+  const statusRaw = await safeGit(repoRoot, ['status', '--short', '--branch']);
+  const first = statusRaw.split(/\r?\n/)[0] || '';
+  const branch = first.startsWith('## ') ? first.slice(3).split('...')[0].trim() : 'detached';
+  const entry = `- [${new Date().toISOString()}] (${harness}) branch \`${branch}\`: ${cleanMsg}`;
+  await withFileMutex(`${handoffPath}.lock`, async () => {
+    const existing = await safeReadText(handoffPath, '# Handoff Log\n');
+    const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+    await mkdir(path.dirname(handoffPath), { recursive: true });
+    await appendFile(handoffPath, `${prefix}${entry}\n`, 'utf8');
+  });
+  const refreshed = await runLiveSync({ repo: repoRoot, mode: 'brief', harness });
+  return { recorded: entry, summary: refreshed.summary };
+}
+
 async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return null;
   if (msg.method === 'notifications/initialized' || msg.id === undefined) return null;
@@ -525,6 +637,9 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
     return reply({
       tools: [
         { name: 'live_sync_status', description: 'Inspect live workspace state, active locks, worktrees, and partner commits.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' } }, additionalProperties: false } },
+        { name: 'live_sync_project_brief', description: 'Return complete real-time project memory, A-to-Z repo map, recent handoffs across Antigravity/Codex/DSH/PowerShell, target invariants, and vault key names.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, recent_handoffs: { type: 'integer', minimum: 1, maximum: 40 } }, additionalProperties: false } },
+        { name: 'live_sync_read_doc', description: 'Read any project documentation, blueprint, or source file cleanly inside AI-Agent-Bridge (secrets excluded).', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, path: { type: 'string' }, start_line: { type: 'integer', minimum: 1 }, max_lines: { type: 'integer', minimum: 1, maximum: 400 } }, required: ['path'], additionalProperties: false } },
+        { name: 'live_sync_handoff', description: 'Record a timestamped real-time handoff note into .agents/HANDOFF_LOG.md and refresh shared live workspace state.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, message: { type: 'string' } }, required: ['message'], additionalProperties: false } },
         { name: 'live_sync_lock', description: 'Acquire a 30m TTL workspace lock for a branch/path.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' }, task: { type: 'string' } }, additionalProperties: false } },
         { name: 'live_sync_unlock', description: 'Release a previously acquired workspace lock.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' } }, additionalProperties: false } },
       ],
@@ -534,26 +649,46 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
     const name = msg.params?.name;
     const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
     const modeMap = { live_sync_status: 'brief', live_sync_lock: 'lock', live_sync_unlock: 'unlock' };
-    if (!Object.hasOwn(modeMap, name)) {
+    const knownTools = new Set(['live_sync_status', 'live_sync_lock', 'live_sync_unlock', 'live_sync_project_brief', 'live_sync_read_doc', 'live_sync_handoff']);
+    if (!knownTools.has(name)) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     }
     const candidateRepo = typeof args.repo === 'string' ? args.repo : defaultRepo;
-    if (String(candidateRepo).includes('\0') || String(args.target ?? '').includes('\0')) {
+    if (String(candidateRepo).includes('\0') || String(args.target ?? '').includes('\0') || String(args.path ?? '').includes('\0')) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid NUL byte in path' } };
     }
     const resolvedCandidate = resolveDefaultRepo(candidateRepo);
-    if ((modeMap[name] === 'lock' || modeMap[name] === 'unlock') && !existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
-      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
+    const activeHarness = HARNESSES.has(args.harness) ? args.harness : (HARNESSES.has(defaultHarness) ? defaultHarness : 'codex');
+    try {
+      if (name === 'live_sync_project_brief') {
+        const brief = await buildProjectBrief(resolvedCandidate, activeHarness, args.recent_handoffs);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(brief) }] });
+      }
+      if (name === 'live_sync_read_doc') {
+        const doc = await readConfinedProjectDoc(resolvedCandidate, args.path, { startLine: args.start_line, maxLines: args.max_lines });
+        return reply({ content: [{ type: 'text', text: JSON.stringify(doc) }] });
+      }
+      if (name === 'live_sync_handoff') {
+        if (!existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
+          return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
+        }
+        const saved = await appendLiveHandoffNote(resolvedCandidate, activeHarness, args.message);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(saved) }] });
+      }
+      if ((modeMap[name] === 'lock' || modeMap[name] === 'unlock') && !existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
+        return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
+      }
+      const res = await runLiveSync({
+        repo: candidateRepo,
+        mode: modeMap[name],
+        harness: activeHarness,
+        target: typeof args.target === 'string' ? args.target : '',
+        task: typeof args.task === 'string' ? args.task : '',
+      });
+      return reply({ content: [{ type: 'text', text: JSON.stringify({ summary: res.summary, locks: res.state.locks, branch: res.state.git.branch, worktrees: res.state.git.worktrees, guardrails_zero_cost: res.state.wrangler.zero_cost_ok }) }] });
+    } catch (err) {
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: err?.message || 'Tool execution failed' } };
     }
-    const fallbackHarness = HARNESSES.has(defaultHarness) ? defaultHarness : 'codex';
-    const res = await runLiveSync({
-      repo: candidateRepo,
-      mode: modeMap[name],
-      harness: HARNESSES.has(args.harness) ? args.harness : fallbackHarness,
-      target: typeof args.target === 'string' ? args.target : '',
-      task: typeof args.task === 'string' ? args.task : '',
-    });
-    return reply({ content: [{ type: 'text', text: JSON.stringify({ summary: res.summary, locks: res.state.locks, branch: res.state.git.branch, worktrees: res.state.git.worktrees, guardrails_zero_cost: res.state.wrangler.zero_cost_ok }) }] });
   }
   return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
 }

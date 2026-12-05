@@ -16,7 +16,10 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_job_result', server: 'ai-agent-bridge', description: 'Fetch full completion result and error for a job.', parameters: { idempotency_key: 'string' } },
   { name: 'bridge_email_route', server: 'ai-agent-bridge', description: 'Acquire a TTL-bounded email provider lease.', parameters: {} },
   { name: 'bridge_email_release', server: 'ai-agent-bridge', description: 'Release an email lease and log send status.', parameters: { lease_id: 'string', ok: 'boolean?', rate_limited: 'boolean?' } },
+  { name: 'bridge_audit_list', server: 'ai-agent-bridge', description: 'List recent Worker audit events.', parameters: { limit: 'number?', event_type: 'string?' } },
   { name: 'bridge_control', server: 'ai-agent-bridge', description: 'Read or change emergency control mode (RUNNING|PAUSED|STOPPED).', parameters: { mode: 'string?' } },
+  { name: 'search', server: 'ai-agent-bridge', description: 'Search Worker jobs and audit events by query.', parameters: { query: 'string' } },
+  { name: 'fetch', server: 'ai-agent-bridge', description: 'Fetch full Worker job details by id.', parameters: { id: 'string' } },
   { name: 'thermo_flash', server: 'chemeng-core-mcp', description: 'Compute SI thermodynamic state & enthalpy/entropy closure via CoolProp/thermo.', parameters: { fluid: 'string', temp_k: 'number', pressure_pa: 'number' } },
   { name: 'reactor_ignition_delay', server: 'chemeng-core-mcp', description: 'Compute 0D constant-pressure reactor simulation via Cantera.', parameters: { mechanism: 'string', fuel: 'string', phi: 'number', temp_k: 'number', pressure_pa: 'number' } },
   { name: 'mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { streams: 'array' } },
@@ -54,16 +57,18 @@ const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'bridge_audit_list',
   'bridge_email_route',
   'bridge_email_release',
+  'search',
+  'fetch',
 ]);
 
 export async function executeGatewayTool(toolName, args = {}, options = {}) {
   if (toolName === 'bridge_control' && process.env.BRIDGE_GATEWAY_ALLOW_CONTROL !== '1') {
     throw new Error('bridge_control is disabled through mcp-dynamic-gateway unless BRIDGE_GATEWAY_ALLOW_CONTROL=1');
   }
-  if (toolName.startsWith('bridge_') && !GATEWAY_BRIDGE_ALLOWLIST.has(toolName) && toolName !== 'bridge_control') {
+  if ((toolName.startsWith('bridge_') || toolName === 'search' || toolName === 'fetch') && !GATEWAY_BRIDGE_ALLOWLIST.has(toolName) && toolName !== 'bridge_control') {
     throw new Error(`Tool "${toolName}" is not in the mcp-dynamic-gateway allowlist`);
   }
-  if (toolName.startsWith('bridge_')) {
+  if (toolName.startsWith('bridge_') || toolName === 'search' || toolName === 'fetch') {
     const secret = options.secret ?? await readBridgeSecret();
     const requestFn = options.fetch ?? fetch;
     const response = await requestFn(`${options.endpoint ?? DEFAULT_ENDPOINT}/mcp`, {
