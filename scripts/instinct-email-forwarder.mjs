@@ -3,7 +3,15 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
+const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
+
+export function resolveEmailEndpoint(env = process.env) {
+  const direct = typeof env?.BRIDGE_EMAIL_WEBHOOK_URL === 'string' ? env.BRIDGE_EMAIL_WEBHOOK_URL.trim() : '';
+  if (direct) return direct;
+  const workerBase = typeof env?.BRIDGE_WORKER_URL === 'string' ? env.BRIDGE_WORKER_URL.trim().replace(/\/+$/, '') : '';
+  if (workerBase) return `${workerBase}/webhooks/email`;
+  return DEFAULT_ENDPOINT;
+}
 export function authorizeEmail(payload, policy = {}) {
   const from = typeof payload?.from === 'string' ? payload.from.trim().toLowerCase() : '';
   if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(from) || from.includes('..')) {
@@ -36,9 +44,9 @@ export function signEmail(payload, secret, now = Date.now()) {
     'x-bridge-signature': `sha256=${createHmac('sha256', secret.trim()).update(`${timestamp}.${body}`).digest('hex')}` } };
 }
 
-export async function forwardEmail(payload, { secret, request = fetch, now, policy } = {}) {
+export async function forwardEmail(payload, { secret, request = fetch, now, policy, endpoint = resolveEmailEndpoint() } = {}) {
   const signed = signEmail(authorizeEmail(payload, policy), secret, now);
-  const response = await request(ENDPOINT, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
+  const response = await request(endpoint, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`Email webhook HTTP ${response.status}`);
   const result = await response.json();
   return { http_status: response.status, deduped: result.deduped === true };

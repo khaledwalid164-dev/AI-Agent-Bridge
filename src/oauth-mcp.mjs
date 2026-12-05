@@ -10,6 +10,7 @@ const CIMD_TIMEOUT_MS = 5000;
 const DEFAULT_SCOPE = 'mcp:read mcp:write offline_access';
 const ALLOWED_DCR_AUTH_METHODS = new Set(['none', 'private_key_jwt']);
 const ALLOWED_CIMD_AUTH_METHODS = new Set(['none', 'client_secret_post', 'client_secret_basic', 'private_key_jwt']);
+const VALID_OAUTH_SCOPES = new Set(['mcp:read', 'mcp:write', 'offline_access']);
 
 function normalizeResourceUrl(raw) {
   if (typeof raw !== 'string') return '';
@@ -19,9 +20,14 @@ function normalizeResourceUrl(raw) {
 }
 
 function normalizeScope(rawScope) {
-  const parts = String(rawScope ?? '').trim().split(/\s+/).filter(Boolean);
+  if (typeof rawScope !== 'string') return DEFAULT_SCOPE;
+  const parts = rawScope.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return DEFAULT_SCOPE;
   return [...new Set(parts)].join(' ');
+}
+
+function findInvalidScopes(scope) {
+  return [...parseScopes(scope)].filter(s => !VALID_OAUTH_SCOPES.has(s));
 }
 
 export function parseScopes(rawScope) {
@@ -362,7 +368,7 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
   return { ok: true };
 }
 
-export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null) {
+export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null, legacyState = null) {
   const auth = request.headers.get('authorization') || '';
   if (!auth.toLowerCase().startsWith('bearer ')) {
     return { authorized: false };
@@ -374,7 +380,10 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
-    const verified = await state.verifyOAuthToken(tokenHash);
+    let verified = await state.verifyOAuthToken(tokenHash);
+    if (!verified?.valid && legacyState && legacyState !== state && typeof legacyState.verifyOAuthToken === 'function') {
+      verified = await legacyState.verifyOAuthToken(tokenHash);
+    }
     const expectedNorm = normalizeResourceUrl(expectedAudience);
     const verifiedNorm = normalizeResourceUrl(verified?.audience);
     if (verified?.valid && (!expectedNorm || verifiedNorm === expectedNorm)) {
@@ -583,14 +592,17 @@ export async function handleOAuthRequest(request, env, getState) {
     } else {
       try { params = await parseOAuthBody(request); } catch { return new Response('Invalid form body', { status: 400 }); }
     }
-    const clientId = params.client_id || '';
-    const redirectUri = params.redirect_uri || '';
-    const responseType = params.response_type || (request.method === 'POST' ? 'code' : '');
-    const codeChallenge = params.code_challenge || '';
-    const codeChallengeMethod = params.code_challenge_method || 'S256';
+    const clientId = typeof params.client_id === 'string' ? params.client_id : '';
+    const redirectUri = typeof params.redirect_uri === 'string' ? params.redirect_uri : '';
+    const responseType = typeof params.response_type === 'string' ? params.response_type : (request.method === 'POST' ? 'code' : '');
+    const codeChallenge = typeof params.code_challenge === 'string' ? params.code_challenge : '';
+    const codeChallengeMethod = typeof params.code_challenge_method === 'string' ? params.code_challenge_method : 'S256';
+    if (params.scope !== undefined && typeof params.scope !== 'string') {
+      return Response.json({ error: 'invalid_scope', error_description: 'scope must be a string' }, { status: 400 });
+    }
     const scope = normalizeScope(params.scope);
-    const stateParam = params.state || '';
-    if (String(stateParam).length > 2048) {
+    const stateParam = typeof params.state === 'string' ? params.state : '';
+    if (stateParam.length > 2048) {
       return Response.json({ error: 'invalid_request', error_description: 'state parameter exceeds maximum length' }, { status: 400 });
     }
     const resource = normalizeResourceUrl(`${issuer}/mcp`);
@@ -605,6 +617,10 @@ export async function handleOAuthRequest(request, env, getState) {
     }
     if (parseScopes(scope).has('bridge:control') && env.OAUTH_ALLOW_CONTROL_SCOPE !== 'true') {
       return Response.json({ error: 'invalid_scope', error_description: 'bridge:control cannot be requested via OAuth consent' }, { status: 400 });
+    }
+    const invalidScopes = findInvalidScopes(scope).filter(s => !(s === 'bridge:control' && env.OAUTH_ALLOW_CONTROL_SCOPE === 'true'));
+    if (invalidScopes.length > 0) {
+      return Response.json({ error: 'invalid_scope', error_description: `Unsupported scope: ${invalidScopes.join(', ')}` }, { status: 400 });
     }
     const doState = getState();
     const resolved = await resolveOAuthClient(clientId, redirectUri, doState, env);
@@ -766,7 +782,8 @@ export async function handleOAuthRequest(request, env, getState) {
       return Response.json({ error: 'invalid_client', error_description: assertionCheck.reason }, { status: 401 });
     }
     const tokenHash = await sha256Hex(token);
-    await doState.revokeOAuthToken?.({ tokenHash, tokenTypeHint: body.token_type_hint ? String(body.token_type_hint) : null });
+    const hint = typeof body.token_type_hint === 'string' ? body.token_type_hint : null;
+    await doState.revokeOAuthToken?.({ tokenHash, tokenTypeHint: hint });
     return oauthJson({ revoked: true }, 200, { 'cache-control': 'no-store' });
   }
 

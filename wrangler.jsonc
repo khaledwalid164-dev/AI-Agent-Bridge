@@ -18,7 +18,15 @@
     "NOTION_DB_AGENT_LEDGER": "4271aa68f3c58198bcf6eebf1a0a8e4c",
     "GITHUB_REPO": "khaledwalid164-dev/AI-Agent-Bridge"
   },
-  "durable_objects": { "bindings": [{ "name": "BRIDGE_STATE", "class_name": "BridgeState" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BridgeState"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "BRIDGE_STATE", "class_name": "BridgeState" },
+      { "name": "OAUTH_STATE", "class_name": "OAuthState" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BridgeState"] },
+    { "tag": "v2", "new_sqlite_classes": ["OAuthState"] }
+  ],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }]
 }

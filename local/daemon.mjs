@@ -60,13 +60,13 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
   env.BRIDGE_TEMP_DIR = path.join(base, 'tmp');
   if (platform === 'win32') {
     const additions = [
-      'E:\\Downloads\\Goose\\resources\\bin',
-      path.join(base, 'npm-global'),
       path.join(env.USERPROFILE ?? '', '.local', 'bin'),
+      path.join(base, 'npm-global'),
       path.join(env.APPDATA ?? '', 'npm'),
     ];
+    const trailing = [env.GOOSE_BIN_DIR || 'E:\\Downloads\\Goose\\resources\\bin'];
     const seen = new Set();
-    env.PATH = [...additions, ...(env.PATH ?? '').split(';')].filter(dir => {
+    env.PATH = [...additions, ...(env.PATH ?? '').split(';'), ...trailing].filter(dir => {
       if (!dir || seen.has(dir.toLowerCase())) return false;
       seen.add(dir.toLowerCase());
       return true;

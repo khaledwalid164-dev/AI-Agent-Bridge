@@ -33,10 +33,280 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
-export class BridgeState extends DurableObject {
+function initOAuthSchema(sql) {
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL, expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS oauth_consent_challenges (challenge_key TEXT PRIMARY KEY, nonce TEXT NOT NULL, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, scope TEXT NOT NULL, state_param TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS oauth_pin_attempts (bucket TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, first_failure_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS oauth_register_attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS oauth_used_jtis (jti TEXT PRIMARY KEY, client_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+  `);
+  const oauthClientCols = sql.exec('PRAGMA table_info(oauth_clients)').toArray();
+  const hasClientCol = name => oauthClientCols.some(c => c.name === name);
+  if (!hasClientCol('token_endpoint_auth_method')) sql.exec("ALTER TABLE oauth_clients ADD COLUMN token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none'");
+  if (!hasClientCol('jwks_json')) sql.exec('ALTER TABLE oauth_clients ADD COLUMN jwks_json TEXT');
+  if (!hasClientCol('jwks_uri')) sql.exec('ALTER TABLE oauth_clients ADD COLUMN jwks_uri TEXT');
+  if (!hasClientCol('last_used_at')) sql.exec('ALTER TABLE oauth_clients ADD COLUMN last_used_at TEXT');
+  const oauthCodeColumns = sql.exec('PRAGMA table_info(oauth_codes)').toArray();
+  if (!oauthCodeColumns.some(column => column.name === 'audience')) sql.exec("ALTER TABLE oauth_codes ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
+  const oauthTokenColumns = sql.exec('PRAGMA table_info(oauth_tokens)').toArray();
+  if (!oauthTokenColumns.some(column => column.name === 'audience')) sql.exec("ALTER TABLE oauth_tokens ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
+  if (!oauthTokenColumns.some(column => column.name === 'family_id')) sql.exec('ALTER TABLE oauth_tokens ADD COLUMN family_id TEXT');
+  const oauthRefreshColumns = sql.exec('PRAGMA table_info(oauth_refresh_tokens)').toArray();
+  if (!oauthRefreshColumns.some(column => column.name === 'family_id')) sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN family_id TEXT');
+  if (!oauthRefreshColumns.some(column => column.name === 'revoked')) sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0');
+}
+
+function pruneOAuthStorage(sql, now, nowIso) {
+  const oauthCodes = sql.exec('DELETE FROM oauth_codes WHERE expires_at < ?', nowIso).rowsWritten;
+  const oauthTokens = sql.exec('DELETE FROM oauth_tokens WHERE expires_at < ?', nowIso).rowsWritten;
+  sql.exec('DELETE FROM oauth_refresh_tokens WHERE expires_at < ?', nowIso);
+  sql.exec('DELETE FROM oauth_consent_challenges WHERE expires_at < ?', nowIso);
+  sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
+  sql.exec('DELETE FROM oauth_pin_attempts WHERE locked_until <= ? AND (first_failure_at + ?) < ?', now, OAUTH_PIN_WINDOW_MS, now);
+  sql.exec('DELETE FROM oauth_register_attempts WHERE (window_start + ?) < ?', OAUTH_REG_WINDOW_MS, now);
+  const unusedCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  sql.exec('DELETE FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ?', unusedCutoff);
+  return { oauthCodes, oauthTokens };
+}
+
+export class OAuthState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.env = env ?? {};
+    initOAuthSchema(this.ctx.storage.sql);
+  }
+
+  recordHopTelemetry() {}
+
+  registerOAuthClient({ clientId, clientName, redirectUris, tokenEndpointAuthMethod = 'none', jwks = null, jwksUri = null, rateLimitBucket = 'global' }) {
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    return this.ctx.storage.transactionSync(() => {
+      const bumpWindow = (bucket, limit) => {
+        const rec = this.ctx.storage.sql.exec('SELECT count, window_start FROM oauth_register_attempts WHERE bucket=?', bucket).toArray()[0];
+        if (!rec || (now - rec.window_start) >= OAUTH_REG_WINDOW_MS) {
+          this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_register_attempts (bucket, count, window_start) VALUES (?, 1, ?)', bucket, now);
+          return { allowed: true };
+        }
+        if (rec.count >= limit) {
+          const retryAfterSec = Math.max(1, Math.ceil((rec.window_start + OAUTH_REG_WINDOW_MS - now) / 1000));
+          return { allowed: false, retryAfterSec };
+        }
+        this.ctx.storage.sql.exec('UPDATE oauth_register_attempts SET count=count+1 WHERE bucket=?', bucket);
+        return { allowed: true };
+      };
+      const globalCheck = bumpWindow('__global__', OAUTH_REG_GLOBAL_LIMIT);
+      if (!globalCheck.allowed) return { ok: false, error: 'too_many_requests', error_description: 'Global OAuth client registration rate limit exceeded', retryAfterSec: globalCheck.retryAfterSec };
+      const bucketCheck = bumpWindow(rateLimitBucket || 'global', OAUTH_REG_BUCKET_LIMIT);
+      if (!bucketCheck.allowed) return { ok: false, error: 'too_many_requests', error_description: 'OAuth client registration rate limit exceeded', retryAfterSec: bucketCheck.retryAfterSec };
+
+      const unusedCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+      this.ctx.storage.sql.exec('DELETE FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ?', unusedCutoff);
+      const clientCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_clients').toArray()[0]?.c ?? 0;
+      if (clientCount >= MAX_OAUTH_CLIENTS) {
+        return { ok: false, error: 'client_limit_reached', error_description: 'Maximum registered OAuth client capacity reached', retryAfterSec: 300 };
+      }
+      this.ctx.storage.sql.exec(
+        'INSERT OR REPLACE INTO oauth_clients (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, jwks_json, jwks_uri, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)',
+        clientId, clientName, JSON.stringify(redirectUris), tokenEndpointAuthMethod, jwks ? JSON.stringify(jwks) : null, jwksUri, createdAt,
+      );
+      return { ok: true, client_id: clientId, client_name: clientName, redirect_uris: redirectUris, token_endpoint_auth_method: tokenEndpointAuthMethod, created_at: createdAt };
+    });
+  }
+
+  getOAuthClient(clientId) {
+    const row = this.ctx.storage.sql.exec('SELECT client_id, client_name, redirect_uris_json, token_endpoint_auth_method, jwks_json, jwks_uri, created_at FROM oauth_clients WHERE client_id=?', clientId).toArray()[0];
+    if (!row) return null;
+    return {
+      client_id: row.client_id,
+      client_name: row.client_name,
+      redirect_uris: safeJsonParse(row.redirect_uris_json, []),
+      token_endpoint_auth_method: row.token_endpoint_auth_method || 'none',
+      jwks: safeJsonParse(row.jwks_json, null),
+      jwks_uri: row.jwks_uri ?? null,
+      created_at: row.created_at,
+    };
+  }
+
+  recordOAuthConsent({ challengeKey, nonce, clientId, redirectUri, codeChallenge, scope, stateParam = '', expiresAt }) {
+    const createdAt = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO oauth_consent_challenges (challenge_key, nonce, client_id, redirect_uri, code_challenge, scope, state_param, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
+      challengeKey, nonce, clientId, redirectUri, codeChallenge, scope, stateParam, expiresAt, createdAt,
+    );
+    return { ok: true };
+  }
+
+  verifyOAuthConsent({ challengeKey, consentNonce = null }) {
+    const nowIso = new Date().toISOString();
+    const row = this.ctx.storage.sql.exec('SELECT nonce, expires_at, consumed FROM oauth_consent_challenges WHERE challenge_key=?', challengeKey).toArray()[0];
+    if (!row) return { ok: false, reason: 'consent_not_initiated' };
+    if (row.consumed !== 0) return { ok: false, reason: 'consent_already_consumed' };
+    if (row.expires_at <= nowIso) return { ok: false, reason: 'consent_expired' };
+    if (consentNonce && !timingSafeEqual(String(consentNonce), row.nonce)) {
+      return { ok: false, reason: 'consent_nonce_mismatch' };
+    }
+    return { ok: true };
+  }
+
+  consumeOAuthConsent(challengeKey) {
+    this.ctx.storage.sql.exec('UPDATE oauth_consent_challenges SET consumed=1 WHERE challenge_key=?', challengeKey);
+    return { ok: true };
+  }
+
+  checkOAuthPinRateLimit(bucket, now = Date.now()) {
+    for (const key of [bucket || 'ip:unknown', '__global__']) {
+      const rec = this.ctx.storage.sql.exec('SELECT locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
+      if (rec && rec.locked_until > now) {
+        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.locked_until - now) / 1000)) };
+      }
+    }
+    return { allowed: true };
+  }
+
+  recordOAuthPinFailure(bucket, now = Date.now()) {
+    const bump = (key, globalScale = 1) => {
+      const rec = this.ctx.storage.sql.exec('SELECT failures, first_failure_at, locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
+      const expired = !rec || (now - rec.first_failure_at) >= OAUTH_PIN_WINDOW_MS;
+      const failures = expired ? 1 : rec.failures + 1;
+      const firstFailureAt = expired ? now : rec.first_failure_at;
+      let lockedUntil = (!expired && rec.locked_until > now) ? rec.locked_until : 0;
+      const t1 = 5 * globalScale;
+      const t2 = 8 * globalScale;
+      const t3 = 10 * globalScale;
+      if (failures >= t3) lockedUntil = Math.max(lockedUntil, now + 900_000);
+      else if (failures >= t2) lockedUntil = Math.max(lockedUntil, now + 300_000);
+      else if (failures >= t1) lockedUntil = Math.max(lockedUntil, now + 60_000);
+      this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_pin_attempts (bucket, failures, first_failure_at, locked_until) VALUES (?, ?, ?, ?)', key, failures, firstFailureAt, lockedUntil);
+    };
+    this.ctx.storage.transactionSync(() => {
+      bump(bucket || 'ip:unknown', 1);
+      bump('__global__', 3);
+    });
+  }
+
+  resetOAuthPinFailures(bucket) {
+    this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE bucket=?', bucket || 'ip:unknown');
+  }
+
+  consumeOAuthJti({ jti, clientId, expiresAt }) {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
+      const res = this.ctx.storage.sql.exec('INSERT INTO oauth_used_jtis (jti, client_id, expires_at) VALUES (?, ?, ?) ON CONFLICT (jti) DO NOTHING', jti, clientId, expiresAt);
+      return { ok: res.rowsWritten === 1 };
+    });
+  }
+
+  createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, audience = '', expiresAt }) {
+    const nowIso = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      'INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, audience, expires_at, used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
+      code, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, audience, expiresAt,
+    );
+    this.ctx.storage.sql.exec('UPDATE oauth_clients SET last_used_at=? WHERE client_id=?', nowIso, clientId);
+    return { ok: true };
+  }
+
+  consumeOAuthCode({ code, clientId, redirectUri, computedChallenge }) {
+    const nowIso = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT code, client_id, redirect_uri, code_challenge, scope, audience, expires_at, used FROM oauth_codes WHERE code=?', code).toArray()[0];
+      if (!row || row.used !== 0) return { ok: false, reason: 'Authorization code already used or invalid' };
+      if (row.client_id !== clientId || row.redirect_uri !== redirectUri) return { ok: false, reason: 'Client or redirect_uri mismatch' };
+      if (row.expires_at <= nowIso) return { ok: false, reason: 'Authorization code expired' };
+      if (row.code_challenge !== computedChallenge) return { ok: false, reason: 'PKCE verification failed' };
+      this.ctx.storage.sql.exec('UPDATE oauth_codes SET used = 1 WHERE code=?', code);
+      return { ok: true, scope: row.scope, audience: row.audience };
+    });
+  }
+
+  storeOAuthToken({ tokenHash, clientId, scope, audience = '', expiresAt, refreshTokenHash = null, refreshExpiresAt = null, familyId = null }) {
+    const createdAt = new Date().toISOString();
+    const fid = familyId || crypto.randomUUID();
+    this.ctx.storage.sql.exec(
+      'INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
+      tokenHash, clientId, scope, audience, expiresAt, fid, createdAt,
+    );
+    if (refreshTokenHash && refreshExpiresAt) this.ctx.storage.sql.exec(
+      'INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)',
+      refreshTokenHash, clientId, scope, audience, refreshExpiresAt, fid, createdAt,
+    );
+    return { ok: true, family_id: fid };
+  }
+
+  rotateOAuthRefreshToken({ refreshTokenHash, newAccessTokenHash, newRefreshTokenHash, clientId, audience = null, accessExpiresAt, refreshExpiresAt }) {
+    const nowIso = new Date().toISOString();
+    const createdAt = nowIso;
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, consumed, family_id, revoked FROM oauth_refresh_tokens WHERE token_hash=?', refreshTokenHash).toArray()[0];
+      if (!row) return { ok: false };
+      if (row.consumed !== 0 || row.revoked !== 0) {
+        if (row.family_id) {
+          this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id);
+          this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id);
+          this.recordHopTelemetry(null, 'oauth_refresh_replay_revoked', { agent: row.client_id, status: 'revoked', source: 'oauth', extra: { family_id: row.family_id } });
+        }
+        return { ok: false, family_revoked: Boolean(row.family_id) };
+      }
+      if (row.expires_at <= nowIso || row.client_id !== clientId || (audience && row.audience !== audience)) return { ok: false };
+      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0 AND revoked=0', refreshTokenHash);
+      if (updated.rowsWritten !== 1) return { ok: false };
+      const fid = row.family_id || crypto.randomUUID();
+      this.ctx.storage.sql.exec('INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)', newAccessTokenHash, row.client_id, row.scope, row.audience, accessExpiresAt, fid, createdAt);
+      this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)', newRefreshTokenHash, row.client_id, row.scope, row.audience, refreshExpiresAt, fid, createdAt);
+      return { ok: true, scope: row.scope, audience: row.audience, family_id: fid };
+    });
+  }
+
+  revokeOAuthToken({ tokenHash, tokenTypeHint = null }) {
+    return this.ctx.storage.transactionSync(() => {
+      let revokedCount = 0;
+      if (!tokenTypeHint || tokenTypeHint === 'access_token') {
+        const res = this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE token_hash=? AND revoked=0', tokenHash);
+        revokedCount += res.rowsWritten;
+      }
+      if (!tokenTypeHint || tokenTypeHint === 'refresh_token') {
+        const row = this.ctx.storage.sql.exec('SELECT family_id, client_id FROM oauth_refresh_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+        if (row) {
+          if (row.family_id) {
+            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id).rowsWritten;
+            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id).rowsWritten;
+          } else {
+            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE token_hash=?', tokenHash).rowsWritten;
+          }
+        }
+      }
+      if (revokedCount > 0) {
+        this.recordHopTelemetry(null, 'oauth_token_revoked', { agent: 'oauth', status: 'revoked', source: 'oauth', extra: { token_type_hint: tokenTypeHint, count: revokedCount } });
+      }
+      return { ok: true, revoked: revokedCount > 0 };
+    });
+  }
+
+  verifyOAuthToken(tokenHash) {
+    const nowIso = new Date().toISOString();
+    const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, revoked FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+    if (!row || row.revoked !== 0 || row.expires_at <= nowIso) return { valid: false };
+    return { valid: true, client_id: row.client_id, scope: row.scope, audience: row.audience };
+  }
+
+  async alarm() {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      pruneOAuthStorage(this.ctx.storage.sql, now, new Date(now).toISOString());
+    });
+    await this.ctx.storage.setAlarm?.(now + MAINTENANCE_ALARM_MS);
+  }
+}
+
+export class BridgeState extends OAuthState {
+  constructor(ctx, env) {
+    super(ctx, env);
     this.sensitiveValues = Object.entries(this.env)
       .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
       .map(([, value]) => value);
@@ -52,14 +322,6 @@ export class BridgeState extends DurableObject {
       CREATE TABLE IF NOT EXISTS email_send_log (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sent_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS email_leases (lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS hitl_approvals (approval_id TEXT PRIMARY KEY, job_key TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, message_ts TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
-      CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT NOT NULL, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (token_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, audience TEXT NOT NULL, expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS oauth_consent_challenges (challenge_key TEXT PRIMARY KEY, nonce TEXT NOT NULL, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, scope TEXT NOT NULL, state_param TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS oauth_pin_attempts (bucket TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, first_failure_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS oauth_register_attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS oauth_used_jtis (jti TEXT PRIMARY KEY, client_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
       INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
     `);
@@ -84,20 +346,6 @@ export class BridgeState extends DurableObject {
     if (!hasHitlCol('expires_at')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN expires_at INTEGER');
     if (!hasHitlCol('consumed')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0');
     if (!hasHitlCol('consumed_at')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN consumed_at INTEGER');
-    const oauthClientCols = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_clients)').toArray();
-    const hasClientCol = name => oauthClientCols.some(c => c.name === name);
-    if (!hasClientCol('token_endpoint_auth_method')) this.ctx.storage.sql.exec("ALTER TABLE oauth_clients ADD COLUMN token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none'");
-    if (!hasClientCol('jwks_json')) this.ctx.storage.sql.exec('ALTER TABLE oauth_clients ADD COLUMN jwks_json TEXT');
-    if (!hasClientCol('jwks_uri')) this.ctx.storage.sql.exec('ALTER TABLE oauth_clients ADD COLUMN jwks_uri TEXT');
-    if (!hasClientCol('last_used_at')) this.ctx.storage.sql.exec('ALTER TABLE oauth_clients ADD COLUMN last_used_at TEXT');
-    const oauthCodeColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_codes)').toArray();
-    if (!oauthCodeColumns.some(column => column.name === 'audience')) this.ctx.storage.sql.exec("ALTER TABLE oauth_codes ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
-    const oauthTokenColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_tokens)').toArray();
-    if (!oauthTokenColumns.some(column => column.name === 'audience')) this.ctx.storage.sql.exec("ALTER TABLE oauth_tokens ADD COLUMN audience TEXT NOT NULL DEFAULT ''");
-    if (!oauthTokenColumns.some(column => column.name === 'family_id')) this.ctx.storage.sql.exec('ALTER TABLE oauth_tokens ADD COLUMN family_id TEXT');
-    const oauthRefreshColumns = this.ctx.storage.sql.exec('PRAGMA table_info(oauth_refresh_tokens)').toArray();
-    if (!oauthRefreshColumns.some(column => column.name === 'family_id')) this.ctx.storage.sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN family_id TEXT');
-    if (!oauthRefreshColumns.some(column => column.name === 'revoked')) this.ctx.storage.sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_claim ON jobs (status, next_run_at, updated_at, idempotency_key)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_lease ON jobs (status, lease_until)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
@@ -458,9 +706,10 @@ export class BridgeState extends DurableObject {
     const requestedStatuses = rawStatuses ?? ['dead_letter', 'retry_wait', 'running', 'queued'];
     const validStatuses = (Array.isArray(requestedStatuses) ? requestedStatuses : [requestedStatuses])
       .filter(s => typeof s === 'string' && allowedStatuses.has(s));
-    const rawPrefixes = prefixes ?? (prefix !== undefined ? [prefix] : []);
-    const safePrefixes = (Array.isArray(rawPrefixes) ? rawPrefixes : [rawPrefixes])
-      .filter(p => typeof p === 'string' && p.length > 0);
+    const rawPrefixes = prefixes ?? (prefix !== undefined ? [prefix] : undefined);
+    const hasExplicitPrefixFilter = rawPrefixes !== undefined;
+    const safePrefixes = (Array.isArray(rawPrefixes) ? rawPrefixes : rawPrefixes !== undefined ? [rawPrefixes] : [])
+      .filter(p => typeof p === 'string' && p.length > 0 && !/^[%_\\]+$/.test(p));
     const now = Date.now();
     let cutoffTs = null;
     if (olderThanMs !== null && olderThanMs !== undefined && Number.isFinite(Number(olderThanMs)) && Number(olderThanMs) >= 0) {
@@ -480,7 +729,7 @@ export class BridgeState extends DurableObject {
     const auditId = crypto.randomUUID();
     return this.ctx.storage.transactionSync(() => {
       const all = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,provider,target_agent,reply_target,last_error,error_details,result_json,execution_plane,updated_at FROM jobs ORDER BY updated_at ASC').toArray();
-      const matched = (hasExplicitStatusFilter && validStatuses.length === 0)
+      const matched = ((hasExplicitStatusFilter && validStatuses.length === 0) || (hasExplicitPrefixFilter && safePrefixes.length === 0))
         ? []
         : all.filter(row => {
             const statusOk = validStatuses.length === 0 || validStatuses.includes(row.status);
@@ -593,7 +842,7 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  completeJob(key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = null, lease_token = null, latency_ms = null, execution_plane = null }) {
+  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, latency_ms = null, execution_plane = null }) {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
@@ -606,6 +855,9 @@ export class BridgeState extends DurableObject {
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
       const plane = execution_plane || row.execution_plane || 'local-daemon';
       if (ok) {
+        if (exit_code !== null && exit_code !== undefined && Number(exit_code) !== 0) {
+          return { updated: false, invalid_success: true, reason: 'non_zero_exit_code' };
+        }
         const falseSuccess = detectFalseSuccessOutput(output, { mode: storedDecision?.mode });
         if (error || !provider || falseSuccess.invalid) {
           return { updated: false, invalid_success: true, reason: falseSuccess.reason || 'invalid_success' };
@@ -708,219 +960,6 @@ export class BridgeState extends DurableObject {
     });
   }
 
-  registerOAuthClient({ clientId, clientName, redirectUris, tokenEndpointAuthMethod = 'none', jwks = null, jwksUri = null, rateLimitBucket = 'global' }) {
-    const now = Date.now();
-    const createdAt = new Date(now).toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      const bumpWindow = (bucket, limit) => {
-        const rec = this.ctx.storage.sql.exec('SELECT count, window_start FROM oauth_register_attempts WHERE bucket=?', bucket).toArray()[0];
-        if (!rec || (now - rec.window_start) >= OAUTH_REG_WINDOW_MS) {
-          this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_register_attempts (bucket, count, window_start) VALUES (?, 1, ?)', bucket, now);
-          return { allowed: true };
-        }
-        if (rec.count >= limit) {
-          const retryAfterSec = Math.max(1, Math.ceil((rec.window_start + OAUTH_REG_WINDOW_MS - now) / 1000));
-          return { allowed: false, retryAfterSec };
-        }
-        this.ctx.storage.sql.exec('UPDATE oauth_register_attempts SET count=count+1 WHERE bucket=?', bucket);
-        return { allowed: true };
-      };
-      const globalCheck = bumpWindow('__global__', OAUTH_REG_GLOBAL_LIMIT);
-      if (!globalCheck.allowed) return { ok: false, error: 'too_many_requests', error_description: 'Global OAuth client registration rate limit exceeded', retryAfterSec: globalCheck.retryAfterSec };
-      const bucketCheck = bumpWindow(rateLimitBucket || 'global', OAUTH_REG_BUCKET_LIMIT);
-      if (!bucketCheck.allowed) return { ok: false, error: 'too_many_requests', error_description: 'OAuth client registration rate limit exceeded', retryAfterSec: bucketCheck.retryAfterSec };
-
-      const unusedCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
-      this.ctx.storage.sql.exec('DELETE FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ?', unusedCutoff);
-      const clientCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_clients').toArray()[0]?.c ?? 0;
-      if (clientCount >= MAX_OAUTH_CLIENTS) {
-        return { ok: false, error: 'client_limit_reached', error_description: 'Maximum registered OAuth client capacity reached', retryAfterSec: 300 };
-      }
-      this.ctx.storage.sql.exec(
-        'INSERT OR REPLACE INTO oauth_clients (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, jwks_json, jwks_uri, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)',
-        clientId, clientName, JSON.stringify(redirectUris), tokenEndpointAuthMethod, jwks ? JSON.stringify(jwks) : null, jwksUri, createdAt,
-      );
-      return { ok: true, client_id: clientId, client_name: clientName, redirect_uris: redirectUris, token_endpoint_auth_method: tokenEndpointAuthMethod, created_at: createdAt };
-    });
-  }
-
-  getOAuthClient(clientId) {
-    const row = this.ctx.storage.sql.exec('SELECT client_id, client_name, redirect_uris_json, token_endpoint_auth_method, jwks_json, jwks_uri, created_at FROM oauth_clients WHERE client_id=?', clientId).toArray()[0];
-    if (!row) return null;
-    return {
-      client_id: row.client_id,
-      client_name: row.client_name,
-      redirect_uris: safeJsonParse(row.redirect_uris_json, []),
-      token_endpoint_auth_method: row.token_endpoint_auth_method || 'none',
-      jwks: safeJsonParse(row.jwks_json, null),
-      jwks_uri: row.jwks_uri ?? null,
-      created_at: row.created_at,
-    };
-  }
-
-  recordOAuthConsent({ challengeKey, nonce, clientId, redirectUri, codeChallenge, scope, stateParam = '', expiresAt }) {
-    const createdAt = new Date().toISOString();
-    this.ctx.storage.sql.exec(
-      'INSERT OR REPLACE INTO oauth_consent_challenges (challenge_key, nonce, client_id, redirect_uri, code_challenge, scope, state_param, expires_at, consumed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
-      challengeKey, nonce, clientId, redirectUri, codeChallenge, scope, stateParam, expiresAt, createdAt,
-    );
-    return { ok: true };
-  }
-
-  verifyOAuthConsent({ challengeKey, consentNonce = null }) {
-    const nowIso = new Date().toISOString();
-    const row = this.ctx.storage.sql.exec('SELECT nonce, expires_at, consumed FROM oauth_consent_challenges WHERE challenge_key=?', challengeKey).toArray()[0];
-    if (!row) return { ok: false, reason: 'consent_not_initiated' };
-    if (row.consumed !== 0) return { ok: false, reason: 'consent_already_consumed' };
-    if (row.expires_at <= nowIso) return { ok: false, reason: 'consent_expired' };
-    if (consentNonce && !timingSafeEqual(String(consentNonce), row.nonce)) {
-      return { ok: false, reason: 'consent_nonce_mismatch' };
-    }
-    return { ok: true };
-  }
-
-  consumeOAuthConsent(challengeKey) {
-    this.ctx.storage.sql.exec('UPDATE oauth_consent_challenges SET consumed=1 WHERE challenge_key=?', challengeKey);
-    return { ok: true };
-  }
-
-  checkOAuthPinRateLimit(bucket, now = Date.now()) {
-    for (const key of [bucket || 'ip:unknown', '__global__']) {
-      const rec = this.ctx.storage.sql.exec('SELECT locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
-      if (rec && rec.locked_until > now) {
-        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.locked_until - now) / 1000)) };
-      }
-    }
-    return { allowed: true };
-  }
-
-  recordOAuthPinFailure(bucket, now = Date.now()) {
-    const bump = (key, globalScale = 1) => {
-      const rec = this.ctx.storage.sql.exec('SELECT failures, first_failure_at, locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
-      const expired = !rec || (now - rec.first_failure_at) >= OAUTH_PIN_WINDOW_MS;
-      const failures = expired ? 1 : rec.failures + 1;
-      const firstFailureAt = expired ? now : rec.first_failure_at;
-      let lockedUntil = (!expired && rec.locked_until > now) ? rec.locked_until : 0;
-      const t1 = 5 * globalScale;
-      const t2 = 8 * globalScale;
-      const t3 = 10 * globalScale;
-      if (failures >= t3) lockedUntil = Math.max(lockedUntil, now + 900_000);
-      else if (failures >= t2) lockedUntil = Math.max(lockedUntil, now + 300_000);
-      else if (failures >= t1) lockedUntil = Math.max(lockedUntil, now + 60_000);
-      this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_pin_attempts (bucket, failures, first_failure_at, locked_until) VALUES (?, ?, ?, ?)', key, failures, firstFailureAt, lockedUntil);
-    };
-    this.ctx.storage.transactionSync(() => {
-      bump(bucket || 'ip:unknown', 1);
-      bump('__global__', 3);
-    });
-  }
-
-  resetOAuthPinFailures(bucket) {
-    this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE bucket=?', bucket || 'ip:unknown');
-  }
-
-  consumeOAuthJti({ jti, clientId, expiresAt }) {
-    const now = Date.now();
-    return this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
-      const res = this.ctx.storage.sql.exec('INSERT INTO oauth_used_jtis (jti, client_id, expires_at) VALUES (?, ?, ?) ON CONFLICT (jti) DO NOTHING', jti, clientId, expiresAt);
-      return { ok: res.rowsWritten === 1 };
-    });
-  }
-
-  createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, audience = '', expiresAt }) {
-    const nowIso = new Date().toISOString();
-    this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, audience, expires_at, used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
-      code, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, audience, expiresAt,
-    );
-    this.ctx.storage.sql.exec('UPDATE oauth_clients SET last_used_at=? WHERE client_id=?', nowIso, clientId);
-    return { ok: true };
-  }
-
-  consumeOAuthCode({ code, clientId, redirectUri, computedChallenge }) {
-    const nowIso = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      const row = this.ctx.storage.sql.exec('SELECT code, client_id, redirect_uri, code_challenge, scope, audience, expires_at, used FROM oauth_codes WHERE code=?', code).toArray()[0];
-      if (!row || row.used !== 0) return { ok: false, reason: 'Authorization code already used or invalid' };
-      if (row.client_id !== clientId || row.redirect_uri !== redirectUri) return { ok: false, reason: 'Client or redirect_uri mismatch' };
-      if (row.expires_at <= nowIso) return { ok: false, reason: 'Authorization code expired' };
-      if (row.code_challenge !== computedChallenge) return { ok: false, reason: 'PKCE verification failed' };
-      this.ctx.storage.sql.exec('UPDATE oauth_codes SET used = 1 WHERE code=?', code);
-      return { ok: true, scope: row.scope, audience: row.audience };
-    });
-  }
-
-  storeOAuthToken({ tokenHash, clientId, scope, audience = '', expiresAt, refreshTokenHash = null, refreshExpiresAt = null, familyId = null }) {
-    const createdAt = new Date().toISOString();
-    const fid = familyId || crypto.randomUUID();
-    this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
-      tokenHash, clientId, scope, audience, expiresAt, fid, createdAt,
-    );
-    if (refreshTokenHash && refreshExpiresAt) this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)',
-      refreshTokenHash, clientId, scope, audience, refreshExpiresAt, fid, createdAt,
-    );
-    return { ok: true, family_id: fid };
-  }
-
-  rotateOAuthRefreshToken({ refreshTokenHash, newAccessTokenHash, newRefreshTokenHash, clientId, audience = null, accessExpiresAt, refreshExpiresAt }) {
-    const nowIso = new Date().toISOString();
-    const createdAt = nowIso;
-    return this.ctx.storage.transactionSync(() => {
-      const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, consumed, family_id, revoked FROM oauth_refresh_tokens WHERE token_hash=?', refreshTokenHash).toArray()[0];
-      if (!row) return { ok: false };
-      if (row.consumed !== 0 || row.revoked !== 0) {
-        if (row.family_id) {
-          this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id);
-          this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id);
-          this.recordHopTelemetry(null, 'oauth_refresh_replay_revoked', { agent: row.client_id, status: 'revoked', source: 'oauth', extra: { family_id: row.family_id } });
-        }
-        return { ok: false, family_revoked: Boolean(row.family_id) };
-      }
-      if (row.expires_at <= nowIso || row.client_id !== clientId || (audience && row.audience !== audience)) return { ok: false };
-      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0 AND revoked=0', refreshTokenHash);
-      if (updated.rowsWritten !== 1) return { ok: false };
-      const fid = row.family_id || crypto.randomUUID();
-      this.ctx.storage.sql.exec('INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)', newAccessTokenHash, row.client_id, row.scope, row.audience, accessExpiresAt, fid, createdAt);
-      this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)', newRefreshTokenHash, row.client_id, row.scope, row.audience, refreshExpiresAt, fid, createdAt);
-      return { ok: true, scope: row.scope, audience: row.audience, family_id: fid };
-    });
-  }
-
-  revokeOAuthToken({ tokenHash, tokenTypeHint = null }) {
-    return this.ctx.storage.transactionSync(() => {
-      let revokedCount = 0;
-      if (!tokenTypeHint || tokenTypeHint === 'access_token') {
-        const res = this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE token_hash=? AND revoked=0', tokenHash);
-        revokedCount += res.rowsWritten;
-      }
-      if (!tokenTypeHint || tokenTypeHint === 'refresh_token') {
-        const row = this.ctx.storage.sql.exec('SELECT family_id, client_id FROM oauth_refresh_tokens WHERE token_hash=?', tokenHash).toArray()[0];
-        if (row) {
-          if (row.family_id) {
-            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id).rowsWritten;
-            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id).rowsWritten;
-          } else {
-            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE token_hash=?', tokenHash).rowsWritten;
-          }
-        }
-      }
-      if (revokedCount > 0) {
-        this.recordHopTelemetry(null, 'oauth_token_revoked', { agent: 'oauth', status: 'revoked', source: 'oauth', extra: { token_type_hint: tokenTypeHint, count: revokedCount } });
-      }
-      return { ok: true, revoked: revokedCount > 0 };
-    });
-  }
-
-  verifyOAuthToken(tokenHash) {
-    const nowIso = new Date().toISOString();
-    const row = this.ctx.storage.sql.exec('SELECT client_id, scope, audience, expires_at, revoked FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
-    if (!row || row.revoked !== 0 || row.expires_at <= nowIso) return { valid: false };
-    return { valid: true, client_id: row.client_id, scope: row.scope, audience: row.audience };
-  }
-
   status() {
     this.sweepExpiredLeases();
     const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
@@ -1002,13 +1041,7 @@ export class BridgeState extends DurableObject {
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
       const jobs = this.ctx.storage.sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
       const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq NOT IN (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT ?)', MAX_AUDIT_ROWS).rowsWritten;
-      const oauthCodes = this.ctx.storage.sql.exec('DELETE FROM oauth_codes WHERE expires_at < ?', nowIso).rowsWritten;
-      const oauthTokens = this.ctx.storage.sql.exec('DELETE FROM oauth_tokens WHERE expires_at < ?', nowIso).rowsWritten;
-      this.ctx.storage.sql.exec('DELETE FROM oauth_refresh_tokens WHERE expires_at < ?', nowIso);
-      this.ctx.storage.sql.exec('DELETE FROM oauth_consent_challenges WHERE expires_at < ?', nowIso);
-      this.ctx.storage.sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
-      this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE locked_until <= ? AND (first_failure_at + ?) < ?', now, OAUTH_PIN_WINDOW_MS, now);
-      this.ctx.storage.sql.exec('DELETE FROM oauth_register_attempts WHERE (window_start + ?) < ?', OAUTH_REG_WINDOW_MS, now);
+      const { oauthCodes, oauthTokens } = pruneOAuthStorage(this.ctx.storage.sql, now, nowIso);
       return { inbound, slack, emailLogs, jobs, audits, oauthCodes, oauthTokens };
     });
   }

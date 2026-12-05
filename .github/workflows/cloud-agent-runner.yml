@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -43,12 +43,16 @@ jobs:
         if: ${{ github.event.client_payload.target_agent == 'goose' || inputs.target_agent == 'goose' }}
         env:
           GOOSE_VERSION: v1.61.1
+          GOOSE_SHA256: 34cd9a484a15564d3f462843359d24e4964ae328be3625024003d29f318e586c
         run: |
           set -euo pipefail
           install_dir="$HOME/.local/bin"
-          mkdir -p "$install_dir" "$HOME/.config/goose"
-          curl -fsSL "https://github.com/aaif-goose/goose/releases/download/${GOOSE_VERSION}/download_cli.sh" \
-            | GOOSE_VERSION="$GOOSE_VERSION" CONFIGURE=false GOOSE_BIN_DIR="$install_dir" bash
+          mkdir -p "$install_dir" "$HOME/.config/goose" /tmp/goose-dl
+          curl -fsSL "https://github.com/aaif-goose/goose/releases/download/${GOOSE_VERSION}/goose-x86_64-unknown-linux-gnu.tar.bz2" -o /tmp/goose-dl/goose.tar.bz2
+          echo "${GOOSE_SHA256}  /tmp/goose-dl/goose.tar.bz2" | sha256sum -c -
+          tar -xjf /tmp/goose-dl/goose.tar.bz2 -C /tmp/goose-dl
+          install -m 0755 /tmp/goose-dl/goose "$install_dir/goose"
+          rm -rf /tmp/goose-dl
           echo "$install_dir" >> "$GITHUB_PATH"
           cat > "$HOME/.config/goose/config.yaml" <<'YAML'
           GOOSE_PROVIDER: google
@@ -65,7 +69,7 @@ jobs:
 
       - name: Setup Python ChemEng stack when requested
         if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' || inputs.target_agent == 'chemeng-cloud' }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
