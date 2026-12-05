@@ -23,7 +23,7 @@ test('cloud runner refuses HTTP-200 completion rejection and preserves lease fen
   assert.equal(result.status, 'retry_wait');
 });
 
-test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate runner contracts, and set gemini-2.5-flash review model', () => {
+test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate runner contracts, and set gemini-3.5-flash-lite review model', () => {
   const testYml = readFileSync(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8');
   assert.match(testYml, /^\s{2}secret-scan:/m);
   assert.match(testYml, /gitleaks detect --source \. --log-opts="--all" --no-banner --exit-code 1/);
@@ -35,5 +35,5 @@ test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate run
   assert.match(runnerYml, /execution_plane:\s*'github-cloud'/);
 
   const reviewYml = readFileSync(new URL('../.github/workflows/gemini-review.yml', import.meta.url), 'utf8');
-  assert.match(reviewYml, /gemini_model:\s*'gemini-2\.5-flash'/);
+  assert.match(reviewYml, /gemini_model:\s*'gemini-3\.5-flash-lite'/);
 });
