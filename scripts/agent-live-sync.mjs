@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -191,6 +191,7 @@ function checkWranglerGuardrails(raw) {
 }
 
 function normalizeLocks(rawJson, nowMs) {
+  if (!String(rawJson ?? '').trim()) return [];
   try {
     const parsed = JSON.parse(rawJson);
     const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.locks) ? parsed.locks : []);
@@ -200,7 +201,8 @@ function normalizeLocks(rawJson, nowMs) {
       return Number.isFinite(exp) && exp > nowMs;
     });
   } catch {
-    return [];
+    // Fail closed when a non-empty lock file is corrupt so concurrent work cannot proceed unguarded.
+    return [{ owner: 'corrupt-lock-file', target: '*', task: 'Corrupt ACTIVE_LOCKS.json', expires_at: new Date(nowMs + LOCK_TTL_MS).toISOString() }];
   }
 }
 
@@ -255,7 +257,10 @@ function renderMarkdown(state) {
     : '- none';
   const statusLines = state.git.status.length ? state.git.status.slice(0, 12).map(s => `- \`${s}\``).join('\n') : '- clean';
   const lockLines = state.locks.length
-    ? state.locks.map(l => `- **${l.owner}** owns \`${l.target}\` until \`${l.expires_at}\` (${l.task || 'active work'})`).join('\n')
+    ? state.locks.map(l => {
+        const cleanTask = String(l.task || 'active work').replace(/[\r\n]+/g, ' ').replace(/#+/g, '').trim().slice(0, 140);
+        return `- **${l.owner}** owns \`${l.target}\` until \`${l.expires_at}\` (${cleanTask})`;
+      }).join('\n')
     : '- none';
   const handoffLines = state.handoffs.length ? state.handoffs.slice(-5).map(h => `- ${h}`).join('\n') : '- none';
   const keyNames = state.vault_keys.map(k => `${k.name}:${k.configured ? 'SET' : 'EMPTY'}`).join(', ') || 'none';
@@ -304,16 +309,18 @@ function buildCompactSummary(state) {
 
 function detectLockConflict({ harness, locks, primaryRepo, repo, payload }) {
   const partner = partnerOf(harness);
-  if (!partner) return null;
-  const partnerLocks = locks.filter(l => String(l.owner).toLowerCase() === partner);
-  if (partnerLocks.length === 0) return null;
+  const corruptLock = locks.find(l => l.owner === 'corrupt-lock-file');
+  const partnerLocks = partner ? locks.filter(l => String(l.owner).toLowerCase() === partner) : [];
+  const blockingLocks = corruptLock ? [corruptLock, ...partnerLocks] : partnerLocks;
+  if (blockingLocks.length === 0) return null;
   const normalizedPrimary = path.resolve(primaryRepo).toLowerCase();
   const normalizedRepo = path.resolve(repo).toLowerCase();
   const normalizedTarget = payload.targetPath ? path.resolve(repo, payload.targetPath).toLowerCase() : '';
-  const touchesPrimary = normalizedRepo === normalizedPrimary || (normalizedTarget && normalizedTarget.startsWith(normalizedPrimary));
+  const primaryPrefix = normalizedPrimary.endsWith(path.sep) ? normalizedPrimary : `${normalizedPrimary}${path.sep}`;
+  const touchesPrimary = normalizedRepo === normalizedPrimary || (normalizedTarget && (normalizedTarget === normalizedPrimary || normalizedTarget.startsWith(primaryPrefix)));
   const mutates = Boolean(normalizedTarget) || MUTATING_GIT_OR_FS_RE.test(payload.command || '');
   if (!touchesPrimary || !mutates) return null;
-  return partnerLocks.find(l => path.resolve(l.target || primaryRepo).toLowerCase() === normalizedPrimary) || partnerLocks[0];
+  return blockingLocks.find(l => path.resolve(l.target || primaryRepo).toLowerCase() === normalizedPrimary) || blockingLocks[0];
 }
 
 async function writeStateFiles(targets, state, md) {
@@ -326,13 +333,40 @@ async function writeStateFiles(targets, state, md) {
   ]));
 }
 
+async function withFileMutex(mutexPath, fn) {
+  await mkdir(path.dirname(mutexPath), { recursive: true });
+  const deadline = Date.now() + 8000;
+  let handle = null;
+  while (!handle) {
+    try {
+      handle = await open(mutexPath, 'wx');
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const info = await stat(mutexPath);
+        if (Date.now() - info.mtimeMs > 15_000) await unlink(mutexPath).catch(() => {});
+      } catch {}
+      if (Date.now() > deadline) throw new Error('Timed out acquiring ACTIVE_LOCKS mutex');
+      await new Promise(r => setTimeout(r, 15));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await handle.close().catch(() => {});
+    await unlink(mutexPath).catch(() => {});
+  }
+}
+
 async function updateLockFile(lockPath, updater) {
-  const nowMs = Date.now();
-  const existing = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs);
-  const next = updater(existing, nowMs);
-  await mkdir(path.dirname(lockPath), { recursive: true });
-  await writeFile(lockPath, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`, 'utf8');
-  return next;
+  return withFileMutex(`${lockPath}.lock`, async () => {
+    const nowMs = Date.now();
+    const existing = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs).filter(l => l.owner !== 'corrupt-lock-file');
+    const next = updater(existing, nowMs);
+    await mkdir(path.dirname(lockPath), { recursive: true });
+    await writeFile(lockPath, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`, 'utf8');
+    return next;
+  });
 }
 
 export async function runLiveSync({
@@ -498,17 +532,25 @@ async function handleMcpMessage(msg, defaultRepo) {
   }
   if (msg.method === 'tools/call') {
     const name = msg.params?.name;
-    const args = msg.params?.arguments ?? {};
+    const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
     const modeMap = { live_sync_status: 'brief', live_sync_lock: 'lock', live_sync_unlock: 'unlock' };
     if (!Object.hasOwn(modeMap, name)) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     }
+    const candidateRepo = typeof args.repo === 'string' ? args.repo : defaultRepo;
+    if (String(candidateRepo).includes('\0') || String(args.target ?? '').includes('\0')) {
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid NUL byte in path' } };
+    }
+    const resolvedCandidate = resolveDefaultRepo(candidateRepo);
+    if ((modeMap[name] === 'lock' || modeMap[name] === 'unlock') && !existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
+    }
     const res = await runLiveSync({
-      repo: args.repo || defaultRepo,
+      repo: candidateRepo,
       mode: modeMap[name],
       harness: HARNESSES.has(args.harness) ? args.harness : 'codex',
-      target: args.target || '',
-      task: args.task || '',
+      target: typeof args.target === 'string' ? args.target : '',
+      task: typeof args.task === 'string' ? args.task : '',
     });
     return reply({ content: [{ type: 'text', text: JSON.stringify({ summary: res.summary, locks: res.state.locks, branch: res.state.git.branch, worktrees: res.state.git.worktrees, guardrails_zero_cost: res.state.wrangler.zero_cost_ok }) }] });
   }

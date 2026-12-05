@@ -1,18 +1,27 @@
 const enc = new TextEncoder();
 
-export function redactSensitiveText(value, secrets = []) {
+const PEM_KEY_RE = new RegExp(`-----B${'EGIN'} [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----E${'ND'} [A-Z0-9 ]*PRIVATE KEY-----|$)`, 'g');
+
+export function redactSensitiveText(value, secrets = [], maxLength = 500) {
   let text = String(value ?? '');
   for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length >= 8) text = text.replaceAll(secret, '[REDACTED]');
+    if (typeof secret === 'string' && secret.length >= 6) text = text.replaceAll(secret, '[REDACTED]');
   }
-  return text
-    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:xapp|xoxb|xoxp)-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+  text = text
+    .replace(PEM_KEY_RE, '[PRIVATE_KEY_REDACTED]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+/gi, '$1 [REDACTED]')
+    .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
-    .replace(/\b(?:ghp_|github_pat_|ntn_)[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]')
+    .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
+    .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,}|ab_oauth_(?:refresh_)?[A-Za-z0-9_-]{16,})/g, '[TOKEN_REDACTED]')
+    .replace(/\bsecret_[A-Za-z0-9_-]{6,}/g, '[TOKEN_REDACTED]')
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[AWS_KEY_REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
+    .replace(/(?:\bBot\s+)?\b\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
-    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
-    .slice(0, 500);
+    .replace(/\b(password|passwd|passphrase|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+  return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
 }
 
 export function timingSafeEqual(a, b) {
@@ -34,8 +43,13 @@ export async function hmacSha256Hex(secret, message) {
 }
 
 export function isTimestampFresh(timestamp, maxSkewSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000)) {
-  const value = Number(timestamp);
-  return Number.isFinite(value) && Math.abs(nowSeconds - value) <= maxSkewSeconds;
+  if (typeof timestamp === 'string') {
+    const trimmed = timestamp.trim();
+    if (!/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return false;
+    const value = Number(trimmed);
+    return Number.isFinite(value) && Math.abs(nowSeconds - value) <= maxSkewSeconds;
+  }
+  return typeof timestamp === 'number' && Number.isFinite(timestamp) && Math.abs(nowSeconds - timestamp) <= maxSkewSeconds;
 }
 
 export async function verifyBridgeHmac({ rawBody, timestamp, signature, secret, nowSeconds }) {
@@ -159,17 +173,19 @@ function isBlockedIpv6(groups) {
   if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
   if (groups[0] === 0x2002 && isBlockedIpv4([groups[1] >> 8, groups[1] & 255])) return true;
   if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
-  return (groups[0] & 0xffc0) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 ||
+  return (groups[0] & 0xfe00) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 ||
     (groups[0] & 0xffc0) === 0xfec0 || (groups[0] & 0xff00) === 0xff00 ||
-    (groups[0] === 0x2001 && groups[1] === 0);
+    (groups[0] === 0x2001 && (groups[1] === 0 || groups[1] === 0x0db8));
 }
 
 export function assertPublicUrl(rawUrl) {
   let url;
   try { url = new URL(rawUrl); } catch { throw new Error('SSRF_BLOCKED: invalid URL'); }
   if (url.protocol !== 'https:') throw new Error('SSRF_BLOCKED: https required');
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+  if (url.username || url.password) throw new Error('SSRF_BLOCKED: credentials in URL are not allowed');
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.arpa') ||
+      /(?:^|\.)(?:nip\.io|sslip\.io|localtest\.me|lvh\.me|xip\.io)$/.test(host)) {
     throw new Error(`SSRF_BLOCKED: private hostname ${host}`);
   }
   const ipv4 = parseIpv4(host);

@@ -213,6 +213,21 @@ async function checkLive(invariant, fetchImpl, errors) {
   }
 }
 
+function checkSecurityCodeInvariants(repo, errors) {
+  const checks = [
+    ['src/worker.mjs', /CREATE TRIGGER\s+(?:IF NOT EXISTS\s+)?trg_no_false_success_update/i, 'Missing trg_no_false_success_update false-success trigger'],
+    ['scripts/bridge-router.mjs', /['"]--sandbox['"],\s*['"]read-only['"]/, 'Missing --sandbox read-only guard in scripts/bridge-router.mjs'],
+    ['src/mcp.mjs', /\bhasRequiredScope\b/, 'Missing per-tool hasRequiredScope check in src/mcp.mjs'],
+    ['src/security.mjs', /(?=[\s\S]*\bassertPublicUrl\b)(?=[\s\S]*0xfe00)/, 'Missing assertPublicUrl or IPv6 ULA 0xfe00 guard in src/security.mjs'],
+  ];
+  for (const [rel, pattern, message] of checks) {
+    const abs = path.join(repo, rel);
+    if (!statSync(abs, { throwIfNoEntry: false })?.isFile()) continue;
+    const text = readFileSync(abs, 'utf8');
+    if (!pattern.test(text)) errors.push(message);
+  }
+}
+
 export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', input = '', env = process.env, fetchImpl = fetch } = {}) {
   const errors = [];
   const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
@@ -227,6 +242,7 @@ export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', i
   checkAgents(repo, errors);
   checkWrangler(repo, invariant, errors);
   checkWindowsEnv(invariant, env, errors);
+  checkSecurityCodeInvariants(repo, errors);
   checkDiff(repo, mode, invariant, env, errors);
   if (mode === 'pre-tool') preToolCheck(input, invariant, errors);
   if (mode === 'pre-push' || mode === 'ci') await checkLive(invariant, fetchImpl, errors);

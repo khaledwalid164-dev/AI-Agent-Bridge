@@ -19,6 +19,10 @@ $workspaceDirs = @(
 foreach ($dir in $workspaceDirs) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
+$secretsDir = 'E:\AI-Workspace\secrets'
+if ($env:USERNAME) {
+  & icacls $secretsDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F" 2>&1 | Out-Null
+}
 
 [Environment]::SetEnvironmentVariable('OLLAMA_MODELS', 'E:\AI-Workspace\models', 'User')
 [Environment]::SetEnvironmentVariable('LLAMA_CACHE', 'E:\AI-Workspace\models', 'User')
