@@ -203,7 +203,7 @@ const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECR
 
 export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries({ ...process.env, ...extraEnv })) {
     if (v === undefined) continue;
     if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
     if (k === 'GEMINI_API_KEY' && providerName !== 'gemini' && providerName !== 'gemini-api') continue;
@@ -214,7 +214,7 @@ export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = f
     env.GOOSE_MODE = 'chat';
     env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
   }
-  return { ...env, ...extraEnv };
+  return env;
 }
 
 export async function runProvider(provider, task, options = {}) {

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { TEST_TEMP_DIR } from '../test-support/temp-dir.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
 import { runProvider } from '../scripts/bridge-router.mjs';
 import { executeGatewayTool } from '../scripts/mcp-dynamic-gateway.mjs';
@@ -40,6 +40,12 @@ test('runProvider strips bridge and connector secrets from child process env', a
     let seenCodexEnv = null;
     await runProvider({ name: 'codex', command: 'codex', args: () => ['exec', '--sandbox', 'read-only', '-'] }, 'hello', {
       platform: 'linux',
+      env: {
+        BRIDGE_SECRET: 'override-bridge-secret',
+        CF_WEBHOOK_SHARED_SECRET: 'override-webhook-secret',
+        SLACK_BOT_TOKEN: 'override-slack-token',
+        GEMINI_API_KEY: 'override-gemini-key',
+      },
       spawn: (_cmd, _args, opts) => {
         seenCodexEnv = opts.env;
         const child = new EventEmitter();
@@ -59,6 +65,7 @@ test('runProvider strips bridge and connector secrets from child process env', a
     await runProvider({ name: 'gemini', command: 'gemini', args: () => ['-p', ''] }, 'hello', {
       platform: 'linux',
       readOnly: true,
+      env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' },
       spawn: (_cmd, _args, opts) => {
         seenGeminiEnv = opts.env;
         const child = new EventEmitter();
@@ -85,11 +92,12 @@ test('routeLocalTask read-only ask blocks write-unbounded agy and sets Goose rea
   assert.equal(blockedAgy.status, 'blocked');
 
   let gooseEnv = null;
-  const cdDir = mkdtempSync(path.join(os.tmpdir(), 'goose-cd-'));
+  const cdDir = mkdtempSync(path.join(TEST_TEMP_DIR, 'goose-cd-'));
   try {
     const gooseRes = await routeLocalTask('read repo', {
       provider: 'goose',
       mode: 'ask',
+      env: { GOOSE_MODE: 'smart_approve', GOOSE_ENABLE_CODE_EXECUTION: 'true' },
       cooldownFile: path.join(cdDir, 'cooldowns.json'),
       providerOptions: {
         platform: 'linux',
@@ -126,8 +134,8 @@ test('mcp-dynamic-gateway blocks bridge_control unless BRIDGE_GATEWAY_ALLOW_CONT
 });
 
 test('agent-live-sync preserves parallel locks atomically, escapes markdown headings, fails closed on corrupt locks, and rejects non-repo targets', async t => {
-  const repo = mkdtempSync(path.join(os.tmpdir(), 'live-sync-deep-'));
-  const victim = mkdtempSync(path.join(os.tmpdir(), 'live-sync-victim-'));
+  const repo = mkdtempSync(path.join(TEST_TEMP_DIR, 'live-sync-deep-'));
+  const victim = mkdtempSync(path.join(TEST_TEMP_DIR, 'live-sync-victim-'));
   t.after(() => {
     rmSync(repo, { recursive: true, force: true });
     rmSync(victim, { recursive: true, force: true });
@@ -169,7 +177,7 @@ test('agent-live-sync preserves parallel locks atomically, escapes markdown head
 });
 
 test('drift-guardian catches removal of trg_no_false_success_update or --sandbox read-only', async t => {
-  const fakeRepo = mkdtempSync(path.join(os.tmpdir(), 'drift-inv-'));
+  const fakeRepo = mkdtempSync(path.join(TEST_TEMP_DIR, 'drift-inv-'));
   t.after(() => rmSync(fakeRepo, { recursive: true, force: true }));
   mkdirSync(path.join(fakeRepo, '.agents'), { recursive: true });
   mkdirSync(path.join(fakeRepo, 'src'), { recursive: true });

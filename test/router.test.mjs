@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { TEST_TEMP_DIR } from '../test-support/temp-dir.mjs';
 import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, parseArgs, recordCooldown, routeTask, runAutonomousPipeline, runBuilderReviewer, runParallelResearch, runProvider, runGeminiApi, runLocalLlm, PROVIDERS } from '../scripts/bridge-router.mjs';
 
 test('quota failover cools only the exhausted provider for exactly 16 minutes', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'bridge-router-'));
+  const root = await mkdtemp(path.join(TEST_TEMP_DIR, 'bridge-router-'));
   try {
     const file = path.join(root, 'cooldowns.json');
     const now = 1_800_000_000_000;
@@ -123,8 +123,7 @@ test('Windows agy discovery fails closed when only a shell shim exists', async (
 test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-pipeline execute multi-step flows', async () => {
   assert.equal(parseArgs(['--mode', 'ops', '--task', 'check']).mode, 'router');
   assert.equal(parseArgs(['--mode', 'linear', '--task', 'triage']).mode, 'router');
-  const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
-  const cooldownFile = path.join(tempRoot, `cooldown-test-${Date.now()}.json`);
+  const cooldownFile = path.join(TEST_TEMP_DIR, `cooldown-test-${Date.now()}.json`);
   const parallel = await runParallelResearch('compare catalysts', {
     providers: [{ name: 'p1' }, { name: 'p2' }],
     cooldownFile,
@@ -143,7 +142,7 @@ test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-p
   assert.equal(calls.length, 3);
   assert.match(pipeline.output, /### Plan[\s\S]*### Execution[\s\S]*### Verification/);
 
-  const failoverCooldown = path.join(tempRoot, `cooldown-failover-${Date.now()}.json`);
+  const failoverCooldown = path.join(TEST_TEMP_DIR, `cooldown-failover-${Date.now()}.json`);
   try {
     const routed = await routeTask('diagnose', {
       cooldownFile: failoverCooldown,
