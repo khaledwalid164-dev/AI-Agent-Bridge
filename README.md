@@ -1,6 +1,6 @@
 # AI-Agent-Bridge
 
-AI-Agent-Bridge (`v3.4`) is a zero-cost (`$0`), single-owner event-driven control plane for authenticated agent tasks with durable SQLite task/lease tracking (`BridgeState` + isolated `OAuthState` Durable Objects) and multi-provider failover (`Codex`, `Goose`, `Gemini`, `@deepseek-ai/dsh`, `Z.ai`, `Groq`, and Cloudflare `Workers AI`). Git stores code and approved decisions; Cloudflare SQLite Durable Objects store operational state. Slack, Notion, Linear, Telegram (voice transcription via Groq Whisper + allowlisted `/status`), and 1-minute HMAC-signed Gmail Apps Script triggers act as authenticated ingress sources. Local Windows runtime data, temporary files, logs, DSH runtime, and secrets vault are isolated inside `E:\AI-Workspace` via Windows DPAPI. See [docs/CLAIMS.md](docs/CLAIMS.md) for the exact verified capability & open-issue ledger.
+AI-Agent-Bridge is a single-owner, event-driven control plane for authenticated agent tasks. The current public `main` branch includes durable SQLite task/lease tracking (`BridgeState` + isolated `OAuthState` Durable Objects) and optional provider routing across Codex, Goose, Gemini, DeepSeek, Z.ai, Groq, and Cloudflare Workers AI. Git stores code and approved decisions; Cloudflare SQLite Durable Objects store operational state. Slack, Notion, Linear, Telegram, and signed email triggers can act as ingress sources when configured. The local Windows setup in this repository uses `E:\AI-Workspace` and DPAPI for runtime data and secrets. The project targets $0 usage on eligible free tiers; provider quotas, availability, and optional account requirements still apply. See [docs/CLAIMS.md](docs/CLAIMS.md) for verified capabilities and limits.
 
 ## Architecture
 
@@ -45,6 +45,10 @@ No paid API, Zapier, or Container service is required. Provider availability and
 | Instinct | Email-trigger source; credentials remain local |
 | Local skills | Optional Graphify, Obsidian, and council workflows |
 
+## Start here
+
+New to coding? Use the guided [Getting Started guide](docs/GETTING-STARTED.md). It explains which parts are optional, what accounts are needed, how to start with a local read-only task, and how to test the complete system without assuming that every integration is connected.
+
 ## Setup
 
 On Windows, from the repository root run:
@@ -55,9 +59,9 @@ npm test
 npx wrangler deploy --dry-run
 ```
 
-The setup script resolves its repository directory from its own location. Put large temporary clones on the mounted non-system drive with the most free space; Goose runs from its existing installation directory and is not copied into the repository.
+The setup script resolves its repository directory from its own location. Choose a workspace with enough space for logs, worktrees, models, and caches; set `AI_BRIDGE_WORKSPACE` or pass `-WorkspaceRoot` to the installer. On Khaled's machine this is `E:\AI-Workspace`. Goose remains in its existing installation directory and is not copied into the repository. A newly created Goose config defaults to chat mode with code execution disabled; an existing config is preserved.
 
-Authenticate with `npx wrangler login`, then configure each required Worker secret with `npx wrangler secret put SECRET_NAME`. Deploy with `npx wrangler deploy`. Never put secret values in this repository.
+For a self-hosted Worker, authenticate with `npx wrangler login`, configure only the secrets needed for the integrations you choose, and deploy with `npx wrangler deploy`. The live endpoint below belongs to the maintainer's instance; a new user should deploy their own Worker before sending private tasks. Never put secret values in this repository.
 
 ## Live endpoints
 
@@ -75,6 +79,14 @@ Authenticate with `npx wrangler login`, then configure each required Worker secr
 > **Queue backpressure semantics:** When queued jobs hit `MAX_QUEUED_JOBS` (`50`), HTTP REST endpoints (`/inbox`, `/a2a`) return HTTP `429` with `Retry-After: 30` and `X-Queue-Depth`, whereas MCP `bridge_dispatch` returns JSON-RPC `isError: true` (`{"error":"QUEUE_FULL",...}`) on HTTP `200` per the MCP Streamable HTTP specification.
 
 > **Audit retention:** `BridgeState` keeps a bounded rolling window of 1,000 audit rows and prunes the oldest rows transactionally on each insert. `audit_total_ever` is a counter, not an archive; this `$0` deployment does not promise historical recovery after rows age out.
+
+## Your first task
+
+After completing the Getting Started guide, send this exact message to the connected Telegram bot (or submit the same task through an authenticated MCP client):
+
+> `/router Read README.md and docs/GETTING-STARTED.md. In plain language, explain how a new user can run one read-only task, which integrations are optional, and what can incur a cost. Do not modify files. Cite the sections you used.`
+
+Expected path: authenticated ingress → Cloudflare queue and SQLite lease → local daemon claims the task → selected local/cloud provider runs it → result appears in task status and, when configured, the originating reply target. If a step is unavailable, the job should report its actual blocked/failed state; do not treat queue acceptance as completion. For a private test, use your own deployment and bot, not the shared maintainer endpoint.
 
 ## One directive, six modes
 

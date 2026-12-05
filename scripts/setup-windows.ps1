@@ -1,37 +1,56 @@
+param(
+  [string]$WorkspaceRoot = $env:AI_BRIDGE_WORKSPACE
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoRoot
 
-Write-Host '=== 1. Provision E:\AI-Workspace directories and User model/cache env vars ===' -ForegroundColor Cyan
+if ([string]::IsNullOrWhiteSpace($WorkspaceRoot)) {
+  if (Test-Path -LiteralPath 'E:\') {
+    $WorkspaceRoot = 'E:\AI-Workspace'
+  } else {
+    throw 'Choose a workspace folder first: .\scripts\setup-windows.ps1 -WorkspaceRoot "D:\AI-Workspace"'
+  }
+}
+if (-not [System.IO.Path]::IsPathRooted($WorkspaceRoot)) {
+  throw 'WorkspaceRoot must be an absolute path.'
+}
+$WorkspaceRoot = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+if ($WorkspaceRoot.Length -gt [System.IO.Path]::GetPathRoot($WorkspaceRoot).Length) {
+  $WorkspaceRoot = $WorkspaceRoot.TrimEnd('\')
+}
+$env:AI_BRIDGE_WORKSPACE = $WorkspaceRoot
+
+Write-Host "=== 1. Provision workspace directories at $WorkspaceRoot ===" -ForegroundColor Cyan
 $workspaceDirs = @(
-  'E:\AI-Workspace\logs',
-  'E:\AI-Workspace\state',
-  'E:\AI-Workspace\tmp',
-  'E:\AI-Workspace\worktrees',
-  'E:\AI-Workspace\backups',
-  'E:\AI-Workspace\models',
-  'E:\AI-Workspace\chemeng-runs',
-  'E:\AI-Workspace\outputs',
-  'E:\AI-Workspace\secrets',
-  'E:\AI-Workspace\npm-cache'
-)
+  'logs', 'state', 'tmp', 'worktrees', 'backups', 'models',
+  'chemeng-runs', 'outputs', 'secrets', 'npm-cache'
+) | ForEach-Object { Join-Path $WorkspaceRoot $_ }
 foreach ($dir in $workspaceDirs) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
-$secretsDir = 'E:\AI-Workspace\secrets'
+$secretsDir = Join-Path $WorkspaceRoot 'secrets'
 if ($env:USERNAME) {
   & icacls $secretsDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F" 2>&1 | Out-Null
 }
 
-[Environment]::SetEnvironmentVariable('OLLAMA_MODELS', 'E:\AI-Workspace\models', 'User')
-[Environment]::SetEnvironmentVariable('LLAMA_CACHE', 'E:\AI-Workspace\models', 'User')
-[Environment]::SetEnvironmentVariable('HF_HOME', 'E:\AI-Workspace\models', 'User')
-[Environment]::SetEnvironmentVariable('NPM_CONFIG_CACHE', 'E:\AI-Workspace\npm-cache', 'User')
-[Environment]::SetEnvironmentVariable('BRIDGE_LOG_DIR', 'E:\AI-Workspace\logs', 'User')
-[Environment]::SetEnvironmentVariable('BRIDGE_STATE_DIR', 'E:\AI-Workspace\state', 'User')
-[Environment]::SetEnvironmentVariable('BRIDGE_TEMP_DIR', 'E:\AI-Workspace\tmp', 'User')
-[Environment]::SetEnvironmentVariable('BRIDGE_WORKTREE_DIR', 'E:\AI-Workspace\worktrees', 'User')
+$workspaceEnvironment = @{
+  AI_BRIDGE_WORKSPACE = $WorkspaceRoot
+  OLLAMA_MODELS = (Join-Path $WorkspaceRoot 'models')
+  LLAMA_CACHE = (Join-Path $WorkspaceRoot 'models')
+  HF_HOME = (Join-Path $WorkspaceRoot 'models')
+  NPM_CONFIG_CACHE = (Join-Path $WorkspaceRoot 'npm-cache')
+  BRIDGE_LOG_DIR = (Join-Path $WorkspaceRoot 'logs')
+  BRIDGE_STATE_DIR = (Join-Path $WorkspaceRoot 'state')
+  BRIDGE_TEMP_DIR = (Join-Path $WorkspaceRoot 'tmp')
+  BRIDGE_WORKTREE_DIR = (Join-Path $WorkspaceRoot 'worktrees')
+}
+foreach ($entry in $workspaceEnvironment.GetEnumerator()) {
+  [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'User')
+  Set-Item -Path "Env:$($entry.Key)" -Value $entry.Value
+}
 
 Write-Host '=== 2. Verify Goose & configure local recipes ===' -ForegroundColor Cyan
 if (Get-Command goose -ErrorAction SilentlyContinue) {
@@ -45,13 +64,13 @@ $recipeDir = Join-Path $gooseDir 'recipes'
 New-Item -ItemType Directory -Force -Path $recipeDir | Out-Null
 $gooseConfig = Join-Path $gooseDir 'config.yaml'
 if (-not (Test-Path -LiteralPath $gooseConfig)) {
-  "GOOSE_MODE: smart_approve`nGOOSE_ENABLE_CODE_EXECUTION: true`n" | Out-File -Encoding utf8 -LiteralPath $gooseConfig
+  "GOOSE_MODE: chat`nGOOSE_ENABLE_CODE_EXECUTION: false`n" | Out-File -Encoding utf8 -LiteralPath $gooseConfig
 } else {
   if (-not (Select-String -LiteralPath $gooseConfig -Pattern '^GOOSE_MODE:' -Quiet)) {
-    Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_MODE: smart_approve"
+    Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_MODE: chat"
   }
   if (-not (Select-String -LiteralPath $gooseConfig -Pattern '^GOOSE_ENABLE_CODE_EXECUTION:' -Quiet)) {
-    Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_ENABLE_CODE_EXECUTION: true"
+    Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_ENABLE_CODE_EXECUTION: false"
   }
 }
 
@@ -65,35 +84,36 @@ if (-not (Test-Path -LiteralPath $ccConfig)) {
 
 Write-Host '=== 3. Register crash-safe Windows Task Scheduler daemon ===' -ForegroundColor Cyan
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
-if (-not $nodeExe) { $nodeExe = 'E:\Programs\nodejs\node.exe' }
 $daemonScript = Join-Path $repoRoot 'local\daemon.mjs'
-$dpapiVault = 'E:\AI-Workspace\secrets\master-keys.dpapi'
-$dpapiLoader = 'E:\AI-Workspace\scripts\use-vault-secret.ps1'
-if ((Test-Path -LiteralPath $dpapiVault) -and (Test-Path -LiteralPath $dpapiLoader)) {
+$dpapiVault = Join-Path $WorkspaceRoot 'secrets\master-keys.dpapi'
+$dpapiLoader = Join-Path $WorkspaceRoot 'scripts\use-vault-secret.ps1'
+if (-not $nodeExe) {
+  Write-Warning 'Node.js was not found; daemon task was not registered. Install Node.js 22+ and rerun setup.'
+} elseif (-not ((Test-Path -LiteralPath $dpapiVault) -and (Test-Path -LiteralPath $dpapiLoader))) {
+  Write-Warning "Daemon task was not registered because the DPAPI vault or loader is missing at $WorkspaceRoot. Configure the local vault first, then rerun setup."
+} else {
   $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
   if (-not $pwshExe) { $pwshExe = 'pwsh.exe' }
   $cmd = ". '$dpapiLoader' -Name 'BRIDGE_MASTER_TOKEN' -AsEnv; `$env:BRIDGE_SECRET = `$env:BRIDGE_MASTER_TOKEN; & '$nodeExe' '$daemonScript'"
   $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $repoRoot
-} else {
-  $action = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$daemonScript`"" -WorkingDirectory $repoRoot
-}
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
-try {
-  if (Get-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -ErrorAction SilentlyContinue) {
-    Set-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -Action $action -Settings $settings -ErrorAction Stop | Out-Null
-  } else {
-    $trigger = New-ScheduledTaskTrigger -AtLogOn
-    Register-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+  try {
+    if (Get-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -ErrorAction SilentlyContinue) {
+      Set-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -Action $action -Settings $settings -ErrorAction Stop | Out-Null
+    } else {
+      $trigger = New-ScheduledTaskTrigger -AtLogOn
+      Register-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
+    }
+  } catch {
+    Write-Warning "Scheduled task registration requires elevated permissions or already exists: $($_.Exception.Message)"
   }
-} catch {
-  Write-Warning "Scheduled task registration requires elevated permissions or already exists: $($_.Exception.Message)"
 }
 
 Write-Host '=== 4. Verify tests and Cloudflare dry run ===' -ForegroundColor Cyan
 npm.cmd test
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 $env:WRANGLER_SEND_METRICS = 'false'
-npx.cmd --no-install wrangler deploy --dry-run --outdir E:\AI-Workspace\tmp\wrangler-dry-run
+npx.cmd --no-install wrangler deploy --dry-run --outdir (Join-Path $WorkspaceRoot 'tmp\wrangler-dry-run')
 if ($LASTEXITCODE -ne 0) { throw 'Wrangler dry-run failed' }
 
 Write-Host '=== DONE ===' -ForegroundColor Green
