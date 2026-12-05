@@ -80,3 +80,71 @@ test('job completion records Telegram reply delivery without persisting chat ide
     globalThis.fetch = originalFetch;
   }
 });
+
+test('both completion handlers preserve Telegram answer newlines, omit the echoed task, and do not truncate at 240 chars', async () => {
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body).text);
+    return Response.json({ ok: true, result: { message_id: sent.length } });
+  };
+  const completion = async (path, auth, env) => {
+    const state = {
+      completeJob: async () => ({ updated: true, task: 'Summarize the private prompt', reply_target: 'telegram:1234567', status: 'succeeded' }),
+    };
+    const response = await handleIngress(new Request(`https://bridge.test${path}`, {
+      method: 'POST',
+      headers: { authorization: auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ idempotency_key: `telegram-${path}`, ok: true, output: `first line\n${'answer '.repeat(60)}` }),
+    }), { ...env, TELEGRAM_BOT_TOKEN: 'fixture-token', BRIDGE_STATE: { getByName: () => state } });
+    assert.equal(response.status, 200);
+  };
+  try {
+    await completion('/jobs/complete', 'Bearer daemon-secret', { CF_WEBHOOK_SHARED_SECRET: 'daemon-secret' });
+    await completion('/jobs/cloud-callback', 'Bearer callback-secret', { CLOUD_CALLBACK_SECRET: 'callback-secret' });
+    assert.equal(sent.length, 2);
+    for (const text of sent) {
+      assert.match(text, /^\[Bridge succeeded\]\nfirst line\n/);
+      assert.ok(text.length > 240);
+      assert.doesNotMatch(text, /Summarize the private prompt/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('long Telegram replies are split at newline boundaries and sent sequentially', async () => {
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  globalThis.fetch = async (_url, init) => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    const text = JSON.parse(init.body).text;
+    await new Promise(resolve => setTimeout(resolve, 2));
+    sent.push(text);
+    inFlight--;
+    return Response.json({ ok: true, result: { message_id: sent.length } });
+  };
+  const answer = Array.from({ length: 9 }, (_, i) => `Line ${i + 1}: ${'x'.repeat(600)}`).join('\n');
+  try {
+    const result = await deliverReplyTarget({
+      env: { TELEGRAM_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'telegram:1234567',
+      idempotencyKey: 'tg-long',
+      taskSummary: 'This prompt must not appear',
+      resultSummary: answer,
+      ok: true,
+      provider: 'dsh',
+    });
+    assert.deepEqual(result, { delivered: true, channel: 'telegram' });
+    assert.ok(sent.length > 1);
+    assert.ok(sent.every(chunk => chunk.length <= 3500));
+    assert.equal(maxInFlight, 1);
+    assert.equal(sent.join(''), `[Bridge succeeded]\n${answer}`);
+    assert.doesNotMatch(sent.join(''), /This prompt must not appear/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
