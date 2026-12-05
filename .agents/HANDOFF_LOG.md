@@ -129,3 +129,16 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - Added `'dsh'` & `'powershell'` harnesses to `scripts/agent-live-sync.mjs` (`--mcp --harness <name>`) and added `scripts/pwsh-bridge-sync.ps1` + Windows PowerShell 5.1 / pwsh 7 profile functions (`Sync-BridgeLive`, `Lock-BridgeWork`, `Unlock-BridgeWork`, `Get-BridgeLiveState`, `Invoke-Dsh`) + `E:\AI-Workspace\codex-home\config.toml` `--harness codex`.
 - Verified live Worker `target_agent="dsh"` -> daemon -> DPAPI -> `dsh` (`live-dsh-byok-1796509545790` -> `succeeded` `DSH_WORKER_DAEMON_LIVE_OK`), live DSH MCP (`mcp__bridge_sync__live_sync_status` + `mcp__bridge_gateway__execute_tool`), `175/176` `node --test`, `16/16` mutation tests (`scripts/mutation-test.py`), `400` fuzz checks (`0` 500s), `5/5` evals, `drift-guardian`, `gitleaks`, and `betterleaks`.
 - [2026-12-05T22:38:35.699Z] (dsh) branch `main`: modified scripts/agent-live-sync.mjs, scripts/mcp-dynamic-gateway.mjs, test/agent-live-sync.test.mjs, .agents/skills/ai-agent-bridge-live/.
+- [2026-12-05T22:58:01.833Z] (codex) branch `codex/self-healing-guarded-loop`: modified .agents/PROJECT_MEMORY.md, README.md, docs/CLAIMS.md, docs/OSS-PATTERN-ADOPTION.md.
+
+## 2026-12-06 — Scheduled bounded self-healing and Omega-6 evidence refresh
+
+- Rebased PR #44 work onto `main @ 72e933ce47bd3db9fefd1c913e22a8590097360b` after PR #47 merged. Main push CI passed: test + secret-scan `47579350149`, Drift Guardian `47579350086`, evals `47579350144`.
+- Added `scripts/register-self-heal-task.ps1`; registered current-user task `AI-Agent-Bridge-SelfHeal` at sign-in and every 15 minutes. The first scheduled attempt overlapped a test run and returned failure; a standalone scheduled rerun completed with Task Scheduler result `0`, `pass`, zero failures, `daemons_connected=1`, `control_mode=RUNNING`. Sanitized report path: `E:\AI-Workspace\logs\self-heal\latest.json`.
+- Local verification on this branch: `node --test` 184 passed / 0 failed / 1 skipped (185 total), evals 5/5, MCP gateway self-test, Bridge Doctor lint, and Drift Guardian CI all passed. Full-history Gitleaks scanned 149 commits with no findings after the evidence refresh.
+- Live `GET /status` returned HTTP 200 but only `{"ok":true,"budget":"$0"}`; it does not expose a deployment ID. Current Worker deployment version therefore remains unverified by that endpoint. The generic top-level provider `error` false-success case remains a Cloud Core finding for its owner; no new production failure was injected.
+
+## 2026-12-06 — Rebase after PR #48
+
+- `main` advanced to `f88bca9f589a45b6bb755e6c16ec68871420f921` (91 commits). The upstream change fixes fenced JSON provider-error false success in Worker + local daemon paths; main test + secret-scan `47580275137`, Drift Guardian `47580275158`, and evals `47580275201` succeeded.
+- Source regression coverage now exists; a new live Worker/Windows daemon proof is still pending. Public `/status` continues to omit a deployment ID, so source-to-live provenance is not inferred.

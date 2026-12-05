@@ -102,7 +102,7 @@ Run `node --test`. The Worker verifies Slack HMAC and replay windows before stor
 
 Run the live preflight with `npm run doctor`.
 
-For ongoing local recovery, run `npm run self-check` to inspect the live Worker, authenticated daemon connection, and verification gates. `npm run self-heal` may recreate missing `E:\AI-Workspace` runtime folders or start the existing daemon scheduled task, then reruns checks. Source changes, secret updates, deploys, and GitHub merges remain behind tests and repository review. See [safe self-healing](docs/self-healing.md) for the automatic repair boundary.
+For ongoing local recovery, run `npm run self-check` to inspect the live Worker, authenticated daemon connection, and verification gates. `npm run self-heal` may recreate missing `E:\AI-Workspace` runtime folders or start the existing daemon scheduled task, then reruns checks. On Windows, `pwsh -NoProfile -File scripts/register-self-heal-task.ps1` optionally runs this bounded repair loop at sign-in and every 15 minutes; use `-Remove` to uninstall it. Source changes, secret updates, deploys, and GitHub merges remain behind tests and repository review. See [safe self-healing](docs/self-healing.md) for the automatic repair boundary and [OSS pattern adoption](docs/OSS-PATTERN-ADOPTION.md) for upstream ideas and explicit gaps.
 
 ## Optional webhook and runner setup
 
