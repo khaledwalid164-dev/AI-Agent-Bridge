@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeOnCloud, isCloudEligible } from '../src/cloud-executor.mjs';
+import { detectFalseSuccessOutput, executeOnCloud, isCloudEligible } from '../src/cloud-executor.mjs';
+
+test('cloud rejects a fenced error envelope without rejecting ordinary explanatory output', () => {
+  const fencedError = '```json\n{"error":"requested task was not performed"}\n```';
+  assert.deepEqual(detectFalseSuccessOutput(fencedError), { invalid: true, reason: 'provider_error' });
+  assert.deepEqual(detectFalseSuccessOutput('[Cloud fallback: workers-ai] ' + fencedError), { invalid: true, reason: 'provider_error' });
+  assert.deepEqual(detectFalseSuccessOutput('Example response:\n' + fencedError), { invalid: false });
+  assert.deepEqual(detectFalseSuccessOutput('```json\n{"result":"OK"}\n```'), { invalid: false });
+});
 
 test('cloud-executor runs workers-ai directly when AI binding exists', async () => {
   const res = await executeOnCloud({

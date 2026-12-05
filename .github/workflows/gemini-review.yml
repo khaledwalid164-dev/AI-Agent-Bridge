@@ -25,7 +25,31 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Identify documentation-only pull requests
+        id: review-scope
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          paths=$(mktemp)
+          trap 'rm -f "$paths"' EXIT
+          git diff --no-renames --name-only -z "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- > "$paths"
+          docs_only=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/*.md|README.md|CHANGELOG.md|.agents/HANDOFF_LOG.md) docs_only=true ;;
+              *) docs_only=false; break ;;
+            esac
+          done < "$paths"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          if [[ "$docs_only" == true ]]; then
+            echo 'Gemini review not run: documentation-only changes.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Run clean-context Gemini CLI diff review
+        if: steps.review-scope.outputs.docs_only != 'true'
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
