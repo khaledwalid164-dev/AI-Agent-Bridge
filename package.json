@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "doctor": "node scripts/bridge-doctor.mjs"
+    "doctor": "node scripts/bridge-doctor.mjs",
+    "self-heal": "node scripts/self-heal.mjs --mode=repair",
+    "self-check": "node scripts/self-heal.mjs --mode=check"
   },
   "engines": {
     "node": ">=22"
