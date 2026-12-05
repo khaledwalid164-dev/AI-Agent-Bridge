@@ -1,6 +1,6 @@
 # AI-Agent-Bridge
 
-AI-Agent-Bridge v3.3 is a zero-cost, event-driven control plane for authenticated agent tasks. Git stores code and approved decisions; the Cloudflare SQLite Durable Object stores operational task state. Slack, Notion, and email act as authenticated triggers or read-only projections. Local Windows runtime data, temporary files, logs, and worktrees are confined to `E:\AI-Workspace` by the supplied setup and runtime configuration.
+AI-Agent-Bridge v3.3 is a zero-cost, single-owner event-driven control plane for authenticated agent tasks with durable SQLite task/lease tracking and multi-provider failover. Git stores code and approved decisions; the Cloudflare SQLite Durable Object stores operational task state. Slack, Notion, Linear, Telegram (voice transcription via Groq Whisper), and allowlisted Instinct email triggers act as authenticated triggers or projections. Local Windows runtime data, temporary files, logs, and worktrees are confined to `E:\AI-Workspace` by the supplied setup and runtime configuration. See [docs/CLAIMS.md](docs/CLAIMS.md) for the verified capability and limitations matrix.
 
 ## Architecture
 
@@ -83,7 +83,7 @@ Supported modes are `solo`, `router`, `council`, `builder-reviewer`, `parallel-r
 
 ## Verification and security
 
-Run `node --test`. The Worker verifies Slack HMAC and replay windows before storage. Bridge webhook signatures use a timestamped HMAC; Notion uses its signature header. The Worker does not trust webhook text as authorization. See [ARCHITECTURE.md](ARCHITECTURE.md), [ATTRIBUTION.md](ATTRIBUTION.md), and [deployment notes](DEPLOYMENT.md).
+Run `node --test`. The Worker verifies Slack HMAC and replay windows before storage. Bridge webhook signatures use a timestamped HMAC; Notion uses its signature header. The Worker does not trust webhook text as authorization. See [ARCHITECTURE.md](ARCHITECTURE.md), [ATTRIBUTION.md](ATTRIBUTION.md), [CLAIMS.md](docs/CLAIMS.md), and [deployment notes](DEPLOYMENT.md).
 
 Run the live preflight with `npm run doctor`.
 

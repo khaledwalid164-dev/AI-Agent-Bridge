@@ -11,10 +11,18 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
 ]);
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
+export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command/im;
 
 export function isHelperFailureOutput(value) {
   const text = String(value ?? '').trim();
-  return !text || HELPER_FAILURE_RE.test(text);
+  if (!text || HELPER_FAILURE_RE.test(text) || PROSE_RUNTIME_FAILURE_RE.test(text)) return true;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && typeof parsed.exit_code === 'number' && parsed.exit_code !== 0) {
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 export class ProviderSemaphore {
@@ -29,11 +37,13 @@ export class ProviderSemaphore {
       queue.push(resolve);
       this.#waiting.set(provider, queue);
     });
-    this.#active.set(provider, this.active(provider) + 1);
+    else this.#active.set(provider, this.active(provider) + 1);
     try { return await task(); }
     finally {
-      this.#active.set(provider, this.active(provider) - 1);
-      this.#waiting.get(provider)?.shift()?.();
+      const next = this.#waiting.get(provider)?.shift();
+      // Transfer the reserved permit directly; a newcomer cannot overtake it.
+      if (next) next();
+      else this.#active.set(provider, this.active(provider) - 1);
     }
   }
 }

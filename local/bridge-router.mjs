@@ -27,6 +27,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     throw new Error(`No local provider completed the task. ${failures.join(' | ')}`);
   }
   const canonical = aliases[provider] ?? provider;
+  if (mode === 'builder-reviewer' && canonical !== 'chatgpt' && canonical !== 'codex') {
+    return { status: 'blocked', provider: canonical, reason: 'This provider has no isolated builder and reviewer execution contract' };
+  }
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
     if (canonical === 'chatgpt' || canonical === 'codex') {
       const result = await runChatgptCodex(task, { mode, runner, ...options });
