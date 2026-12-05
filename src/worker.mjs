@@ -331,6 +331,7 @@ export class BridgeState extends OAuthState {
       CREATE TABLE IF NOT EXISTS hitl_approvals (approval_id TEXT PRIMARY KEY, job_key TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, message_ts TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
       CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
       INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
+      UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever';
     `);
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);

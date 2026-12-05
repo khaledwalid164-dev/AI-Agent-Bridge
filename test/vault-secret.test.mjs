@@ -32,3 +32,11 @@ test('DPAPI helper invokes PowerShell with shell disabled and captures the key i
 test('DPAPI helper fails closed off Windows when the key is not injected', () => {
   assert.throws(() => readVaultSecret('BRIDGE_MASTER_TOKEN', { env: {}, platform: 'linux' }), /DPAPI vault access is available on Windows only/);
 });
+
+test('readVaultSecret accepts explicit fallback via BRIDGE_SECRET env without disk plaintext secret files', () => {
+  const value = readVaultSecret('BRIDGE_MASTER_TOKEN', {
+    env: { BRIDGE_SECRET: 'memory-only-token' },
+    platform: 'linux',
+  });
+  assert.equal(value, 'memory-only-token');
+});

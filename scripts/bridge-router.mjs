@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
+import { readVaultSecret } from './lib/vault-secret.mjs';
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
@@ -14,8 +15,7 @@ const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\sta
 const DEFAULT_WORKTREE_DIR = process.env.BRIDGE_WORKTREE_DIR ?? 'E:\\AI-Workspace\\worktrees';
 const DEFAULT_TEMP_DIR = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
 const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
-const PREFERRED_SECRET_PATH = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
-const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
+const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 
 export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b/im;
 const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|local execution helper exited|before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
@@ -72,9 +72,14 @@ export async function runLocalLlm(task, options = {}) {
 
 export async function runWorkersAi(task, options = {}) {
   let secret = options.secret ?? process.env.BRIDGE_SECRET ?? '';
-  if (!secret) {
-    const file = process.env.BRIDGE_SECRET_FILE ?? (existsSync(PREFERRED_SECRET_PATH) ? PREFERRED_SECRET_PATH : FALLBACK_SECRET_PATH);
-    try { secret = (await readFile(file, 'utf8')).trim(); } catch {}
+  if (!secret && process.env.BRIDGE_SECRET_FILE && existsSync(process.env.BRIDGE_SECRET_FILE)) {
+    try { secret = (await readFile(process.env.BRIDGE_SECRET_FILE, 'utf8')).trim(); } catch {}
+  }
+  if (!secret && process.platform === 'win32') {
+    try { secret = readVaultSecret('BRIDGE_MASTER_TOKEN'); } catch {}
+  }
+  if (!secret && existsSync(FALLBACK_SECRET_PATH)) {
+    try { secret = (await readFile(FALLBACK_SECRET_PATH, 'utf8')).trim(); } catch {}
   }
   if (!secret) throw new Error('workers-ai bridge secret is not configured');
   const request = options.fetch ?? fetch;
