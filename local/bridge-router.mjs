@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { runChatgptCodex } from './providers/chatgpt-codex-bridge.mjs';
+import { runDshHarness } from './providers/dsh-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './lib/resilience.mjs';
 import { sanitizeProviderError } from './lib/resilience.mjs';
 import { routeTask } from '../scripts/bridge-router.mjs';
@@ -9,7 +10,7 @@ export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
 export const semaphore = new ProviderSemaphore();
 export const circuitBreaker = new ProviderCircuitBreaker();
 
-const aliases = { agy: 'antigravity', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity' };
+const aliases = { agy: 'antigravity', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
   const isReadOnly = READ_ONLY_MODES.has(mode);
@@ -42,6 +43,21 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         error.stderr = result.error_details?.stderr_tail ?? '';
         error.stdout = result.error_details?.stdout_tail ?? '';
         const providerFault = /timeout|timed out|quota|429|rate[_ ]?limit|ENOENT|spawn|circuit|CreateProcessWithLogonW|provisioning service|local execution helper/i.test(result.error || '');
+        if (typeof error.exitCode === 'number' && error.exitCode !== 0 && !providerFault) {
+          error.isTaskFailure = true;
+        }
+        throw error;
+      }
+      return result;
+    }
+    if (canonical === 'dsh') {
+      const result = await runDshHarness(task, { mode, runner, ...options });
+      if (result.status === 'failed') {
+        const error = new Error(result.error);
+        error.exitCode = result.error_details?.exit_code;
+        error.stderr = result.error_details?.stderr_tail ?? '';
+        error.stdout = result.error_details?.stdout_tail ?? '';
+        const providerFault = /timeout|timed out|quota|429|rate[_ ]?limit|ENOENT|spawn|circuit|MISSING_CREDENTIAL|local execution helper/i.test(result.error || '');
         if (typeof error.exitCode === 'number' && error.exitCode !== 0 && !providerFault) {
           error.isTaskFailure = true;
         }

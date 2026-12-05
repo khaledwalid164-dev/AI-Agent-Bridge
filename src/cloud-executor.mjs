@@ -1,4 +1,5 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
+import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
@@ -12,6 +13,11 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'antigravity-runner',
   'chemeng-cloud',
   'muse',
+  'zai',
+  'nvidia-nim',
+  'sambanova',
+  'groq',
+  'llm-mesh',
 ]);
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
@@ -137,9 +143,19 @@ async function runWorkersAiDirect({ env, task, startedAt }) {
   throw new Error(`Workers AI failed: ${errors.join(' | ')}`);
 }
 
+export function hasAnyMeshKey(env = {}) {
+  return Boolean(env.ZAI_API_KEY || env.NVIDIA_NIM_API_KEY || env.SAMBANOVA_API_KEY || env.GROQ_API_KEY);
+}
+
 export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false } = {}) {
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
+  if (target === 'zai' || target === 'nvidia-nim' || target === 'sambanova' || target === 'groq') {
+    return Boolean(env[MESH_PROVIDER_CONFIGS[target].envKey] || env.AI);
+  }
+  if (target === 'llm-mesh') {
+    return Boolean(hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
+  }
   if (target === 'goose') {
     return daemonsConnected === 0;
   }
@@ -156,7 +172,7 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
     return daemonsConnected === 0;
   }
   if (target === 'chatgpt') {
-    return daemonsConnected === 0 && Boolean(fallback) && Boolean(env.GEMINI_API_KEY || env.AI);
+    return daemonsConnected === 0 && Boolean(fallback) && Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
   }
   return false;
 }
@@ -167,6 +183,35 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
 
   if (target === 'workers-ai' && env.AI) {
     return runWorkersAiDirect({ env, task: job.task, startedAt });
+  }
+
+  if (target === 'zai' || target === 'nvidia-nim' || target === 'sambanova' || target === 'groq') {
+    try {
+      return await invokeOpenAiMeshProvider(target, { task: job.task, mode: job.mode || 'router', env, fetchImpl });
+    } catch (meshErr) {
+      if (job.fallback && hasAnyMeshKey(env)) {
+        try {
+          return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+        } catch {}
+      }
+      if (env.AI && job.fallback) return runWorkersAiDirect({ env, task: job.task, startedAt });
+      throw meshErr;
+    }
+  }
+
+  if (target === 'llm-mesh') {
+    try {
+      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+    } catch (meshErr) {
+      if (env.GEMINI_API_KEY) {
+        try {
+          const geminiRes = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl });
+          return { ...geminiRes, provider: 'gemini' };
+        } catch {}
+      }
+      if (env.AI) return runWorkersAiDirect({ env, task: job.task, startedAt });
+      throw meshErr;
+    }
   }
 
   if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {

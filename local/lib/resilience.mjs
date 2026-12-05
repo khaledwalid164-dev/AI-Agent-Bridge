@@ -1,4 +1,4 @@
-export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, goose: 1, antigravity: 2, gemini: 3, 'workers-ai': 5 });
+export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 2, goose: 1, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
 
 export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'workers-ai',
@@ -8,6 +8,11 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'antigravity-runner',
   'chemeng-cloud',
   'muse',
+  'zai',
+  'nvidia-nim',
+  'sambanova',
+  'groq',
+  'llm-mesh',
 ]);
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
@@ -83,7 +88,7 @@ export function sanitizeProviderError(value, secrets = [], maxLength = 2048) {
   text = text
     .replace(PEM_KEY_RE, '[PRIVATE_KEY_REDACTED]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+/gi, '$1 [REDACTED]')
-    .replace(/\b(?:gh[pousr]_|github_pat_|xox[baprs]-|xapp-|AIza|sk-(?:ant-|proj-)?|gsk_|ntn_|secret_|(?:cfut|cfat)_|ab_oauth_(?:refresh_)?)[\w-]{10,}/g, '[REDACTED]')
+    .replace(/\b(?:gh[pousr]_|github_pat_|xox[baprs]-|xapp-|AIza|sk-(?:ant-|proj-)?|gsk_|nvapi-|ntn_|secret_|(?:cfut|cfat)_|ab_oauth_(?:refresh_)?)[\w-]{10,}/g, '[REDACTED]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED]')
     .replace(/(?:\bBot\s+)?\b\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]')
