@@ -968,28 +968,25 @@ export async function handleIngress(request, env, ctx = null) {
     }
     try {
       const doState = state();
-      const claimed = await doState.claimEvent(eventId, 'email');
-      if (claimed && typeof doState.dispatchEvent === 'function') {
-        const text = String(payload.task || payload.text || payload.subject || payload.type || `Email webhook ${eventId}`);
-        const prefix = extractCommandPrefix(text);
-        const modeRes = resolveUntrustedMode(prefix);
-        const decision = {
-          mode: modeRes.mode,
-          source: 'email-webhook',
-          correlation_id: eventId,
-          task: text,
-          untrusted_source: true,
-          ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
-        };
-        const dispatched = await doState.dispatchEvent(
-          eventId,
-          'email',
-          { ...payload, correlation_id: eventId, task: text },
-          decision,
-        );
-        await scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
-      }
-      return Response.json(claimed ? { ok: true, event_id: eventId } : { ok: true, deduped: true });
+      if (typeof doState.dispatchEvent !== 'function') return new Response('State unavailable', { status: 503 });
+      const text = String(payload.task || payload.text || payload.subject || payload.type || `Email webhook ${eventId}`);
+      const prefix = extractCommandPrefix(text);
+      const modeRes = resolveUntrustedMode(prefix);
+      const decision = {
+        mode: modeRes.mode,
+        source: 'email-webhook',
+        correlation_id: eventId,
+        task: text,
+        untrusted_source: true,
+        ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
+      };
+      const dispatched = await doState.dispatchEvent(eventId, 'email', { ...payload, correlation_id: eventId, task: text }, decision);
+      if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
+      if (dispatched.queue_full) return Response.json({ error: 'queue_full', retry_after_sec: 30 }, { status: 429, headers: { 'retry-after': '30' } });
+      if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
+      const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
+      if (!ctx?.waitUntil) await pending;
+      return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
     } catch (error) {
       console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
       return new Response('State unavailable', { status: 503 });
@@ -1020,8 +1017,7 @@ export async function handleIngress(request, env, ctx = null) {
 
   try {
     const doState = state();
-    const recorded = await doState.recordSlackEvent(event);
-    if (recorded && typeof doState.dispatchEvent === 'function' && event.text?.trim()) {
+    if (event.text?.trim() && typeof doState.dispatchEvent === 'function') {
       const prefix = extractCommandPrefix(event.text);
       const modeRes = resolveUntrustedMode(prefix);
       const decision = {
@@ -1039,7 +1035,12 @@ export async function handleIngress(request, env, ctx = null) {
         { task: event.text, correlation_id: event.eventId, slackUserId: event.slackUserId, threadTimestamp: event.threadTimestamp },
         decision,
       );
+      if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
+      if (dispatched.queue_full) return Response.json({ error: 'queue_full', retry_after_sec: 30 }, { status: 429, headers: { 'retry-after': '30' } });
+      if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
       await scheduleCloudExecutionIfEligible({ env, ctx, state, key: event.eventId, decision, dispatchResult: dispatched });
+    } else {
+      await doState.recordSlackEvent(event);
     }
     return new Response(null, { status: 200 });
   } catch {

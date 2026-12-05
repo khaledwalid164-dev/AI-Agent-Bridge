@@ -585,6 +585,7 @@ test('C1, N1, N2, N3, N7, D1: F1 prose failure block, lease fencing/redaction, a
     const termJson = await termFail.json();
     assert.equal(termJson.status, 'dead_letter');
     assert.equal(termJson.is_terminal_failure, true);
+    assert.equal((await rig.doInstance.jobStatus('sec-job-1')).is_terminal_failure, true);
 
     // D1/N1: Expired running cloud lease recovers cleanly via alarm() WITHOUT local claimNextJob!
     const cloudBody = JSON.stringify({ idempotency_key: 'cloud-stuck-1', task: 'run long github job', target_agent: 'github-runner' });
@@ -755,6 +756,9 @@ test('issue 22: false-success markers survive cloud fallback prefixes and are bl
   for (const output of [
     '[Cloud fallback: workers-ai] {"approved":false}',
     '[Cloud fallback: gemini] prose: {"ok":false}',
+    '{"error":"task was not completed"}',
+    '[Cloud fallback: workers-ai] {"error":"task was not completed"}',
+    '{"status":"failure","message":"provider failed"}',
     'review details follow\nVERDICT: REJECTED',
     'runner output {"exit_code": 7}',
   ]) assert.equal(detectFalseSuccessOutput(output).invalid, true, output);
@@ -768,6 +772,13 @@ test('issue 22: false-success markers survive cloud fallback prefixes and are bl
     assert.equal(claimed.idempotency_key, 'false-success-trigger');
     assert.throws(() => rig.db.prepare("UPDATE jobs SET status='succeeded',result_json=?,provider='workers-ai',exit_code=0,last_error=NULL WHERE idempotency_key=?").run(
       JSON.stringify('[Cloud fallback: workers-ai] {"approved":false}'), 'false-success-trigger',
+    ), /FALSE_SUCCESS_REJECTED/);
+
+    const errorDispatched = await rig.doInstance.dispatchEvent('false-error-trigger', 'test', { task: 'test' }, { mode: 'router', task: 'test' });
+    assert.equal(errorDispatched.status, 'queued');
+    rig.doInstance.claimNextJob();
+    assert.throws(() => rig.db.prepare("UPDATE jobs SET status='succeeded',result_json=?,provider='workers-ai',exit_code=0,last_error=NULL WHERE idempotency_key=?").run(
+      JSON.stringify('[Cloud fallback: workers-ai] {"error":"task was not completed"}'), 'false-error-trigger',
     ), /FALSE_SUCCESS_REJECTED/);
   } finally { rig.close(); }
 });
@@ -794,6 +805,7 @@ test('issue 24: PAUSED cloud dispatch resumes on RUNNING and due cloud retry is 
     await rig.doInstance.alarm();
     await Promise.allSettled(rig.waitUntilTasks.splice(0));
     assert.equal((await rig.doInstance.jobStatus('cloud-retry-job')).status, 'succeeded');
+    assert.equal((await rig.doInstance.jobStatus('cloud-retry-job')).is_terminal_failure, false);
     assert.equal((await rig.doInstance.jobStatus('cloud-retry-job')).execution_plane, 'cloudflare-edge');
   } finally { rig.close(); }
 });
