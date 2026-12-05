@@ -11,7 +11,7 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 - Notion collaboration hub: `4261aa68-f3c5-81ae-baa2-c829bef3eeb3` / Apps Map: `4271aa68-f3c5-812a-a4ab-d999782b43e5`.
 - Slack project channel: `C0CML04BXS6` (bot + signing configured; interactive HITL UI proof open).
 - Linear project: `P-KHA-1` (`LINEAR_API_KEY` + `LINEAR_WEBHOOK_SECRET` active & verified live on webhook `09a85929`).
-- Live Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev` (Version `5bd71aa5-d55e-4a05-92ef-59751821c2d7`).
+- Live Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev` (Version `f0f9c3e3-8c56-46a7-94cc-0ddf7345afcc`).
 
 ## Current Verified Baseline (`2026-12-05`, post-v3.5 closure)
 
@@ -24,7 +24,7 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 | Instinct Gmail 1m Bridge | **VERIFIED_LIVE** | `AI-Agent-Bridge-Instinct` Apps Script updated with `CF_HMAC_SECRET` (`BRIDGE_WEBHOOK_SECRET` deleted; `0%` trigger errors; `gmail-1a246c9b69d3a0a6` `succeeded` `INSTINCT_LIVE_GMAIL_OK`). |
 | Telegram `@khaled_bridge_2026_bot` | **VERIFIED_LIVE** | Bidirectional webhook (`tg-1796492866` `succeeded`, `telegram_reply_delivery=delivered`). |
 | Windows Read-Only CLIs | **VERIFIED_LIVE** | `Goose` CLI `E:\Downloads\Goose\resources\bin\goose.exe` (`GOOSE_MODE=chat`) & `Gemini` (`GEMINI_CLI_TRUST_WORKSPACE=false`) blocked sentinel writes (`sentinel_created=false`). |
-| GitHub CI & Scans | **GREEN** | `main` CI workflows green + `cloud-agent-runner.yml` run `47466523731` green (`GITHUB_DISPATCH_TOKEN` synced into DPAPI & Cloudflare; `23` bindings active). |
+| GitHub CI & Scans | **GREEN** | `main @ 42485dd` CI workflows green + `repository_dispatch` run `47559479780` (`live-gh-runner-v38-1796498702` -> `succeeded` `LIVE_GH_RUNNER_V38_OK`) + `workflow_dispatch` `47466523731` green (`GITHUB_DISPATCH_TOKEN` synced into DPAPI & Cloudflare; `23` bindings active). |
 | Linear & Notion Webhooks | **VERIFIED_LIVE** | Both `LINEAR_WEBHOOK_SECRET` (`len=51`, webhook `09a85929`) and `NOTION_WEBHOOK_SECRET` (`len=50`, setup window closed `409`) synced to DPAPI/Cloudflare and proven live (`401` invalid sig, `200` signed + deduped). |
 
 ## Open External Dependencies (Non-Code)
