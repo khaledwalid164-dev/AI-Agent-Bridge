@@ -30,15 +30,29 @@ test('Codex nonzero exit preserves sanitized stderr through router and daemon co
   assert.doesNotMatch(completion.error_details.stderr_tail, /\u001b\[/);
 });
 
-test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async () => {
-  const result = await runChatgptCodex('اقتباس " \' ` $() && || ;', { runner: async (provider, task, options) => {
-    assert.equal(provider.name, 'codex');
-    assert.deepEqual(provider.args(), ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']);
-    assert.equal(task, 'اقتباس " \' ` $() && || ;');
-    assert.equal(options.cwd, undefined);
-    return 'OK';
-  } });
-  assert.deepEqual(result, { status: 'succeeded', provider: 'codex', output: 'OK' });
+test('chatgpt provider passes prompt to direct Codex runner with read-only sandbox', async t => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-codex-test-'));
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const task = 'اقتباس " \' ` $() && || ;';
+  const readOnlyArgs = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
+  for (const withAuthFile of [false, true]) {
+    if (withAuthFile) writeFileSync(path.join(home, 'auth.json'), '{}');
+    const expectedArgs = withAuthFile ? ['-c', 'cli_auth_credentials_store="file"', ...readOnlyArgs] : readOnlyArgs;
+    const result = await runChatgptCodex(task, { runner: async (provider, prompt, options) => {
+      assert.equal(provider.name, 'codex');
+      assert.deepEqual(provider.args(), expectedArgs);
+      assert.equal(prompt, task);
+      assert.equal(options.cwd, undefined);
+      return 'OK';
+    } });
+    assert.deepEqual(result, { status: 'succeeded', provider: 'codex', output: 'OK' });
+  }
 });
 
 test('builder-reviewer cannot claim success without worktree and verified review', async () => {

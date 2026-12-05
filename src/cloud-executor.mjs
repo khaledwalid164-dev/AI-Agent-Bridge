@@ -53,7 +53,8 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
     return { invalid: true, reason: 'review_rejected' };
   }
   try {
-    const parsed = JSON.parse(text);
+    const fenced = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
+    const parsed = JSON.parse(fenced?.[1] ?? text);
     if (parsed === null || parsed === '') return { invalid: true, reason: 'empty_json_output' };
     if (Array.isArray(parsed)) {
       if (parsed.length === 0) return { invalid: true, reason: 'empty_json_output' };

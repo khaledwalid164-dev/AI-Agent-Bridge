@@ -63,6 +63,7 @@ test('daemon rejects top-level provider error envelopes, including cloud fallbac
   for (const output of [
     JSON.stringify({ error: 'requested README task was not performed' }),
     '[Cloud fallback: workers-ai] {"error":"requested README task was not performed"}',
+    '```json\n{"error":"requested README task was not performed"}\n```',
     JSON.stringify({ status: 'failure', message: 'provider task failed' }),
     JSON.stringify({ exit_code: 17, message: 'command failed' }),
   ]) {

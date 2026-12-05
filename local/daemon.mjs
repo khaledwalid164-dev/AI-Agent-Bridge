@@ -14,7 +14,8 @@ export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = 
 function parseProviderOutputEnvelope(output) {
   const text = String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
   try {
-    const value = JSON.parse(text);
+    const fenced = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
+    const value = JSON.parse(fenced?.[1] ?? text);
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch {
     return null;
