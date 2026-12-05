@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const defaultWorkspace = process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.homedir(), 'ai-workspace');
@@ -14,9 +15,6 @@ const stateDir = process.env.BRIDGE_STATE_DIR ?? path.join(defaultWorkspace, 'st
 const tempDir = process.env.BRIDGE_TEMP_DIR ?? path.join(defaultWorkspace, 'tmp');
 const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? path.join(defaultWorkspace, 'outputs');
 const npmCacheDir = process.env.NPM_CONFIG_CACHE ?? path.join(defaultWorkspace, 'npm-cache');
-const preferredSecretPath = path.join(defaultWorkspace, 'secrets', 'bridge-secret.txt');
-const fallbackSecretPath = path.join(process.env.USERPROFILE ?? os.homedir(), '.config', 'ai-agent-bridge', 'bridge-secret.txt');
-const secretPath = process.env.BRIDGE_SECRET_FILE ?? (existsSync(preferredSecretPath) ? preferredSecretPath : fallbackSecretPath);
 const logPath = path.join(logDir, 'daemon.log');
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_LOG_BACKUPS = 3;
@@ -285,8 +283,7 @@ async function main() {
       return true;
     }).join(path.delimiter);
   }
-  const secret = (await readFile(secretPath, 'utf8')).trim();
-  if (!secret) throw new Error('Bridge secret file is empty');
+  const secret = readVaultSecret('BRIDGE_MASTER_TOKEN');
   await log('daemon started (v3.0 hibernating-ws + 60s safety fallback)');
 
   const wsUrl = endpoint.replace(/^http/i, 'ws') + '/ws/daemon';

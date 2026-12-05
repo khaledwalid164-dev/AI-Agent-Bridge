@@ -7,6 +7,7 @@ import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, i
 import { handleIngress } from '../src/ingress.mjs';
 
 const BRIDGE_SECRET = 'omega-test-secret';
+const HMAC_SECRET = 'omega-independent-hmac-secret';
 
 function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected = 0, extraEnv = {}) {
   const jobs = new Map();
@@ -163,6 +164,7 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
 
   return {
     CF_WEBHOOK_SHARED_SECRET: BRIDGE_SECRET,
+    CF_HMAC_SECRET: HMAC_SECRET,
     MAX_QUEUED_JOBS: '50',
     ...extraEnv,
     BRIDGE_STATE: { getByName: () => stateObj },
@@ -235,7 +237,7 @@ test('3. atomic admission cap blocks 51st queued job with 429 + Retry-After + X-
   for (let i = 1; i <= 50; i += 1) {
     const ts = String(Math.floor(Date.now() / 1000));
     const body = JSON.stringify({ idempotency_key: `cap-${i}`, task: `job ${i}` });
-    const mac = createHmac('sha256', BRIDGE_SECRET).update(`${ts}.${body}`).digest('hex');
+    const mac = createHmac('sha256', HMAC_SECRET).update(`${ts}.${body}`).digest('hex');
     const r = await handleIngress(new Request('https://bridge.test/inbox', {
       method: 'POST', headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': `sha256=${mac}` }, body,
     }), env);
@@ -245,7 +247,7 @@ test('3. atomic admission cap blocks 51st queued job with 429 + Retry-After + X-
   // Idempotent replay of cap-1 MUST succeed (never 429)
   const tsReplay = String(Math.floor(Date.now() / 1000));
   const replayBody = JSON.stringify({ idempotency_key: 'cap-1', task: 'job 1' });
-  const replayMac = createHmac('sha256', BRIDGE_SECRET).update(`${tsReplay}.${replayBody}`).digest('hex');
+  const replayMac = createHmac('sha256', HMAC_SECRET).update(`${tsReplay}.${replayBody}`).digest('hex');
   const replayRes = await handleIngress(new Request('https://bridge.test/inbox', {
     method: 'POST', headers: { 'x-bridge-timestamp': tsReplay, 'x-bridge-signature': `sha256=${replayMac}` }, body: replayBody,
   }), env);
@@ -254,7 +256,7 @@ test('3. atomic admission cap blocks 51st queued job with 429 + Retry-After + X-
 
   // 51st new job MUST fail with 429 + Retry-After: 30 + X-Queue-Depth: 50
   const body51 = JSON.stringify({ idempotency_key: 'cap-51', task: 'overflow' });
-  const mac51 = createHmac('sha256', BRIDGE_SECRET).update(`${tsReplay}.${body51}`).digest('hex');
+  const mac51 = createHmac('sha256', HMAC_SECRET).update(`${tsReplay}.${body51}`).digest('hex');
   const res51 = await handleIngress(new Request('https://bridge.test/inbox', {
     method: 'POST', headers: { 'x-bridge-timestamp': tsReplay, 'x-bridge-signature': `sha256=${mac51}` }, body: body51,
   }), env);
@@ -412,7 +414,7 @@ test('11. purge-jobs supports singular status/prefix filters and ctx.waitUntil d
   for (const [key, agent] of [['drain-auto-1', 'auto'], ['drain-wai-1', 'workers-ai']]) {
     const ts = String(Math.floor(Date.now() / 1000));
     const body = JSON.stringify({ idempotency_key: key, task: `run ${key}`, target_agent: agent });
-    const mac = createHmac('sha256', BRIDGE_SECRET).update(`${ts}.${body}`).digest('hex');
+    const mac = createHmac('sha256', HMAC_SECRET).update(`${ts}.${body}`).digest('hex');
     const r = await handleIngress(new Request('https://bridge.test/inbox', {
       method: 'POST', headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': `sha256=${mac}` }, body,
     }), env, ctx);

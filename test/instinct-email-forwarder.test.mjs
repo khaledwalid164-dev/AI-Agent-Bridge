@@ -20,9 +20,10 @@ test('Instinct dry-run validates and signs without making a network request', ()
   });
 });
 
-test('Instinct accepts the DPAPI wrapper environment variable without reading a secret file', async () => {
+test('Instinct accepts only the independent HMAC key injected from the DPAPI wrapper', async () => {
   let fileRead = false;
-  const secret = await resolveWebhookSecret({ env: { BRIDGE_MASTER_TOKEN: 'vault-fixture-secret' }, read: async () => { fileRead = true; throw new Error('unexpected file read'); } });
+  const secret = await resolveWebhookSecret({ env: { CF_HMAC_SECRET: 'vault-fixture-secret' }, read: async () => { fileRead = true; throw new Error('unexpected file read'); } });
   assert.equal(secret, 'vault-fixture-secret');
   assert.equal(fileRead, false);
+  await assert.rejects(resolveWebhookSecret({ env: { BRIDGE_MASTER_TOKEN: 'daemon-only-secret' } }), /CF_HMAC_SECRET/);
 });

@@ -395,9 +395,9 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
 
 export const EXPOSE_HEADERS = 'WWW-Authenticate, Retry-After, X-Queue-Depth';
 
-export function buildWwwAuthenticateHeader(origin, { error = null, scope = null } = {}) {
+export function buildWwwAuthenticateHeader(origin, { error = null, scope = null, resourceMetadataPath = '/.well-known/oauth-protected-resource' } = {}) {
   const base = origin || 'https://ai-agent-bridge.khaledwalid164.workers.dev';
-  const parts = [`resource_metadata="${base}/.well-known/oauth-protected-resource"`];
+  const parts = [`resource_metadata="${new URL(resourceMetadataPath, base).href}"`];
   if (error) parts.push(`error="${error}"`);
   if (scope) parts.push(`scope="${scope}"`);
   return `Bearer ${parts.join(', ')}`;
@@ -489,7 +489,7 @@ export async function handleOAuthRequest(request, env, getState) {
   const path = url.pathname;
   const issuer = env.OAUTH_ISSUER || url.origin;
 
-  if (request.method === 'OPTIONS' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-authorization-server' || path === '/oauth/register' || path === '/oauth/token' || path === '/oauth/revoke')) {
+  if (request.method === 'OPTIONS' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/a2a' || path === '/.well-known/oauth-authorization-server' || path === '/oauth/register' || path === '/oauth/token' || path === '/oauth/revoke')) {
     return new Response(null, {
       status: 204,
       headers: {
@@ -502,9 +502,9 @@ export async function handleOAuthRequest(request, env, getState) {
     });
   }
 
-  if (request.method === 'GET' && path === '/.well-known/oauth-protected-resource') {
+  if (request.method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/a2a')) {
     return oauthJson({
-      resource: `${issuer}/mcp`,
+      resource: `${issuer}${path.endsWith('/a2a') ? '/a2a' : '/mcp'}`,
       authorization_servers: [issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'],
@@ -605,7 +605,13 @@ export async function handleOAuthRequest(request, env, getState) {
     if (stateParam.length > 2048) {
       return Response.json({ error: 'invalid_request', error_description: 'state parameter exceeds maximum length' }, { status: 400 });
     }
-    const resource = normalizeResourceUrl(`${issuer}/mcp`);
+    const defaultResource = normalizeResourceUrl(`${issuer}/mcp`);
+    const requestedResource = normalizeResourceUrl(params.resource);
+    const allowedResources = new Set([defaultResource, normalizeResourceUrl(`${issuer}/a2a`)]);
+    if (requestedResource && !allowedResources.has(requestedResource)) {
+      return Response.json({ error: 'invalid_target', error_description: 'resource must identify a supported Bridge endpoint' }, { status: 400 });
+    }
+    const resource = requestedResource || defaultResource;
 
     if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !/^[A-Za-z0-9\-_]{43,128}$/.test(codeChallenge) || !clientId || !redirectUri) {
       return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, valid S256 code_challenge, and S256' }, { status: 400 });
@@ -632,11 +638,6 @@ export async function handleOAuthRequest(request, env, getState) {
       }, 400);
     }
     const client = resolved.client;
-    const requestedResource = normalizeResourceUrl(params.resource);
-    if (requestedResource && requestedResource !== resource) {
-      return Response.json({ error: 'invalid_target', error_description: 'resource must identify this MCP server' }, { status: 400 });
-    }
-
     const challengeKey = await sha256Hex([clientId, redirectUri, codeChallenge, scope, stateParam, resource].join('\n'));
 
     if (request.method === 'GET') {

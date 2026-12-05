@@ -56,11 +56,12 @@ test('serves health modes and an A2A v1.0 Agent Card contract', async () => {
 test('email webhook authenticates, stores once, and deduplicates replay', async () => {
   const { createHmac } = await import('node:crypto');
   const secretValue = 'test-bridge-secret';
+  const hmacSecret = 'test-independent-hmac-secret';
   const timestamp = String(Math.floor(Date.now() / 1000));
   const body = JSON.stringify({ message_id: 'email-1' });
-  const signature = `sha256=${createHmac('sha256', secretValue).update(`${timestamp}.${body}`).digest('hex')}`;
+  const signature = `sha256=${createHmac('sha256', hmacSecret).update(`${timestamp}.${body}`).digest('hex')}`;
   const ids = new Set();
-  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, BRIDGE_STATE: { getByName: () => ({ claimEvent: async id => !ids.has(id) && (ids.add(id), true) }) } };
+  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, CF_HMAC_SECRET: hmacSecret, BRIDGE_STATE: { getByName: () => ({ claimEvent: async id => !ids.has(id) && (ids.add(id), true) }) } };
   const request = () => new Request('https://example.test/webhooks/email', { method: 'POST', body, headers: { 'x-bridge-timestamp': timestamp, 'x-bridge-signature': signature } });
   const first = await handleIngress(request(), env);
   const replay = await handleIngress(request(), env);
@@ -73,11 +74,13 @@ test('email webhook authenticates, stores once, and deduplicates replay', async 
 test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts email telemetry publicly', async () => {
   const { createHmac } = await import('node:crypto');
   const secretValue = 'test-bridge-secret';
+  const hmacSecret = 'test-independent-hmac-secret';
   const ts = String(Math.floor(Date.now() / 1000));
   const body = JSON.stringify({ idempotency_key: 'ops-1', task: '/ops restart check' });
-  const sig = `sha256=${createHmac('sha256', secretValue).update(`${ts}.${body}`).digest('hex')}`;
+  const sig = `sha256=${createHmac('sha256', hmacSecret).update(`${ts}.${body}`).digest('hex')}`;
   const env = {
     CF_WEBHOOK_SHARED_SECRET: secretValue,
+    CF_HMAC_SECRET: hmacSecret,
     BRIDGE_STATE: {
       getByName: () => ({
         status: async () => ({ control_mode: 'RUNNING', jobs: { queued: 1 }, dead_letter: 0, email: [{ provider: 'gmail', cooldown_until: 999 }], circuit_breakers: [] }),
@@ -118,7 +121,7 @@ test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts ema
   assert.equal(notionUnconfigured.status, 503);
 
   const badModeBody = JSON.stringify({ idempotency_key: 'bad-mode-1', task: 'run', mode: 'bogus-mode' });
-  const badModeSig = `sha256=${createHmac('sha256', secretValue).update(`${ts}.${badModeBody}`).digest('hex')}`;
+  const badModeSig = `sha256=${createHmac('sha256', hmacSecret).update(`${ts}.${badModeBody}`).digest('hex')}`;
   const badModeRes = await handleIngress(new Request('https://example.test/inbox', {
     method: 'POST', body: badModeBody, headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': badModeSig },
   }), env);
@@ -145,4 +148,19 @@ test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts ema
   assert.equal(slackRes.status, 200);
   assert.equal(slackDispatched.length, 1);
   assert.equal(slackDispatched[0].decision.mode, 'parallel-research');
+});
+
+test('email HMAC endpoints fail closed if the independent key is missing or equals the daemon bearer', async () => {
+  const body = JSON.stringify({ idempotency_key: 'hmac-config-check', task: 'safe probe' });
+  for (const env of [
+    { CF_WEBHOOK_SHARED_SECRET: 'daemon-only' },
+    { CF_WEBHOOK_SHARED_SECRET: 'same-secret', CF_HMAC_SECRET: 'same-secret' },
+  ]) {
+    const res = await handleIngress(new Request('https://example.test/inbox', { method: 'POST', body }), {
+      ...env,
+      BRIDGE_STATE: { getByName: () => ({}) },
+    });
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { error: 'auth_misconfigured' });
+  }
 });

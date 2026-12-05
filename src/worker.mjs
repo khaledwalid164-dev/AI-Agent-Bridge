@@ -2,8 +2,9 @@ import { DurableObject } from 'cloudflare:workers';
 import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import { handleIngress } from './ingress.mjs';
+import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
-import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
@@ -17,6 +18,12 @@ const OAUTH_REG_GLOBAL_LIMIT = 60;
 const OAUTH_PIN_WINDOW_MS = 15 * 60 * 1000;
 const WS_STALE_MS = 120_000;
 const MAX_DAEMON_WS = 16;
+const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 function safeJsonParse(raw, fallback = null) {
   if (raw == null) return fallback;
@@ -328,6 +335,7 @@ export class BridgeState extends OAuthState {
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);
     if (!hasColumn('result_json')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN result_json TEXT');
+    if (!hasColumn('exit_code')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN exit_code INTEGER');
     if (!hasColumn('provider')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN provider TEXT');
     if (!hasColumn('lease_until')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_until INTEGER');
     if (!hasColumn('lease_token')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0');
@@ -352,7 +360,7 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
-      BEFORE UPDATE OF status, result_json, last_error, provider ON jobs
+      BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
       WHEN NEW.status = 'succeeded' AND (
         NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null', '{}', '[]', '"{}"', '"[]"') OR
         NEW.last_error IS NOT NULL OR
@@ -360,6 +368,18 @@ export class BridgeState extends OAuthState {
         LOWER(NEW.result_json) LIKE '%"approved":false%' OR LOWER(NEW.result_json) LIKE '%"approved": false%' OR
         LOWER(NEW.result_json) LIKE '%"approved":"false"%' OR LOWER(NEW.result_json) LIKE '%"ok":"false"%' OR
         LOWER(NEW.result_json) LIKE '%"ok":false%' OR LOWER(NEW.result_json) LIKE '%"ok": false%' OR
+        LOWER(NEW.result_json) LIKE '%"verdict":"rejected"%' OR LOWER(NEW.result_json) LIKE '%"verdict": "rejected"%' OR
+        LOWER(NEW.result_json) LIKE '%"status":"rejected"%' OR LOWER(NEW.result_json) LIKE '%"status": "rejected"%' OR
+        LOWER(NEW.result_json) LIKE '%verdict: rejected%' OR LOWER(NEW.result_json) LIKE '%status: rejected%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":1%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 1%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":2%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 2%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":3%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 3%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":4%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 4%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":5%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 5%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":6%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 6%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":7%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 7%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":8%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 8%' OR
+        LOWER(NEW.result_json) LIKE '%"exit_code":9%' OR LOWER(NEW.result_json) LIKE '%"exit_code": 9%' OR
         LOWER(NEW.result_json) LIKE '%exited with code %' OR
         LOWER(NEW.result_json) LIKE '%module_not_found%' OR
         LOWER(NEW.result_json) LIKE '%cannot find module%' OR
@@ -369,11 +389,26 @@ export class BridgeState extends OAuthState {
         LOWER(NEW.result_json) LIKE '%no command stderr was captured%' OR
         LOWER(NEW.result_json) LIKE '%createprocesswithlogonw failed%' OR
         LOWER(NEW.result_json) LIKE '%provisioning service is unavailable%'
+        OR (NEW.exit_code IS NOT NULL AND NEW.exit_code <> 0)
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved": false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved":"false"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ok":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ok": false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ok":"false"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"verdict":"rejected"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%verdict: rejected%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"rejected"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%status: rejected%'
       )
       BEGIN
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');
       END;
     `);
+    const startupNow = Date.now();
+    this.ctx.storage.transactionSync(() => this.sweepExpiredLeases(startupNow));
+    this.ctx.waitUntil?.(this.scheduleMaintenance(startupNow).catch(() => {}));
+    if (this.controlMode() === 'RUNNING') this.ctx.waitUntil?.(this.resumeCloudJobs(startupNow).catch(() => {}));
   }
 
   async fetch(request) {
@@ -441,6 +476,17 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.sql.exec(
       "INSERT INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 1) ON CONFLICT(name) DO UPDATE SET value = value + 1",
     );
+    // Keep the enforced rolling window exact on every write; alarm pruning is
+    // only a secondary cleanup path and can be hours away under burst load.
+    this.ctx.storage.sql.exec(
+      'DELETE FROM audit_events WHERE seq <= (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?)',
+      MAX_AUDIT_ROWS,
+    );
+  }
+
+  recordSecurityEvent(event, source, details = {}) {
+    this.recordHopTelemetry(null, event, { agent: 'security', status: 'denied', source, extra: details });
+    return { recorded: true, event };
   }
 
   async scheduleMaintenance(now = Date.now(), targetAt = null) {
@@ -451,10 +497,14 @@ export class BridgeState extends OAuthState {
     const earliestMuse = this.ctx.storage.sql.exec(
       "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
     ).toArray()[0]?.next_handoff ?? null;
+    const earliestCloudRetry = this.controlMode() === 'RUNNING'
+      ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND target_agent IN (${CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',')}) AND attempts<3`).toArray()[0]?.next_retry ?? null
+      : null;
     const candidates = [now + MAINTENANCE_ALARM_MS];
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
     if (earliestLease != null) candidates.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) candidates.push(Math.max(now + 1000, earliestMuse + 1000));
+    if (earliestCloudRetry != null) candidates.push(Math.max(now + 1000, earliestCloudRetry));
     const desired = Math.min(...candidates);
     const current = await this.ctx.storage.getAlarm();
     if (!current || desired < current) await this.ctx.storage.setAlarm(desired);
@@ -500,6 +550,14 @@ export class BridgeState extends OAuthState {
       }, now);
       museExpired += 1;
     }
+    const legacyMuse = this.ctx.storage.sql.exec(
+      "SELECT idempotency_key FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL",
+    ).toArray();
+    for (const row of legacyMuse) {
+      this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error='Muse target has no configured executor; legacy handoff reconciled',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, row.idempotency_key);
+      this.recordHopTelemetry(row.idempotency_key, 'muse_legacy_handoff_reconciled', { agent: 'muse', status: 'blocked', source: 'bridge-maintenance' }, now);
+      museExpired += 1;
+    }
     return { swept, museExpired };
   }
 
@@ -509,8 +567,35 @@ export class BridgeState extends OAuthState {
 
   setControlMode(mode) {
     if (!['PAUSED', 'RUNNING', 'STOPPED'].includes(mode)) throw new Error('Invalid control mode');
+    const previous = this.controlMode();
     this.ctx.storage.sql.exec('INSERT INTO bridge_control (id, mode) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET mode=excluded.mode', mode);
+    if (previous !== 'RUNNING' && mode === 'RUNNING') {
+      const now = Date.now();
+      this.ctx.waitUntil?.(Promise.all([
+        this.resumeCloudJobs(now),
+        this.scheduleMaintenance(now),
+      ]).catch(() => {}));
+    }
     return { mode };
+  }
+
+  async resumeCloudJobs(now = Date.now()) {
+    if (this.controlMode() !== 'RUNNING') return { scheduled: 0 };
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT idempotency_key,decision_json,target_agent,execution_plane FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND next_run_at<=?)) ORDER BY updated_at,idempotency_key LIMIT 100`,
+      now,
+    ).toArray();
+    const connected = this.activeDaemonSockets(now).length;
+    let scheduled = 0;
+    for (const row of rows) {
+      const decision = { ...safeJsonParse(row.decision_json, {}), control_mode: 'RUNNING' };
+      if (row.target_agent === 'muse' || (!CLOUD_ONLY_TARGET_AGENTS.includes(row.target_agent) && row.execution_plane === 'local-daemon' && connected > 0 && !decision.fallback)) continue;
+      if (!isCloudEligible({ targetAgent: decision.target_agent || row.target_agent || 'auto', daemonsConnected: connected, env: this.env, fallback: Boolean(decision.fallback) })) continue;
+      const task = runCloudExecutionForJob({ env: this.env, state: () => this, key: row.idempotency_key, decision, daemonsConnected: connected });
+      this.ctx.waitUntil?.(task);
+      scheduled += 1;
+    }
+    return { scheduled };
   }
 
   recordSlackEvent(event) {
@@ -537,7 +622,7 @@ export class BridgeState extends OAuthState {
     return this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
   }
 
-  dispatchEvent(eventId, source, payload, decision, options = {}) {
+  async dispatchEvent(eventId, source, payload, decision, options = {}) {
     const key = String(eventId);
     const timestamp = Date.now();
     const targetAgent = decision?.target_agent ?? payload?.target_agent ?? null;
@@ -547,6 +632,11 @@ export class BridgeState extends OAuthState {
     const maxQueued = Math.max(1, Number(options.maxQueued ?? this.env.MAX_QUEUED_JOBS ?? 50));
     const handoffExpiresAt = targetAgent === 'muse'
       ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env.MUSE_HANDOFF_TTL_MS ?? MUSE_HANDOFF_TTL_MS))
+      : null;
+    const mode = decision?.mode ?? payload?.mode ?? 'router';
+    const approvalId = typeof payload?.approval_id === 'string' ? payload.approval_id : typeof decision?.approval_id === 'string' ? decision.approval_id : null;
+    const expectedTaskHash = PRIVILEGED_MODES.has(mode) && approvalId
+      ? await sha256Hex(`${key}\n${mode}\n${decision?.task ?? payload?.task ?? ''}`)
       : null;
 
     const outcome = this.ctx.storage.transactionSync(() => {
@@ -562,14 +652,31 @@ export class BridgeState extends OAuthState {
         return { deduplicated: true, idempotency_key: key, status: existing.status };
       }
 
-      const mode = this.controlMode();
-      if (mode === 'STOPPED') {
+      const controlMode = this.controlMode();
+      if (controlMode === 'STOPPED') {
         return { blocked: true, status: 'stopped', idempotency_key: key };
       }
 
       const queuedCount = this.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM jobs WHERE status IN ('queued', 'retry_wait')").toArray()[0]?.c ?? 0;
       if (queuedCount >= maxQueued) {
         return { queue_full: true, queue_depth: queuedCount, max_queued: maxQueued, retry_after_sec: 30 };
+      }
+
+      if (PRIVILEGED_MODES.has(mode)) {
+        if (!approvalId) {
+          this.recordHopTelemetry(key, 'hitl_dispatch_blocked', { agent: mode, status: 'approval_required', source }, timestamp);
+          return { blocked: true, status: 'blocked', reason: 'approval_required', idempotency_key: key };
+        }
+        const approval = this.ctx.storage.sql.exec(
+          'SELECT job_key, action, status, task_hash, expires_at, consumed FROM hitl_approvals WHERE approval_id=?', approvalId,
+        ).toArray()[0];
+        if (!approval || approval.job_key !== key || approval.action !== mode || approval.status !== 'APPROVED' || approval.consumed !== 0 || (approval.expires_at != null && approval.expires_at <= timestamp) || !approval.task_hash || !timingSafeEqual(approval.task_hash, expectedTaskHash ?? '')) {
+          this.recordHopTelemetry(key, 'hitl_dispatch_blocked', { agent: mode, status: 'approval_invalid', source }, timestamp);
+          return { blocked: true, status: 'blocked', reason: 'approval_invalid', idempotency_key: key };
+        }
+        const consumed = this.ctx.storage.sql.exec('UPDATE hitl_approvals SET consumed=1, consumed_at=? WHERE approval_id=? AND consumed=0 AND status=\'APPROVED\'', timestamp, approvalId);
+        if (consumed.rowsWritten !== 1) return { blocked: true, status: 'blocked', reason: 'approval_invalid', idempotency_key: key };
+        this.recordHopTelemetry(key, 'hitl_consumed', { agent: mode, status: 'consumed', source: 'bridge-hitl' }, timestamp);
       }
 
       this.ctx.storage.sql.exec(
@@ -586,7 +693,7 @@ export class BridgeState extends OAuthState {
         idempotency_key: key,
         status: 'queued',
         ...(handoffExpiresAt ? { handoff_expires_at: handoffExpiresAt } : {}),
-        control_mode: mode,
+        control_mode: controlMode,
         daemons_connected: this.activeDaemonSockets(timestamp).length,
       };
     });
@@ -603,8 +710,8 @@ export class BridgeState extends OAuthState {
     const claimed = this.ctx.storage.transactionSync(() => {
       if (this.controlMode() !== 'RUNNING') return null;
       const rows = this.ctx.storage.sql.exec(
-        "UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,lease_until=?,updated_at=? WHERE idempotency_key=? AND status='queued' RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target,execution_plane",
-        executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key,
+        "UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,lease_until=?,next_run_at=NULL,updated_at=? WHERE idempotency_key=? AND (status='queued' OR (status='retry_wait' AND next_run_at<=?)) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target,execution_plane",
+        executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key, now,
       ).toArray();
       const row = rows[0];
       if (!row) return null;
@@ -844,7 +951,7 @@ export class BridgeState extends OAuthState {
 
   completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, latency_ms = null, execution_plane = null }) {
     const now = Date.now();
-    return this.ctx.storage.transactionSync(() => {
+    const result = this.ctx.storage.transactionSync(() => {
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
       if (!row || row.status !== 'running') return { updated: false };
       if (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token))) {
@@ -863,8 +970,8 @@ export class BridgeState extends OAuthState {
           return { updated: false, invalid_success: true, reason: falseSuccess.reason || 'invalid_success' };
         }
         this.ctx.storage.sql.exec(
-          "UPDATE jobs SET status='succeeded',result_json=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
-          JSON.stringify(output), provider, plane, now, key,
+          "UPDATE jobs SET status='succeeded',result_json=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
+          JSON.stringify(output), exit_code, provider, plane, now, key,
         );
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: plane }, now);
         return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
@@ -874,12 +981,16 @@ export class BridgeState extends OAuthState {
       const status = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
       const sanitized = sanitizeDiagnosticError(error, error_details, this.sensitiveValues);
       this.ctx.storage.sql.exec(
-        'UPDATE jobs SET status=?,provider=?,execution_plane=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
-        status, provider, plane, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
+        'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
+        status, exit_code, provider, plane, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
       );
       this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure } }, now);
-      return { updated: true, status, is_terminal_failure: terminalFailure, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
+      return { updated: true, status, next_run_at: status === 'retry_wait' ? now + row.attempts * 60000 : null, is_terminal_failure: terminalFailure, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
     });
+    if (result?.updated && result.status === 'retry_wait') {
+      this.ctx.waitUntil?.(this.scheduleMaintenance(now, result.next_run_at).catch(() => {}));
+    }
+    return result;
   }
 
   completeExternalHandoff(key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = 'muse', latency_ms = null, execution_plane = 'muse-connector' }) {
@@ -1051,6 +1162,7 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.transactionSync(() => {
       this.sweepExpiredLeases(now);
     });
+    if (this.controlMode() === 'RUNNING') await this.resumeCloudJobs(now);
     this.pruneExpired(now);
     await this.scheduleMaintenance(now);
   }

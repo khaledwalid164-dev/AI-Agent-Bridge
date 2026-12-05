@@ -73,6 +73,8 @@ Authenticate with `npx wrangler login`, then configure each required Worker secr
 
 > **Queue backpressure semantics:** When queued jobs hit `MAX_QUEUED_JOBS` (`50`), HTTP REST endpoints (`/inbox`, `/a2a`) return HTTP `429` with `Retry-After: 30` and `X-Queue-Depth`, whereas MCP `bridge_dispatch` returns JSON-RPC `isError: true` (`{"error":"QUEUE_FULL",...}`) on HTTP `200` per the MCP Streamable HTTP specification.
 
+> **Audit retention:** `BridgeState` keeps a bounded rolling window of 1,000 audit rows and prunes the oldest rows transactionally on each insert. `audit_total_ever` is a counter, not an archive; this `$0` deployment does not promise historical recovery after rows age out.
+
 ## One directive, six modes
 
 ```powershell
