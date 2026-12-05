@@ -30,9 +30,9 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
     modelsUrl: 'https://integrate.api.nvidia.com/v1/models',
     defaultModels: Object.freeze({
-      text: Object.freeze(['moonshotai/kimi-k3.1-pro', 'deepseek-ai/deepseek-v4-pro', 'qwen/qwen3-coder-480b-a35b-instruct']),
-      coding: Object.freeze(['qwen/qwen3-coder-480b-a35b-instruct', 'moonshotai/kimi-k3.1-pro', 'deepseek-ai/deepseek-v4-pro']),
-      reasoning: Object.freeze(['moonshotai/kimi-k3.1-pro', 'deepseek-ai/deepseek-v4-pro', 'qwen/qwen3-coder-480b-a35b-instruct']),
+      text: Object.freeze(['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'minimaxai/minimax-m3.1-flash']),
+      coding: Object.freeze(['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b']),
+      reasoning: Object.freeze(['moonshotai/kimi-k3.1-pro', 'nvidia/nemotron-3-ultra-550b-a55b', 'z-ai/glm-5.3-flash']),
     }),
     timeoutMs: 60_000,
   }),
