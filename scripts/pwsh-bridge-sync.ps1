@@ -61,3 +61,10 @@ function Invoke-Dsh {
   )
   & $script:DshRunnerScript @PSBoundParameters
 }
+
+function Launch-DshDesktop {
+  [CmdletBinding()]
+  param([switch]$UseEWorkspaceHome)
+  $launcher = Join-Path $script:BridgeRepoRoot 'scripts\launch-dsh-desktop.ps1'
+  & $launcher @PSBoundParameters
+}
