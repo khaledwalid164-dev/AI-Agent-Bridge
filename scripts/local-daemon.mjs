@@ -199,7 +199,8 @@ export async function processOne(secret, options = {}) {
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return false;
   const resolvedOutDir = options.outputDir ?? outputDir;
-  const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  let safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  if (!safeName || safeName === '.' || safeName === '..') safeName = 'job_output';
   const finalFile = path.join(resolvedOutDir, `${safeName}.md`);
   const useAtomicPending = ok && !options.writeFile;
   const pendingFile = useAtomicPending ? `${finalFile}.${job.lease_token ?? 'none'}.pending` : finalFile;
@@ -234,7 +235,8 @@ export async function processOne(secret, options = {}) {
   if (useAtomicPending && ok) {
     await renameFile(pendingFile, finalFile).catch(() => {});
   }
-  await writeLog(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
+  const safeKey = String(job.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
+  await writeLog(`job=${safeKey} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${safeDiagnostic(error).replace(/[\r\n]+/g, ' ')}`}`);
   return true;
 }
 

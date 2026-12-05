@@ -27,6 +27,12 @@ function safeJsonParse(raw, fallback = null) {
   }
 }
 
+function clampInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
 export class BridgeState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -100,11 +106,13 @@ export class BridgeState extends DurableObject {
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider ON jobs
       WHEN NEW.status = 'succeeded' AND (
-        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null') OR
+        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null', '{}', '[]', '"{}"', '"[]"') OR
         NEW.last_error IS NOT NULL OR
         NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR
-        NEW.result_json LIKE '%"approved":false%' OR NEW.result_json LIKE '%"approved": false%' OR
-        NEW.result_json LIKE '%"ok":false%' OR NEW.result_json LIKE '%"ok": false%' OR
+        LOWER(NEW.result_json) LIKE '%"approved":false%' OR LOWER(NEW.result_json) LIKE '%"approved": false%' OR
+        LOWER(NEW.result_json) LIKE '%"approved":"false"%' OR LOWER(NEW.result_json) LIKE '%"ok":"false"%' OR
+        LOWER(NEW.result_json) LIKE '%"ok":false%' OR LOWER(NEW.result_json) LIKE '%"ok": false%' OR
+        LOWER(NEW.result_json) LIKE '%exited with code %' OR
         LOWER(NEW.result_json) LIKE '%module_not_found%' OR
         LOWER(NEW.result_json) LIKE '%cannot find module%' OR
         LOWER(NEW.result_json) LIKE '%traceback (most recent call last):%' OR
@@ -311,7 +319,7 @@ export class BridgeState extends DurableObject {
         return { blocked: true, status: 'stopped', idempotency_key: key };
       }
 
-      const queuedCount = this.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM jobs WHERE status = 'queued'").toArray()[0]?.c ?? 0;
+      const queuedCount = this.ctx.storage.sql.exec("SELECT COUNT(*) AS c FROM jobs WHERE status IN ('queued', 'retry_wait')").toArray()[0]?.c ?? 0;
       if (queuedCount >= maxQueued) {
         return { queue_full: true, queue_depth: queuedCount, max_queued: maxQueued, retry_after_sec: 30 };
       }
@@ -409,12 +417,12 @@ export class BridgeState extends DurableObject {
 
   listJobs({ status = null, provider = null, limit = 50, offset = 0 } = {}) {
     this.sweepExpiredLeases();
-    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
-    const safeOffset = Math.max(0, Number(offset) || 0);
+    const safeLimit = clampInt(limit, 50, 1, 100);
+    const safeOffset = clampInt(offset, 0, 0, 1_000_000);
     const clauses = [];
     const params = [];
-    if (status) { clauses.push('status = ?'); params.push(status); }
-    if (provider) { clauses.push('provider = ?'); params.push(provider); }
+    if (typeof status === 'string' && status.trim()) { clauses.push('status = ?'); params.push(status.trim()); }
+    if (typeof provider === 'string' && provider.trim()) { clauses.push('provider = ?'); params.push(provider.trim()); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM jobs ${where}`, ...params).toArray()[0]?.total ?? 0;
     const rows = this.ctx.storage.sql.exec(
@@ -499,8 +507,8 @@ export class BridgeState extends DurableObject {
   }
 
   listAudits({ limit = 50, offset = 0, eventType = null } = {}) {
-    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
-    const safeOffset = Math.max(0, Number(offset) || 0);
+    const safeLimit = clampInt(limit, 50, 1, 100);
+    const safeOffset = clampInt(offset, 0, 0, 1_000_000);
     const clauses = [];
     const params = [];
     if (typeof eventType === 'string' && eventType.trim()) {
@@ -591,9 +599,6 @@ export class BridgeState extends DurableObject {
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
       if (!row || row.status !== 'running') return { updated: false };
       if (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token))) {
-        return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
-      }
-      if (lease_token !== null && lease_token !== undefined && Number(lease_token) !== Number(row.lease_token)) {
         return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
       }
       const storedPayload = safeJsonParse(row.payload_json, {});

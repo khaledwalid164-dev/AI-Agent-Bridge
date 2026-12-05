@@ -48,7 +48,24 @@ async function readBridgeSecret() {
   return (await readFile(file, 'utf8')).trim();
 }
 
+const GATEWAY_BRIDGE_ALLOWLIST = new Set([
+  'bridge_status',
+  'bridge_dispatch',
+  'bridge_job_status',
+  'bridge_job_result',
+  'bridge_jobs_list',
+  'bridge_audit_list',
+  'bridge_email_route',
+  'bridge_email_release',
+]);
+
 export async function executeGatewayTool(toolName, args = {}, options = {}) {
+  if (toolName === 'bridge_control' && process.env.BRIDGE_GATEWAY_ALLOW_CONTROL !== '1') {
+    throw new Error('bridge_control is disabled through mcp-dynamic-gateway unless BRIDGE_GATEWAY_ALLOW_CONTROL=1');
+  }
+  if (toolName.startsWith('bridge_') && !GATEWAY_BRIDGE_ALLOWLIST.has(toolName) && toolName !== 'bridge_control') {
+    throw new Error(`Tool "${toolName}" is not in the mcp-dynamic-gateway allowlist`);
+  }
   if (toolName.startsWith('bridge_')) {
     const secret = options.secret ?? await readBridgeSecret();
     const requestFn = options.fetch ?? fetch;

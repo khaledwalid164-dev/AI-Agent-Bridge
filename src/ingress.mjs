@@ -202,7 +202,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
     const fileMetaRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(message.voice.file_id)}`);
     const fileMeta = await fileMetaRes.json().catch(() => null);
     const filePath = fileMeta?.result?.file_path;
-    if (filePath) {
+    if (typeof filePath === 'string' && /^[A-Za-z0-9_./-]{1,256}$/.test(filePath) && !filePath.includes('..')) {
       const audioRes = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${filePath}`);
       if (audioRes.ok) {
         const audioBlob = await audioRes.blob();
@@ -248,7 +248,8 @@ export async function handleIngress(request, env, ctx = null) {
   const oauthResponse = await handleOAuthRequest(request, env, state);
   if (oauthResponse) return oauthResponse;
 
-  if (request.method === 'GET' && path === '/health') {
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
     return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
   }
   if (request.method === 'GET' && path === '/ws/daemon') {
@@ -304,11 +305,16 @@ export async function handleIngress(request, env, ctx = null) {
     const statuses = d.statuses ?? (d.status !== undefined ? [d.status] : undefined);
     const prefixes = d.prefixes ?? (d.prefix !== undefined ? [d.prefix] : undefined);
     const olderThanMs = d.older_than_ms ?? (d.older_than_seconds !== undefined ? Number(d.older_than_seconds) * 1000 : null);
+    const hasFilter = statuses !== undefined || prefixes !== undefined || olderThanMs !== null || Boolean(d.older_than ?? d.before) || d.confirm_all === true;
+    if (!hasFilter) {
+      return Response.json({ error: 'purge-jobs requires an explicit filter or confirm_all=true' }, { status: 400 });
+    }
     return Response.json(await state().purgeJobs({
       statuses,
       prefixes,
       olderThan: d.older_than ?? d.before ?? null,
       olderThanMs,
+      confirmAll: d.confirm_all === true,
       actor: 'admin-api',
     }));
   }
@@ -347,7 +353,13 @@ export async function handleIngress(request, env, ctx = null) {
       }
       const params = body.params ?? {};
       const key = params.id || params.idempotency_key;
-      const text = params.message?.parts?.map(part => part.text ?? '').join('\n') || params.task || '';
+      if (params.message !== undefined && params.message !== null && typeof params.message === 'object' && params.message.parts !== undefined && !Array.isArray(params.message.parts)) {
+        return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'message.parts must be an array' } }, { status: 400 });
+      }
+      const partsText = Array.isArray(params.message?.parts)
+        ? params.message.parts.map(part => (part && typeof part === 'object' && typeof part.text === 'string' ? part.text : '')).filter(Boolean).join('\n')
+        : '';
+      const text = partsText || params.task || '';
       if (typeof key !== 'string' || !key) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'id is required' } }, { status: 400 });
       }

@@ -180,7 +180,9 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   let finalFile = null;
   if (succeeded) {
     await mkdir(outputDir, { recursive: true });
-    const filename = `${key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100)}.md`;
+    let safeBase = key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+    if (!safeBase || safeBase === '.' || safeBase === '..') safeBase = 'job_output';
+    const filename = `${safeBase}.md`;
     finalFile = path.join(outputDir, filename);
     pendingFile = path.join(outputDir, `${filename}.${lease ?? 'none'}.pending`);
     await writeFile(pendingFile, `# Bridge task result\n\n${result.output}\n`, 'utf8');
@@ -252,8 +254,9 @@ async function main() {
     draining = true;
     try {
       const count = await drainConcurrentJobs({ secret, onResult: async result => {
-        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret])}` : '';
-        await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${result.idempotency_key} status=${result.status}${error}\n`);
+        const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
+        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
+        await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
       } });
       if (count === 0) lastPoll = Date.now();
     } finally { draining = false; }

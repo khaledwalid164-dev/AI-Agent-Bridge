@@ -10,10 +10,13 @@ export const semaphore = new ProviderSemaphore();
 export const circuitBreaker = new ProviderCircuitBreaker();
 
 const aliases = { agy: 'antigravity', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity' };
+const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
+  const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
     for (const candidate of ['chatgpt', 'goose', 'gemini', 'workers-ai']) {
+      if (isReadOnly && !executeProvider && !runner && candidate === 'antigravity') continue;
       try {
         const result = executeProvider
           ? await executeProvider(candidate, task, { mode, ...options })
@@ -46,7 +49,19 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
       return result;
     }
-    const result = await routeTask(task, { targetAgent: provider === 'antigravity' ? 'agy' : provider, ...options });
+    if (isReadOnly && (canonical === 'antigravity' || canonical === 'agy') && process.env.BRIDGE_ALLOW_WRITE !== '1') {
+      return { status: 'blocked', provider: canonical, reason: 'Antigravity CLI has no enforced read-only sandbox for read-only modes' };
+    }
+    const readOnlyEnv = isReadOnly
+      ? { GOOSE_MODE: 'chat', GOOSE_ENABLE_CODE_EXECUTION: 'false', GEMINI_CLI_TRUST_WORKSPACE: 'false' }
+      : {};
+    const result = await routeTask(task, {
+      targetAgent: provider === 'antigravity' ? 'agy' : provider,
+      mode,
+      readOnly: isReadOnly,
+      ...options,
+      env: { ...readOnlyEnv, ...(options.env ?? {}) },
+    });
     return { status: 'succeeded', provider: result.provider, output: result.output };
   }));
 }

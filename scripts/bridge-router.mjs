@@ -204,7 +204,25 @@ export async function runProvider(provider, task, options = {}) {
       throw new Error(`${provider.name} has only a shell shim; install its direct executable or Node entry point`);
     } else if (shim) command = shim;
   }
-  const env = { ...process.env, GEMINI_CLI_TRUST_WORKSPACE: 'true', ...(options.env ?? {}) };
+const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY|GROQ_API_KEY)$/i;
+
+function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
+    if (k === 'GEMINI_API_KEY' && providerName !== 'gemini' && providerName !== 'gemini-api') continue;
+    env[k] = v;
+  }
+  env.GEMINI_CLI_TRUST_WORKSPACE = readOnly ? 'false' : (env.GEMINI_CLI_TRUST_WORKSPACE ?? 'true');
+  if (readOnly && providerName === 'goose') {
+    env.GOOSE_MODE = 'chat';
+    env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
+  }
+  return { ...env, ...extraEnv };
+}
+
+  const env = buildSanitizedChildEnv(provider.name, options.env, options.readOnly === true);
   if (platform === 'win32') delete env.TERM;
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
   const useStdinPipe = ['codex', 'goose', 'gemini', 'ollama'].includes(provider.name);
@@ -258,7 +276,11 @@ export async function routeTask(task, options = {}) {
         ? await options.runProvider(provider, task)
         : provider.run
           ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs })
-          : await runProvider(provider, task, options.providerOptions);
+          : await runProvider(provider, task, {
+              ...(options.providerOptions ?? {}),
+              ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
+              env: { ...(options.providerOptions?.env ?? {}), ...(options.env ?? {}) },
+            });
       if (!String(output ?? '').trim()) throw new Error(`${provider.name} returned empty output`);
       assertValidOutput(provider.name, output);
       return { provider: provider.name, output };

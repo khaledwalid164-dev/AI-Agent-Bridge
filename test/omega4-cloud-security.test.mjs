@@ -697,3 +697,110 @@ test('Hardened SSRF, redaction, timestamp parsing, OAuth PKCE/DCR limits, Linear
     rig.close();
   }
 });
+
+test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coercion, retry_wait queue cap, false-success variants, and trigger defense', async () => {
+  const rig = createRealDurableObjectEnv({ MAX_QUEUED_JOBS: '2' });
+  rig.doInstance.setControlMode('RUNNING');
+  rig.doInstance.activeDaemonSockets = () => [{ send: () => {}, close: () => {} }];
+  try {
+    assert.equal((await rig.call('/health', { method: 'HEAD' })).status, 200);
+
+    // A2A non-array parts or null element returns JSON-RPC 400 instead of 500
+    for (const badMsg of [{ parts: 'abc' }, { parts: [null] }]) {
+      const res = await rig.postJson('/a2a', {
+        jsonrpc: '2.0', id: 1, method: 'message/send',
+        params: { id: 'a2a-bad-1', message: badMsg },
+      }, { authorization: `Bearer ${DAEMON_SECRET}` });
+      assert.equal(res.status, 400);
+    }
+
+    // Empty POST /admin/purge-jobs is rejected instead of wiping all jobs
+    const emptyPurge = await rig.postJson('/admin/purge-jobs', {}, { authorization: `Bearer ${DAEMON_SECRET}` });
+    assert.equal(emptyPurge.status, 400);
+
+    // Fuzz listJobs / listAudits extreme values without SQLITE_MISMATCH or primitive error
+    const fuzzedJobs = rig.doInstance.listJobs({ limit: 'NaN', offset: 1e308, status: { toString: 1 }, provider: [] });
+    assert.equal(fuzzedJobs.limit, 50);
+    assert.equal(fuzzedJobs.offset, 1_000_000);
+    const fuzzedAudits = rig.doInstance.listAudits({ limit: -9, offset: 1.5, eventType: { a: 1 } });
+    assert.equal(fuzzedAudits.limit, 1);
+    assert.equal(fuzzedAudits.offset, 1);
+
+    // Extended false-success variants + SQLite trigger enforcement
+    await rig.postJson('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'fs-var-1', task: 'test', target_agent: 'codex' } } }, { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json' });
+    const claim1 = await (await rig.postJson('/jobs/claim-next', {}, { authorization: `Bearer ${DAEMON_SECRET}` })).json();
+    for (const variant of ['\u200b', 'null', '{}', '[]', '{"Approved":false}', '{"approved":"false"}', 'Process exited with code 1']) {
+      const rejectRes = await rig.postJson('/jobs/complete', {
+        idempotency_key: 'fs-var-1', lease_token: claim1.job.lease_token, ok: true, output: variant, provider: 'codex',
+      }, { authorization: `Bearer ${DAEMON_SECRET}` });
+      assert.equal(rejectRes.status, 409, `Expected 409 for variant ${variant}`);
+      assert.equal((await rejectRes.json()).invalid_success, true);
+    }
+    assert.throws(() => {
+      rig.db.prepare("UPDATE jobs SET status='succeeded', result_json='{}', last_error=NULL, provider='codex' WHERE idempotency_key='fs-var-1'").run();
+    }, /FALSE_SUCCESS_REJECTED/);
+
+    // Complete job with non-terminal failure -> retry_wait, and verify retry_wait counts toward MAX_QUEUED_JOBS=2
+    const badHb = await rig.postJson('/jobs/heartbeat', { job_id: 'fs-var-1', lease_token: 999999 }, { authorization: `Bearer ${DAEMON_SECRET}` });
+    assert.equal(badHb.status, 409);
+    const goodHb = await rig.postJson('/jobs/heartbeat', { job_id: 'fs-var-1', lease_token: claim1.job.lease_token, extend_seconds: 120 }, { authorization: `Bearer ${DAEMON_SECRET}` });
+    assert.equal(goodHb.status, 200);
+    await rig.postJson('/jobs/complete', {
+      idempotency_key: 'fs-var-1', lease_token: claim1.job.lease_token, ok: false, error: 'transient network glitch', provider: 'codex',
+    }, { authorization: `Bearer ${DAEMON_SECRET}` });
+    assert.equal((await rig.doInstance.jobStatus('fs-var-1')).status, 'retry_wait');
+
+    const q2 = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(JSON.stringify({ idempotency_key: 'cap-rw-2', task: 'two' })) }, body: JSON.stringify({ idempotency_key: 'cap-rw-2', task: 'two' }) });
+    assert.equal(q2.status, 200);
+    const q3 = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(JSON.stringify({ idempotency_key: 'cap-rw-3', task: 'three' })) }, body: JSON.stringify({ idempotency_key: 'cap-rw-3', task: 'three' }) });
+    assert.equal(q3.status, 429);
+
+    // OAuth oversized state (>2048), >32KiB OAuth body, PKCE plain rejection, redirect_uri mismatch on token, and non-string client_id array rejection
+    const overOAuth = await rig.call('/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [REDIRECT_URI], client_name: 'a'.repeat(33_000) }),
+    });
+    assert.equal(overOAuth.status, 400);
+
+    const reg = await rig.postJson('/oauth/register', { redirect_uris: [REDIRECT_URI, `${REDIRECT_URI}2`] });
+    const { client_id: cid } = await reg.json();
+    const plainRes = await rig.call(`/oauth/authorize?${new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, response_type: 'code', code_challenge: 'A'.repeat(43), code_challenge_method: 'plain' })}`);
+    assert.equal(plainRes.status, 400);
+
+    const verifierGood = 'v'.repeat(43);
+    const chGood = await sha256Base64Url(verifierGood);
+    const gGood = await rig.call(`/oauth/authorize?${new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, response_type: 'code', code_challenge: chGood, code_challenge_method: 'S256', state: 'st1' })}`);
+    const nonceGood = (await gGood.text()).match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1];
+    const authGood = await rig.call('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: chGood, code_challenge_method: 'S256', state: 'st1', consent_nonce: nonceGood, pin: OWNER_PIN }),
+    });
+    const codeGood = new URL(authGood.headers.get('location')).searchParams.get('code');
+    const wrongRedirTok = await rig.postJson('/oauth/token', {
+      grant_type: 'authorization_code', code: codeGood, client_id: cid, redirect_uri: `${REDIRECT_URI}2`, code_verifier: verifierGood,
+    });
+    assert.equal(wrongRedirTok.status, 400);
+
+    // Slack action invalid signature rejection (kills M03)
+    const slackRig = createRealDurableObjectEnv({ SLACK_SIGNING_SECRET: 'slack-sec' });
+    try {
+      const badSlackAct = await slackRig.call('/webhooks/slack/actions', {
+        method: 'POST',
+        headers: { 'x-slack-request-timestamp': String(Math.floor(Date.now() / 1000)), 'x-slack-signature': 'v0=' + '0'.repeat(64), 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'payload=%7B%7D',
+      });
+      assert.equal(badSlackAct.status, 401);
+    } finally {
+      slackRig.close();
+    }
+
+    const bigState = await rig.call(`/oauth/authorize?${new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, response_type: 'code', code_challenge: 'A'.repeat(43), code_challenge_method: 'S256', state: 'x'.repeat(2049) })}`);
+    assert.equal(bigState.status, 400);
+    const arrClient = await rig.postJson('/oauth/token', { grant_type: 'authorization_code', code: 'x', client_id: [cid], redirect_uri: REDIRECT_URI, code_verifier: 'v'.repeat(43) });
+    assert.equal(arrClient.status, 400);
+  } finally {
+    rig.close();
+  }
+});

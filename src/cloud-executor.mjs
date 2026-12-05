@@ -16,21 +16,32 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
-export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command/im;
+export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 
 export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b)/i;
 
+function isFalseLikeFlag(val) {
+  return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
+}
+
 export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   const text = String(output ?? '');
-  if (!text.trim()) return { invalid: true, reason: 'empty_output' };
+  const visible = text.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0\s]/g, '');
+  if (!visible) return { invalid: true, reason: 'empty_output' };
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
   try {
     const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === 'object') {
-      if (parsed.approved === false || parsed.ok === false) return { invalid: true, reason: 'rejected_or_not_ok' };
-      if (typeof parsed.exit_code === 'number' && parsed.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
-      const verdict = String(parsed.verdict ?? parsed.status ?? '').toLowerCase();
+    if (parsed === null || parsed === '') return { invalid: true, reason: 'empty_json_output' };
+    if (Array.isArray(parsed)) {
+      if (parsed.length === 0) return { invalid: true, reason: 'empty_json_output' };
+    } else if (typeof parsed === 'object') {
+      const entries = Object.entries(parsed);
+      if (entries.length === 0) return { invalid: true, reason: 'empty_json_output' };
+      const ci = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
+      if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
+      const verdict = String(ci.verdict ?? ci.status ?? '').toLowerCase();
       if (verdict === 'rejected' || verdict === 'failed' || verdict === 'error') {
         return { invalid: true, reason: `verdict_${verdict}` };
       }

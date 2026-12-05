@@ -590,6 +590,9 @@ export async function handleOAuthRequest(request, env, getState) {
     const codeChallengeMethod = params.code_challenge_method || 'S256';
     const scope = normalizeScope(params.scope);
     const stateParam = params.state || '';
+    if (String(stateParam).length > 2048) {
+      return Response.json({ error: 'invalid_request', error_description: 'state parameter exceeds maximum length' }, { status: 400 });
+    }
     const resource = normalizeResourceUrl(`${issuer}/mcp`);
 
     if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !/^[A-Za-z0-9\-_]{43,128}$/.test(codeChallenge) || !clientId || !redirectUri) {
@@ -777,16 +780,18 @@ export async function handleOAuthRequest(request, env, getState) {
       return Response.json({ error: 'invalid_client', error_description: assertionCheck.reason }, { status: 401 });
     }
     if (body.grant_type === 'refresh_token') {
-      if (!body.refresh_token || !body.client_id) return Response.json({ error: 'invalid_request' }, { status: 400 });
-      const refreshHash = await sha256Hex(String(body.refresh_token));
+      if (typeof body.refresh_token !== 'string' || !body.refresh_token || typeof body.client_id !== 'string' || !body.client_id) {
+        return Response.json({ error: 'invalid_request' }, { status: 400 });
+      }
+      const refreshHash = await sha256Hex(body.refresh_token);
       const accessToken = `ab_oauth_${randomTokenHex(32)}`;
       const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
-      const audience = body.resource ? normalizeResourceUrl(String(body.resource)) : null;
+      const audience = typeof body.resource === 'string' ? normalizeResourceUrl(body.resource) : null;
       const rotated = await getState().rotateOAuthRefreshToken({
         refreshTokenHash: refreshHash,
         newAccessTokenHash: await sha256Hex(accessToken),
         newRefreshTokenHash: await sha256Hex(refreshToken),
-        clientId: String(body.client_id),
+        clientId: body.client_id,
         audience,
         accessExpiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
         refreshExpiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
@@ -794,10 +799,10 @@ export async function handleOAuthRequest(request, env, getState) {
       if (!rotated?.ok) return Response.json({ error: 'invalid_grant' }, { status: 400 });
       return oauthJson({ access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: TOKEN_TTL_SECONDS, scope: rotated.scope, resource: rotated.audience }, 200, { 'cache-control': 'no-store' });
     }
-    if (body.grant_type !== 'authorization_code' || !body.code || !body.client_id || !body.redirect_uri || !body.code_verifier) {
-      return Response.json({ error: 'invalid_request', error_description: 'authorization_code, code, client_id, redirect_uri, and code_verifier are required' }, { status: 400 });
+    if (body.grant_type !== 'authorization_code' || typeof body.code !== 'string' || !body.code || typeof body.client_id !== 'string' || !body.client_id || typeof body.redirect_uri !== 'string' || !body.redirect_uri || typeof body.code_verifier !== 'string' || !body.code_verifier) {
+      return Response.json({ error: 'invalid_request', error_description: 'authorization_code, code, client_id, redirect_uri, and code_verifier strings are required' }, { status: 400 });
     }
-    if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(String(body.code_verifier))) {
+    if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(body.code_verifier)) {
       return Response.json({ error: 'invalid_grant', error_description: 'code_verifier violates RFC 7636 length/character requirements' }, { status: 400 });
     }
     const computedChallenge = await sha256Base64Url(String(body.code_verifier));
