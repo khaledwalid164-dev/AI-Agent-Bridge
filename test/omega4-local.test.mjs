@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { drainConcurrentJobs, prepareRuntimeEnvironment, createDaemonWebSocketClient, processClaimedJob } from '../local/daemon.mjs';
-import { routeLocalTask } from '../local/bridge-router.mjs';
-import { isHelperFailureOutput, ProviderSemaphore } from '../local/lib/resilience.mjs';
+import { circuitBreaker, routeLocalTask } from '../local/bridge-router.mjs';
+import { isHelperFailureOutput, ProviderCircuitBreaker, ProviderSemaphore, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { processOne } from '../scripts/local-daemon.mjs';
 import { codexArgs, PROVIDERS, runProvider } from '../scripts/bridge-router.mjs';
 import { EventEmitter } from 'node:events';
@@ -151,4 +151,51 @@ test('read-only codexArgs ignores BRIDGE_ALLOW_WRITE and agy/ollama avoid argv f
   assert.deepEqual(captured.args, ['run', 'codellama']);
   assert.equal(captured.opts.shell, false);
   assert.equal(captured.stdin, '--malicious-flag && calc.exe');
+});
+
+test('C8: poison-pill task failures do not trip ProviderCircuitBreaker or starve healthy jobs', async () => {
+  let now = 1000;
+  const breaker = new ProviderCircuitBreaker({ threshold: 3, cooldownMs: 120_000, clock: () => now });
+  for (let i = 0; i < 4; i += 1) {
+    await assert.rejects(routeLocalTask(`FAILHARD-${i}`, {
+      provider: 'chatgpt',
+      mode: 'ask',
+      runner: async () => {
+        const err = new Error('Test command exited with status 1');
+        err.exitCode = 1;
+        err.stderr = 'Assertion failed in task';
+        throw err;
+      },
+    }), /exited with status 1/);
+  }
+  // Healthy task still runs cleanly through the shared singleton breaker after 4 deterministic task failures
+  assert.equal(circuitBreaker.isOpen('chatgpt'), false);
+  const healthy = await routeLocalTask('healthy job', {
+    provider: 'chatgpt',
+    mode: 'ask',
+    runner: async () => 'HEALTHY-OK',
+  });
+  assert.equal(healthy.status, 'succeeded');
+  assert.equal(healthy.output, 'HEALTHY-OK');
+
+  // Outage / quota errors still trip the provider breaker as designed
+  for (let i = 0; i < 3; i += 1) {
+    await assert.rejects(breaker.run('codex', async () => { throw new Error('spawn ENOENT'); }));
+  }
+  assert.equal(breaker.isOpen('codex'), true);
+});
+
+test('sanitizeProviderError masks passwords, Basic auth, JWT, AWS, Groq, CF, and OAuth tokens', () => {
+  const sample = [
+    'password=hunter2',
+    'Authorization: Basic dXNlcjpwYXNz',
+    'sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123',
+    'gsk_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    'cfut_dddddddddddddddddddddddddddddddddddddddd',
+    'ab_oauth_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'AKIAIOSFODNN7EXAMPLE',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123def456',
+  ].join(' ');
+  const cleaned = sanitizeProviderError(sample);
+  assert.doesNotMatch(cleaned, /hunter2|dXNlcjpwYXNz|sk-ant-|gsk_eeee|cfut_dddd|ab_oauth_aaaa|AKIAIOSFODNN7EXAMPLE|eyJhbGci/);
 });
