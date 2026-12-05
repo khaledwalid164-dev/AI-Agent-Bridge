@@ -4,6 +4,28 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
+export function authorizeEmail(payload, policy = {}) {
+  const from = typeof payload?.from === 'string' ? payload.from.trim().toLowerCase() : '';
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(from) || from.includes('..')) {
+    throw new Error('Email requires a single canonical from mailbox');
+  }
+  const values = value => (Array.isArray(value) ? value : String(value ?? '').split(','))
+    .map(item => item.trim().toLowerCase()).filter(Boolean);
+  const domain = from.split('@')[1];
+  if (!values(policy.senders).includes(from) && !values(policy.domains).includes(domain)) {
+    throw new Error('Email sender is not authorized by local forwarding policy');
+  }
+  // An operator-configured allowlist is not proof of SMTP sender authentication.
+  // Preserve provenance, but do not relay caller-selected execution controls.
+  return {
+    message_id: payload.message_id,
+    from,
+    original_sender: from,
+    subject: typeof payload.subject === 'string' ? payload.subject : '',
+    text: typeof payload.text === 'string' ? payload.text : '',
+    source_authorization: { policy: 'local-allowlist-v1', smtp_identity_verified: false },
+  };
+}
 export function signEmail(payload, secret, now = Date.now()) {
   if (!secret?.trim()) throw new Error('Webhook secret is unavailable');
   if (!payload || Array.isArray(payload) || typeof payload !== 'object' || typeof payload.message_id !== 'string' || !payload.message_id.trim()) throw new Error('Email JSON requires a stable message_id');
@@ -14,16 +36,16 @@ export function signEmail(payload, secret, now = Date.now()) {
     'x-bridge-signature': `sha256=${createHmac('sha256', secret.trim()).update(`${timestamp}.${body}`).digest('hex')}` } };
 }
 
-export async function forwardEmail(payload, { secret, request = fetch, now } = {}) {
-  const signed = signEmail(payload, secret, now);
+export async function forwardEmail(payload, { secret, request = fetch, now, policy } = {}) {
+  const signed = signEmail(authorizeEmail(payload, policy), secret, now);
   const response = await request(ENDPOINT, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`Email webhook HTTP ${response.status}`);
   const result = await response.json();
   return { http_status: response.status, deduped: result.deduped === true };
 }
 
-export function dryRunEmail(payload, secret, now = Date.now()) {
-  const signed = signEmail(payload, secret, now);
+export function dryRunEmail(payload, secret, now = Date.now(), policy) {
+  const signed = signEmail(authorizeEmail(payload, policy), secret, now);
   return { dry_run: true, valid: true, payload_bytes: Buffer.byteLength(signed.body), signature_ready: true };
 }
 
@@ -52,7 +74,8 @@ async function main() {
   if (Buffer.byteLength(raw) > 32768) throw new Error('Email exceeds 32 KiB');
   const secret = await resolveWebhookSecret();
   const payload = JSON.parse(raw);
-  const result = dryRun ? dryRunEmail(payload, secret) : await forwardEmail(payload, { secret });
+  const policy = { senders: process.env.INSTINCT_ALLOWED_SENDERS, domains: process.env.INSTINCT_ALLOWED_DOMAINS };
+  const result = dryRun ? dryRunEmail(payload, secret, Date.now(), policy) : await forwardEmail(payload, { secret, policy });
   process.stdout.write(JSON.stringify(result) + '\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

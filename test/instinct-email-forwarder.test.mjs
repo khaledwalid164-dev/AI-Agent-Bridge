@@ -11,12 +11,12 @@ test('forwarder signs exact Unicode payload using live ingress contract', async 
   assert.throws(() => signEmail({ message_id: 'x', text: 'x'.repeat(32768) }, 'fixture-secret'), /32 KiB/);
 });
 test('forwarder rejects HTTP failure without disclosing response body', async () => {
-  await assert.rejects(forwardEmail({ message_id: 'fixture' }, { secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
+  await assert.rejects(forwardEmail({ message_id: 'fixture', from: 'owner@example.test' }, { policy: { senders: ['owner@example.test'] }, secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
 });
 
 test('Instinct dry-run validates and signs without making a network request', () => {
-  assert.deepEqual(dryRunEmail({ message_id: 'dry-run-1', subject: 'Smoke only' }, 'fixture-secret', 1_800_000_000_000), {
-    dry_run: true, valid: true, payload_bytes: Buffer.byteLength('{"message_id":"dry-run-1","subject":"Smoke only","sender":"instinct"}'), signature_ready: true,
+  assert.deepEqual(dryRunEmail({ message_id: 'dry-run-1', subject: 'Smoke only', from: 'owner@example.test' }, 'fixture-secret', 1_800_000_000_000, { senders: ['owner@example.test'] }), {
+    dry_run: true, valid: true, payload_bytes: Buffer.byteLength(JSON.stringify({ message_id: 'dry-run-1', from: 'owner@example.test', original_sender: 'owner@example.test', subject: 'Smoke only', text: '', source_authorization: { policy: 'local-allowlist-v1', smtp_identity_verified: false }, sender: 'instinct' })), signature_ready: true,
   });
 });
 
