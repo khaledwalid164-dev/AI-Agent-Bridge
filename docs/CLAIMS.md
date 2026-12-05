@@ -1,7 +1,7 @@
 # Verified Capabilities, Limits & Claims Matrix
 
 **Updated:** 2026-12-05 (Africa/Cairo)  
-**Verified issue-closure Worker:** `97b565fa-adba-4aec-921b-730ac86a8acd` (`https://ai-agent-bridge.khaledwalid164.workers.dev`); source is this feature branch until its PR merges.
+**Verified issue-closure Worker:** `97b565fa-adba-4aec-921b-730ac86a8acd` (`https://ai-agent-bridge.khaledwalid164.workers.dev`); source merged to `main` by PR #33 at `cc91e6115bcbd78c67357fc0b7752988699fafbd`.
 **Purpose:** Single factual inventory of what is verified by code/CI/live probes, what remains open in GitHub Issues (`#22`–`#31`), and what operational boundaries apply under the `$0` Workers Free + SQLite Durable Object architecture.
 
 ---
