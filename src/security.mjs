@@ -14,6 +14,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
+    .replace(/\bnvapi-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,}|ab_oauth_(?:refresh_)?[A-Za-z0-9_-]{16,})/g, '[TOKEN_REDACTED]')
     .replace(/\bsecret_[A-Za-z0-9_-]{6,}/g, '[TOKEN_REDACTED]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[AWS_KEY_REDACTED]')

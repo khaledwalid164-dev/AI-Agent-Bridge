@@ -341,7 +341,7 @@ async function withFileMutex(mutexPath, fn) {
     try {
       handle = await open(mutexPath, 'wx');
     } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
+      if (err?.code !== 'EEXIST' && !(process.platform === 'win32' && err?.code === 'EPERM')) throw err;
       try {
         const info = await stat(mutexPath);
         if (Date.now() - info.mtimeMs > 15_000) await unlink(mutexPath).catch(() => {});

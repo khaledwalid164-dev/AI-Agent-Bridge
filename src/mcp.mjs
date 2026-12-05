@@ -34,7 +34,7 @@ function sanitizePublicJob(job) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-const VALID_TARGET_AGENTS = ['auto', 'codex', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse'];
+const VALID_TARGET_AGENTS = ['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh'];
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   if (!value || targetAgent !== 'muse') return value;

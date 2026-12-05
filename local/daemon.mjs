@@ -59,12 +59,13 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
   env.BRIDGE_STATE_DIR = path.join(base, 'state');
   env.BRIDGE_TEMP_DIR = path.join(base, 'tmp');
   if (platform === 'win32') {
+    const cliGooseDir = env.GOOSE_BIN_DIR || 'E:\\Downloads\\Goose\\resources\\bin';
     const additions = [
-      path.join(env.USERPROFILE ?? '', '.local', 'bin'),
+      cliGooseDir,
       path.join(base, 'npm-global'),
       path.join(env.APPDATA ?? '', 'npm'),
     ];
-    const trailing = [env.GOOSE_BIN_DIR || 'E:\\Downloads\\Goose\\resources\\bin'];
+    const trailing = [path.join(env.USERPROFILE ?? '', '.local', 'bin')];
     const seen = new Set();
     env.PATH = [...additions, ...(env.PATH ?? '').split(';'), ...trailing].filter(dir => {
       if (!dir || seen.has(dir.toLowerCase())) return false;
@@ -121,7 +122,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     finally { heartbeatInFlight = false; }
   };
   const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
-  const secrets = [secret, process.env.GEMINI_API_KEY];
+  const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY];
   let result;
   try {
     result = await route(task, { provider, mode });

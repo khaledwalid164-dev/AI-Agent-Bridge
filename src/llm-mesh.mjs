@@ -1,0 +1,408 @@
+import { assertPublicUrl, redactSensitiveText } from './security.mjs';
+
+export const BLOCKED_PAID_OR_EXCLUDED_PROVIDERS = Object.freeze([
+  'cerebras',
+  'github-models',
+  'aihubmix',
+  'modelscope',
+  'openrouter',
+]);
+
+export const MESH_PROVIDER_CONFIGS = Object.freeze({
+  zai: Object.freeze({
+    id: 'zai',
+    envKey: 'ZAI_API_KEY',
+    allowedHost: 'api.z.ai',
+    endpoint: 'https://api.z.ai/api/paas/v4/chat/completions',
+    modelsUrl: 'https://api.z.ai/api/paas/v4/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['glm-4.7-flash', 'glm-4.5-flash']),
+      coding: Object.freeze(['glm-4.7-flash', 'glm-4.5-flash']),
+      reasoning: Object.freeze(['glm-4.7-flash', 'glm-4.5-flash']),
+      vision: Object.freeze(['glm-4.6v-flash']),
+    }),
+    timeoutMs: 45_000,
+  }),
+  'nvidia-nim': Object.freeze({
+    id: 'nvidia-nim',
+    envKey: 'NVIDIA_NIM_API_KEY',
+    allowedHost: 'integrate.api.nvidia.com',
+    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+    modelsUrl: 'https://integrate.api.nvidia.com/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['moonshotai/kimi-k3.1-pro', 'deepseek-ai/deepseek-v4-pro', 'qwen/qwen3-coder-480b-a35b-instruct']),
+      coding: Object.freeze(['qwen/qwen3-coder-480b-a35b-instruct', 'moonshotai/kimi-k3.1-pro', 'deepseek-ai/deepseek-v4-pro']),
+      reasoning: Object.freeze(['moonshotai/kimi-k3.1-pro', 'deepseek-ai/deepseek-v4-pro', 'qwen/qwen3-coder-480b-a35b-instruct']),
+    }),
+    timeoutMs: 60_000,
+  }),
+  sambanova: Object.freeze({
+    id: 'sambanova',
+    envKey: 'SAMBANOVA_API_KEY',
+    allowedHost: 'api.sambanova.ai',
+    endpoint: 'https://api.sambanova.ai/v1/chat/completions',
+    modelsUrl: 'https://api.sambanova.ai/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1-Distill-Llama-70B', 'Qwen3-32B']),
+      coding: Object.freeze(['Qwen3-32B', 'Meta-Llama-3.3-70B-Instruct']),
+      reasoning: Object.freeze(['DeepSeek-R1-Distill-Llama-70B', 'Meta-Llama-3.3-70B-Instruct']),
+    }),
+    timeoutMs: 45_000,
+  }),
+  groq: Object.freeze({
+    id: 'groq',
+    envKey: 'GROQ_API_KEY',
+    allowedHost: 'api.groq.com',
+    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+    modelsUrl: 'https://api.groq.com/openai/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']),
+      coding: Object.freeze(['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b']),
+      reasoning: Object.freeze(['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']),
+    }),
+    timeoutMs: 30_000,
+  }),
+});
+
+export const TASK_CLASS_CASCADES = Object.freeze({
+  reasoning: Object.freeze(['nvidia-nim', 'zai', 'sambanova', 'groq']),
+  coding: Object.freeze(['nvidia-nim', 'zai', 'groq', 'sambanova']),
+  vision: Object.freeze(['zai']),
+  'high-volume': Object.freeze(['zai', 'sambanova', 'groq', 'nvidia-nim']),
+});
+
+const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const sambaNovaCache = new Map();
+
+export function assertMeshProviderUrl(rawUrl, expectedHost) {
+  const normalized = assertPublicUrl(rawUrl);
+  const parsed = new URL(normalized);
+  if (parsed.hostname.toLowerCase() !== String(expectedHost || '').toLowerCase()) {
+    throw new Error(`SSRF_BLOCKED: host ${parsed.hostname} is not allowed for provider (${expectedHost})`);
+  }
+  return parsed.toString();
+}
+
+export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = false } = {}) {
+  if (hasImages) return 'vision';
+  const normalizedMode = String(mode || '').toLowerCase();
+  const sample = String(task || '');
+  if (normalizedMode === 'council' || /\b(?:prove|theorem|math|architecture|compare tradeoffs|deep analysis|design doc|reason)\b/i.test(sample)) {
+    return 'reasoning';
+  }
+  if (normalizedMode === 'builder-reviewer' || /\b(?:code|refactor|bug|patch|typescript|javascript|python|sql|test|regex|function|class|stack trace)\b/i.test(sample)) {
+    return 'coding';
+  }
+  return 'high-volume';
+}
+
+function getMeshSecrets(env = {}) {
+  return [
+    env.ZAI_API_KEY,
+    env.NVIDIA_NIM_API_KEY,
+    env.SAMBANOVA_API_KEY,
+    env.GROQ_API_KEY,
+    env.GEMINI_API_KEY,
+    env.BRIDGE_MASTER_TOKEN,
+    env.CF_WEBHOOK_SHARED_SECRET,
+  ].filter(v => typeof v === 'string' && v.length >= 6);
+}
+
+function createMeshError(message, { provider, httpStatus = null, isProviderFault = true } = {}) {
+  const err = new Error(message);
+  err.provider = provider;
+  if (httpStatus !== null) err.httpStatus = httpStatus;
+  err.isProviderFault = isProviderFault;
+  return err;
+}
+
+function computeBackoffMs(attempt, retryAfterHeader, baseDelayMs = 400, maxDelayMs = 4000, rand = Math.random) {
+  const retryAfterSec = Number(retryAfterHeader);
+  if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+    return Math.min(maxDelayMs, Math.max(100, Math.round(retryAfterSec * 1000)));
+  }
+  const exp = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.min(attempt, 6)));
+  return Math.max(100, Math.round(exp * (0.5 + 0.5 * rand())));
+}
+
+function pickPreferredSambaNovaModel(modelIds = [], taskClass = 'high-volume') {
+  const filtered = modelIds
+    .filter(id => typeof id === 'string' && id.trim() && !/embed|whisper|audio|tts|guard/i.test(id))
+    .map(id => id.trim());
+  if (filtered.length === 0) return [];
+  const preference = taskClass === 'reasoning'
+    ? [/deepseek-r1/i, /deepseek/i, /qwen3/i, /llama-3\.3-70b/i, /llama/i]
+    : taskClass === 'coding'
+      ? [/qwen.*coder|qwen3/i, /deepseek-v3|deepseek/i, /llama-3\.3-70b/i, /llama/i]
+      : [/llama-3\.3-70b|llama-4/i, /qwen/i, /deepseek/i, /llama/i];
+  const ranked = [];
+  for (const rx of preference) {
+    for (const id of filtered) {
+      if (rx.test(id) && !ranked.includes(id)) ranked.push(id);
+    }
+  }
+  for (const id of filtered) {
+    if (!ranked.includes(id)) ranked.push(id);
+  }
+  return ranked.slice(0, 3);
+}
+
+export async function discoverSambaNovaModels({
+  apiKey,
+  fetchImpl = fetch,
+  timeoutMs = 15_000,
+  now = Date.now,
+  cacheTtlMs = 5 * 60_000,
+  taskClass = 'high-volume',
+} = {}) {
+  const keyHash = `${apiKey ? apiKey.slice(0, 6) : 'anon'}:${taskClass}`;
+  const cached = sambaNovaCache.get(keyHash);
+  if (cached && cached.expiresAt > now()) return cached.models;
+
+  const cfg = MESH_PROVIDER_CONFIGS.sambanova;
+  const modelsUrl = assertMeshProviderUrl(cfg.modelsUrl, cfg.allowedHost);
+  const res = await fetchImpl(modelsUrl, {
+    method: 'GET',
+    headers: {
+      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      accept: 'application/json',
+    },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw createMeshError(`sambanova /models HTTP ${res.status}`, { provider: 'sambanova', httpStatus: res.status });
+  }
+  const payload = await res.json().catch(() => ({}));
+  const rawIds = Array.isArray(payload?.data)
+    ? payload.data.map(item => item?.id).filter(Boolean)
+    : [];
+  const models = pickPreferredSambaNovaModel(rawIds, taskClass);
+  if (models.length > 0) {
+    sambaNovaCache.set(keyHash, { models, expiresAt: now() + cacheTtlMs });
+  }
+  return models;
+}
+
+export function clearMeshDiscoveryCache() {
+  sambaNovaCache.clear();
+}
+
+async function resolveProviderModels(providerId, { env = {}, model = null, taskClass = 'high-volume', fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
+  if (typeof model === 'string' && model.trim()) return [model.trim()];
+  const envOverrideMap = {
+    zai: env.ZAI_MODEL,
+    'nvidia-nim': env.NVIDIA_NIM_MODEL,
+    sambanova: env.SAMBANOVA_MODEL,
+    groq: env.GROQ_MODEL,
+  };
+  const envModel = envOverrideMap[providerId];
+  if (typeof envModel === 'string' && envModel.trim()) return [envModel.trim()];
+
+  const cfg = MESH_PROVIDER_CONFIGS[providerId];
+  if (!cfg) return [];
+  if (providerId === 'sambanova' && env.SAMBANOVA_API_KEY) {
+    try {
+      const discovered = await discoverSambaNovaModels({
+        apiKey: env.SAMBANOVA_API_KEY,
+        fetchImpl,
+        timeoutMs: Math.min(timeoutMs, 10_000),
+        taskClass,
+      });
+      if (discovered.length > 0) return discovered;
+    } catch {
+      // Fall back safely to configured SambaNova default list on transient discovery issues.
+    }
+  }
+  return cfg.defaultModels[taskClass] || cfg.defaultModels.text || [];
+}
+
+export async function invokeOpenAiMeshProvider(providerId, {
+  task,
+  messages = null,
+  env = {},
+  model = null,
+  taskClass = 'high-volume',
+  fetchImpl = fetch,
+  timeoutMs = null,
+  max429Retries = 2,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  random = Math.random,
+  temperature = 0.2,
+  maxTokens = 2048,
+} = {}) {
+  if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
+    throw createMeshError(`Provider ${providerId} is excluded by $0 zero-card policy`, {
+      provider: providerId,
+      isProviderFault: false,
+    });
+  }
+  const cfg = MESH_PROVIDER_CONFIGS[providerId];
+  if (!cfg) {
+    throw createMeshError(`Unsupported mesh provider: ${providerId}`, { provider: providerId, isProviderFault: false });
+  }
+  const apiKey = env[cfg.envKey];
+  if (typeof apiKey !== 'string' || !apiKey.trim()) {
+    throw createMeshError(`${cfg.envKey} is not configured`, { provider: providerId, isProviderFault: true });
+  }
+  const effectiveUrl = assertMeshProviderUrl(cfg.endpoint, cfg.allowedHost);
+  const resolvedTimeout = Math.max(1000, Number(timeoutMs ?? cfg.timeoutMs));
+  const candidateModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl, timeoutMs: resolvedTimeout });
+  if (candidateModels.length === 0) {
+    throw createMeshError(`${providerId} has no candidate models`, { provider: providerId, isProviderFault: true });
+  }
+
+  const chatMessages = Array.isArray(messages) && messages.length > 0
+    ? messages
+    : [
+        { role: 'system', content: 'Follow instructions accurately and concisely. Never invent unverified tool results.' },
+        { role: 'user', content: String(task ?? '') },
+      ];
+
+  const secrets = getMeshSecrets(env);
+  let lastError = null;
+  const startedAt = Date.now();
+
+  for (const selectedModel of candidateModels) {
+    for (let attempt = 0; attempt <= max429Retries; attempt += 1) {
+      let res;
+      try {
+        res = await fetchImpl(effectiveUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${apiKey.trim()}`,
+          },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(resolvedTimeout),
+          body: JSON.stringify({
+            model: selectedModel,
+            messages: chatMessages,
+            temperature,
+            max_tokens: maxTokens,
+            stream: false,
+          }),
+        });
+      } catch (err) {
+        const cleanMsg = redactSensitiveText(err?.message ?? String(err), secrets, 300);
+        lastError = createMeshError(`${providerId} (${selectedModel}) network error: ${cleanMsg}`, {
+          provider: providerId,
+          isProviderFault: true,
+        });
+        if (attempt < max429Retries) {
+          await sleep(computeBackoffMs(attempt, null, 300, 2000, random));
+          continue;
+        }
+        break;
+      }
+
+      const rawText = await res.text().catch(() => '');
+      let data = null;
+      try { data = rawText ? JSON.parse(rawText) : null; } catch {}
+
+      if (res.ok) {
+        const content = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+        const output = typeof content === 'string'
+          ? content.trim()
+          : Array.isArray(content)
+            ? content.map(part => part?.text ?? '').join('').trim()
+            : '';
+        if (!output) {
+          lastError = createMeshError(`${providerId} (${selectedModel}) returned empty completion`, {
+            provider: providerId,
+            httpStatus: res.status,
+            isProviderFault: true,
+          });
+          break;
+        }
+        return {
+          provider: providerId,
+          model: selectedModel,
+          executionPlane: 'cloudflare-edge',
+          output,
+          latencyMs: Date.now() - startedAt,
+        };
+      }
+
+      const apiMsg = redactSensitiveText(data?.error?.message || data?.message || rawText.slice(0, 240), secrets, 240);
+      lastError = createMeshError(
+        `${providerId} (${selectedModel}) HTTP ${res.status}${apiMsg ? `: ${apiMsg}` : ''}`,
+        { provider: providerId, httpStatus: res.status, isProviderFault: true },
+      );
+      if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < max429Retries) {
+        const delayMs = computeBackoffMs(attempt, res.headers?.get?.('retry-after'), 400, 3500, random);
+        await sleep(delayMs);
+        continue;
+      }
+      // 404/400 on a specific model alias should try the next candidate model on the same provider.
+      if (res.status === 404 || res.status === 400) break;
+      // Auth/429 exhausted on this provider -> fail over to next provider in cascade.
+      if (res.status === 401 || res.status === 403 || res.status === 429) {
+        throw lastError;
+      }
+      break;
+    }
+  }
+
+  throw lastError ?? createMeshError(`${providerId} failed`, { provider: providerId, isProviderFault: true });
+}
+
+export async function executeLlmMeshCascade({
+  task,
+  mode = 'router',
+  env = {},
+  preferredProviders = null,
+  hasImages = false,
+  model = null,
+  fetchImpl = fetch,
+  timeoutMs = null,
+  max429Retries = 2,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  random = Math.random,
+} = {}) {
+  const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
+  const order = Array.isArray(preferredProviders) && preferredProviders.length > 0
+    ? preferredProviders
+    : (TASK_CLASS_CASCADES[taskClass] || TASK_CLASS_CASCADES['high-volume']);
+
+  const secrets = getMeshSecrets(env);
+  const failures = [];
+
+  for (const providerId of order) {
+    if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
+      failures.push(`${providerId}: blocked by $0 budget policy`);
+      continue;
+    }
+    const cfg = MESH_PROVIDER_CONFIGS[providerId];
+    if (!cfg || typeof env[cfg.envKey] !== 'string' || !env[cfg.envKey].trim()) {
+      continue;
+    }
+    try {
+      const result = await invokeOpenAiMeshProvider(providerId, {
+        task,
+        env,
+        model,
+        taskClass,
+        fetchImpl,
+        timeoutMs,
+        max429Retries,
+        sleep,
+        random,
+      });
+      return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
+    } catch (err) {
+      failures.push(redactSensitiveText(err?.message ?? String(err), secrets, 240));
+    }
+  }
+
+  if (failures.length === 0) {
+    throw createMeshError('No configured $0 LLM mesh provider API keys found in environment', {
+      provider: 'llm-mesh',
+      isProviderFault: true,
+    });
+  }
+  throw createMeshError(`All $0 LLM mesh providers failed (${taskClass}): ${failures.join(' | ')}`, {
+    provider: 'llm-mesh',
+    isProviderFault: true,
+  });
+}

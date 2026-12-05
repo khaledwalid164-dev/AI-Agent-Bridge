@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
@@ -127,8 +128,43 @@ export async function failoverOrder(file, now = Date.now(), providers = PROVIDER
   return providers.filter(provider => !cooldowns[provider.name]);
 }
 
+const MESH_TARGETS = new Map(
+  Object.keys(MESH_PROVIDER_CONFIGS).map(name => [
+    name,
+    {
+      name,
+      run: async (task, opts = {}) => {
+        const res = await invokeOpenAiMeshProvider(name, {
+          task,
+          mode: opts.mode || 'router',
+          env: { ...process.env, ...(opts.env ?? {}) },
+          fetchImpl: opts.fetch,
+          timeoutMs: opts.timeoutMs,
+        });
+        return res.output;
+      },
+    },
+  ]),
+);
+
+const LLM_MESH_PROVIDER = {
+  name: 'llm-mesh',
+  run: async (task, opts = {}) => {
+    const res = await executeLlmMeshCascade({
+      task,
+      mode: opts.mode || 'router',
+      env: { ...process.env, ...(opts.env ?? {}) },
+      fetchImpl: opts.fetch,
+      timeoutMs: opts.timeoutMs,
+    });
+    return res.output;
+  },
+};
+
 export function selectProvidersForTarget(targetAgent = 'auto', providers = PROVIDERS) {
   if (!targetAgent || targetAgent === 'auto') return providers;
+  if (targetAgent === 'llm-mesh') return [LLM_MESH_PROVIDER];
+  if (MESH_TARGETS.has(targetAgent)) return [MESH_TARGETS.get(targetAgent)];
   const exact = providers.filter(p => p.name === targetAgent);
   return exact.length ? exact : providers;
 }
@@ -158,6 +194,24 @@ function terminateChildTree(child, platform) {
   child.kill('SIGTERM');
 }
 
+const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY|GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY)$/i;
+
+export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
+    if (k === 'GEMINI_API_KEY' && providerName !== 'gemini' && providerName !== 'gemini-api') continue;
+    env[k] = v;
+  }
+  env.GEMINI_CLI_TRUST_WORKSPACE = readOnly ? 'false' : (env.GEMINI_CLI_TRUST_WORKSPACE ?? 'true');
+  if (readOnly && providerName === 'goose') {
+    env.GOOSE_MODE = 'chat';
+    env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
+  }
+  return { ...env, ...extraEnv };
+}
+
 export async function runProvider(provider, task, options = {}) {
   const run = options.spawn ?? spawn;
   const platform = options.platform ?? process.platform;
@@ -177,9 +231,11 @@ export async function runProvider(provider, task, options = {}) {
       searchDirs.unshift(root, path.win32.join(root, 'resources', 'app', 'bin'));
     }
     if (provider.name === 'goose') {
+      const cliGooseDir = 'E:\\Downloads\\Goose\\resources\\bin';
       const localGooseDir = path.win32.join(process.env.USERPROFILE ?? '', '.local', 'bin');
-      if (localGooseDir) searchDirs.unshift(localGooseDir);
-      if (process.env.GOOSE_BIN_DIR) searchDirs.push(process.env.GOOSE_BIN_DIR);
+      if (process.env.GOOSE_BIN_DIR) searchDirs.unshift(process.env.GOOSE_BIN_DIR);
+      else if ((options.exists ?? existsSync)(path.win32.join(cliGooseDir, 'goose.exe'))) searchDirs.unshift(cliGooseDir);
+      if (localGooseDir) searchDirs.push(localGooseDir);
     }
     for (const dir of searchDirs) {
       if (!dir) continue;
@@ -206,28 +262,11 @@ export async function runProvider(provider, task, options = {}) {
       throw new Error(`${provider.name} has only a shell shim; install its direct executable or Node entry point`);
     } else if (shim) command = shim;
   }
-const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY|GROQ_API_KEY)$/i;
-
-function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
-    if (k === 'GEMINI_API_KEY' && providerName !== 'gemini' && providerName !== 'gemini-api') continue;
-    env[k] = v;
-  }
-  env.GEMINI_CLI_TRUST_WORKSPACE = readOnly ? 'false' : (env.GEMINI_CLI_TRUST_WORKSPACE ?? 'true');
-  if (readOnly && providerName === 'goose') {
-    env.GOOSE_MODE = 'chat';
-    env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
-  }
-  return { ...env, ...extraEnv };
-}
 
   const env = buildSanitizedChildEnv(provider.name, options.env, options.readOnly === true);
   if (platform === 'win32') delete env.TERM;
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
-  const useStdinPipe = ['codex', 'goose', 'gemini', 'ollama'].includes(provider.name);
+  const useStdinPipe = ['codex', 'dsh', 'goose', 'gemini', 'ollama'].includes(provider.name);
   try {
     return await new Promise((resolve, reject) => {
       const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
@@ -277,7 +316,7 @@ export async function routeTask(task, options = {}) {
       const output = options.runProvider
         ? await options.runProvider(provider, task)
         : provider.run
-          ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs })
+          ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs, mode: options.mode, env: { ...(options.providerOptions?.env ?? {}), ...(options.env ?? {}) } })
           : await runProvider(provider, task, {
               ...(options.providerOptions ?? {}),
               ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
@@ -303,7 +342,7 @@ export async function runParallelResearch(task, options = {}) {
     const output = options.runProvider
       ? await options.runProvider(provider, task)
       : provider.run
-        ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs })
+        ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs, mode: options.mode, env: { ...(options.providerOptions?.env ?? {}), ...(options.env ?? {}) } })
         : await runProvider(provider, task, options.providerOptions);
     if (!String(output ?? '').trim()) throw new Error(`${provider.name} returned empty output`);
     assertValidOutput(provider.name, output);

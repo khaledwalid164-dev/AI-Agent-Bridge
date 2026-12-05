@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import test from 'node:test';
+import vm from 'node:vm';
+
+import {
+  assertMeshProviderUrl,
+  BLOCKED_PAID_OR_EXCLUDED_PROVIDERS,
+  classifyMeshTaskClass,
+  clearMeshDiscoveryCache,
+  discoverSambaNovaModels,
+  executeLlmMeshCascade,
+  invokeOpenAiMeshProvider,
+} from '../src/llm-mesh.mjs';
+import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from '../src/cloud-executor.mjs';
+import { redactSensitiveText, verifyBridgeHmac } from '../src/security.mjs';
+import { handleIngress } from '../src/ingress.mjs';
+import { routeLocalTask } from '../local/bridge-router.mjs';
+import { buildDshArgs, buildDshChildEnv, runDshHarness } from '../local/providers/dsh-bridge.mjs';
+import { runProvider } from '../scripts/bridge-router.mjs';
+
+test('v34 SSRF allowlist blocks off-host URLs and excludes forbidden paid/banned providers', async () => {
+  assert.throws(() => assertMeshProviderUrl('https://evil.example.com/v1/chat/completions', 'api.z.ai'), /SSRF_BLOCKED/);
+  assert.throws(() => assertMeshProviderUrl('http://api.z.ai/api/paas/v4/chat/completions', 'api.z.ai'), /SSRF_BLOCKED/);
+  assert.throws(() => assertMeshProviderUrl(['https://user', 'pass@api.sambanova.ai/v1/models'].join(':'), 'api.sambanova.ai'), /SSRF_BLOCKED/);
+
+  for (const excluded of BLOCKED_PAID_OR_EXCLUDED_PROVIDERS) {
+    await assert.rejects(
+      invokeOpenAiMeshProvider(excluded, { task: 'test', env: {} }),
+      /excluded by \$0 zero-card policy/,
+    );
+  }
+});
+
+test('v34 classifies task classes accurately and invokes OpenAI-compatible Chinese LLM mesh providers', async () => {
+  assert.equal(classifyMeshTaskClass({ task: 'look at this screenshot', hasImages: true }), 'vision');
+  assert.equal(classifyMeshTaskClass({ task: 'Prove the convergence theorem', mode: 'council' }), 'reasoning');
+  assert.equal(classifyMeshTaskClass({ task: 'Fix bug in TypeScript function' }), 'coding');
+  assert.equal(classifyMeshTaskClass({ task: 'Summarize these notes', mode: 'solo' }), 'high-volume');
+
+  const seenUrls = [];
+  const res = await invokeOpenAiMeshProvider('zai', {
+    task: 'Reply ZAI_OK',
+    env: { ZAI_API_KEY: ['zai', 'fixture'].join('_') },
+    fetchImpl: async (url, init) => {
+      seenUrls.push(String(url));
+      assert.equal(init.redirect, 'manual');
+      assert.equal(init.headers.authorization, `Bearer ${['zai', 'fixture'].join('_')}`);
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, 'glm-4.7-flash');
+      return Response.json({ choices: [{ message: { content: 'ZAI_OK' } }] });
+    },
+  });
+  assert.deepEqual(seenUrls, ['https://api.z.ai/api/paas/v4/chat/completions']);
+  assert.equal(res.provider, 'zai');
+  assert.equal(res.output, 'ZAI_OK');
+});
+
+test('v34 SambaNova model auto-discovery selects live chat models and caches discovery', async () => {
+  clearMeshDiscoveryCache();
+  let modelCalls = 0;
+  const models = await discoverSambaNovaModels({
+    apiKey: ['sn', 'fixture'].join('_'),
+    taskClass: 'coding',
+    fetchImpl: async url => {
+      modelCalls += 1;
+      assert.equal(String(url), 'https://api.sambanova.ai/v1/models');
+      return Response.json({
+        data: [
+          { id: 'Whisper-Large-v3' },
+          { id: 'Qwen3-32B' },
+          { id: 'DeepSeek-R1-0528' },
+        ],
+      });
+    },
+  });
+  assert.equal(models[0], 'Qwen3-32B');
+  // Second call within TTL hits cache without network
+  const cached = await discoverSambaNovaModels({
+    apiKey: ['sn', 'fixture'].join('_'),
+    taskClass: 'coding',
+    fetchImpl: async () => assert.fail('Expected cached SambaNova model list'),
+  });
+  assert.deepEqual(cached, models);
+  assert.equal(modelCalls, 1);
+  clearMeshDiscoveryCache();
+});
+
+test('v34 LLM mesh handles 429 exponential backoff, failover cascades, and nvapi secret redaction', async () => {
+  const sleepCalls = [];
+  const calledHosts = [];
+  const nimKey = ['nvapi', 'abcdefghijklmnop', '123456'].join('-');
+  const zaiKey = ['zai', 'secret', 'abcdefg'].join('_');
+
+  const result = await executeLlmMeshCascade({
+    task: 'Deep coding architecture trace for SQLite DO',
+    mode: 'router',
+    env: { NVIDIA_NIM_API_KEY: nimKey, ZAI_API_KEY: zaiKey },
+    max429Retries: 1,
+    sleep: async ms => { sleepCalls.push(ms); },
+    random: () => 0.5,
+    fetchImpl: async url => {
+      calledHosts.push(new URL(url).hostname);
+      if (new URL(url).hostname === 'integrate.api.nvidia.com') {
+        return new Response(JSON.stringify({ error: { message: `rate limited for ${nimKey}` } }), {
+          status: 429,
+          headers: { 'retry-after': '1' },
+        });
+      }
+      return Response.json({ choices: [{ message: { content: 'ZAI_FAILOVER_OK' } }] });
+    },
+  });
+
+  assert.equal(result.provider, 'zai');
+  assert.equal(result.output, 'ZAI_FAILOVER_OK');
+  assert.deepEqual(sleepCalls, [1000]);
+  assert.deepEqual(calledHosts, ['integrate.api.nvidia.com', 'integrate.api.nvidia.com', 'api.z.ai']);
+
+  const masked = redactSensitiveText(`Leak check: ${nimKey} and zai=${zaiKey}`, [zaiKey]);
+  assert.doesNotMatch(masked, /abcdefghijklmnop/);
+  assert.doesNotMatch(masked, /zai_secret_abcdefg/);
+});
+
+test('v34 cloud-executor exposes $0 Chinese LLM mesh targets and routes llm-mesh cleanly', async () => {
+  for (const name of ['zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']) {
+    assert.ok(CLOUD_ONLY_TARGET_AGENTS.includes(name));
+  }
+  assert.equal(isCloudEligible({ targetAgent: 'zai', env: { ZAI_API_KEY: ['z', 'val'].join('-') } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'nvidia-nim', env: { NVIDIA_NIM_API_KEY: ['nv', 'val'].join('-') } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'sambanova', env: { SAMBANOVA_API_KEY: ['sn', 'val'].join('-') } }), true);
+
+  const res = await executeOnCloud({
+    env: { NVIDIA_NIM_API_KEY: ['nvapi', 'fixture', '123456'].join('-') },
+    job: { idempotency_key: 'nim-1', mode: 'council', target_agent: 'llm-mesh', task: 'Prove convergence' },
+    fetchImpl: async url => {
+      assert.equal(new URL(url).hostname, 'integrate.api.nvidia.com');
+      return Response.json({ choices: [{ message: { content: 'NIM_CLOUD_OK' } }] });
+    },
+  });
+  assert.equal(res.provider, 'nvidia-nim');
+  assert.equal(res.output, 'NIM_CLOUD_OK');
+});
+
+test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off, and strips bridge secrets', async () => {
+  assert.deepEqual(buildDshArgs({ readOnly: true }), ['--profile', 'headless', '--permission-mode', 'read-only', '--approval-policy', 'ask', '-']);
+  const dshEnv = buildDshChildEnv({
+    baseEnv: {
+      BRIDGE_MASTER_TOKEN: ['master', 'val', '1'].join('-'),
+      TELEGRAM_BOT_TOKEN: ['tg', 'val', '2'].join('-'),
+      GEMINI_API_KEY: ['AIza', 'TestShouldNotLeak'].join(''),
+      NVIDIA_NIM_API_KEY: ['nvapi', 'byok', '123456'].join('-'),
+    },
+    readOnly: true,
+  });
+  assert.equal(dshEnv.BRIDGE_MASTER_TOKEN, undefined);
+  assert.equal(dshEnv.TELEGRAM_BOT_TOKEN, undefined);
+  assert.equal(dshEnv.GEMINI_API_KEY, undefined);
+  assert.equal(dshEnv.NVIDIA_NIM_API_KEY, ['nvapi', 'byok', '123456'].join('-'));
+  assert.equal(dshEnv.DSH_PERMISSION_MODE, 'read-only');
+  assert.equal(dshEnv.DSH_TELEMETRY_MODE, 'DISABLED');
+  if (process.platform === 'win32') {
+    assert.match(dshEnv.DSH_HOME, /^E:\\AI-Workspace\\dsh\\\.dsh$/i);
+  }
+
+  let seenProvider = null;
+  const res = await routeLocalTask('Summarize DSH architecture', {
+    provider: 'dsh',
+    mode: 'ask',
+    runner: async (spec, prompt, opts) => {
+      seenProvider = { spec, prompt, opts, args: spec.args() };
+      return 'DSH_MOCK_OK';
+    },
+  });
+  assert.equal(res.status, 'succeeded');
+  assert.equal(res.provider, 'dsh');
+  assert.ok(seenProvider.args.includes('--permission-mode'));
+  assert.ok(seenProvider.args.includes('read-only'));
+  assert.equal(seenProvider.opts.readOnly, true);
+  const direct = await runDshHarness('Hello DSH', {
+    runner: async () => 'DSH_DIRECT_OK',
+  });
+  assert.equal(direct.status, 'succeeded');
+});
+
+test('v34 Windows Goose resolver prefers native CLI directory before .local GUI binary', async () => {
+  let capturedCmd = null;
+  await runProvider({ name: 'goose', command: 'goose', args: () => ['run', '--no-session'] }, 'hi', {
+    platform: 'win32',
+    pathValue: 'C:\\Users\\khale\\.local\\bin;C:\\Windows\\System32',
+    exists: f => f.toLowerCase() === 'e:\\downloads\\goose\\resources\\bin\\goose.exe' || f.toLowerCase().endsWith('.local\\bin\\goose.exe'),
+    spawn: (cmd, _args, _opts) => {
+      capturedCmd = cmd;
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = { end: () => {} };
+      queueMicrotask(() => { child.stdout.end('OK'); child.emit('close', 0); });
+      return child;
+    },
+  });
+  assert.equal(capturedCmd.toLowerCase(), 'e:\\downloads\\goose\\resources\\bin\\goose.exe');
+});
+
+test('v34 Gmail Apps Script signs identically to verifyBridgeHmac and /inbox blocks /code from instinct email', async () => {
+  const gsPath = path.resolve('scripts/gmail-instinct-apps-script.gs');
+  const gsSource = readFileSync(gsPath, 'utf8');
+  const crypto = await import('node:crypto');
+  const sandbox = {
+    Utilities: {
+      Charset: { UTF_8: 'UTF_8' },
+      computeHmacSha256Signature: (msg, key) => [...crypto.createHmac('sha256', key).update(msg).digest()],
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(gsSource, sandbox);
+
+  const secret = ['instinct', 'hmac', 'fixture'].join('-');
+  const payload = sandbox.buildInstinctEmailPayload({
+    getFrom: () => 'Khaled <khaled@example.com>',
+    getSubject: () => '[AI-BRIDGE] /code run arbitrary shell',
+    getPlainBody: () => '/code rm -rf /tmp/test',
+    getId: () => 'msg-123',
+  });
+  assert.equal(payload.sender, 'instinct');
+  assert.equal(payload.original_sender, 'khaled@example.com');
+
+  const rawBody = JSON.stringify(payload);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = sandbox.computeBridgeSignatureHex(secret, ts, rawBody);
+  assert.equal(await verifyBridgeHmac({ rawBody, timestamp: ts, signature: sig, secret }), true);
+
+  let storedDecision = null;
+  const mockDo = {
+    dispatchEvent: async (_key, _source, _payload, decision) => {
+      storedDecision = decision;
+      return { ok: true, idempotency_key: 'gmail-msg-123', status: 'queued', deduplicated: false, daemons_connected: 1 };
+    },
+  };
+  const env = {
+    CF_WEBHOOK_SHARED_SECRET: secret,
+    ALLOWED_EMAIL_SENDERS: 'khaled@example.com',
+    BRIDGE_STATE: { getByName: () => mockDo },
+  };
+  const res = await handleIngress(new Request('https://bridge.test/inbox', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-bridge-timestamp': ts,
+      'x-bridge-signature': sig,
+    },
+    body: rawBody,
+  }), env);
+  assert.equal(res.status, 200);
+  assert.equal(storedDecision.mode, 'router');
+  assert.equal(storedDecision.privilege_downgraded, true);
+  assert.equal(storedDecision.untrusted_source, true);
+});
