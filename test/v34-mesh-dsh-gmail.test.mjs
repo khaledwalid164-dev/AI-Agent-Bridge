@@ -167,14 +167,20 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
     baseEnv: {
       BRIDGE_MASTER_TOKEN: ['master', 'val', '1'].join('-'),
       TELEGRAM_BOT_TOKEN: ['tg', 'val', '2'].join('-'),
-      GEMINI_API_KEY: ['AIza', 'TestShouldNotLeak'].join(''),
+      SLACK_BOT_TOKEN: ['xoxb', 'fixture', 'token'].join('-'),
+      GITHUB_DISPATCH_TOKEN: ['gho', 'fixture', 'token'].join('_'),
+      GEMINI_API_KEY: ['gemini', 'byok', 'fixture'].join('_'),
+      OPENAI_API_KEY: ['openai', 'byok', 'fixture'].join('_'),
       NVIDIA_NIM_API_KEY: ['nvapi', 'byok', '123456'].join('-'),
     },
     readOnly: true,
   });
   assert.equal(dshEnv.BRIDGE_MASTER_TOKEN, undefined);
   assert.equal(dshEnv.TELEGRAM_BOT_TOKEN, undefined);
-  assert.equal(dshEnv.GEMINI_API_KEY, undefined);
+  assert.equal(dshEnv.SLACK_BOT_TOKEN, undefined);
+  assert.equal(dshEnv.GITHUB_DISPATCH_TOKEN, undefined);
+  assert.equal(dshEnv.GEMINI_API_KEY, ['gemini', 'byok', 'fixture'].join('_'));
+  assert.equal(dshEnv.OPENAI_API_KEY, ['openai', 'byok', 'fixture'].join('_'));
   assert.equal(dshEnv.NVIDIA_NIM_API_KEY, ['nvapi', 'byok', '123456'].join('-'));
   assert.equal(dshEnv.DSH_PERMISSION_MODE, 'read-only');
   assert.equal(dshEnv.DSH_TELEMETRY_MODE, 'DISABLED');
@@ -186,6 +192,8 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   const res = await routeLocalTask('Summarize DSH architecture', {
     provider: 'dsh',
     mode: 'ask',
+    useVault: false,
+    syncLive: false,
     runner: async (spec, prompt, opts) => {
       seenProvider = { spec, prompt, opts, args: spec.args() };
       return 'DSH_MOCK_OK';
@@ -197,9 +205,37 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   assert.ok(seenProvider.args.includes('read-only'));
   assert.equal(seenProvider.opts.readOnly, true);
   const direct = await runDshHarness('Hello DSH', {
+    useVault: false,
+    syncLive: false,
     runner: async () => 'DSH_DIRECT_OK',
   });
   assert.equal(direct.status, 'succeeded');
+
+  const { buildSanitizedChildEnv } = await import('../scripts/bridge-router.mjs');
+  const dshSanitized = buildSanitizedChildEnv('dsh', {
+    BRIDGE_SECRET: 'strip-me',
+    TELEGRAM_BOT_TOKEN: 'strip-tg',
+    ZAI_API_KEY: 'keep-zai',
+    GEMINI_API_KEY: 'keep-gemini',
+    GROQ_API_KEY: 'keep-groq',
+    NVIDIA_NIM_API_KEY: 'keep-nvidia',
+    SAMBANOVA_API_KEY: 'keep-samba',
+  }, true);
+  assert.equal(dshSanitized.BRIDGE_SECRET, undefined);
+  assert.equal(dshSanitized.TELEGRAM_BOT_TOKEN, undefined);
+  assert.equal(dshSanitized.ZAI_API_KEY, 'keep-zai');
+  assert.equal(dshSanitized.GEMINI_API_KEY, 'keep-gemini');
+  assert.equal(dshSanitized.GROQ_API_KEY, 'keep-groq');
+  assert.equal(dshSanitized.NVIDIA_NIM_API_KEY, 'keep-nvidia');
+  assert.equal(dshSanitized.SAMBANOVA_API_KEY, 'keep-samba');
+  const codexSanitized = buildSanitizedChildEnv('codex', {
+    ZAI_API_KEY: 'strip-from-codex',
+    GEMINI_API_KEY: 'strip-gemini-from-codex',
+    GROQ_API_KEY: 'strip-groq-from-codex',
+  }, true);
+  assert.equal(codexSanitized.ZAI_API_KEY, undefined);
+  assert.equal(codexSanitized.GEMINI_API_KEY, undefined);
+  assert.equal(codexSanitized.GROQ_API_KEY, undefined);
 });
 
 test('v34 Windows Goose resolver prefers native CLI directory before .local GUI binary', async () => {

@@ -30,3 +30,59 @@ export function readVaultSecret(name, {
   }
   throw new Error(`${name} is unavailable from process environment and DPAPI vault`);
 }
+
+/** Read multiple optional DPAPI-backed keys into memory cleanly in a single PowerShell call when unset. */
+export function readVaultSecrets(names, {
+  env = process.env,
+  platform = process.platform,
+  spawnSyncImpl = spawnSync,
+} = {}) {
+  const result = {};
+  const missing = [];
+  for (const name of names) {
+    const envName = name === 'BRIDGE_MASTER_TOKEN' ? 'BRIDGE_SECRET' : name;
+    const configured = env[envName] || env[name];
+    if (typeof configured === 'string' && configured.trim()) {
+      result[name] = configured.trim();
+    } else {
+      missing.push(name);
+    }
+  }
+  const safeMissing = missing.filter((name) => /^[A-Za-z0-9_]+$/.test(name));
+  if (!safeMissing.length || platform !== 'win32') return result;
+
+  const psKeys = safeMissing.map((name) => `'${name}'`).join(',');
+  const psScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Security",
+    "$p = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi'",
+    "if (-not (Test-Path -LiteralPath $p)) { '{}'; exit 0 }",
+    "$b = [System.IO.File]::ReadAllBytes($p)",
+    "$raw = [System.Security.Cryptography.ProtectedData]::Unprotect($b, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)",
+    "try { $v = [System.Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json } finally { [Array]::Clear($raw, 0, $raw.Length) }",
+    "$o = [ordered]@{}",
+    `$keys = @(${psKeys})`,
+    "foreach ($k in $keys) { $prop = $v.PSObject.Properties[$k]; if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) { $o[$k] = [string]$prop.Value } }",
+    "$o | ConvertTo-Json -Compress",
+  ].join('; ');
+
+  for (const executable of ['pwsh', 'powershell.exe']) {
+    const out = spawnSyncImpl(executable, ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      shell: false,
+      windowsHide: true,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024,
+    });
+    if (!out.error && out.status === 0 && typeof out.stdout === 'string' && out.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(out.stdout.trim());
+        for (const k of missing) {
+          if (typeof parsed[k] === 'string' && parsed[k].trim()) result[k] = parsed[k].trim();
+        }
+        return result;
+      } catch {}
+    }
+  }
+  return result;
+}

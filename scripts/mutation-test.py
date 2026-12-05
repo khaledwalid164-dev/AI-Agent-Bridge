@@ -29,6 +29,7 @@ CASES = [
     ("json_approved_false_like", '{"approved":" false "}'),
     ("json_ok_false_like", '{"ok":" false "}'),
     ("json_nonzero_fractional_exit", '{"exit_code":0.5}'),
+    ("json_provider_error", '{"error":"request failed"}'),
     ("json_failed_verdict", '{"status":"failed"}'),
 ]
 
@@ -47,7 +48,8 @@ MUTATIONS = [
     ("json_approved_false_like", "if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };", "if (isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };"),
     ("json_ok_false_like", "if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };", "if (isFalseLikeFlag(ci.approved)) return { invalid: true, reason: 'rejected_or_not_ok' };"),
     ("json_nonzero_fractional_exit", "if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };", "if (typeof ci.exit_code === 'number' && ci.exit_code === 0) return { invalid: true, reason: 'nonzero_exit_code' };"),
-    ("json_failed_verdict", "if (verdict === 'rejected' || verdict === 'failed' || verdict === 'error') {", "if (verdict === 'rejected' || verdict === 'error') {"),
+    ("json_provider_error", "if (ci.error != null && ci.error !== false && String(ci.error).trim() !== '') return { invalid: true, reason: 'provider_error' };", "if (false) return { invalid: true, reason: 'provider_error' };"),
+    ("json_failed_verdict", "if (['rejected', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled'].includes(verdict)) {", "if (['rejected', 'error'].includes(verdict)) {"),
 ]
 
 PROBE = """import { readFile } from 'node:fs/promises';

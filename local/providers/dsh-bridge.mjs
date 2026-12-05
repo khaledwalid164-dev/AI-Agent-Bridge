@@ -1,7 +1,33 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildSanitizedChildEnv, runProvider } from '../../scripts/bridge-router.mjs';
+import { readVaultSecrets } from '../../scripts/lib/vault-secret.mjs';
 import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
+
+export const DSH_BYOK_KEYS = Object.freeze([
+  'NVIDIA_NIM_API_KEY',
+  'ZAI_API_KEY',
+  'GEMINI_API_KEY',
+  'OPENAI_API_KEY',
+  'SAMBANOVA_API_KEY',
+  'GROQ_API_KEY',
+]);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const LIVE_SYNC_SCRIPT = path.join(REPO_ROOT, 'scripts', 'agent-live-sync.mjs');
+
+function syncDshWorkspace(mode, repo = REPO_ROOT) {
+  if (!existsSync(LIVE_SYNC_SCRIPT)) return;
+  try {
+    spawnSync(process.execPath, [LIVE_SYNC_SCRIPT, '--harness=dsh', `--mode=${mode}`, '--repo', repo], {
+      shell: false,
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 8000,
+    });
+  } catch {}
+}
 
 const DEFAULT_DSH_HOME = process.platform === 'win32'
   ? 'E:\\AI-Workspace\\dsh\\.dsh'
@@ -47,8 +73,8 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   sanitized.DSH_HOME = dshHome;
   sanitized.DSH_PERMISSION_MODE = readOnly ? 'read-only' : 'workspace-write';
   sanitized.DSH_TELEMETRY_MODE = baseEnv.DSH_TELEMETRY_MODE || 'DISABLED';
-  // Forward only configured $0 BYOK provider keys requested in baseEnv (never bridge master or connector tokens).
-  for (const key of ['NVIDIA_NIM_API_KEY', 'ZAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY']) {
+  // Forward only configured BYOK LLM provider keys (never bridge master, HMAC, or external connector tokens).
+  for (const key of DSH_BYOK_KEYS) {
     if (typeof extraEnv[key] === 'string' && extraEnv[key]) {
       sanitized[key] = extraEnv[key];
     } else if (typeof baseEnv[key] === 'string' && baseEnv[key]) {
@@ -67,19 +93,25 @@ export async function runDshHarness(task, {
   platform = process.platform,
   exists = existsSync,
   spawn,
+  useVault = platform === 'win32' && !spawn && runner === runProvider,
+  syncLive = !spawn && runner === runProvider,
 } = {}) {
   if (typeof task !== 'string' || !task.trim()) {
     throw new Error('task is required');
   }
   const readOnly = READ_ONLY_MODES.has(mode) || process.env.BRIDGE_ALLOW_WRITE !== '1';
   const { command, prefixArgs } = resolveDshInvocation(process.env, exists);
-  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv, readOnly });
+  const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...process.env, ...extraEnv }, platform }) : {};
+  const mergedExtraEnv = { ...vaultKeys, ...extraEnv };
+  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv: mergedExtraEnv, readOnly });
   const providerSpec = {
     name: 'dsh',
     command,
     args: () => [...prefixArgs, ...buildDshArgs({ readOnly })],
     stdinMode: 'pipe',
   };
+  const syncRepo = cwd && existsSync(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
+  if (syncLive) syncDshWorkspace('session-start', syncRepo);
 
   try {
     const output = await runner(providerSpec, task, {
@@ -100,10 +132,7 @@ export async function runDshHarness(task, {
     const secrets = [
       process.env.BRIDGE_SECRET,
       process.env.BRIDGE_MASTER_TOKEN,
-      process.env.NVIDIA_NIM_API_KEY,
-      process.env.ZAI_API_KEY,
-      process.env.SAMBANOVA_API_KEY,
-      process.env.GROQ_API_KEY,
+      ...DSH_BYOK_KEYS.map(k => childEnv[k] || process.env[k]),
     ];
     const rawMsg = error?.message ?? error;
     return {
@@ -121,5 +150,7 @@ export async function runDshHarness(task, {
         secrets,
       }),
     };
+  } finally {
+    if (syncLive) syncDshWorkspace('stop', syncRepo);
   }
 }
