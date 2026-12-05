@@ -1,3 +1,5 @@
+import { redactSensitiveText } from './security.mjs';
+
 const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.0-flash'];
 
 export async function executeAntigravityCloud({ prompt, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
@@ -13,6 +15,7 @@ export async function executeAntigravityCloud({ prompt, mode = 'router', model =
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`;
       const resp = await fetchImpl(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': env.GEMINI_API_KEY,
@@ -26,8 +29,7 @@ export async function executeAntigravityCloud({ prompt, mode = 'router', model =
         signal: AbortSignal.timeout(25_000),
       });
       if (!resp.ok) {
-        const bodyErr = await resp.text().catch(() => '');
-        errors.push(`${candidate}: HTTP ${resp.status} ${bodyErr.slice(0, 180)}`.trim());
+        errors.push(`${candidate}: HTTP ${resp.status}`);
         continue;
       }
       const data = await resp.json();
@@ -44,7 +46,7 @@ export async function executeAntigravityCloud({ prompt, mode = 'router', model =
         latencyMs: Date.now() - startedAt,
       };
     } catch (err) {
-      errors.push(`${candidate}: ${err?.message ?? err}`);
+      errors.push(`${candidate}: ${redactSensitiveText(err?.message ?? err, [env.GEMINI_API_KEY])}`);
     }
   }
   throw new Error(`Antigravity cloud execution failed: ${errors.join(' | ')}`);
@@ -54,9 +56,27 @@ export async function dispatchGitHubCloudRunner({ job, leaseToken = 0, env = {},
   if (!env.GITHUB_DISPATCH_TOKEN || !env.GITHUB_REPO) {
     throw new Error('GITHUB_DISPATCH_TOKEN and GITHUB_REPO are required for cloud runner dispatch');
   }
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPO)) throw new Error('GITHUB_REPO must be owner/repository');
+  if (!Number.isSafeInteger(leaseToken) || leaseToken < 1 || typeof job.idempotency_key !== 'string' || !job.idempotency_key.trim()) {
+    throw new Error('GitHub runner requires a job key and positive lease token');
+  }
+  const target = job.target_agent || 'antigravity-runner';
+  if (!['goose', 'gemini', 'github-runner', 'antigravity-runner', 'chemeng-cloud'].includes(target)) throw new Error('Unsupported GitHub runner target');
+  if (typeof job.task !== 'string' || !job.task.trim() || new TextEncoder().encode(job.task).byteLength > 32768) {
+    throw new Error('GitHub runner requires nonempty task text of at most 32 KiB');
+  }
+  const payload = {
+    idempotency_key: job.idempotency_key,
+    lease_token: leaseToken,
+    mode: job.mode || 'router',
+    target_agent: target,
+    task: job.task,
+  };
+  if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 65535) throw new Error('GitHub runner payload exceeds dispatch limit');
   const startedAt = Date.now();
   const resp = await fetchImpl(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
       accept: 'application/vnd.github+json',
@@ -65,17 +85,11 @@ export async function dispatchGitHubCloudRunner({ job, leaseToken = 0, env = {},
     },
     body: JSON.stringify({
       event_type: 'bridge_cloud_job',
-      client_payload: {
-        idempotency_key: job.idempotency_key,
-        lease_token: leaseToken,
-        mode: job.mode || 'router',
-        target_agent: job.target_agent || 'antigravity-runner',
-        task: job.task,
-      },
+      client_payload: payload,
     }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!resp.ok) {
+  if (resp.status !== 204) {
     throw new Error(`GitHub dispatch failed: HTTP ${resp.status}`);
   }
   return {
@@ -123,9 +137,11 @@ export function createStandaloneMcpA2aHandler(env = {}) {
         });
       }
       if (body.method === 'tasks/send' || body.method === 'message/send' || body.method === 'tools/call') {
-        const prompt = body.params?.arguments?.prompt ?? body.params?.task ?? body.params?.message?.parts?.map(p => p.text ?? '').join('\n') ?? '';
-        if (!prompt.trim()) {
-          return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'prompt is required' } }, { status: 400 });
+        const parts = body.params?.message?.parts;
+        const message = Array.isArray(parts) ? parts.map(part => typeof part?.text === 'string' ? part.text : '').join('\n') : '';
+        const prompt = body.params?.arguments?.prompt ?? body.params?.task ?? message;
+        if (typeof prompt !== 'string' || !prompt.trim() || new TextEncoder().encode(prompt).byteLength > 32768) {
+          return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'A nonempty prompt of at most 32 KiB is required' } }, { status: 400 });
         }
         try {
           const out = await executeAntigravityCloud({ prompt, mode: body.params?.arguments?.mode || body.params?.mode || 'router', env });

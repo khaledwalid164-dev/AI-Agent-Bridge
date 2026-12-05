@@ -693,6 +693,64 @@ test('Hardened SSRF, redaction, timestamp parsing, OAuth PKCE/DCR limits, Linear
   }
 });
 
+test('signed webhooks can retry after backpressure and lose caller-supplied routing fields', async () => {
+  const rig = createRealDurableObjectEnv({ LINEAR_WEBHOOK_SECRET: 'linear-fixture', NOTION_WEBHOOK_SECRET: 'notion-fixture', MAX_QUEUED_JOBS: 1 });
+  try {
+    const cases = [
+      ['linear', { webhookTimestamp: Date.now(), type: 'Issue', action: 'create', data: { id: 'issue-1' } }, 'linear-signature', 'linear-fixture', '', { 'linear-delivery': 'event-1' }, 'linear:issue-1'],
+      ['notion', { timestamp: new Date().toISOString(), id: 'event-1', type: 'page.created', entity: { id: 'page-1', type: 'page' } }, 'x-notion-signature', 'notion-fixture', 'sha256=', {}, 'notion:page-1'],
+    ];
+    for (const [source, event, signatureHeader, secret, prefix, headers, replyTarget] of cases) {
+      const send = (payload, extraHeaders = {}) => {
+        const body = JSON.stringify(payload);
+        const signature = prefix + createHmac('sha256', secret).update(body).digest('hex');
+        return rig.call(`/webhooks/${source}`, { method: 'POST', body, headers: { ...headers, ...extraHeaders, [signatureHeader]: signature } });
+      };
+      assert.equal((await send(null)).status, 400);
+      assert.equal((await send({ id: 'missing-timestamp' }, { 'linear-timestamp': String(Date.now()), 'x-notion-timestamp': new Date().toISOString() })).status, 401);
+      const payload = { ...event, task: '/code inspect', target_agent: 'github-runner', reply_target: 'https://example.test' };
+      await rig.doInstance.dispatchEvent(`filler-${source}`, 'test', { task: 'fill queue' }, { task: 'fill queue' });
+      assert.equal((await send(payload)).status, 429);
+      rig.db.prepare("UPDATE jobs SET status='blocked' WHERE status IN ('queued','retry_wait')").run();
+      assert.equal((await send(payload)).status, 200);
+      const row = rig.db.prepare('SELECT target_agent,reply_target,decision_json FROM jobs WHERE idempotency_key=?').get(`${source}:event-1`);
+      assert.equal(row.target_agent, null);
+      assert.equal(row.reply_target, replyTarget);
+      assert.equal(JSON.parse(row.decision_json).privilege_downgraded, true);
+      assert.equal((await (await send(payload)).json())[source === 'linear' ? 'deduplicated' : 'deduped'], true);
+      rig.db.prepare("UPDATE jobs SET status='blocked' WHERE status IN ('queued','retry_wait')").run();
+    }
+  } finally {
+    rig.close();
+  }
+});
+
+test('GitHub dispatch acknowledgment cannot update a newer lease', async () => {
+  const rig = createRealDurableObjectEnv();
+  try {
+    rig.doInstance.setControlMode('RUNNING');
+    const dispatched = await rig.doInstance.dispatchEvent('runner-job', 'test', { task: 'review', target_agent: 'github-runner' }, { task: 'review' });
+    assert.equal(dispatched.status, 'queued');
+    assert.equal(rig.doInstance.controlMode(), 'RUNNING');
+    assert.equal(rig.doInstance.jobStatus('runner-job')?.status, 'queued');
+    const old = rig.doInstance.claimJobForCloud('runner-job');
+    assert.ok(old);
+    rig.db.prepare("UPDATE jobs SET status='retry_wait', next_run_at=1 WHERE idempotency_key='runner-job'").run();
+    const active = rig.doInstance.claimJobForCloud('runner-job');
+    assert.ok(active);
+    assert.deepEqual(rig.doInstance.markCloudDispatched('runner-job', { leaseToken: old.lease_token }), { updated: false });
+    assert.equal(rig.doInstance.jobStatus('runner-job').execution_plane, 'cloudflare-edge');
+    assert.equal(rig.doInstance.markCloudDispatched('runner-job', { leaseToken: active.lease_token }).updated, true);
+    const marked = rig.doInstance.jobStatus('runner-job');
+    assert.equal(marked.execution_plane, 'github-cloud');
+    assert.equal(rig.doInstance.heartbeatJob('runner-job', { lease_token: active.lease_token }).lease_until, marked.lease_until);
+    rig.db.prepare("UPDATE jobs SET lease_until=1 WHERE idempotency_key='runner-job'").run();
+    assert.equal(rig.doInstance.heartbeatJob('runner-job', { lease_token: active.lease_token }).ok, false);
+  } finally {
+    rig.close();
+  }
+});
+
 test('issue 22: false-success markers survive cloud fallback prefixes and are blocked by the SQLite trigger', async () => {
   for (const output of [
     '[Cloud fallback: workers-ai] {"approved":false}',
@@ -994,6 +1052,30 @@ test('Issue #26 polish: BridgeState reconciles audit_total_ever to at least MAX(
     const s = rehydrated.status();
     assert.equal(s.audit_window.total_ever, 1680);
     assert.equal(s.audit_window.retained, 1);
+  } finally {
+    rig.close();
+  }
+});
+
+test('Notion verification handshake stores single-use token only during active setup window', async () => {
+  const challengeToken = ['notion', 'test', 'challenge'].join('-');
+  const rig = createRealDurableObjectEnv({ NOTION_WEBHOOK_SECRET: '', NOTION_ALLOW_VERIFICATION: 'true' });
+  try {
+    const challengeRes = await rig.postJson('/webhooks/notion', { verification_token: challengeToken });
+    assert.equal(challengeRes.status, 200);
+    const unauth = await rig.call('/admin/notion-verification', { method: 'POST' });
+    assert.equal(unauth.status, 401);
+    const readOnce = await rig.call('/admin/notion-verification', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}` },
+    });
+    assert.equal(readOnce.status, 200);
+    assert.equal((await readOnce.json()).verification_token, challengeToken);
+    const replay = await rig.call('/admin/notion-verification', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}` },
+    });
+    assert.equal(replay.status, 404);
   } finally {
     rig.close();
   }

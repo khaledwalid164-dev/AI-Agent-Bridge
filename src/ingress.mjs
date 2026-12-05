@@ -1,5 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { assertPublicUrl, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
@@ -155,6 +155,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     try {
       const res = await fetch('https://api.notion.com/v1/comments', {
         method: 'POST',
+        redirect: 'error', signal: AbortSignal.timeout(8000),
         headers: { authorization: `Bearer ${env.NOTION_TOKEN}`, 'notion-version': '2022-06-28', 'content-type': 'application/json' },
         body: JSON.stringify({ parent: { page_id: pageId }, rich_text: [{ type: 'text', text: { content: `[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`.slice(0, 1800) } }] }),
       });
@@ -168,10 +169,12 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     try {
       const res = await fetch('https://api.linear.app/graphql', {
         method: 'POST',
+        redirect: 'error', signal: AbortSignal.timeout(8000),
         headers: { authorization: env.LINEAR_API_KEY, 'content-type': 'application/json' },
         body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: `[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}` } }),
       });
-      return { delivered: res.ok, channel: 'linear' };
+      const result = res.ok ? await res.json() : null;
+      return { delivered: result?.data?.commentCreate?.success === true && !result.errors?.length, channel: 'linear' };
     } catch {
       return { delivered: false, channel: 'linear' };
     }
@@ -357,6 +360,15 @@ export async function handleIngress(request, env, ctx = null) {
       confirmAll: d.confirm_all === true,
       actor: 'admin-api',
     }));
+  }
+  if (request.method === 'POST' && path === '/admin/notion-verification') {
+    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (env.NOTION_ALLOW_VERIFICATION !== 'true' || env.NOTION_WEBHOOK_SECRET) {
+      return Response.json({ error: 'verification_window_closed' }, { status: 409 });
+    }
+    const token = await state().consumeNotionVerification?.();
+    if (!token) return Response.json({ error: 'no_pending_verification_token' }, { status: 404 });
+    return Response.json({ ok: true, verification_token: token });
   }
   if (request.method === 'POST' && path === '/ai/complete') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
@@ -802,30 +814,31 @@ export async function handleIngress(request, env, ctx = null) {
     await scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
     return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision });
   }
-  if (request.method === 'POST' && path === '/webhooks/linear') {
+  if (path === '/webhooks/linear') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
     if (!env.LINEAR_WEBHOOK_SECRET) return new Response('Linear webhook is not configured', { status: 401 });
     let raw;
     try { raw = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
     let payload;
     try { payload = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
-    const timestamp = Number(payload.webhookTimestamp ?? request.headers.get('linear-timestamp'));
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
+    const timestamp = payload.webhookTimestamp;
     const nowSeconds = Math.floor(Date.now() / 1000);
     const timestampSeconds = timestamp > 1e12 ? Math.floor(timestamp / 1000) : timestamp;
     if (!Number.isFinite(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > 60) return new Response('Stale webhook', { status: 401 });
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.LINEAR_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)));
-    const expected = [...mac].map(b => b.toString(16).padStart(2, '0')).join('');
+    const expected = await hmacSha256Hex(env.LINEAR_WEBHOOK_SECRET, raw);
     if (!timingSafeEqual(expected, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const delivery = request.headers.get('linear-delivery');
-    if (!delivery) return new Response('Missing delivery', { status: 400 });
-    const doState = state();
+    if (!delivery || !/^[A-Za-z0-9-]{1,128}$/.test(delivery)) return new Response('Invalid delivery ID', { status: 400 });
+    const key = `linear:${delivery}`;
     const bodyReplayKey = `linear_body:${await sha256Hex(raw)}`;
-    const claimed = (await doState.claimEvent(bodyReplayKey, 'linear-body')) && (await doState.claimEvent(delivery, 'linear'));
-    if (claimed && typeof doState.dispatchEvent === 'function') {
-      const task = String(payload.task || payload.data?.title || payload.action || 'Linear webhook event');
+    try {
+      const task = [payload.task, payload.data?.title, payload.data?.body, payload.action]
+        .find(value => typeof value === 'string' && value.trim()) ?? 'Linear webhook event';
       const prefix = extractCommandPrefix(task);
       const modeRes = resolveUntrustedMode(prefix);
-      const issueId = payload.data?.id ? `linear:${payload.data.id}` : null;
+      const issueId = payload.type === 'Issue' && payload.action !== 'remove' ? payload.data?.id : null;
+      const replyTarget = typeof issueId === 'string' && /^[A-Za-z0-9-]+$/.test(issueId) ? `linear:${issueId}` : null;
       const decision = {
         mode: modeRes.mode,
         source: 'linear-webhook',
@@ -833,12 +846,20 @@ export async function handleIngress(request, env, ctx = null) {
         task,
         untrusted_source: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
-        ...(issueId ? { reply_target: issueId } : {}),
+        ...(replyTarget ? { reply_target: replyTarget } : {}),
       };
-      const dispatched = await doState.dispatchEvent(delivery, 'linear', { ...payload, correlation_id: delivery, task }, decision);
-      await scheduleCloudExecutionIfEligible({ env, ctx, state, key: delivery, decision, dispatchResult: dispatched });
+      const dispatched = await state().dispatchEvent(key, 'linear', { correlation_id: delivery, task }, decision, {
+        replay: { source: 'linear-body', id: bodyReplayKey },
+      });
+      if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
+      if (dispatched.queue_full) return new Response('Queue full', { status: 429, headers: { 'retry-after': '30' } });
+      if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
+      const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
+      if (!ctx?.waitUntil) await pending;
+      return Response.json({ ok: true, deduplicated: dispatched.deduplicated });
+    } catch {
+      return new Response('State unavailable', { status: 503 });
     }
-    return Response.json({ ok: true, deduplicated: !claimed });
   }
   if (path === '/mcp') {
     return handleMcpRequest({
@@ -864,21 +885,51 @@ export async function handleIngress(request, env, ctx = null) {
       if (env.NOTION_ALLOW_VERIFICATION === 'true') {
         try {
           const p = JSON.parse(rawBody);
-          if (typeof p?.verification_token === 'string') return Response.json({ ok: true, verification_received: true });
+          if (typeof p?.verification_token === 'string' && p.verification_token.trim()) {
+            await state().storeNotionVerification?.(p.verification_token.trim());
+            return Response.json({ ok: true, verification_received: true });
+          }
         } catch {}
       }
       return new Response('Notion webhook secret is not configured', { status: 503 });
     }
     let payload;
     try { payload = JSON.parse(rawBody); } catch { return new Response('Invalid JSON', { status: 400 }); }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
     const secret = isEmail ? getWebhookHmacSecret(env) : env.NOTION_WEBHOOK_SECRET;
     if (isEmail && !secret) return authMisconfiguredResponse();
     const valid = isEmail
       ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret })
-      : await verifyNotionSignature({ rawBody, signature: request.headers.get('x-notion-signature'), secret, timestamp: payload?.timestamp ?? request.headers.get('x-notion-timestamp') });
+      : payload.timestamp != null && payload.timestamp !== '' && await verifyNotionSignature({ rawBody, signature: request.headers.get('x-notion-signature'), secret, timestamp: payload.timestamp });
     if (!valid) return new Response('Invalid webhook signature', { status: 401 });
     const eventId = isEmail ? payload.message_id : payload.id;
     if (typeof eventId !== 'string' || !eventId) return new Response('Missing event ID', { status: 400 });
+    if (!isEmail) {
+      if (!/^[A-Za-z0-9-]{1,128}$/.test(eventId)) return new Response('Invalid event ID', { status: 400 });
+      const key = `notion:${eventId}`;
+      const task = [payload.task, payload.text, payload.type]
+        .find(value => typeof value === 'string' && value.trim()) ?? `Notion webhook ${eventId}`;
+      const modeRes = resolveUntrustedMode(extractCommandPrefix(task));
+      const pageId = payload.entity?.type === 'page' && payload.type !== 'page.deleted' ? payload.entity.id : null;
+      const decision = {
+        mode: modeRes.mode, source: 'notion-webhook', correlation_id: eventId, task, untrusted_source: true,
+        ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
+        ...(typeof pageId === 'string' && /^[A-Za-z0-9-]+$/.test(pageId) ? { reply_target: `notion:${pageId}` } : {}),
+      };
+      try {
+        const dispatched = await state().dispatchEvent(key, 'notion', { correlation_id: eventId, task }, decision, {
+          replay: { source: 'notion', id: eventId },
+        });
+        if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
+        if (dispatched.queue_full) return new Response('Queue full', { status: 429, headers: { 'retry-after': '30' } });
+        if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
+        const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
+        if (!ctx?.waitUntil) await pending;
+        return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
+      } catch {
+        return new Response('State unavailable', { status: 503 });
+      }
+    }
     if (isEmail) {
       const senderCheck = isEmailSenderAuthorized(payload, env);
       if (senderCheck.configured && !senderCheck.authorized) {
@@ -887,24 +938,22 @@ export async function handleIngress(request, env, ctx = null) {
     }
     try {
       const doState = state();
-      const claimed = await doState.claimEvent(eventId, isEmail ? 'email' : 'notion');
+      const claimed = await doState.claimEvent(eventId, 'email');
       if (claimed && typeof doState.dispatchEvent === 'function') {
-        const text = String(payload.task || payload.text || payload.subject || payload.type || `${isEmail ? 'Email' : 'Notion'} webhook ${eventId}`);
+        const text = String(payload.task || payload.text || payload.subject || payload.type || `Email webhook ${eventId}`);
         const prefix = extractCommandPrefix(text);
         const modeRes = resolveUntrustedMode(prefix);
-        const notionPage = !isEmail && payload.entity?.id ? `notion:${payload.entity.id}` : null;
         const decision = {
           mode: modeRes.mode,
-          source: isEmail ? 'email-webhook' : 'notion-webhook',
+          source: 'email-webhook',
           correlation_id: eventId,
           task: text,
           untrusted_source: true,
           ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
-          ...(notionPage ? { reply_target: notionPage } : {}),
         };
         const dispatched = await doState.dispatchEvent(
           eventId,
-          isEmail ? 'email' : 'notion',
+          'email',
           { ...payload, correlation_id: eventId, task: text },
           decision,
         );

@@ -14,14 +14,26 @@ export function validateRunnerEnvironment(env) {
   return { target, bridgeJob: env.GITHUB_EVENT_NAME === 'repository_dispatch' };
 }
 
-export async function postBridgeResult(body, { secret, request = fetch } = {}) {
-  const response = await request('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/complete', {
+async function postBridgeJob(route, body, { secret, request = fetch, endpoint = 'https://ai-agent-bridge.khaledwalid164.workers.dev' } = {}) {
+  const base = new URL(endpoint);
+  if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
+    throw new Error('BRIDGE_WORKER_URL must be an HTTPS origin');
+  }
+  const response = await request(new URL(route, base).href, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`Bridge completion HTTP ${response.status}`);
-  const result = await response.json();
+  if (!response.ok) throw new Error(`Bridge ${route === '/jobs/complete' ? 'completion' : 'heartbeat'} HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function postBridgeHeartbeat(body, options) {
+  return postBridgeJob('/jobs/heartbeat', body, options);
+}
+
+export async function postBridgeResult(body, options) {
+  const result = await postBridgeJob('/jobs/complete', body, options);
   if (result.updated !== true) throw new Error('Bridge rejected job completion; no success acknowledged');
   return result;
 }

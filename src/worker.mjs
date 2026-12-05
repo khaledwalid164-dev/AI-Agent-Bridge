@@ -330,6 +330,7 @@ export class BridgeState extends OAuthState {
       CREATE TABLE IF NOT EXISTS email_leases (lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS hitl_approvals (approval_id TEXT PRIMARY KEY, job_key TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, message_ts TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
       CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS notion_verification (id INTEGER PRIMARY KEY CHECK (id=1), token TEXT NOT NULL, expires_at INTEGER NOT NULL);
       INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
       UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever';
     `);
@@ -641,6 +642,12 @@ export class BridgeState extends OAuthState {
       : null;
 
     const outcome = this.ctx.storage.transactionSync(() => {
+      const replay = options.replay;
+      if (replay && this.ctx.storage.sql.exec(
+        'SELECT 1 FROM inbound_events WHERE transport=? AND event_id=?', replay.source, replay.id,
+      ).toArray().length) {
+        return { deduplicated: true, idempotency_key: key };
+      }
       const payloadJson = canonicalJsonStringify(payload);
       const decisionJson = canonicalJsonStringify(decision);
       const existing = this.ctx.storage.sql.exec('SELECT payload_json,decision_json,status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
@@ -683,6 +690,10 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec(
         'INSERT INTO inbound_events (transport,event_id,received_at) VALUES (?,?,?) ON CONFLICT (transport, event_id) DO NOTHING',
         source, key, timestamp,
+      );
+      if (replay) this.ctx.storage.sql.exec(
+        'INSERT OR IGNORE INTO inbound_events (transport,event_id,received_at) VALUES (?,?,?)',
+        replay.source, replay.id, timestamp,
       );
       this.ctx.storage.sql.exec(
         "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?)",
@@ -736,13 +747,14 @@ export class BridgeState extends OAuthState {
     return claimed;
   }
 
-  markCloudDispatched(key, { provider = 'github-runner', executionPlane = 'github-cloud', leaseMs = 600_000 } = {}) {
+  markCloudDispatched(key, { leaseToken, provider = 'github-runner', executionPlane = 'github-cloud', leaseMs = 600_000 } = {}) {
     const now = Date.now();
     const leaseUntil = now + leaseMs;
-    this.ctx.storage.sql.exec(
-      "UPDATE jobs SET provider=?,execution_plane=?,lease_until=?,updated_at=? WHERE idempotency_key=? AND status='running'",
-      provider, executionPlane, leaseUntil, now, key,
+    const result = this.ctx.storage.sql.exec(
+      "UPDATE jobs SET provider=?,execution_plane=?,lease_until=MAX(lease_until,?),updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>?",
+      provider, executionPlane, leaseUntil, now, key, leaseToken ?? 0, now,
     );
+    if (!result.rowsWritten) return { updated: false };
     this.ctx.waitUntil?.(this.scheduleMaintenance(now, leaseUntil + 1000).catch(() => {}));
     return { updated: true, status: 'running', provider, execution_plane: executionPlane };
   }
@@ -939,14 +951,14 @@ export class BridgeState extends OAuthState {
     const safeExtend = Math.min(300, Math.max(30, Number(extend_seconds) || 180));
     const newLeaseUntil = now + safeExtend * 1000;
     return this.ctx.storage.transactionSync(() => {
-      const res = this.ctx.storage.sql.exec(
-        "UPDATE jobs SET lease_until=?, heartbeat_at=?, updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=?",
-        newLeaseUntil, now, now, key, Number(lease_token),
-      );
-      if (res.rowsWritten === 0) {
+      const lease = this.ctx.storage.sql.exec(
+        "UPDATE jobs SET lease_until=MAX(lease_until,?), heartbeat_at=?, updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>? RETURNING lease_until",
+        newLeaseUntil, now, now, key, Number(lease_token), now,
+      ).toArray()[0];
+      if (!lease) {
         return { ok: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
       }
-      return { ok: true, job_id: key, lease_token: Number(lease_token), extended_by: safeExtend, lease_until: newLeaseUntil };
+      return { ok: true, job_id: key, lease_token: Number(lease_token), extended_by: safeExtend, lease_until: lease.lease_until };
     });
   }
 
@@ -1143,11 +1155,31 @@ export class BridgeState extends OAuthState {
     return { attempts, status, is_terminal_failure: terminalFailure };
   }
 
+  storeNotionVerification(token, ttlMs = 600_000) {
+    if (typeof token !== 'string' || !token.trim() || token.length > 512) return { stored: false };
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      'INSERT INTO notion_verification (id, token, expires_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET token=excluded.token, expires_at=excluded.expires_at',
+      token.trim(), now + Math.max(60_000, Math.min(900_000, ttlMs)),
+    );
+    return { stored: true };
+  }
+
+  consumeNotionVerification(now = Date.now()) {
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT token, expires_at FROM notion_verification WHERE id=1').toArray()[0];
+      this.ctx.storage.sql.exec('DELETE FROM notion_verification WHERE id=1');
+      if (!row || row.expires_at <= now) return null;
+      return row.token;
+    });
+  }
+
   pruneExpired(now = Date.now(), retentionMs = DEFAULT_RETENTION_MS) {
     const cutoff = now - retentionMs;
     const nowIso = new Date(now).toISOString();
     return this.ctx.storage.transactionSync(() => {
       this.syncEmailInflight(now);
+      this.ctx.storage.sql.exec('DELETE FROM notion_verification WHERE expires_at <= ?', now);
       const inbound = this.ctx.storage.sql.exec('DELETE FROM inbound_events WHERE received_at < ?', cutoff).rowsWritten;
       const slack = this.ctx.storage.sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;

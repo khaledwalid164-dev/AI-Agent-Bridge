@@ -102,6 +102,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       }
       if (execResult.asyncDispatched) {
         await doState.markCloudDispatched?.(key, {
+          leaseToken: claimed.lease_token,
           provider: execResult.provider,
           executionPlane: execResult.executionPlane || 'github-cloud',
         });
