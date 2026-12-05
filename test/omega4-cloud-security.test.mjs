@@ -37,7 +37,7 @@ registerHooks({
   },
 });
 
-const [{ BridgeState }, { handleIngress }, { sha256Base64Url, sha256Hex }] = await Promise.all([
+const [{ BridgeState, OAuthState }, { handleIngress }, { sha256Base64Url, sha256Hex }] = await Promise.all([
   import('../src/worker.mjs'),
   import('../src/ingress.mjs'),
   import('../src/oauth-mcp.mjs'),
@@ -729,7 +729,7 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
     // Extended false-success variants + SQLite trigger enforcement
     await rig.postJson('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'fs-var-1', task: 'test', target_agent: 'codex' } } }, { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json' });
     const claim1 = await (await rig.postJson('/jobs/claim-next', {}, { authorization: `Bearer ${DAEMON_SECRET}` })).json();
-    for (const variant of ['\u200b', 'null', '{}', '[]', '{"Approved":false}', '{"approved":"false"}', 'Process exited with code 1']) {
+    for (const variant of ['\u200b', 'null', '{}', '[]', '{"Approved":false}', '{"approved":"false"}', 'Process exited with code 1', 'Error: spawn codex ENOENT', "I'm sorry, I couldn't complete the task"]) {
       const rejectRes = await rig.postJson('/jobs/complete', {
         idempotency_key: 'fs-var-1', lease_token: claim1.job.lease_token, ok: true, output: variant, provider: 'codex',
       }, { authorization: `Bearer ${DAEMON_SECRET}` });
@@ -802,5 +802,104 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
     assert.equal(arrClient.status, 400);
   } finally {
     rig.close();
+  }
+});
+
+test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts public counts, unknown scopes fail, and exit_code/MCP guards hold', async () => {
+  const oauthRig = createRealDurableObjectEnv();
+  const bridgeRig = createRealDurableObjectEnv();
+  const oauthDo = new OAuthState(oauthRig.doInstance.ctx, oauthRig.env);
+  const isolatedEnv = {
+    ...bridgeRig.env,
+    OAUTH_STATE: { getByName: () => oauthDo },
+  };
+  const callIsolated = (path, init = {}) => handleIngress(new Request(`${ORIGIN}${path}`, init), isolatedEnv);
+  try {
+    const verifier = 'omega5-pkce-verifier-with-plenty-of-entropy-1234567890';
+    const challenge = await sha256Base64Url(verifier);
+    const reg = await callIsolated('/oauth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [REDIRECT_URI], client_name: 'Isolated Client' }),
+    });
+    assert.equal(reg.status, 201);
+    const { client_id: cid } = await reg.json();
+
+    assert.equal(oauthRig.db.prepare('SELECT COUNT(*) AS c FROM oauth_clients').get().c, 1);
+    assert.equal(bridgeRig.db.prepare('SELECT COUNT(*) AS c FROM oauth_clients').get().c, 0);
+
+    const badScope = await callIsolated(`/oauth/authorize?${new URLSearchParams({
+      response_type: 'code', client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read bogus:scope',
+    })}`);
+    assert.equal(badScope.status, 400);
+    assert.equal((await badScope.json()).error, 'invalid_scope');
+
+    // Issue token cleanly via isolated OAuthState, invoke /mcp, and verify /status minimization
+    await callIsolated(`/oauth/authorize?${new URLSearchParams({
+      response_type: 'code', client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read', state: 'ok',
+    })}`);
+    const consent = await callIsolated('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read', state: 'ok', pin: OWNER_PIN }),
+    });
+    assert.equal(consent.status, 302);
+    const code = new URL(consent.headers.get('location')).searchParams.get('code');
+    const tokRes = await callIsolated('/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, client_id: cid, redirect_uri: REDIRECT_URI, code_verifier: verifier }),
+    });
+    assert.equal(tokRes.status, 200);
+    const { access_token: accessToken } = await tokRes.json();
+
+    const mcpRes = await callIsolated('/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_status', arguments: {} } }),
+    });
+    assert.equal(mcpRes.status, 200);
+
+    const pubStatus = await (await callIsolated('/status')).json();
+    assert.deepEqual(pubStatus, { ok: true, budget: '$0' });
+    const authStatus = await (await callIsolated('/status', { headers: { authorization: `Bearer ${DAEMON_SECRET}` } })).json();
+    assert.equal(typeof authStatus.daemons_connected, 'number');
+
+    bridgeRig.doInstance.setControlMode('RUNNING');
+    const dispRes = await callIsolated('/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'exit-code-1', task: 'run', target_agent: 'chatgpt' } } }),
+    });
+    assert.equal(dispRes.status, 200);
+    const claim = await (await callIsolated('/jobs/claim-next', {
+      method: 'POST', headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' }, body: '{}',
+    })).json();
+    const badComplete = await callIsolated('/jobs/complete', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ idempotency_key: 'exit-code-1', lease_token: claim.job.lease_token, ok: true, exit_code: 2, output: 'looks fine in prose', provider: 'codex' }),
+    });
+    assert.equal(badComplete.status, 409);
+    assert.equal((await badComplete.json()).invalid_success, true);
+
+    const emptyPrefixPurge = await callIsolated('/admin/purge-jobs', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ prefixes: [''] }),
+    });
+    assert.equal(emptyPrefixPurge.status, 200);
+    assert.equal((await emptyPrefixPurge.json()).purged, 0);
+
+    const nonObjArgs = await callIsolated('/mcp', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'bridge_status', arguments: 'bad' } }),
+    });
+    assert.equal(nonObjArgs.status, 200);
+    assert.equal((await nonObjArgs.json()).error.code, -32602);
+  } finally {
+    oauthRig.close();
+    bridgeRig.close();
   }
 });

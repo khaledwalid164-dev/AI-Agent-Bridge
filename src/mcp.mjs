@@ -107,14 +107,32 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         });
         return execResult;
       }
-      await doState.completeJob(key, {
+      const completeResult = await doState.completeJob(key, {
         ok: true,
         output: execResult.output,
+        exit_code: execResult.exitCode ?? 0,
         provider: execResult.provider,
         lease_token: claimed.lease_token,
         latency_ms: execResult.latencyMs,
         execution_plane: execResult.executionPlane || 'cloudflare-edge',
       });
+      if (completeResult?.invalid_success) {
+        await doState.completeJob(key, {
+          ok: false,
+          blocked: decision?.mode === 'builder-reviewer',
+          exit_code: 1,
+          error: `Rejected false-success cloud output (${completeResult.reason || 'invalid_success'})`,
+          error_details: {
+            provider: execResult.provider || targetAgent,
+            stage: 'cloud-executor-verdict',
+            root_cause: String(execResult.output || '').slice(0, 600),
+          },
+          provider: execResult.provider || targetAgent,
+          lease_token: claimed.lease_token,
+          latency_ms: execResult.latencyMs,
+          execution_plane: execResult.executionPlane || 'cloudflare-edge',
+        });
+      }
       return execResult;
     } catch (err) {
       await doState.completeJob(key, {
@@ -156,6 +174,7 @@ export async function handleMcpRequest({
   env,
   ctx = null,
   state,
+  oauthState = null,
   readJsonBounded,
   validateTaskSize,
   resolveValidMode,
@@ -176,7 +195,8 @@ export async function handleMcpRequest({
     });
   }
   const doState = state();
-  const auth = await verifyBearerOrOAuthToken(request, env, doState, `${env.OAUTH_ISSUER || url.origin}/mcp`);
+  const authState = typeof oauthState === 'function' ? oauthState() : doState;
+  const auth = await verifyBearerOrOAuthToken(request, env, authState, `${env.OAUTH_ISSUER || url.origin}/mcp`, doState);
   if (!auth.authorized) {
     return new Response('Unauthorized', {
       status: 401,
@@ -317,6 +337,9 @@ export async function handleMcpRequest({
   } else if (body.method === 'tools/call') {
     const name = body.params?.name;
     const args = body.params?.arguments ?? {};
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      return mcpJson({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'Tool arguments must be a JSON object' } }, { status: 200 });
+    }
     const requiredScope = Object.hasOwn(TOOL_REQUIRED_SCOPE, name) ? TOOL_REQUIRED_SCOPE[name] : null;
     if (requiredScope && !hasRequiredScope(auth.scope, requiredScope)) {
       return mcpJson({
@@ -366,9 +389,10 @@ export async function handleMcpRequest({
           });
         }
       } else if (name === 'bridge_control') {
+        if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
         value = args.mode ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };
       } else if (name === 'search') {
-        const q = String(args.query ?? '').trim().toLowerCase();
+        const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
         const listed = await doState.listJobs({ limit: 50, offset: 0 });
         const jobs = (Array.isArray(listed) ? listed : (listed?.jobs ?? [])).map(sanitizePublicJob);
         const matches = jobs

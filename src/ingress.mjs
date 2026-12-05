@@ -243,9 +243,10 @@ export async function handleIngress(request, env, ctx = null) {
   const url = new URL(request.url);
   const path = url.pathname;
   const state = () => env.BRIDGE_STATE.getByName('project');
+  const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
 
-  const oauthResponse = await handleOAuthRequest(request, env, state);
+  const oauthResponse = await handleOAuthRequest(request, env, oauthState);
   if (oauthResponse) return oauthResponse;
 
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
@@ -282,9 +283,11 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json(card);
   }
   if (request.method === 'GET' && path === '/status') {
-    const full = await state().status();
-    if (daemonAuthorized()) return Response.json(full);
-    return Response.json({ ok: true, control_mode: full.control_mode ?? 'RUNNING', daemons_connected: full.daemons_connected ?? 0, jobs: full.jobs, dead_letter: full.dead_letter });
+    if (daemonAuthorized()) {
+      const full = await state().status();
+      return Response.json(full);
+    }
+    return Response.json({ ok: true, budget: '$0' });
   }
   if (request.method === 'GET' && path === '/admin/audits') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
@@ -331,7 +334,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/a2a') {
     const a2aAudience = `${env.OAUTH_ISSUER || url.origin}/a2a`;
-    const auth = await verifyBearerOrOAuthToken(request, env, state(), a2aAudience);
+    const auth = await verifyBearerOrOAuthToken(request, env, oauthState(), a2aAudience, state());
     if (!auth.authorized) {
       return new Response('Unauthorized', {
         status: 401,
@@ -448,6 +451,7 @@ export async function handleIngress(request, env, ctx = null) {
       ok: body.ok,
       blocked: body.blocked === true,
       terminal: body.terminal === true || body.is_terminal_failure === true,
+      exit_code: body.exit_code ?? null,
       output: body.output ?? '',
       error: body.error ?? '',
       error_details: body.error_details ?? null,
@@ -796,6 +800,7 @@ export async function handleIngress(request, env, ctx = null) {
       env,
       ctx,
       state,
+      oauthState,
       readJsonBounded,
       validateTaskSize,
       resolveValidMode,

@@ -2,18 +2,20 @@
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir as mkdirDefault, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
-const root = process.env.BRIDGE_CONNECT_DIR ?? 'E:\\AI-Workspace\\connect';
-const logDir = process.env.BRIDGE_LOG_DIR ?? 'E:\\AI-Workspace\\logs';
-const stateDir = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
-const tempDir = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
-const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? 'E:\\AI-Workspace\\outputs';
-const npmCacheDir = process.env.NPM_CONFIG_CACHE ?? 'E:\\AI-Workspace\\npm-cache';
-const preferredSecretPath = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
-const fallbackSecretPath = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
+const defaultWorkspace = process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.homedir(), 'ai-workspace');
+const root = process.env.BRIDGE_CONNECT_DIR ?? path.join(defaultWorkspace, 'connect');
+const logDir = process.env.BRIDGE_LOG_DIR ?? path.join(defaultWorkspace, 'logs');
+const stateDir = process.env.BRIDGE_STATE_DIR ?? path.join(defaultWorkspace, 'state');
+const tempDir = process.env.BRIDGE_TEMP_DIR ?? path.join(defaultWorkspace, 'tmp');
+const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? path.join(defaultWorkspace, 'outputs');
+const npmCacheDir = process.env.NPM_CONFIG_CACHE ?? path.join(defaultWorkspace, 'npm-cache');
+const preferredSecretPath = path.join(defaultWorkspace, 'secrets', 'bridge-secret.txt');
+const fallbackSecretPath = path.join(process.env.USERPROFILE ?? os.homedir(), '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 const secretPath = process.env.BRIDGE_SECRET_FILE ?? (existsSync(preferredSecretPath) ? preferredSecretPath : fallbackSecretPath);
 const logPath = path.join(logDir, 'daemon.log');
 const MAX_LOG_BYTES = 5 * 1024 * 1024;

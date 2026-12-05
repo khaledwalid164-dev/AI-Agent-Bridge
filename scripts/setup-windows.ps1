@@ -66,8 +66,17 @@ if (-not (Test-Path -LiteralPath $ccConfig)) {
 Write-Host '=== 3. Register crash-safe Windows Task Scheduler daemon ===' -ForegroundColor Cyan
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
 if (-not $nodeExe) { $nodeExe = 'E:\Programs\nodejs\node.exe' }
-$daemonScript = Join-Path $repoRoot 'scripts\local-daemon.mjs'
-$action = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$daemonScript`"" -WorkingDirectory $repoRoot
+$daemonScript = Join-Path $repoRoot 'local\daemon.mjs'
+$dpapiVault = 'E:\AI-Workspace\secrets\master-keys.dpapi'
+$dpapiLoader = 'E:\AI-Workspace\scripts\use-vault-secret.ps1'
+if ((Test-Path -LiteralPath $dpapiVault) -and (Test-Path -LiteralPath $dpapiLoader)) {
+  $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+  if (-not $pwshExe) { $pwshExe = 'pwsh.exe' }
+  $cmd = ". '$dpapiLoader' -Name 'BRIDGE_MASTER_TOKEN' -AsEnv; `$env:BRIDGE_SECRET = `$env:BRIDGE_MASTER_TOKEN; & '$nodeExe' '$daemonScript'"
+  $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $repoRoot
+} else {
+  $action = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$daemonScript`"" -WorkingDirectory $repoRoot
+}
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 try {
   if (Get-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -ErrorAction SilentlyContinue) {

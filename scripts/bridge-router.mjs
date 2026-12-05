@@ -177,7 +177,9 @@ export async function runProvider(provider, task, options = {}) {
       searchDirs.unshift(root, path.win32.join(root, 'resources', 'app', 'bin'));
     }
     if (provider.name === 'goose') {
-      searchDirs.unshift(process.env.GOOSE_BIN_DIR ?? 'E:\\Downloads\\Goose\\resources\\bin');
+      const localGooseDir = path.win32.join(process.env.USERPROFILE ?? '', '.local', 'bin');
+      if (localGooseDir) searchDirs.unshift(localGooseDir);
+      if (process.env.GOOSE_BIN_DIR) searchDirs.push(process.env.GOOSE_BIN_DIR);
     }
     for (const dir of searchDirs) {
       if (!dir) continue;

@@ -12,6 +12,7 @@ import { executeGatewayTool } from '../scripts/mcp-dynamic-gateway.mjs';
 import { runLiveSync } from '../scripts/agent-live-sync.mjs';
 import { evaluate as evaluateDrift } from '../scripts/drift-guardian.mjs';
 import { verifySlackEvent } from '../src/slack-ingress.mjs';
+import { resolveEmailEndpoint } from '../scripts/instinct-email-forwarder.mjs';
 import { createHmac } from 'node:crypto';
 
 test('verifySlackEvent rejects >32KiB payloads even with a valid signature', async () => {
@@ -184,4 +185,17 @@ test('drift-guardian catches removal of trg_no_false_success_update or --sandbox
   assert.equal(res.pass, false);
   assert.ok(res.errors.some(e => e.includes('trg_no_false_success_update')));
   assert.ok(res.errors.some(e => e.includes('--sandbox')));
+});
+
+test('forwarder endpoint is configurable and all GitHub workflows pin actions by commit SHA', () => {
+  assert.equal(resolveEmailEndpoint({ BRIDGE_WORKER_URL: 'https://staging.example/' }), 'https://staging.example/webhooks/email');
+  assert.equal(resolveEmailEndpoint({ BRIDGE_EMAIL_WEBHOOK_URL: 'https://custom.example/email' }), 'https://custom.example/email');
+  for (const wf of ['cloud-agent-runner.yml', 'drift-guardian.yml', 'gemini-review.yml', 'test.yml', 'zero-cost-evals.yml']) {
+    const content = readFileSync(path.resolve('.github', 'workflows', wf), 'utf8');
+    const usesLines = [...content.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map(m => m[1]);
+    for (const ref of usesLines) {
+      assert.match(ref, /@[0-9a-f]{40}$/, `${wf} action ${ref} must be SHA-pinned`);
+    }
+    assert.doesNotMatch(content, /curl\s+[^|\n]+\|\s*.*bash/i, `${wf} must not pipe curl directly into bash`);
+  }
 });
