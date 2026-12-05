@@ -235,6 +235,7 @@ test('v34 Gmail Apps Script signs identically to verifyBridgeHmac and /inbox blo
   vm.runInContext(gsSource, sandbox);
 
   const secret = ['instinct', 'hmac', 'fixture'].join('-');
+  const daemonSecret = 'separate-instinct-daemon-bearer-fixture';
   const payload = sandbox.buildInstinctEmailPayload({
     getFrom: () => 'Khaled <khaled@example.com>',
     getSubject: () => '[AI-BRIDGE] /code run arbitrary shell',
@@ -257,7 +258,8 @@ test('v34 Gmail Apps Script signs identically to verifyBridgeHmac and /inbox blo
     },
   };
   const env = {
-    CF_WEBHOOK_SHARED_SECRET: secret,
+    CF_WEBHOOK_SHARED_SECRET: daemonSecret,
+    CF_HMAC_SECRET: secret,
     ALLOWED_EMAIL_SENDERS: 'khaled@example.com',
     BRIDGE_STATE: { getByName: () => mockDo },
   };

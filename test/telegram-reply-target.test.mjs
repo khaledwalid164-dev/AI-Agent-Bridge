@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { deliverReplyTarget, handleIngress } from '../src/ingress.mjs';
+
+test('allowlisted Telegram update persists telegram reply target for eventual completion delivery', async () => {
+  const body = JSON.stringify({ update_id: 77, message: { message_id: 8, chat: { id: 1234567 }, text: 'Check bridge health' } });
+  let dispatched;
+  const tasks = [];
+  const state = {
+    dispatchEvent: async (_id, _source, payload, decision) => { dispatched = { payload, decision }; return { status: 'queued', control_mode: 'RUNNING', daemons_connected: 1 }; },
+    status: async () => ({ control_mode: 'RUNNING', daemons_connected: 1 }),
+  };
+  const secret = 'telegram-webhook-test-secret';
+  const response = await handleIngress(new Request('https://bridge.test/webhooks/telegram', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secret },
+    body,
+  }), {
+    TELEGRAM_WEBHOOK_SECRET: secret,
+    TELEGRAM_ALLOWED_CHAT_ID: '1234567',
+    BRIDGE_STATE: { getByName: () => state },
+  }, { waitUntil: promise => tasks.push(promise) });
+  await Promise.all(tasks);
+  assert.equal(response.status, 200);
+  assert.equal(dispatched.payload.reply_target, 'telegram:1234567');
+  assert.equal(dispatched.decision.reply_target, 'telegram:1234567');
+});
+
+test('Telegram completion target sends a bounded status summary to the exact chat', async () => {
+  const originalFetch = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = { url: String(url), body: JSON.parse(init.body) };
+    return Response.json({ ok: true, result: { message_id: 9 } });
+  };
+  try {
+    const result = await deliverReplyTarget({
+      env: { TELEGRAM_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'telegram:1234567',
+      idempotencyKey: 'tg-77',
+      taskSummary: 'Check bridge health',
+      resultSummary: 'healthy',
+      ok: true,
+      provider: 'workers-ai',
+    });
+    assert.deepEqual(result, { delivered: true, channel: 'telegram' });
+    assert.match(sent.url, /\/sendMessage$/);
+    assert.equal(sent.body.chat_id, '1234567');
+    assert.match(sent.body.text, /succeeded/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('job completion records Telegram reply delivery without persisting chat identifiers', async () => {
+  const originalFetch = globalThis.fetch;
+  const events = [];
+  globalThis.fetch = async () => Response.json({ ok: true, result: { message_id: 10 } });
+  const state = {
+    completeJob: async () => ({ updated: true, task: 'health check', reply_target: 'telegram:1234567', status: 'succeeded' }),
+    recordHopTelemetry: (key, event, details) => events.push({ key, event, details }),
+  };
+  try {
+    const response = await handleIngress(new Request('https://bridge.test/jobs/complete', {
+      method: 'POST',
+      headers: { authorization: 'Bearer daemon-secret', 'content-type': 'application/json' },
+      body: JSON.stringify({ idempotency_key: 'tg-proof-1', ok: true, output: 'healthy', provider: 'workers-ai' }),
+    }), {
+      CF_WEBHOOK_SHARED_SECRET: 'daemon-secret',
+      TELEGRAM_BOT_TOKEN: 'fixture-token',
+      BRIDGE_STATE: { getByName: () => state },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(events, [{
+      key: 'tg-proof-1', event: 'telegram_reply_delivery',
+      details: { agent: 'telegram', status: 'delivered', source: 'telegram', extra: { provider: 'workers-ai' } },
+    }]);
+    assert.doesNotMatch(JSON.stringify(events), /1234567/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

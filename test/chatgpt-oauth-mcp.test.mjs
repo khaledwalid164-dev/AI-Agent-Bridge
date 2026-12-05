@@ -12,6 +12,7 @@ function fixture() {
   const codes = new Map();
   const tokens = new Map();
   const jobs = new Map();
+  const securityEvents = [];
   const state = {
     registerOAuthClient: async ({ clientId, clientName, redirectUris }) => clients.set(clientId, { client_name: clientName, redirect_uris: redirectUris }),
     getOAuthClient: async id => clients.get(id) ?? null,
@@ -39,6 +40,7 @@ function fixture() {
       return entry && !entry.revoked && entry.expiresAt > new Date().toISOString() ? { valid: true, client_id: entry.clientId, scope: entry.scope, audience: entry.audience } : { valid: false };
     },
     status: async () => ({ control_mode: 'RUNNING', jobs: { queued: jobs.size } }),
+    recordSecurityEvent: async (event, source, details) => { securityEvents.push({ event, source, details }); return { recorded: true }; },
     listJobs: async () => [...jobs.values()],
     jobStatus: async key => jobs.get(key) ?? null,
     dispatchEvent: async (key, source, payload, decision) => {
@@ -51,7 +53,7 @@ function fixture() {
   const env = { CF_OAUTH_OWNER_PIN: ownerPin, BRIDGE_STATE: { getByName: () => state } };
   const call = (path, init = {}) => handleIngress(new Request(/^https?:\/\//.test(path) ? path : origin + path, init), env);
   const postJson = (path, body) => call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  return { call, postJson, tokens, refreshTokens };
+  return { call, postJson, tokens, refreshTokens, securityEvents };
 }
 
 async function registerAndAuthorize(f, verifier = 'correct-verifier-with-enough-entropy-for-test-123456789', scope = 'mcp:read mcp:write offline_access') {
@@ -280,6 +282,28 @@ test('CIMD URL client_id resolves metadata, supports ChatGPT dynamic callback, i
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('mcp:read-only token gets 403 on write/control tools and emits scope_denied audits', async () => {
+  const f = fixture();
+  const auth = await registerAndAuthorize(f, undefined, 'mcp:read');
+  const tokenRes = await f.postJson('/oauth/token', tokenBody(auth));
+  assert.equal(tokenRes.status, 200);
+  const { access_token: token } = await tokenRes.json();
+  const call = name => f.call('/mcp', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: name === 'bridge_dispatch' ? { idempotency_key: 'read-only-denied', task: 'must not enqueue' } : { mode: 'PAUSED' } } }),
+  });
+  const dispatch = await call('bridge_dispatch');
+  const control = await call('bridge_control');
+  assert.equal(dispatch.status, 403);
+  assert.equal(control.status, 403);
+  assert.equal((await dispatch.json()).error.code, -32001);
+  assert.equal((await control.json()).error.code, -32001);
+  assert.deepEqual(f.securityEvents.map(event => [event.event, event.details.operation]), [
+    ['scope_denied', 'bridge_dispatch'], ['scope_denied', 'bridge_control'],
+  ]);
 });
 
 test('CIMD rejects SSRF URLs, metadata client_id mismatch, unregistered redirect_uri, and oversized metadata', async () => {

@@ -5,7 +5,7 @@ import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
+const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',
@@ -20,6 +20,16 @@ const inboxModeMap = Object.freeze({
   'autonomous-pipeline': 'autonomous-pipeline',
 });
 const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
+
+function getWebhookHmacSecret(env) {
+  const hmac = typeof env.CF_HMAC_SECRET === 'string' ? env.CF_HMAC_SECRET.trim() : '';
+  const daemon = typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' ? env.CF_WEBHOOK_SHARED_SECRET.trim() : '';
+  return hmac && daemon && !timingSafeEqual(hmac, daemon) ? hmac : null;
+}
+
+function authMisconfiguredResponse() {
+  return Response.json({ error: 'auth_misconfigured' }, { status: 503 });
+}
 
 function resolveValidMode(explicitMode, prefixMode) {
   if (explicitMode !== undefined && explicitMode !== null && explicitMode !== '') {
@@ -120,13 +130,13 @@ function validateReplyTarget(replyTarget) {
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
   if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|\d+\.\d+)$/.test(trimmed)) {
+  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+|\d+\.\d+)$/.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
 }
 
-async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider }) {
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider }) {
   const statusTag = ok ? 'succeeded' : 'failed';
   if (replyTarget && /^https:/i.test(replyTarget)) {
     try {
@@ -166,6 +176,22 @@ async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummar
       return { delivered: false, channel: 'linear' };
     }
   }
+  if (replyTarget?.startsWith('telegram:') && env.TELEGRAM_BOT_TOKEN) {
+    const chatId = replyTarget.slice('telegram:'.length);
+    if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
+    try {
+      const telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: `[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`.slice(0, 4000), disable_web_page_preview: true }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const telegramJson = await telegramRes.json().catch(() => ({}));
+      return { delivered: Boolean(telegramRes.ok && telegramJson?.ok === true), channel: 'telegram' };
+    } catch {
+      return { delivered: false, channel: 'telegram' };
+    }
+  }
   if (env.SLACK_BOT_TOKEN && ok) {
     let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
     let threadTs;
@@ -189,6 +215,16 @@ async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummar
     }
   }
   return { delivered: false, channel: null };
+}
+
+async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
+  if (!replyTarget?.startsWith('telegram:')) return;
+  await doState.recordHopTelemetry?.(jobKey, 'telegram_reply_delivery', {
+    agent: 'telegram',
+    status: replyStatus?.delivered === true ? 'delivered' : 'failed',
+    source: 'telegram',
+    extra: { provider: provider ?? null },
+  });
 }
 
 async function processTelegramUpdate(update, env, ctx, state) {
@@ -229,11 +265,12 @@ async function processTelegramUpdate(update, env, ctx, state) {
     task: text,
     untrusted_source: true,
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
+    reply_target: `telegram:${message.chat.id}`,
   };
   const dispatched = await doState.dispatchEvent(
     eventId,
     'telegram',
-    { task: text, chat_id: message.chat.id, message_id: message.message_id },
+    { task: text, chat_id: message.chat.id, message_id: message.message_id, reply_target: `telegram:${message.chat.id}` },
     decision,
   );
   await scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
@@ -338,7 +375,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (!auth.authorized) {
       return new Response('Unauthorized', {
         status: 401,
-        headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin) },
+        headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { resourceMetadataPath: '/.well-known/oauth-protected-resource/a2a' }) },
       });
     }
     const parsed = await readJsonBounded(request);
@@ -349,9 +386,10 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (body.method === 'tasks/send' || body.method === 'message/send') {
       if (!hasRequiredScope(auth.scope, 'mcp:write')) {
+        await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:write', operation: 'tasks/send' });
         return Response.json(
           { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Insufficient scope: requires mcp:write' } },
-          { status: 403, headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: 'mcp:write' }) } },
+          { status: 403, headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: 'mcp:write', resourceMetadataPath: '/.well-known/oauth-protected-resource/a2a' }) } },
         );
       }
       const params = body.params ?? {};
@@ -378,8 +416,10 @@ export async function handleIngress(request, env, ctx = null) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: err.message } }, { status: 400 });
       }
       const correlationId = typeof params.correlation_id === 'string' && params.correlation_id.trim() ? params.correlation_id.trim() : key;
-      const decision = { mode, source: 'a2a', correlation_id: correlationId, task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) };
-      const result = await state().dispatchEvent(key, 'a2a', { task: text, correlation_id: correlationId, target_agent: targetAgent, reply_target: replyTarget }, decision);
+      const approvalId = typeof params.approval_id === 'string' && params.approval_id ? params.approval_id : null;
+      const decision = { mode, source: 'a2a', correlation_id: correlationId, task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(approvalId ? { approval_id: approvalId } : {}) };
+      const result = await state().dispatchEvent(key, 'a2a', { task: text, correlation_id: correlationId, target_agent: targetAgent, reply_target: replyTarget, ...(approvalId ? { approval_id: approvalId } : {}) }, decision);
+      if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32003, message: 'HITL approval required or invalid' } }, { status: 403 });
       if (result?.blocked) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32002, message: 'Bridge control mode is STOPPED' } }, { status: 503 });
       if (result?.queue_full) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32003, message: 'QUEUE_FULL' } }, {
@@ -393,9 +433,10 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (body.method === 'tasks/get') {
       if (!hasRequiredScope(auth.scope, 'mcp:read')) {
+        await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:read', operation: 'tasks/get' });
         return Response.json(
           { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Insufficient scope: requires mcp:read' } },
-          { status: 403, headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: 'mcp:read' }) } },
+          { status: 403, headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: 'mcp:read', resourceMetadataPath: '/.well-known/oauth-protected-resource/a2a' }) } },
         );
       }
       const key = body.params?.id || body.params?.idempotency_key;
@@ -447,7 +488,8 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof body?.idempotency_key !== 'string' || !body.idempotency_key || typeof body.ok !== 'boolean') {
       return Response.json({ error: 'idempotency_key and boolean ok are required' }, { status: 400 });
     }
-    const result = await state().completeJob(body.idempotency_key, {
+    const doState = state();
+    const result = await doState.completeJob(body.idempotency_key, {
       ok: body.ok,
       blocked: body.blocked === true,
       terminal: body.terminal === true || body.is_terminal_failure === true,
@@ -484,6 +526,7 @@ export async function handleIngress(request, env, ctx = null) {
       ok: body.ok,
       provider: body.provider ?? null,
     });
+    await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
     return Response.json({
       ...publicResult,
@@ -492,16 +535,19 @@ export async function handleIngress(request, env, ctx = null) {
     });
   }
   if (request.method === 'POST' && path === '/jobs/cloud-callback') {
+    const hmacSecret = getWebhookHmacSecret(env);
+    const daemonBearer = Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
+    const configuredCallbackBearer = Boolean(env.CLOUD_CALLBACK_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CLOUD_CALLBACK_SECRET}`));
+    if (!hmacSecret && !daemonBearer && !configuredCallbackBearer) return authMisconfiguredResponse();
     let rawBody;
     try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
     const hmacValid = await verifyBridgeHmac({
       rawBody,
       timestamp: request.headers.get('x-bridge-timestamp'),
       signature: request.headers.get('x-bridge-signature'),
-      secret: env.CLOUD_CALLBACK_SECRET || env.CF_WEBHOOK_SHARED_SECRET,
+      secret: env.CLOUD_CALLBACK_SECRET || hmacSecret,
     });
-    const callbackBearer = Boolean(env.CLOUD_CALLBACK_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CLOUD_CALLBACK_SECRET}`));
-    if (!daemonAuthorized() && !callbackBearer && !hmacValid) return new Response('Unauthorized', { status: 401 });
+    if (!daemonBearer && !configuredCallbackBearer && !hmacValid) return new Response('Unauthorized', { status: 401 });
     let body;
     try { body = JSON.parse(rawBody || '{}'); } catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }); }
     if (typeof body?.idempotency_key !== 'string' || !body.idempotency_key || typeof body.ok !== 'boolean') {
@@ -548,6 +594,7 @@ export async function handleIngress(request, env, ctx = null) {
       ok: body.ok,
       provider: completionOpts.provider,
     });
+    await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
     return Response.json({
       ...publicResult,
@@ -671,9 +718,11 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json({ ok: true });
   }
   if (request.method === 'POST' && path === '/email/release') {
+    const hmacSecret = getWebhookHmacSecret(env);
+    if (!hmacSecret && !daemonAuthorized()) return authMisconfiguredResponse();
     let rawBody;
     try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
-    const hmacValid = await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret: env.CF_WEBHOOK_SHARED_SECRET });
+    const hmacValid = hmacSecret ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret: hmacSecret }) : false;
     if (!daemonAuthorized() && !hmacValid) return new Response('Unauthorized', { status: 401 });
     let body;
     try { body = JSON.parse(rawBody || '{}'); } catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }); }
@@ -681,10 +730,12 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json(await state().releaseEmail(body.lease_id, { ok: body.ok !== false, messageId: body.message_id ?? null, rateLimited: Boolean(body.rate_limited) }));
   }
   if (request.method === 'POST' && (path === '/inbox' || path === '/email/route')) {
+    const hmacSecret = getWebhookHmacSecret(env);
+    if (!hmacSecret) return authMisconfiguredResponse();
     let rawBody;
     try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
     const ts = request.headers.get('x-bridge-timestamp');
-    if (!await verifyBridgeHmac({ rawBody, timestamp: ts, signature: request.headers.get('x-bridge-signature'), secret: env.CF_WEBHOOK_SHARED_SECRET })) {
+    if (!await verifyBridgeHmac({ rawBody, timestamp: ts, signature: request.headers.get('x-bridge-signature'), secret: hmacSecret })) {
       return new Response('Invalid signature', { status: 401 });
     }
     let payload;
@@ -724,13 +775,6 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json({ error: err.message }, { status: 400 });
     }
     const doState = state();
-    if (PRIVILEGED_MODES.has(mode) && payload.approval_id && typeof doState.consumeApproval === 'function') {
-      const expectedHash = await sha256Hex(`${key}\n${mode}\n${text}`);
-      const approvalCheck = await doState.consumeApproval({ approvalId: String(payload.approval_id), jobKey: key, action: mode, taskHash: expectedHash });
-      if (!approvalCheck?.ok) {
-        return Response.json({ error: 'approval_invalid_or_expired', reason: approvalCheck?.reason || 'HITL approval mismatch' }, { status: 403 });
-      }
-    }
     const correlationId = typeof payload.correlation_id === 'string' && payload.correlation_id.trim() ? payload.correlation_id.trim() : key;
     const fallback = isForwardedEmail ? false : Boolean(payload.fallback);
     const decision = {
@@ -743,8 +787,10 @@ export async function handleIngress(request, env, ctx = null) {
       ...(targetAgent ? { target_agent: targetAgent } : {}),
       ...(fallback ? { fallback: true } : {}),
       ...(replyTarget ? { reply_target: replyTarget } : {}),
+      ...(typeof payload.approval_id === 'string' && payload.approval_id ? { approval_id: payload.approval_id } : {}),
     };
     const result = await doState.dispatchEvent(key, 'inbox', { ...payload, correlation_id: correlationId }, decision);
+    if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ error: 'approval_invalid_or_expired', reason: result.reason }, { status: 403 });
     if (result.blocked) return Response.json({ error: 'Bridge control mode is STOPPED' }, { status: 503 });
     if (result.queue_full) {
       return Response.json({ error: 'QUEUE_FULL', queue_depth: result.queue_depth, max_queued: result.max_queued, retry_after_sec: 30 }, {
@@ -825,7 +871,8 @@ export async function handleIngress(request, env, ctx = null) {
     }
     let payload;
     try { payload = JSON.parse(rawBody); } catch { return new Response('Invalid JSON', { status: 400 }); }
-    const secret = isEmail ? env.CF_WEBHOOK_SHARED_SECRET : env.NOTION_WEBHOOK_SECRET;
+    const secret = isEmail ? getWebhookHmacSecret(env) : env.NOTION_WEBHOOK_SECRET;
+    if (isEmail && !secret) return authMisconfiguredResponse();
     const valid = isEmail
       ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret })
       : await verifyNotionSignature({ rawBody, signature: request.headers.get('x-notion-signature'), secret, timestamp: payload?.timestamp ?? request.headers.get('x-notion-timestamp') });

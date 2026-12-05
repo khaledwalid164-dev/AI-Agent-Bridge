@@ -34,7 +34,7 @@ function sanitizePublicJob(job) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-const VALID_TARGET_AGENTS = ['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'muse', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh'];
+const VALID_TARGET_AGENTS = ['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh'];
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   if (!value || targetAgent !== 'muse') return value;
@@ -248,6 +248,7 @@ export async function handleMcpRequest({
               provider: { type: 'string', enum: VALID_TARGET_AGENTS, description: 'Alias for target_agent.' },
               fallback: { type: 'boolean' },
               reply_target: { type: 'string' },
+              approval_id: { type: 'string', description: 'Required one-time HITL approval for privileged modes.' },
             },
             required: ['idempotency_key', 'task'],
             additionalProperties: false,
@@ -342,6 +343,7 @@ export async function handleMcpRequest({
     }
     const requiredScope = Object.hasOwn(TOOL_REQUIRED_SCOPE, name) ? TOOL_REQUIRED_SCOPE[name] : null;
     if (requiredScope && !hasRequiredScope(auth.scope, requiredScope)) {
+      await doState.recordSecurityEvent?.('scope_denied', 'mcp', { required_scope: requiredScope, operation: name });
       return mcpJson({
         jsonrpc: '2.0',
         id: body.id ?? null,
@@ -433,14 +435,15 @@ export async function handleMcpRequest({
           ...(targetAgent ? { target_agent: targetAgent } : {}),
           ...(fallback ? { fallback: true } : {}),
           ...(replyTarget ? { reply_target: replyTarget } : {}),
+          ...(typeof args.approval_id === 'string' && args.approval_id ? { approval_id: args.approval_id } : {}),
         };
         value = await doState.dispatchEvent(
           args.idempotency_key,
           'mcp',
-          { task: rawTask, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) },
+          { task: rawTask, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(args.approval_id ? { approval_id: args.approval_id } : {}) },
           decision,
         );
-        if (value?.blocked) value = { error: 'Bridge control mode is STOPPED' };
+        if (value?.blocked) value = { error: value.reason === 'approval_required' || value.reason === 'approval_invalid' ? 'HITL approval required or invalid' : 'Bridge control mode is STOPPED', status: value.status, reason: value.reason };
         else if (value?.queue_full) value = { error: 'QUEUE_FULL', queue_depth: value.queue_depth, max_queued: value.max_queued, retry_after_sec: 30 };
         else if (targetAgent === 'muse') value = addMuseHandoffMetadata(value, targetAgent);
         else await scheduleCloudExecutionIfEligible({ env, ctx, state, key: args.idempotency_key, decision, dispatchResult: value });

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
+import { readVaultSecret } from './lib/vault-secret.mjs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -7,8 +8,6 @@ import { pathToFileURL } from 'node:url';
 
 const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? 'E:\\AI-Workspace\\state\\mcp-registry.json';
-const PREFERRED_SECRET_PATH = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
-const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 
 const BUILTIN_CATALOG = [
   { name: 'bridge_status', server: 'ai-agent-bridge', description: 'Read Worker job counts, connected daemons, and email caps.', parameters: {} },
@@ -43,9 +42,7 @@ export function searchCatalog(catalog, query = '', limit = 5) {
 }
 
 async function readBridgeSecret() {
-  if (process.env.BRIDGE_SECRET) return process.env.BRIDGE_SECRET.trim();
-  const file = process.env.BRIDGE_SECRET_FILE ?? (existsSync(PREFERRED_SECRET_PATH) ? PREFERRED_SECRET_PATH : FALLBACK_SECRET_PATH);
-  return (await readFile(file, 'utf8')).trim();
+  return readVaultSecret('BRIDGE_MASTER_TOKEN');
 }
 
 const GATEWAY_BRIDGE_ALLOWLIST = new Set([

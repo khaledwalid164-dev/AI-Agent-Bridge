@@ -58,10 +58,9 @@ export function dryRunEmail(payload, secret, now = Date.now(), policy) {
 }
 
 export async function resolveWebhookSecret({ env = process.env, read = readFile } = {}) {
-  const inMemory = env.CF_WEBHOOK_SHARED_SECRET || env.BRIDGE_MASTER_TOKEN;
+  const inMemory = env.CF_HMAC_SECRET || env.BRIDGE_HMAC_SECRET;
   if (inMemory) return inMemory;
-  const path = env.BRIDGE_SECRET_FILE ?? 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
-  return (await read(path, 'utf8')).trim();
+  throw new Error('CF_HMAC_SECRET must be injected from the DPAPI vault');
 }
 
 async function main() {

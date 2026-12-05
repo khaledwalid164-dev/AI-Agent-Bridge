@@ -37,21 +37,24 @@ registerHooks({
   },
 });
 
-const [{ BridgeState, OAuthState }, { handleIngress }, { sha256Base64Url, sha256Hex }] = await Promise.all([
+const [{ BridgeState, OAuthState }, { handleIngress }, { sha256Base64Url, sha256Hex }, { detectFalseSuccessOutput }] = await Promise.all([
   import('../src/worker.mjs'),
   import('../src/ingress.mjs'),
   import('../src/oauth-mcp.mjs'),
+  import('../src/cloud-executor.mjs'),
 ]);
 
 const ORIGIN = 'https://bridge.test';
 const REDIRECT_URI = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const DAEMON_SECRET = 'omega4-daemon-secret-value';
+const HMAC_SECRET = 'omega4-independent-hmac-secret-value';
 const OWNER_PIN = 'omega4-dedicated-owner-pin';
 
 function createRealDurableObjectEnv(extraEnv = {}) {
   const db = new DatabaseSync(':memory:');
   let alarmAt = null;
   let txDepth = 0;
+  const waitUntilTasks = [];
 
   const execSql = (query, ...params) => {
     const trimmed = String(query).trim();
@@ -78,7 +81,7 @@ function createRealDurableObjectEnv(extraEnv = {}) {
   };
 
   const ctx = {
-    waitUntil: () => {},
+    waitUntil: promise => { if (promise && typeof promise.then === 'function') waitUntilTasks.push(promise); },
     getWebSockets: () => [],
     storage: {
       sql: { exec: execSql },
@@ -108,6 +111,7 @@ function createRealDurableObjectEnv(extraEnv = {}) {
 
   const env = {
     CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET,
+    CF_HMAC_SECRET: HMAC_SECRET,
     CF_OAUTH_OWNER_PIN: OWNER_PIN,
     ...extraEnv,
   };
@@ -124,10 +128,10 @@ function createRealDurableObjectEnv(extraEnv = {}) {
     body: JSON.stringify(body),
   });
 
-  return { db, env, doInstance, call, postJson, getAlarm: () => alarmAt, close: () => db.close() };
+  return { db, env, doInstance, call, postJson, waitUntilTasks, getAlarm: () => alarmAt, close: () => db.close() };
 }
 
-function hmacHeaders(body, secret = DAEMON_SECRET) {
+function hmacHeaders(body, secret = HMAC_SECRET) {
   const ts = String(Math.floor(Date.now() / 1000));
   const sig = `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}`;
   return { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig };
@@ -351,6 +355,7 @@ test('A3 & A10: server advertises honest auth methods and private_key_jwt blocks
 test('A4 & A9: per-tool MCP scopes, OAuth bridge:control block, and /a2a audience + scope checks', async () => {
   const rig = createRealDurableObjectEnv();
   try {
+    assert.equal((await rig.call('/.well-known/oauth-protected-resource/a2a').then(r => r.json())).resource, `${ORIGIN}/a2a`);
     const reg = await rig.postJson('/oauth/register', { redirect_uris: [REDIRECT_URI] });
     const { client_id: clientId } = await reg.json();
     const challenge = await sha256Base64Url('verifier-a4-123456789012345678901234567890');
@@ -374,6 +379,13 @@ test('A4 & A9: per-tool MCP scopes, OAuth bridge:control block, and /a2a audienc
 
     const crossAud = await rig.postJson('/a2a', { jsonrpc: '2.0', id: 1, method: 'tasks/send', params: { id: 'a2a-x', task: 'hi' } }, { authorization: `Bearer ${writeTok.access_token}` });
     assert.equal(crossAud.status, 401);
+
+    const a2aRead = await oauthAuthorizeAndToken(rig, { scope: 'mcp:read', resource: `${ORIGIN}/a2a` });
+    const a2aWriteDenied = await rig.postJson('/a2a', { jsonrpc: '2.0', id: 2, method: 'tasks/send', params: { id: 'a2a-read-only', task: 'must not enqueue' } }, { authorization: `Bearer ${a2aRead.access_token}` });
+    assert.equal(a2aWriteDenied.status, 403);
+    assert.match(a2aWriteDenied.headers.get('www-authenticate'), /oauth-protected-resource\/a2a/);
+    const scopeAudits = rig.db.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE event_type='scope_denied' AND source='a2a'").get().count;
+    assert.equal(scopeAudits, 1);
   } finally {
     rig.close();
   }
@@ -529,7 +541,7 @@ test('B1, B2, B3: untrusted webhooks/email downgrade privileged modes, allowlist
   }
 });
 
-test('C1, N1, N2, N3, N7, D1, D2: F1 prose failure block, lease fencing/redaction, alarm lease recovery, Muse expiry & callback', async () => {
+test('C1, N1, N2, N3, N7, D1: F1 prose failure block, lease fencing/redaction, and alarm lease recovery', async () => {
   const rig = createRealDurableObjectEnv({ MUSE_HANDOFF_TTL_MS: '1000' });
   rig.doInstance.setControlMode('RUNNING');
   rig.doInstance.activeDaemonSockets = () => [{ send: () => {}, close: () => {} }];
@@ -585,28 +597,11 @@ test('C1, N1, N2, N3, N7, D1, D2: F1 prose failure block, lease fencing/redactio
     assert.equal(sweptStatus.status, 'retry_wait');
     assert.match(sweptStatus.error, /lease expired/i);
 
-    // D2/N2: Muse handoff completes cleanly via /jobs/cloud-callback OR expires via alarm()
-    const museOkBody = JSON.stringify({ idempotency_key: 'muse-cb-1', task: 'run in muse', target_agent: 'muse' });
-    await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(museOkBody) }, body: museOkBody });
-    const localAfterMuse = await (await rig.postJson('/jobs/claim-next', {}, { authorization: `Bearer ${DAEMON_SECRET}` })).json();
-    assert.equal(localAfterMuse.job, null);
-    const cbRes = await rig.postJson('/jobs/cloud-callback', {
-      idempotency_key: 'muse-cb-1',
-      ok: true,
-      output: 'Muse completed task cleanly.',
-      provider: 'muse',
-      execution_plane: 'muse-connector',
-    }, { authorization: `Bearer ${DAEMON_SECRET}` });
-    assert.equal(cbRes.status, 200);
-    assert.equal((await rig.doInstance.jobStatus('muse-cb-1')).status, 'succeeded');
-
-    const museExpBody = JSON.stringify({ idempotency_key: 'muse-exp-1', task: 'orphaned muse task', target_agent: 'muse' });
-    await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(museExpBody) }, body: museExpBody });
-    rig.db.exec("UPDATE jobs SET handoff_expires_at = 1 WHERE idempotency_key = 'muse-exp-1'");
-    await rig.doInstance.alarm();
-    const expiredMuse = await rig.doInstance.jobStatus('muse-exp-1');
-    assert.equal(expiredMuse.status, 'blocked');
-    assert.match(expiredMuse.error, /Muse external handoff expired/i);
+    // No public custom MCP endpoint is configured for Muse; reject instead of creating an orphan.
+    const museBody = JSON.stringify({ idempotency_key: 'muse-unbacked-1', task: 'run in muse', target_agent: 'muse' });
+    const museRes = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(museBody) }, body: museBody });
+    assert.equal(museRes.status, 400);
+    assert.equal(await rig.doInstance.jobStatus('muse-unbacked-1'), null);
 
     // C3: Audit rolling window metadata (retained_limit = 1000, total_ever)
     const auditPage = await rig.doInstance.listAudits({ limit: 5, offset: 0 });
@@ -696,6 +691,92 @@ test('Hardened SSRF, redaction, timestamp parsing, OAuth PKCE/DCR limits, Linear
   } finally {
     rig.close();
   }
+});
+
+test('issue 22: false-success markers survive cloud fallback prefixes and are blocked by the SQLite trigger', async () => {
+  for (const output of [
+    '[Cloud fallback: workers-ai] {"approved":false}',
+    '[Cloud fallback: gemini] prose: {"ok":false}',
+    'review details follow\nVERDICT: REJECTED',
+    'runner output {"exit_code": 7}',
+  ]) assert.equal(detectFalseSuccessOutput(output).invalid, true, output);
+
+  const rig = createRealDurableObjectEnv();
+  try {
+    rig.doInstance.setControlMode('RUNNING');
+    const dispatched = await rig.doInstance.dispatchEvent('false-success-trigger', 'test', { task: 'test' }, { mode: 'router', task: 'test' });
+    assert.equal(dispatched.status, 'queued');
+    const claimed = rig.doInstance.claimNextJob();
+    assert.equal(claimed.idempotency_key, 'false-success-trigger');
+    assert.throws(() => rig.db.prepare("UPDATE jobs SET status='succeeded',result_json=?,provider='workers-ai',exit_code=0,last_error=NULL WHERE idempotency_key=?").run(
+      JSON.stringify('[Cloud fallback: workers-ai] {"approved":false}'), 'false-success-trigger',
+    ), /FALSE_SUCCESS_REJECTED/);
+  } finally { rig.close(); }
+});
+
+test('issue 24: PAUSED cloud dispatch resumes on RUNNING and due cloud retry is consumed by alarm', async () => {
+  const rig = createRealDurableObjectEnv({ AI: { run: async () => ({ response: 'cloud retry completed' }) } });
+  try {
+    rig.doInstance.setControlMode('PAUSED');
+    const pausedBody = JSON.stringify({ idempotency_key: 'paused-cloud-job', task: 'answer', target_agent: 'workers-ai' });
+    const pausedResponse = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(pausedBody) }, body: pausedBody });
+    assert.equal(pausedResponse.status, 200);
+    assert.equal((await rig.doInstance.jobStatus('paused-cloud-job')).status, 'queued');
+    rig.waitUntilTasks.splice(0).forEach(task => task.catch(() => {}));
+    rig.doInstance.setControlMode('RUNNING');
+    await Promise.allSettled(rig.waitUntilTasks.splice(0));
+    assert.equal((await rig.doInstance.jobStatus('paused-cloud-job')).status, 'succeeded');
+
+    const retry = await rig.doInstance.dispatchEvent('cloud-retry-job', 'test', { task: 'retry' }, { mode: 'router', task: 'retry', target_agent: 'workers-ai' });
+    assert.equal(retry.status, 'queued');
+    const claimed = rig.doInstance.claimJobForCloud('cloud-retry-job', 'cloudflare-edge');
+    assert.equal(claimed.status, 'running');
+    rig.doInstance.completeJob('cloud-retry-job', { ok: false, error: 'transient test failure', provider: 'workers-ai', lease_token: claimed.lease_token, execution_plane: 'cloudflare-edge' });
+    rig.db.exec("UPDATE jobs SET next_run_at=1 WHERE idempotency_key='cloud-retry-job'");
+    await rig.doInstance.alarm();
+    await Promise.allSettled(rig.waitUntilTasks.splice(0));
+    assert.equal((await rig.doInstance.jobStatus('cloud-retry-job')).status, 'succeeded');
+    assert.equal((await rig.doInstance.jobStatus('cloud-retry-job')).execution_plane, 'cloudflare-edge');
+  } finally { rig.close(); }
+});
+
+test('issue 29: authenticated privileged dispatch requires a matching, approved, single-use HITL grant', async () => {
+  const rig = createRealDurableObjectEnv();
+  try {
+    const missing = JSON.stringify({ idempotency_key: 'privileged-missing', mode: 'builder-reviewer', task: 'apply patch' });
+    const denied = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(missing) }, body: missing });
+    assert.equal(denied.status, 403);
+    assert.equal(await rig.doInstance.jobStatus('privileged-missing'), null);
+
+    const jobKey = 'privileged-approved';
+    const task = 'apply patch';
+    const mode = 'builder-reviewer';
+    const approvalId = 'approval-once';
+    rig.doInstance.createApproval({ approvalId, jobKey, action: mode, channel: 'C1', messageTs: '1.1', taskHash: await sha256Hex(`${jobKey}\n${mode}\n${task}`) });
+    rig.doInstance.resolveApproval(approvalId, { status: 'APPROVED', decidedBy: 'reviewer' });
+    const approved = JSON.stringify({ idempotency_key: jobKey, mode, task, approval_id: approvalId });
+    const accepted = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(approved) }, body: approved });
+    assert.equal(accepted.status, 200);
+    assert.equal((await rig.doInstance.jobStatus(jobKey)).status, 'queued');
+
+    const replay = JSON.stringify({ idempotency_key: 'privileged-replay', mode, task, approval_id: approvalId });
+    const replayResponse = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(replay) }, body: replay });
+    assert.equal(replayResponse.status, 403);
+    assert.equal(await rig.doInstance.jobStatus('privileged-replay'), null);
+  } finally { rig.close(); }
+});
+
+test('issue 26: audit retention is transactionally capped at 1000 rows while total_ever remains exact', () => {
+  const rig = createRealDurableObjectEnv();
+  try {
+    for (let index = 0; index < 1005; index += 1) {
+      rig.doInstance.recordHopTelemetry(null, `retention_${index}`, { status: 'ok' });
+    }
+    const retained = rig.db.prepare('SELECT COUNT(*) AS count FROM audit_events').get().count;
+    const totalEver = rig.db.prepare("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").get().value;
+    assert.equal(retained, 1000);
+    assert.equal(totalEver, 1005);
+  } finally { rig.close(); }
 });
 
 test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coercion, retry_wait queue cap, false-success variants, and trigger defense', async () => {

@@ -9,7 +9,7 @@
  *
  * Script Properties required (Project Settings -> Script properties):
  *   - BRIDGE_URL:            https://ai-agent-bridge.khaledwalid164.workers.dev/inbox
- *   - BRIDGE_WEBHOOK_SECRET: <CF_WEBHOOK_SHARED_SECRET from DPAPI vault>
+ *   - CF_HMAC_SECRET:        independent webhook signing key from the DPAPI vault (never the daemon bearer)
  *   - ALLOWED_SENDERS:       Comma-separated allowlisted email addresses (optional if Worker enforces ALLOWED_EMAIL_SENDERS)
  */
 
@@ -71,11 +71,11 @@ function getOrCreateProcessedLabel() {
 function pollInstinctBridge() {
   var props = PropertiesService.getScriptProperties();
   var bridgeUrl = props.getProperty('BRIDGE_URL') || 'https://ai-agent-bridge.khaledwalid164.workers.dev/inbox';
-  var webhookSecret = props.getProperty('BRIDGE_WEBHOOK_SECRET') || '';
+  var webhookSecret = props.getProperty('CF_HMAC_SECRET') || '';
   var allowedSenders = props.getProperty('ALLOWED_SENDERS') || '';
 
   if (!webhookSecret) {
-    throw new Error('Missing Script Property: BRIDGE_WEBHOOK_SECRET');
+    throw new Error('Missing Script Property: CF_HMAC_SECRET');
   }
 
   var label = getOrCreateProcessedLabel();

@@ -31,13 +31,26 @@ function isFalseLikeFlag(val) {
 }
 
 export function detectFalseSuccessOutput(output, { mode = null } = {}) {
-  const text = String(output ?? '');
+  // Cloud fallbacks wrap provider output for provenance. Classification must see
+  // the provider payload too; a prefix must never turn a rejected review into success.
+  const text = String(output ?? '').replace(/^\s*\[Cloud fallback:[^\]]*\]\s*/i, '');
   const visible = text.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0\s]/g, '');
   if (!visible) return { invalid: true, reason: 'empty_output' };
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
   if (text.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(text)) {
     return { invalid: true, reason: 'model_refusal' };
+  }
+  // Text and fenced/prose output are common from model runners. Check semantic
+  // rejection markers anywhere, while avoiding matching ordinary words.
+  if (/"(?:approved|ok)"\s*:\s*false\b/i.test(text) || /"(?:approved|ok)"\s*:\s*"false"/i.test(text)) {
+    return { invalid: true, reason: 'rejected_or_not_ok' };
+  }
+  if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(text)) {
+    return { invalid: true, reason: 'nonzero_exit_code' };
+  }
+  if (/\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(text)) {
+    return { invalid: true, reason: 'review_rejected' };
   }
   try {
     const parsed = JSON.parse(text);

@@ -9,9 +9,11 @@ import { handleGatewayRpc, loadCatalog } from '../scripts/mcp-dynamic-gateway.mj
 
 const traces = JSON.parse(await readFile(new URL('./cassettes/golden_traces.json', import.meta.url), 'utf8'));
 const secret = 'eval-zero-cost-secret';
+const hmacSecret = 'eval-independent-hmac-secret';
 const dispatched = new Map();
 const env = {
   CF_WEBHOOK_SHARED_SECRET: secret,
+  CF_HMAC_SECRET: hmacSecret,
   BRIDGE_STATE: {
     getByName: () => ({
       dispatchEvent: async (id, _src, payload, decision) => {
@@ -31,7 +33,7 @@ for (const c of traces.cases) {
   }
   const ts = String(Math.floor(Date.now() / 1000));
   const rawBody = JSON.stringify(c.input);
-  const sig = `sha256=${await hmacSha256Hex(secret, `${ts}.${rawBody}`)}`;
+  const sig = `sha256=${await hmacSha256Hex(hmacSecret, `${ts}.${rawBody}`)}`;
   const res = await handleIngress(new Request('https://eval.test/inbox', {
     method: 'POST',
     headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig, 'content-type': 'application/json' },
