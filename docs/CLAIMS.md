@@ -1,7 +1,7 @@
 # Verified Capabilities, Limits & Claims Matrix
 
 **Updated:** 2026-12-05 (Africa/Cairo)  
-**Verified Worker:** `f0f9c3e3-8c56-46a7-94cc-0ddf7345afcc` (`https://ai-agent-bridge.khaledwalid164.workers.dev`); post-v3.5 Codex A-to-Z audit + `redirect: 'manual'` fix on `main @ 42485dd`.
+**Verified Worker:** `f0f9c3e3-8c56-46a7-94cc-0ddf7345afcc` (`https://ai-agent-bridge.khaledwalid164.workers.dev`); code verification is against repository `main @ 12f495155d26529541ec67c5b69281061b91c290` (PR #39 after the live Worker deployment evidence).
 **Purpose:** Single factual inventory of what is verified by code/CI/live probes, what remains externally gated, and what operational boundaries apply under the `$0` Workers Free + SQLite Durable Object architecture.
 
 ---
@@ -10,8 +10,8 @@
 
 | Metric | Observed Fact | Scope / Qualification |
 |---|---|---|
-| Commit count | At `42485dd1034baeac3cecadd4d8e736b10a8c5f45`: `git rev-list --count main` = **82**. | `main` history and the union of fetched refs are distinct; every later report must name its HEAD and measurement command. |
-| Test suite & security gates | Baseline CI is green on `638dfd9b8f7c4bc64edccea6888dcd4cf978a630` (run IDs supplied by owner); local closure-branch checks are recorded in the dated handoff only after they run. | Earlier `16807ab`/146-test/3,811-request figures are historical evidence, not current verification. Reproducible mutation and fuzz harnesses are included in this closure branch. |
+| Commit count | At `12f495155d26529541ec67c5b69281061b91c290`: `git rev-list --count main` = **83**. | This is main-only history, not the union of fetched refs. |
+| Test suite & security gates | On `12f495155d26529541ec67c5b69281061b91c290`, local `node --test` = **168 passed / 0 failed / 1 skipped**; zero-cost evals **5/5**; doctor, MCP gateway self-test, Drift Guardian CI mode, and full-history Gitleaks passed. GitHub push runs: `test` #47559957004, `guardian` #47559955569, `evals` #47559956367 all succeeded. | These are the exact checks run for this audit; they do not prove every external account integration remains available continuously. Earlier test/fuzz figures are historical unless tied to a later run. |
 | Audit log storage (`F1`, `F2`, Issue `#26`) | Closure branch prunes synchronously after each audit insert to retain at most 1,000 rows; `audit_total_ever` is a counter, not an archive. Terminal jobs are pruned after 14 days. | **Bounded `$0` retention:** no D1/R2 archival is promised; evidence older than the rolling window is unrecoverable. Export required evidence before it ages out. |
 | Observability (`F3`) | `wrangler.jsonc`: `observability.enabled = true`, `logs.enabled = true`, `invocation_logs = false`, `traces.enabled = false`, `traces.persist = false` | Partial observability by design to stay strictly within `$0` guardrails; hop telemetry is recorded in `audit_events` (`job_id` + `correlation_id`). |
 | Queue backpressure (`G1`) | `MAX_QUEUED_JOBS = 50` (configurable via env): REST (`/inbox`, `/a2a`) returns HTTP `429` + `Retry-After: 30`; MCP `bridge_dispatch` returns JSON-RPC `isError: true` (`QUEUE_FULL`) | Transport-accurate contracts per MCP Streamable HTTP vs HTTP REST specs. |
