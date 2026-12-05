@@ -114,3 +114,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-05T19:56:08.848Z] (codex) branch `main`: commit 3f3c69c docs: prepare beginner-friendly public onboarding.
 - [2026-12-05T20:34:11.624Z] (codex) branch `codex/child-env-secret-boundary`: modified scripts/bridge-router.mjs, test/omega4-deep-audit.test.mjs, test/operational-state.test.mjs, test/router.test.mjs, test-support/.
 - [2026-12-05T20:35:14.314Z] (codex) branch `codex/child-env-secret-boundary`: commit b5a7c88 fix: isolate child secrets and test temp files.
+- [2026-12-05T20:39:55.925Z] (codex) branch `codex/child-env-secret-boundary`: modified .agents/PROJECT_MEMORY.md, docs/CLAIMS.md.

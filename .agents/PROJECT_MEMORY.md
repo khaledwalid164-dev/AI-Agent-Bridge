@@ -24,10 +24,15 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 | Instinct Gmail 1m Bridge | **VERIFIED_LIVE** | `AI-Agent-Bridge-Instinct` Apps Script updated with `CF_HMAC_SECRET` (`BRIDGE_WEBHOOK_SECRET` deleted; `0%` trigger errors; `gmail-1a246c9b69d3a0a6` `succeeded` `INSTINCT_LIVE_GMAIL_OK`). |
 | Telegram `@khaled_bridge_2026_bot` | **VERIFIED_LIVE** | Bidirectional webhook (`tg-1796492866` `succeeded`, `telegram_reply_delivery=delivered`). |
 | Windows Read-Only CLIs | **VERIFIED_LIVE** | `Goose` CLI `E:\Downloads\Goose\resources\bin\goose.exe` (`GOOSE_MODE=chat`) & `Gemini` (`GEMINI_CLI_TRUST_WORKSPACE=false`) blocked sentinel writes (`sentinel_created=false`). |
-| GitHub CI & Scans | **GREEN** | `main @ 42485dd` CI workflows green + `repository_dispatch` run `47559479780` (`live-gh-runner-v38-1796498702` -> `succeeded` `LIVE_GH_RUNNER_V38_OK`) + `workflow_dispatch` `47466523731` green (`GITHUB_DISPATCH_TOKEN` synced into DPAPI & Cloudflare; `23` bindings active). |
+| GitHub CI & Scans | **GREEN** | `main @ 10a451a06eb25d0ab28cd329346e39b8a836a878` CI green: test + secret-scan `47563033651`, Drift Guardian `47563033625`, evals `47563033616`. PR #43 (`9d01ff0`) test + secret-scan, Drift Guardian, evals, and Gemini reviewer all green; awaiting review/merge. |
 | Linear & Notion Webhooks | **VERIFIED_LIVE** | Both `LINEAR_WEBHOOK_SECRET` (`len=51`, webhook `09a85929`) and `NOTION_WEBHOOK_SECRET` (`len=50`, setup window closed `409`) synced to DPAPI/Cloudflare and proven live (`401` invalid sig, `200` signed + deduped). |
 
 ## Open External Dependencies (Non-Code)
 - `NVIDIA_NIM_API_KEY`: waiting for NVIDIA support verification (`verify@build.nvidia.com` / `help@build.nvidia.com`) under `$0` no-card rule.
 - `SAMBANOVA_API_KEY`: excluded due to Stripe credit-card gate under `$0` no-card rule.
 - Note on `GITHUB_DISPATCH_TOKEN`: bound from local `git credential` OAuth credential (`repo, workflow`); owner can rotate to a single-repo fine-grained PAT after signing into GitHub in browser.
+
+## Open Code Findings (2026-12-05)
+- **P1 false success, live proof:** MCP job `codex-system-smoke-1796503018654` reached `status=succeeded` / `provider=codex` / `execution_plane=local-daemon`, while its output explicitly contained a non-empty top-level JSON `error` saying the requested README task was not performed. `src/cloud-executor.mjs:detectFalseSuccessOutput` does not currently reject a non-empty top-level `error` field. Cloud Core is Antigravity-owned; fix and regression proof remain open. Do not treat a provider's terminal status alone as semantic task validation.
+- **P2 status contract:** live `bridge_job_status` for a `dead_letter` row omitted `is_terminal_failure`, although the completion telemetry includes an `is_terminal_failure` property. Verify intended semantics and expose a stable field in the Cloud Core response.
+- A full local Codex council scan timed out at 180 seconds; its output was not available, so no claim of exhaustive model-generated review is made.
