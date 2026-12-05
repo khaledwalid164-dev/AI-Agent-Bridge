@@ -12,7 +12,7 @@ test('GitHub dispatch produces an accepted runner contract and requires HTTP 204
   const job = { task: 'calculate', target_agent: 'chemeng-cloud', idempotency_key: 'job-1' };
   const fetchImpl = async (url, opts) => {
     assert.equal(url, 'https://api.github.com/repos/owner/repo/dispatches');
-    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.redirect, 'manual');
     const { event_type, client_payload: payload } = JSON.parse(opts.body);
     assert.equal(event_type, 'bridge_cloud_job');
     assert.deepEqual(validateRunnerEnvironment({
@@ -42,7 +42,7 @@ test('Antigravity provider errors omit upstream response bodies', async () => {
   await assert.rejects(executeAntigravityCloud({
     prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['fixture-model'],
     fetchImpl: async (_url, options) => {
-      assert.equal(options.redirect, 'error');
+      assert.equal(options.redirect, 'manual');
       return new Response('private-fixture', { status: 403 });
     },
   }), err => err.message.includes('HTTP 403') && !err.message.includes('private-fixture'));
@@ -66,7 +66,7 @@ test('standalone Antigravity rejects malformed or oversized prompts before calli
 test('Linear replies require GraphQL mutation success and provider replies disallow redirects', async t => {
   const reply = { idempotencyKey: 'fixture', taskSummary: 'task', resultSummary: 'result', ok: true };
   const mock = t.mock.method(globalThis, 'fetch', async (_url, options) => {
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.ok(options.signal);
     return Response.json({ errors: [{ message: 'denied' }] });
   });
@@ -74,7 +74,7 @@ test('Linear replies require GraphQL mutation success and provider replies disal
   mock.mock.mockImplementation(async () => Response.json({ data: { commentCreate: { success: true } } }));
   assert.equal((await deliverReplyTarget({ ...reply, replyTarget: 'linear:issue', env: { LINEAR_API_KEY: 'fixture' } })).delivered, true);
   mock.mock.mockImplementation(async (_url, options) => {
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.ok(options.signal);
     return Response.json({ id: 'comment' });
   });
@@ -91,7 +91,7 @@ test('cloud runner refuses HTTP-200 completion rejection and preserves lease fen
   const body = { idempotency_key: 'job-1', lease_token: 5, ok: false, error: 'fixture failure' };
   await assert.rejects(postBridgeResult(body, { secret: 'fixture', request: async (_url, opts) => {
     assert.equal(JSON.parse(opts.body).lease_token, 5);
-    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.redirect, 'manual');
     assert.ok(opts.signal);
     return Response.json({ updated: false });
   } }), /rejected job completion/);
@@ -108,6 +108,11 @@ test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate run
   const runnerYml = readFileSync(new URL('../.github/workflows/cloud-agent-runner.yml', import.meta.url), 'utf8');
   assert.match(runnerYml, /validateRunnerEnvironment/);
   assert.match(runnerYml, /postBridgeResult/);
+
+  const adapterSrc = readFileSync(new URL('../src/antigravity-adapter.mjs', import.meta.url), 'utf8');
+  const ingressSrc = readFileSync(new URL('../src/ingress.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(adapterSrc, /redirect:\s*['"]error['"]/);
+  assert.doesNotMatch(ingressSrc, /redirect:\s*['"]error['"]/);
   assert.match(runnerYml, /execution_plane:\s*'github-cloud'/);
 
   const reviewYml = readFileSync(new URL('../.github/workflows/gemini-review.yml', import.meta.url), 'utf8');

@@ -20,7 +20,7 @@ async function postBridgeJob(route, body, { secret, request = fetch, endpoint = 
     throw new Error('BRIDGE_WORKER_URL must be an HTTPS origin');
   }
   const response = await request(new URL(route, base).href, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
     body: JSON.stringify(body),
   });
