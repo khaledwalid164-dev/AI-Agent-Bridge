@@ -334,9 +334,9 @@ export async function invokeOpenAiMeshProvider(providerId, {
         await sleep(delayMs);
         continue;
       }
-      // 404/400 on a specific model alias should try the next candidate model on the same provider.
-      if (res.status === 404 || res.status === 400) break;
-      // Auth/429 exhausted on this provider -> fail over to next provider in cascade.
+      // Model-specific overload 429 or 404/400 should try the next fallback model on the same provider.
+      if (res.status === 404 || res.status === 400 || (res.status === 429 && /overload|busy|capacity|high demand/i.test(apiMsg))) break;
+      // Auth/account-wide 429 exhausted on this provider -> fail over to next provider in cascade.
       if (res.status === 401 || res.status === 403 || res.status === 429) {
         throw lastError;
       }

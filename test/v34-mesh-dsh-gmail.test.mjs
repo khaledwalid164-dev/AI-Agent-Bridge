@@ -58,6 +58,22 @@ test('v34 classifies task classes accurately and invokes OpenAI-compatible Chine
   assert.deepEqual(seenUrls, ['https://api.z.ai/api/paas/v4/chat/completions']);
   assert.equal(res.provider, 'zai');
   assert.equal(res.output, 'ZAI_OK');
+
+  // Model-overload 429 on glm-4.7-flash falls back cleanly to glm-4.5-flash
+  const overloadRes = await invokeOpenAiMeshProvider('zai', {
+    task: 'Reply ZAI_45_FALLBACK',
+    env: { ZAI_API_KEY: ['zai', 'fixture'].join('_') },
+    max429Retries: 0,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.model === 'glm-4.7-flash') {
+        return new Response(JSON.stringify({ error: { message: 'The service may be temporarily overloaded' } }), { status: 429 });
+      }
+      return Response.json({ choices: [{ message: { content: 'ZAI_45_FALLBACK_OK' } }] });
+    },
+  });
+  assert.equal(overloadRes.model, 'glm-4.5-flash');
+  assert.equal(overloadRes.output, 'ZAI_45_FALLBACK_OK');
 });
 
 test('v34 SambaNova model auto-discovery selects live chat models and caches discovery', async () => {
