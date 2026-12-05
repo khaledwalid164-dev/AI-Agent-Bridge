@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { processClaimedJob } from '../local/daemon.mjs';
+
+async function fixture(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bridge-daemon-output-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const job = id => ({ idempotency_key: id, lease_token: 1, payload: { task: 'Read a fixture' } });
+const route = output => async () => ({ status: 'succeeded', provider: 'codex', output });
+const accepted = async () => ({ updated: true, status: 'succeeded' });
+
+test('output disk failure is reported to the bridge as an unsuccessful completion', async t => {
+  const dir = await fixture(t);
+  const outputDir = path.join(dir, 'file-not-directory');
+  await writeFile(outputDir, 'fixture');
+  let completion;
+  const result = await processClaimedJob({
+    secret: 'fixture', job: job('output-io-failure'), route: route('valid result'), outputDir,
+    request: async (endpoint, _secret, body) => {
+      assert.equal(endpoint, '/jobs/complete');
+      completion = body;
+      return { updated: true, status: 'retry_wait' };
+    },
+  });
+  assert.equal(result.status, 'retry_wait');
+  assert.equal(completion.ok, false);
+  assert.equal(completion.output, '');
+  assert.equal(completion.error_details.stage, 'output-write');
+});
+
+test('a missing or negative acknowledgement never promotes pending output', async t => {
+  const outputDir = await fixture(t);
+  for (const [i, response] of [{}, { updated: false }, { updated: true, status: 'retry_wait' }].entries()) {
+    const result = await processClaimedJob({
+      secret: 'fixture', job: job('unacknowledged-' + i), route: route('valid result'), outputDir,
+      request: async () => response,
+    });
+    assert.equal(result.status, 'completion_rejected');
+    assert.deepEqual(await readdir(outputDir), []);
+  }
+});
+
+test('simultaneous outputs with equivalent sanitized names keep separate backups', async t => {
+  const outputDir = await fixture(t);
+  const results = await Promise.all(['key:one', 'key/one'].map((id, i) => processClaimedJob({
+    secret: 'fixture', job: job(id), route: route('result ' + i), request: accepted, outputDir,
+  })));
+  assert.deepEqual(results.map(result => result.status), ['succeeded', 'succeeded']);
+  const names = await readdir(outputDir);
+  assert.equal(names.length, 2);
+  assert.ok(names.every(name => name.endsWith('.md')));
+  const contents = await Promise.all(names.map(name => readFile(path.join(outputDir, name), 'utf8')));
+  assert.ok(contents.some(content => content.includes('result 0')));
+  assert.ok(contents.some(content => content.includes('result 1')));
+});
