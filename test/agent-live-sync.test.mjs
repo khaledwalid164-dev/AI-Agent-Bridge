@@ -134,3 +134,41 @@ test('mcp stdio mode preserves dsh and powershell harness defaults and locks acc
   const psStatus = JSON.parse(responses[2].result.content[0].text);
   assert.match(psStatus.summary, /\[LIVE-SYNC powershell\]/);
 });
+
+test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc, and live_sync_handoff', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  writeFileSync(path.join(repo, '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md'), '# A-to-Z Blueprint\nLine two\nLine three\n');
+  writeFileSync(path.join(repo, '.env'), 'SECRET=never-expose\n');
+  const requests = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'live_sync_project_brief', arguments: { repo } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md', start_line: 1, max_lines: 2 } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '.env' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '../outside.txt' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'live_sync_handoff', arguments: { repo, message: 'DSH synced full project context' } } }),
+  ].join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp', '--harness=dsh'], {
+    input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(responses.length, 6);
+  const toolNames = responses[0].result.tools.map(tool => tool.name);
+  assert.ok(toolNames.includes('live_sync_project_brief'));
+  assert.ok(toolNames.includes('live_sync_read_doc'));
+  assert.ok(toolNames.includes('live_sync_handoff'));
+  const brief = JSON.parse(responses[1].result.content[0].text);
+  assert.match(brief.summary, /\[LIVE-SYNC dsh\]/);
+  assert.ok(brief.repo_map.agents_dir.includes('SYSTEM_BLUEPRINT_A_TO_Z.md'));
+  const doc = JSON.parse(responses[2].result.content[0].text);
+  assert.equal(doc.path, '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md');
+  assert.equal(doc.content, '# A-to-Z Blueprint\nLine two');
+  assert.equal(doc.truncated, true);
+  assert.ok(responses[3].error, 'must block reading .env');
+  assert.ok(responses[4].error, 'must block path traversal');
+  const handoff = JSON.parse(responses[5].result.content[0].text);
+  assert.match(handoff.recorded, /\(dsh\).*DSH synced full project context/);
+  const logText = readFileSync(path.join(repo, '.agents/HANDOFF_LOG.md'), 'utf8');
+  assert.match(logText, /DSH synced full project context/);
+});
