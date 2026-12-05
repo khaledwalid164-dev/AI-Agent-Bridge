@@ -1,6 +1,6 @@
 # AI-Agent-Bridge
 
-AI-Agent-Bridge v3.3 is a zero-cost, single-owner event-driven control plane for authenticated agent tasks with durable SQLite task/lease tracking and multi-provider failover. Git stores code and approved decisions; the Cloudflare SQLite Durable Object stores operational task state. Slack, Notion, Linear, Telegram (voice transcription via Groq Whisper), and allowlisted Instinct email triggers act as authenticated triggers or projections. Local Windows runtime data, temporary files, logs, and worktrees are confined to `E:\AI-Workspace` by the supplied setup and runtime configuration. See [docs/CLAIMS.md](docs/CLAIMS.md) for the verified capability and limitations matrix.
+AI-Agent-Bridge (`v3.4`) is a zero-cost (`$0`), single-owner event-driven control plane for authenticated agent tasks with durable SQLite task/lease tracking (`BridgeState` + isolated `OAuthState` Durable Objects) and multi-provider failover (`Codex`, `Goose`, `Gemini`, `@deepseek-ai/dsh`, `Z.ai`, `Groq`, and Cloudflare `Workers AI`). Git stores code and approved decisions; Cloudflare SQLite Durable Objects store operational state. Slack, Notion, Linear, Telegram (voice transcription via Groq Whisper + allowlisted `/status`), and 1-minute HMAC-signed Gmail Apps Script triggers act as authenticated ingress sources. Local Windows runtime data, temporary files, logs, DSH runtime, and secrets vault are isolated inside `E:\AI-Workspace` via Windows DPAPI. See [docs/CLAIMS.md](docs/CLAIMS.md) for the exact verified capability & open-issue ledger.
 
 ## Architecture
 
