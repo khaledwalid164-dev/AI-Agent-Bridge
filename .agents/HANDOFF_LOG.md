@@ -143,3 +143,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - `main` advanced to `f88bca9f589a45b6bb755e6c16ec68871420f921` (91 commits). The upstream change fixes fenced JSON provider-error false success in Worker + local daemon paths; main test + secret-scan `47580275137`, Drift Guardian `47580275158`, and evals `47580275201` succeeded.
 - Source regression coverage now exists; a new live Worker/Windows daemon proof is still pending. Public `/status` continues to omit a deployment ID, so source-to-live provenance is not inferred.
 - [2026-12-05T22:59:49.409Z] (codex) branch `codex/self-healing-guarded-loop`: commit 20b8f6b docs: refresh Omega 6 evidence and upstream patterns.
+- [2026-12-05T23:02:26.005Z] (codex) branch `codex/self-healing-guarded-loop`: commit 8664565 docs: record self-healing verification handoff.
