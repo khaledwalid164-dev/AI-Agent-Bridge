@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { TEST_TEMP_DIR } from '../test-support/temp-dir.mjs';
 
 const sql = readFileSync(new URL('../migrations/0001-operational-state.sql', import.meta.url), 'utf8');
 
 test('retains tasks, event identity and outbox across database restart', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'bridge-db-'));
+  const directory = mkdtempSync(join(TEST_TEMP_DIR, 'bridge-db-'));
   const path = join(directory, 'state.sqlite');
   let db = new DatabaseSync(path);
   try {

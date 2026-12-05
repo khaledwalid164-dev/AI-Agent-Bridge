@@ -183,14 +183,22 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     const chatId = replyTarget.slice('telegram:'.length);
     if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
-      const telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, text: `[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`.slice(0, 4000), disable_web_page_preview: true }),
-        signal: AbortSignal.timeout(8000),
-      });
-      const telegramJson = await telegramRes.json().catch(() => ({}));
-      return { delivered: Boolean(telegramRes.ok && telegramJson?.ok === true), channel: 'telegram' };
+      // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
+      const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${resultSummary}`);
+      for (let index = 0; index < chunks.length; index++) {
+        const text = chunks[index];
+        const telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const telegramJson = await telegramRes.json().catch(() => ({}));
+        if (!telegramRes.ok || telegramJson?.ok !== true) {
+          return { delivered: false, channel: 'telegram', chunks_sent: index };
+        }
+      }
+      return { delivered: true, channel: 'telegram' };
     } catch {
       return { delivered: false, channel: 'telegram' };
     }
@@ -218,6 +226,28 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     }
   }
   return { delivered: false, channel: null };
+}
+
+function splitTelegramReply(text, maxChars = 3500) {
+  let remaining = String(text ?? '').replace(/\r\n?/g, '\n');
+  if (remaining.length <= maxChars) return [remaining];
+
+  const chunks = [];
+  while (remaining.length > maxChars) {
+    const newline = remaining.lastIndexOf('\n', maxChars - 1);
+    const space = remaining.lastIndexOf(' ', maxChars - 1);
+    const boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : maxChars);
+    chunks.push(remaining.slice(0, boundary));
+    remaining = remaining.slice(boundary);
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+function completionReplySummary(body, replyTarget, secrets) {
+  const answer = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')), secrets);
+  // Preserve the answer's formatting for Telegram and do not include its echoed prompt header.
+  return replyTarget?.startsWith('telegram:') ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
 
 async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
@@ -528,7 +558,7 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')).replace(/[\r\n]+/g, ' '), secrets).slice(0, 240);
+    const resultSummary = completionReplySummary(body, result.reply_target, secrets);
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
@@ -596,7 +626,7 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')).replace(/[\r\n]+/g, ' '), secrets).slice(0, 240);
+    const resultSummary = completionReplySummary(body, result.reply_target, secrets);
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
