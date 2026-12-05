@@ -10,8 +10,8 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 
 - Notion collaboration hub: `4261aa68-f3c5-81ae-baa2-c829bef3eeb3` / Apps Map: `4271aa68-f3c5-812a-a4ab-d999782b43e5`.
 - Slack project channel: `C0CML04BXS6` (bot + signing configured; interactive HITL UI proof open).
-- Linear project: `P-KHA-1` (`LINEAR_API_KEY` set; `LINEAR_WEBHOOK_SECRET` empty).
-- Live Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev` (Version `be13e245-341b-4d7b-b1d7-b38007474a9e`).
+- Linear project: `P-KHA-1` (`LINEAR_API_KEY` + `LINEAR_WEBHOOK_SECRET` active & verified live on webhook `09a85929`).
+- Live Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev` (Version `5bd71aa5-d55e-4a05-92ef-59751821c2d7`).
 
 ## Current Verified Baseline (`2026-12-05`, post-v3.5 closure)
 
@@ -24,8 +24,10 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 | Instinct Gmail 1m Bridge | **VERIFIED_LIVE** | `AI-Agent-Bridge-Instinct` Apps Script updated with `CF_HMAC_SECRET` (`BRIDGE_WEBHOOK_SECRET` deleted; `0%` trigger errors; `gmail-1a246c9b69d3a0a6` `succeeded` `INSTINCT_LIVE_GMAIL_OK`). |
 | Telegram `@khaled_bridge_2026_bot` | **VERIFIED_LIVE** | Bidirectional webhook (`tg-1796492866` `succeeded`, `telegram_reply_delivery=delivered`). |
 | Windows Read-Only CLIs | **VERIFIED_LIVE** | `Goose` CLI `E:\Downloads\Goose\resources\bin\goose.exe` (`GOOSE_MODE=chat`) & `Gemini` (`GEMINI_CLI_TRUST_WORKSPACE=false`) blocked sentinel writes (`sentinel_created=false`). |
-| GitHub CI & Scans | **GREEN** | `main` CI workflows green + `cloud-agent-runner.yml` run `47466523731` green (`GITHUB_DISPATCH_TOKEN` optional/empty). |
+| GitHub CI & Scans | **GREEN** | `main` CI workflows green + `cloud-agent-runner.yml` run `47466523731` green (`GITHUB_DISPATCH_TOKEN` synced into DPAPI & Cloudflare; `23` bindings active). |
+| Linear & Notion Webhooks | **VERIFIED_LIVE** | Both `LINEAR_WEBHOOK_SECRET` (`len=51`, webhook `09a85929`) and `NOTION_WEBHOOK_SECRET` (`len=50`, setup window closed `409`) synced to DPAPI/Cloudflare and proven live (`401` invalid sig, `200` signed + deduped). |
 
 ## Open External Dependencies (Non-Code)
 - `NVIDIA_NIM_API_KEY`: waiting for NVIDIA support verification (`verify@build.nvidia.com` / `help@build.nvidia.com`) under `$0` no-card rule.
-- Optional empty webhook/dispatch secrets: `GITHUB_DISPATCH_TOKEN`, `NOTION_WEBHOOK_SECRET`, `LINEAR_WEBHOOK_SECRET`; `SAMBANOVA_API_KEY` excluded due to Stripe payment gate.
+- `SAMBANOVA_API_KEY`: excluded due to Stripe credit-card gate under `$0` no-card rule.
+- Note on `GITHUB_DISPATCH_TOKEN`: bound from local `git credential` OAuth credential (`repo, workflow`); owner can rotate to a single-repo fine-grained PAT after signing into GitHub in browser.

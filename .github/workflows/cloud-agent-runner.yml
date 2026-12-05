@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -57,7 +59,7 @@ jobs:
           cat > "$HOME/.config/goose/config.yaml" <<'YAML'
           GOOSE_PROVIDER: google
           GOOSE_MODEL: gemini-3.1-flash-lite
-          GOOSE_MODE: smart_approve
+          GOOSE_MODE: chat
           keyring: false
           extensions:
             developer:
@@ -79,6 +81,7 @@ jobs:
 
       - name: Execute cloud task & report back to Bridge Worker
         env:
+          BRIDGE_WORKER_URL: ${{ vars.BRIDGE_WORKER_URL }}
           BRIDGE_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -96,7 +99,7 @@ jobs:
           const { promisify } = await import('node:util');
           const runFile = promisify(execFile);
           const { sanitizeProviderError } = await import('./local/lib/resilience.mjs');
-          const { validateRunnerEnvironment, postBridgeResult } = await import('./deploy/cloud-runner-contract.mjs');
+          const { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult } = await import('./deploy/cloud-runner-contract.mjs');
           validateRunnerEnvironment(process.env);
           const { appendFileSync } = await import('node:fs');
           let ok = false;
@@ -110,26 +113,25 @@ jobs:
             throw new Error('Bridge credentials or job lease are missing');
           }
           let heartbeatBusy = false;
+          const bridgeOptions = { secret: process.env.BRIDGE_SECRET, endpoint: process.env.BRIDGE_WORKER_URL || undefined };
           const heartbeat = setInterval(async () => {
             if (!bridgeJob || heartbeatBusy) return;
             heartbeatBusy = true;
             try {
-              await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/heartbeat', {
-                method: 'POST',
-                signal: AbortSignal.timeout(15000), redirect: 'error',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.BRIDGE_SECRET}` },
-                body: JSON.stringify({ job_id: process.env.JOB_KEY, lease_token: Number(process.env.LEASE_TOKEN), extend_seconds: 180 }),
-              });
-            } catch {}
+              await postBridgeHeartbeat({ job_id: process.env.JOB_KEY, lease_token: Number(process.env.LEASE_TOKEN), extend_seconds: 180 }, bridgeOptions);
+            } catch (error) {
+              console.warn('Bridge heartbeat failed:', error.name);
+            }
             finally { heartbeatBusy = false; }
           }, 60_000);
           try {
             if (provider === 'goose') {
               if (!process.env.GOOGLE_API_KEY) throw new Error('GEMINI_API_KEY GitHub Secret is not configured');
+              const { BRIDGE_SECRET, ...gooseEnv } = process.env;
               output = (await runFile('goose', [
                 'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
                 '--model', process.env.GOOSE_MODEL || 'gemini-3.5-flash-lite', '--text', process.env.TASK_TEXT,
-              ], { encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024, shell: false })).stdout.trim();
+              ], { env: gooseEnv, encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024, shell: false })).stdout.trim();
               ok = Boolean(output);
               if (!ok) {
                 exitCode = 1;
@@ -192,6 +194,6 @@ jobs:
               provider,
               execution_plane: 'github-cloud',
               latency_ms: Date.now() - started
-          }, { secret: process.env.BRIDGE_SECRET });
+          }, bridgeOptions);
           if (!ok) throw new Error(error || 'Cloud task failed');
           EOF

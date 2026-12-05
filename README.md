@@ -69,6 +69,7 @@ Authenticate with `npx wrangler login`, then configure each required Worker secr
 - Slack ingress: `/webhooks/slack`
 - Email ingress: `/webhooks/email`
 - Notion ingress: `/webhooks/notion`
+- Linear ingress: `/webhooks/linear`
 - Single command inbox: `/inbox`; operational dashboard: `/status`; signed email lease: `/email/route`.
 
 > **Queue backpressure semantics:** When queued jobs hit `MAX_QUEUED_JOBS` (`50`), HTTP REST endpoints (`/inbox`, `/a2a`) return HTTP `429` with `Retry-After: 30` and `X-Queue-Depth`, whereas MCP `bridge_dispatch` returns JSON-RPC `isError: true` (`{"error":"QUEUE_FULL",...}`) on HTTP `200` per the MCP Streamable HTTP specification.
@@ -88,6 +89,12 @@ Supported modes are `solo`, `router`, `council`, `builder-reviewer`, `parallel-r
 Run `node --test`. The Worker verifies Slack HMAC and replay windows before storage. Bridge webhook signatures use a timestamped HMAC; Notion uses its signature header. The Worker does not trust webhook text as authorization. See [ARCHITECTURE.md](ARCHITECTURE.md), [ATTRIBUTION.md](ATTRIBUTION.md), [CLAIMS.md](docs/CLAIMS.md), and [deployment notes](DEPLOYMENT.md).
 
 Run the live preflight with `npm run doctor`.
+
+## Optional webhook and runner setup
+
+- Bind the Notion subscription verification token as the Worker secret `NOTION_WEBHOOK_SECRET`. Use `NOTION_ALLOW_VERIFICATION=true` only during subscription setup. Event requests require a signed body timestamp and the `X-Notion-Signature` header. Bind `NOTION_TOKEN` with insert-comment access if you want page replies. [Notion webhook setup](https://developers.notion.com/reference/webhooks)
+- Bind the Linear webhook signing secret as `LINEAR_WEBHOOK_SECRET`. Event requests require `Linear-Signature`, `Linear-Delivery`, and a signed `webhookTimestamp` within 60 seconds. Bind `LINEAR_API_KEY` with comment access if you want replies on issue events. [Linear webhook contract](https://linear.app/developers/webhooks)
+- Set the Worker's `GITHUB_REPO` to the runner repository and bind `GITHUB_DISPATCH_TOKEN` with repository Contents write permission. The target's default branch must contain `cloud-agent-runner.yml`. Set the Actions secret `CF_WEBHOOK_SHARED_SECRET` to the same bearer credential used by the Worker's daemon API and configure `GEMINI_API_KEY` for non-ChemEng targets. Set the Actions repository variable `BRIDGE_WORKER_URL` to an HTTPS origin if callbacks should use a different Worker. [GitHub repository dispatch API](https://docs.github.com/en/rest/repos/repos#create-a-repository-dispatch-event)
 
 ## ChatGPT, cloud, and local execution
 

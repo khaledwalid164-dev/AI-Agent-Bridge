@@ -12,6 +12,7 @@ test('daemon reports failure if durable output cannot be written', async () => {
   await processOne('unused-test-secret', {
     request,
     routeTask: async () => 'valid result',
+    log: async () => {},
     outputDir: 'Z:\\missing-parent\\result',
     writeFile: async () => { throw new Error('simulated disk failure'); },
     mkdir: async () => {},
@@ -31,6 +32,7 @@ test('daemon preserves the selected provider in the completion record', async ()
   await processOne('unused-test-secret', {
     request,
     routeTask: async () => ({ provider: 'codex', output: 'proof' }),
+    log: async () => {},
     outputDir: 'E:\\AI-Workspace\\connect\\test-output',
     mkdir: async () => {},
     writeFile: async () => {},
@@ -49,9 +51,21 @@ test('daemon does not mark empty router output as success', async () => {
   };
   await processOne('unused-test-secret', {
     request, routeTask: async () => ({ provider: 'codex', output: '  ' }),
+    log: async () => {},
     outputDir: 'E:\\AI-Workspace\\connect\\test-output', mkdir: async () => {}, writeFile: async () => {},
   });
   assert.equal(completion.ok, false);
   assert.match(completion.error, /empty output/);
   assert.equal(completion.provider, 'codex');
+});
+
+test('daemon treats an unacknowledged completion as a failure', async () => {
+  const request = async route => route === '/jobs/claim-next'
+    ? { job: { idempotency_key: 'stale-job', lease_token: 2, payload: { task: 'test' } } }
+    : { updated: false };
+  await assert.rejects(processOne('fixture', {
+    request,
+    routeTask: async () => '',
+    log: async () => assert.fail('A rejected completion cannot be logged as accepted'),
+  }), /rejected job completion/);
 });

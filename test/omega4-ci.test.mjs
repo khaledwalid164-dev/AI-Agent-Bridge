@@ -1,9 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { validateRunnerEnvironment, postBridgeResult } from '../deploy/cloud-runner-contract.mjs';
+import { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult } from '../deploy/cloud-runner-contract.mjs';
+import { createStandaloneMcpA2aHandler, dispatchGitHubCloudRunner, executeAntigravityCloud } from '../src/antigravity-adapter.mjs';
+import { deliverReplyTarget } from '../src/ingress.mjs';
 
 const fixture = { TARGET_AGENT: 'chemeng-cloud', TASK_TEXT: 'fixture', GITHUB_EVENT_NAME: 'repository_dispatch', BRIDGE_SECRET: 'fixture-bearer', JOB_KEY: 'job-1', LEASE_TOKEN: '1' };
+
+test('GitHub dispatch produces an accepted runner contract and requires HTTP 204', async () => {
+  const env = { GITHUB_DISPATCH_TOKEN: 'fixture', GITHUB_REPO: 'owner/repo' };
+  const job = { task: 'calculate', target_agent: 'chemeng-cloud', idempotency_key: 'job-1' };
+  const fetchImpl = async (url, opts) => {
+    assert.equal(url, 'https://api.github.com/repos/owner/repo/dispatches');
+    assert.equal(opts.redirect, 'error');
+    const { event_type, client_payload: payload } = JSON.parse(opts.body);
+    assert.equal(event_type, 'bridge_cloud_job');
+    assert.deepEqual(validateRunnerEnvironment({
+      ...fixture, TASK_TEXT: payload.task, JOB_KEY: payload.idempotency_key,
+      TARGET_AGENT: payload.target_agent, LEASE_TOKEN: String(payload.lease_token),
+    }), { target: 'chemeng-cloud', bridgeJob: true });
+    return new Response(null, { status: 204 });
+  };
+  assert.equal((await dispatchGitHubCloudRunner({ job, env, leaseToken: 1, fetchImpl })).asyncDispatched, true);
+  await assert.rejects(dispatchGitHubCloudRunner({ job, env, fetchImpl }), /positive lease/);
+  await assert.rejects(dispatchGitHubCloudRunner({ job: { ...job, task: '\n'.repeat(32768) + 'a' }, env, leaseToken: 1, fetchImpl }), /task text/);
+  await assert.rejects(dispatchGitHubCloudRunner({ job, env, leaseToken: 1, fetchImpl: async () => new Response('unexpected') }), /HTTP 200/);
+});
+
+test('runner heartbeat honors the configured HTTPS callback and rejects HTTP failures', async () => {
+  const body = { job_id: 'job-1', lease_token: 1 };
+  const request = async (url, opts) => {
+    assert.equal(url, 'https://bridge.example/jobs/heartbeat');
+    assert.deepEqual(JSON.parse(opts.body), body);
+    return new Response(null, { status: 409 });
+  };
+  await assert.rejects(postBridgeHeartbeat(body, { endpoint: 'https://bridge.example', request }), /heartbeat HTTP 409/);
+  await assert.rejects(postBridgeHeartbeat(body, { endpoint: 'http://bridge.example', request }), /HTTPS origin/);
+});
+
+test('Antigravity provider errors omit upstream response bodies', async () => {
+  await assert.rejects(executeAntigravityCloud({
+    prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['fixture-model'],
+    fetchImpl: async (_url, options) => {
+      assert.equal(options.redirect, 'error');
+      return new Response('private-fixture', { status: 403 });
+    },
+  }), err => err.message.includes('HTTP 403') && !err.message.includes('private-fixture'));
+  await assert.rejects(executeAntigravityCloud({
+    prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['fixture-model'],
+    fetchImpl: async () => { throw new Error('Transport error: private-fixture'); },
+  }), err => err.message.includes('Transport error') && !err.message.includes('private-fixture'));
+});
+
+test('standalone Antigravity rejects malformed or oversized prompts before calling the model', async () => {
+  const handler = createStandaloneMcpA2aHandler();
+  for (const params of [{ task: 123 }, { message: { parts: {} } }, { task: 'é'.repeat(16385) }]) {
+    const response = await handler(new Request('https://bridge.example/a2a', {
+      method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params }),
+    }));
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, -32602);
+  }
+});
+
+test('Linear replies require GraphQL mutation success and provider replies disallow redirects', async t => {
+  const reply = { idempotencyKey: 'fixture', taskSummary: 'task', resultSummary: 'result', ok: true };
+  const mock = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal);
+    return Response.json({ errors: [{ message: 'denied' }] });
+  });
+  assert.equal((await deliverReplyTarget({ ...reply, replyTarget: 'linear:issue', env: { LINEAR_API_KEY: 'fixture' } })).delivered, false);
+  mock.mock.mockImplementation(async () => Response.json({ data: { commentCreate: { success: true } } }));
+  assert.equal((await deliverReplyTarget({ ...reply, replyTarget: 'linear:issue', env: { LINEAR_API_KEY: 'fixture' } })).delivered, true);
+  mock.mock.mockImplementation(async (_url, options) => {
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal);
+    return Response.json({ id: 'comment' });
+  });
+  assert.equal((await deliverReplyTarget({ ...reply, replyTarget: 'notion:page', env: { NOTION_TOKEN: 'fixture' } })).delivered, true);
+});
 test('cloud runner rejects non-ASCII credentials without exposing their contents', () => {
   assert.deepEqual(validateRunnerEnvironment(fixture), { target: 'chemeng-cloud', bridgeJob: true });
   const privateValue = 'fixture-م-secret';

@@ -215,7 +215,7 @@ export async function processOne(secret, options = {}) {
   }
   const latencyMs = Date.now() - startedAt;
   try {
-    await call('/jobs/complete', secret, {
+    const completion = await call('/jobs/complete', secret, {
       idempotency_key: job.idempotency_key,
       ok,
       blocked,
@@ -228,6 +228,7 @@ export async function processOne(secret, options = {}) {
       execution_plane: 'local-daemon',
       latency_ms: latencyMs,
     });
+    if (completion?.updated !== true) throw new Error('Bridge rejected job completion');
   } catch (completeErr) {
     if (useAtomicPending) await removeFile(pendingFile, { force: true }).catch(() => {});
     throw completeErr;
