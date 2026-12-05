@@ -16,7 +16,7 @@ test('Codex nonzero exit preserves sanitized stderr through router and daemon co
   await processClaimedJob({
     secret: 'diagnostic-fixture-secret',
     job: { idempotency_key: 'diagnostic-chain', target_agent: 'codex', lease_token: 1, payload: { task: 'diagnostic' }, decision: {} },
-    request: async (route, secret, body) => { completion = body; return { status: 'retry_wait' }; },
+    request: async (route, secret, body) => { completion = body; return { updated: true, status: 'retry_wait' }; },
     route: (task, options) => routeLocalTask(task, { ...options, runner: async () => {
       const error = new Error('Controlled command failure');
       error.exitCode = 7;
@@ -123,7 +123,7 @@ test('daemon renews the claimed lease during a slow provider run and completes i
     assert.equal(secret, 'fixture-secret');
     calls.push({ path, body });
     if (path === '/jobs/claim-next') return { job: { idempotency_key: 'test-lease', lease_token: 7, payload: { task: 'run' }, decision: { mode: 'router' } } };
-    if (path === '/jobs/complete') return { status: 'blocked' };
+    if (path === '/jobs/complete') return { updated: true, status: 'blocked' };
     return { ok: true };
   };
   const result = await processClaimedJob({
@@ -173,7 +173,7 @@ test('daemon blocks JSON approved:false instead of persisting a false success', 
     job: { idempotency_key: 'reject-review', lease_token: 2, payload: { task: 'review' } },
     request: async (route, secret, body) => {
       assert.equal(secret, 'fixture-secret');
-      if (route === '/jobs/complete') { completion = body; return { status: 'blocked' }; }
+      if (route === '/jobs/complete') { completion = body; return { updated: true, status: 'blocked' }; }
       throw new Error(`Unexpected route ${route}`);
     },
     route: async () => ({ status: 'succeeded', provider: 'codex', output: '{"approved":false}' }),
@@ -266,7 +266,7 @@ test('F1: helper exit-1 and pre-start failures never report succeeded and preser
     secret: 'fixture-secret',
     job: { idempotency_key: 'f1-helper-fail', lease_token: 9, payload: { task: 'run' }, decision: { mode: 'ask' } },
     request: async (route, _secret, body) => {
-      if (route === '/jobs/complete') { completedPayload = body; return { status: 'retry_wait' }; }
+      if (route === '/jobs/complete') { completedPayload = body; return { updated: true, status: 'retry_wait' }; }
       return { ok: true };
     },
     route: async () => ({ status: 'succeeded', provider: 'codex', output: longDetail }),

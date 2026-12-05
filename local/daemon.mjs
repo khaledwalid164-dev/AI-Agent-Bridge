@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -232,30 +233,49 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   } finally { clearInterval(timer); }
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return { idempotency_key: key, status: 'stale_lease' };
-  const succeeded = result.status === 'succeeded';
   let pendingFile = null;
   let finalFile = null;
-  if (succeeded) {
-    await mkdir(outputDir, { recursive: true });
-    let safeBase = key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
-    if (!safeBase || safeBase === '.' || safeBase === '..') safeBase = 'job_output';
-    const filename = `${safeBase}.md`;
+  if (result.status === 'succeeded') {
+    const label = key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 78) || 'job';
+    const digest = createHash('sha256').update(key).digest('hex').slice(0, 16);
+    const filename = `${label}-${digest}.md`;
     finalFile = path.join(outputDir, filename);
     pendingFile = path.join(outputDir, `${filename}.${lease ?? 'none'}.pending`);
-    await writeFile(pendingFile, `# Bridge task result\n\n${result.output}\n`, 'utf8');
+    try {
+      await mkdir(outputDir, { recursive: true });
+      await writeFile(pendingFile, `# Bridge task result\n\n${result.output}\n`, 'utf8');
+    } catch (error) {
+      await rm(pendingFile, { force: true }).catch(() => {});
+      pendingFile = null;
+      const rootCause = `Could not write task output: ${error?.message ?? error}`;
+      const selectedProvider = result.provider ?? provider;
+      result = {
+        status: 'failed',
+        provider: selectedProvider,
+        error: sanitizeProviderError(rootCause, secrets),
+        error_details: buildDiagnosticErrorDetails({ provider: selectedProvider, stage: 'output-write', mode, rootCause, secrets }),
+      };
+    }
   }
+  const succeeded = result.status === 'succeeded';
   let completed;
-  try { completed = await request('/jobs/complete', secret, {
-    idempotency_key: key,
-    lease_token: lease,
-    ok: succeeded,
-    blocked: result.status === 'blocked',
-    output: succeeded ? result.output : '',
-    error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
-    error_details: succeeded ? null : (result.error_details ?? null),
-    provider: result.provider ?? provider,
-    latency_ms: Date.now() - started,
-  }); } catch (error) {
+  try {
+    completed = await request('/jobs/complete', secret, {
+      idempotency_key: key,
+      lease_token: lease,
+      ok: succeeded,
+      blocked: result.status === 'blocked',
+      output: succeeded ? result.output : '',
+      error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
+      error_details: succeeded ? null : (result.error_details ?? null),
+      provider: result.provider ?? provider,
+      latency_ms: Date.now() - started,
+    });
+    const expectedStatuses = succeeded ? ['succeeded'] : result.status === 'blocked' ? ['blocked'] : ['retry_wait', 'dead_letter'];
+    if (completed?.updated !== true || !expectedStatuses.includes(completed.status)) {
+      throw new Error('Bridge did not acknowledge the expected job completion');
+    }
+  } catch (error) {
     if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
     return { idempotency_key: key, status: 'completion_rejected', error: sanitizeProviderError(error?.message ?? error, [secret]) };
   }
@@ -263,7 +283,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     try { await rename(pendingFile, finalFile); }
     catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret]) }; }
   }
-  return { idempotency_key: key, status: completed.status ?? (succeeded ? 'succeeded' : 'failed') };
+  return { idempotency_key: key, status: completed.status };
 }
 
 export async function drainConcurrentJobs({ secret, request = bridgeRequest, processJob = processClaimedJob, maxConcurrent = 5, onResult = async () => {} } = {}) {

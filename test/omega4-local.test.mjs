@@ -51,7 +51,7 @@ test('nonzero command evidence overrides a provider success label and preserves 
   let completion;
   await processClaimedJob({ secret: 'fixture', job: { idempotency_key: 'nonzero', lease_token: 1, payload: { task: 'run' } },
     route: async () => ({ status: 'succeeded', provider: 'goose', output: 'Wrapped explanation', exit_code: 2, stderr: 'diagnostic '.repeat(80) }),
-    request: async (_route, _secret, body) => { completion = body; return { status: 'retry_wait' }; },
+    request: async (_route, _secret, body) => { completion = body; return { updated: true, status: 'retry_wait' }; },
   });
   assert.equal(completion.ok, false);
   assert.equal(completion.provider, 'goose');
@@ -73,7 +73,7 @@ test('daemon rejects top-level provider error envelopes, including cloud fallbac
       job: { idempotency_key: `false-success-${Buffer.from(output).toString('hex').slice(0, 12)}`, lease_token: 1, payload: { task: 'perform task' } },
       route: async () => ({ status: 'succeeded', provider: 'codex', output }),
       request: async (route, _secret, body) => {
-        if (route === '/jobs/complete') { completion = body; return { status: 'retry_wait' }; }
+        if (route === '/jobs/complete') { completion = body; return { updated: true, status: 'retry_wait' }; }
         return { ok: true };
       },
       outputDir: process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp\\daemon-false-success-test' : undefined,
