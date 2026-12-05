@@ -144,3 +144,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - Source regression coverage now exists; a new live Worker/Windows daemon proof is still pending. Public `/status` continues to omit a deployment ID, so source-to-live provenance is not inferred.
 - [2026-12-05T22:59:49.409Z] (codex) branch `codex/self-healing-guarded-loop`: commit 20b8f6b docs: refresh Omega 6 evidence and upstream patterns.
 - [2026-12-05T23:02:26.005Z] (codex) branch `codex/self-healing-guarded-loop`: commit 8664565 docs: record self-healing verification handoff.
+- [2026-12-05T23:12:09.673Z] (codex) branch `codex/self-healing-guarded-loop`: commit 281ec08 docs: record final live sync checkpoint.
