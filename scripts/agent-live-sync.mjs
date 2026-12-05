@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
-const HARNESSES = new Set(['antigravity', 'codex', 'goose', 'cli', 'ci']);
+const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'cli', 'ci']);
 const LOCK_TTL_MS = 30 * 60 * 1000;
 const STDIN_TIMEOUT_MS = 40;
 const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>)\s*\S+/i;
@@ -511,7 +511,7 @@ export async function runLiveSync({
   };
 }
 
-async function handleMcpMessage(msg, defaultRepo) {
+async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return null;
   if (msg.method === 'notifications/initialized' || msg.id === undefined) return null;
   const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
@@ -545,10 +545,11 @@ async function handleMcpMessage(msg, defaultRepo) {
     if ((modeMap[name] === 'lock' || modeMap[name] === 'unlock') && !existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
     }
+    const fallbackHarness = HARNESSES.has(defaultHarness) ? defaultHarness : 'codex';
     const res = await runLiveSync({
       repo: candidateRepo,
       mode: modeMap[name],
-      harness: HARNESSES.has(args.harness) ? args.harness : 'codex',
+      harness: HARNESSES.has(args.harness) ? args.harness : fallbackHarness,
       target: typeof args.target === 'string' ? args.target : '',
       task: typeof args.task === 'string' ? args.task : '',
     });
@@ -557,14 +558,14 @@ async function handleMcpMessage(msg, defaultRepo) {
   return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
 }
 
-async function runMcpServer(defaultRepo) {
+async function runMcpServer(defaultRepo, defaultHarness = 'codex') {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
       const msg = JSON.parse(trimmed);
-      const out = await handleMcpMessage(msg, defaultRepo);
+      const out = await handleMcpMessage(msg, defaultRepo, defaultHarness);
       if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
     } catch (err) {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: err?.message || 'Parse error' } })}\n`);
@@ -575,7 +576,7 @@ async function runMcpServer(defaultRepo) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.mcp) {
-    await runMcpServer(args.repo);
+    await runMcpServer(args.repo, args.harness);
     return;
   }
   const input = await readInputNonBlocking();

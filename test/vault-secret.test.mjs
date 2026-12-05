@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readVaultSecret } from '../scripts/lib/vault-secret.mjs';
+import { readVaultSecret, readVaultSecrets } from '../scripts/lib/vault-secret.mjs';
 
 test('DPAPI helper prefers an already injected process value', () => {
   let spawned = false;
@@ -39,4 +39,22 @@ test('readVaultSecret accepts explicit fallback via BRIDGE_SECRET env without di
     platform: 'linux',
   });
   assert.equal(value, 'memory-only-token');
+});
+
+test('readVaultSecrets returns only configured DPAPI keys and embeds validated keys inside -Command script without trailing args', () => {
+  const calls = [];
+  const keys = readVaultSecrets(['ZAI_API_KEY', 'GEMINI_API_KEY', 'MISSING_KEY', 'BAD;INJECT'], {
+    env: {},
+    platform: 'win32',
+    spawnSyncImpl: (executable, args) => {
+      calls.push({ executable, args });
+      return { status: 0, stdout: '{"ZAI_API_KEY":"zai-test","GEMINI_API_KEY":"gem-test"}', stderr: '' };
+    },
+  });
+  assert.deepEqual(keys, { ZAI_API_KEY: 'zai-test', GEMINI_API_KEY: 'gem-test' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].args.length, 4);
+  assert.equal(calls[0].args[2], '-Command');
+  assert.match(calls[0].args[3], /\$keys = @\('ZAI_API_KEY','GEMINI_API_KEY','MISSING_KEY'\)/);
+  assert.doesNotMatch(calls[0].args[3], /BAD;INJECT/);
 });

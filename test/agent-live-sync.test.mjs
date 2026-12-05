@@ -115,3 +115,22 @@ test('mcp stdio mode answers initialize, tools/list, and live_sync_status cleanl
   assert.equal(statusPayload.guardrails_zero_cost, true);
   assert.match(statusPayload.summary, /\[LIVE-SYNC codex\]/);
 });
+
+test('mcp stdio mode preserves dsh and powershell harness defaults and locks accurately', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const requests = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'live_sync_lock', arguments: { repo, target: repo, task: 'dsh sync test' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'live_sync_status', arguments: { repo, harness: 'powershell' } } }),
+  ].join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp', '--harness=dsh'], {
+    input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const locked = JSON.parse(responses[1].result.content[0].text);
+  assert.equal(locked.locks[0].owner, 'dsh');
+  const psStatus = JSON.parse(responses[2].result.content[0].text);
+  assert.match(psStatus.summary, /\[LIVE-SYNC powershell\]/);
+});

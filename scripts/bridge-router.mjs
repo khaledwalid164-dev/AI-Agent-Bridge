@@ -166,8 +166,19 @@ const LLM_MESH_PROVIDER = {
   },
 };
 
+const DSH_PROVIDER = {
+  name: 'dsh',
+  run: async (task, opts = {}) => {
+    const { runDshHarness } = await import('../local/providers/dsh-bridge.mjs');
+    const res = await runDshHarness(task, opts);
+    if (res.status !== 'succeeded') throw new Error(res.error || 'dsh failed');
+    return res.output;
+  },
+};
+
 export function selectProvidersForTarget(targetAgent = 'auto', providers = PROVIDERS) {
   if (!targetAgent || targetAgent === 'auto') return providers;
+  if (targetAgent === 'dsh' || targetAgent === 'deepseek-harness') return [DSH_PROVIDER];
   if (targetAgent === 'llm-mesh') return [LLM_MESH_PROVIDER];
   if (MESH_TARGETS.has(targetAgent)) return [MESH_TARGETS.get(targetAgent)];
   const exact = providers.filter(p => p.name === targetAgent);
@@ -199,14 +210,16 @@ function terminateChildTree(child, platform) {
   child.kill('SIGTERM');
 }
 
-const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY|GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY)$/i;
+const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY)$/i;
+const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY)$/i;
 
 export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
   const env = {};
   for (const [k, v] of Object.entries({ ...process.env, ...extraEnv })) {
     if (v === undefined) continue;
     if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
-    if (k === 'GEMINI_API_KEY' && providerName !== 'gemini' && providerName !== 'gemini-api') continue;
+    if (DSH_ONLY_LLM_ENV_RE.test(k) && providerName !== 'dsh') continue;
+    if (k === 'GEMINI_API_KEY' && !['gemini', 'gemini-api', 'dsh'].includes(providerName)) continue;
     env[k] = v;
   }
   env.GEMINI_CLI_TRUST_WORKSPACE = readOnly ? 'false' : (env.GEMINI_CLI_TRUST_WORKSPACE ?? 'true');

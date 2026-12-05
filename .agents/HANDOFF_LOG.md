@@ -116,3 +116,15 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-05T20:35:14.314Z] (codex) branch `codex/child-env-secret-boundary`: commit b5a7c88 fix: isolate child secrets and test temp files.
 - [2026-12-05T20:39:55.925Z] (codex) branch `codex/child-env-secret-boundary`: modified .agents/PROJECT_MEMORY.md, docs/CLAIMS.md.
 - [2026-12-05T20:41:40.795Z] (codex) branch `codex/child-env-secret-boundary`: commit 683a7de docs: record latest live audit findings.
+- [2026-12-05T20:53:46.627Z] (codex) branch `main`: commit 8d0f333 Harden provider secret boundaries and record live audit gaps (#43).
+- [2026-12-05T21:54:33.265Z] (codex) branch `main`: modified local/daemon.mjs, test/omega4-local.test.mjs.
+- [2026-12-05T21:56:32.791Z] (codex) branch `codex/daemon-error-envelope-guard`: commit e1d52af fix: reject provider error envelopes in daemon.
+- [2026-12-05T22:08:06.856Z] (codex) branch `codex/daemon-error-envelope-guard`: modified src/cloud-executor.mjs, src/ingress.mjs, src/worker.mjs, test/ingress.test.mjs, test/omega4-cloud-security.test.mjs.
+- [2026-12-05T22:10:40.601Z] (codex) branch `codex/retryable-webhook-admission`: commit abbbd70 fix: preserve retryable webhook delivery and terminal status.
+
+## 2026-12-06 — DeepSeek Harness Full BYOK & 4-Way Real-Time Sync (`Antigravity <-> Codex <-> DSH <-> PowerShell`)
+
+- Wired `@deepseek-ai/dsh` (`headless` & `desktop` profiles in `E:\AI-Workspace\dsh\.dsh`) with all DPAPI BYOK providers (`zai`, `google`, `groq`, `openai` opt-in, pre-wired `nvidia-nim`, excluded `sambanova`), `bridge_sync` (`--harness dsh`) and `bridge_gateway` MCPs, and updated `local/providers/dsh-bridge.mjs` + `scripts/run-dsh-dpapi.ps1` + `local/bridge-router.mjs` + `scripts/bridge-router.mjs`.
+- Fixed `scripts/lib/vault-secret.mjs:readVaultSecrets` (embed validated key names inside PowerShell `-Command` script instead of trailing args) and allowed `dsh` BYOK env keys in `buildSanitizedChildEnv('dsh', ...)` while keeping bridge/connector secrets stripped.
+- Added `'dsh'` & `'powershell'` harnesses to `scripts/agent-live-sync.mjs` (`--mcp --harness <name>`) and added `scripts/pwsh-bridge-sync.ps1` + Windows PowerShell 5.1 / pwsh 7 profile functions (`Sync-BridgeLive`, `Lock-BridgeWork`, `Unlock-BridgeWork`, `Get-BridgeLiveState`, `Invoke-Dsh`) + `E:\AI-Workspace\codex-home\config.toml` `--harness codex`.
+- Verified live Worker `target_agent="dsh"` -> daemon -> DPAPI -> `dsh` (`live-dsh-byok-1796509545790` -> `succeeded` `DSH_WORKER_DAEMON_LIVE_OK`), live DSH MCP (`mcp__bridge_sync__live_sync_status` + `mcp__bridge_gateway__execute_tool`), `175/176` `node --test`, `16/16` mutation tests (`scripts/mutation-test.py`), `400` fuzz checks (`0` 500s), `5/5` evals, `drift-guardian`, `gitleaks`, and `betterleaks`.

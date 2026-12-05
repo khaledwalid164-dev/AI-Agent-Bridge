@@ -62,9 +62,10 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
       if (entries.length === 0) return { invalid: true, reason: 'empty_json_output' };
       const ci = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
       if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (ci.error != null && ci.error !== false && String(ci.error).trim() !== '') return { invalid: true, reason: 'provider_error' };
       if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
       const verdict = String(ci.verdict ?? ci.status ?? '').toLowerCase();
-      if (verdict === 'rejected' || verdict === 'failed' || verdict === 'error') {
+      if (['rejected', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled'].includes(verdict)) {
         return { invalid: true, reason: `verdict_${verdict}` };
       }
     }

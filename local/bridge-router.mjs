@@ -16,7 +16,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
-    for (const candidate of ['chatgpt', 'goose', 'gemini', 'workers-ai']) {
+    for (const candidate of ['chatgpt', 'goose', 'dsh', 'gemini', 'workers-ai']) {
       if (isReadOnly && !executeProvider && !runner && candidate === 'antigravity') continue;
       try {
         const result = executeProvider

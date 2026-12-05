@@ -61,7 +61,11 @@ test('email webhook authenticates, stores once, and deduplicates replay', async 
   const body = JSON.stringify({ message_id: 'email-1' });
   const signature = `sha256=${createHmac('sha256', hmacSecret).update(`${timestamp}.${body}`).digest('hex')}`;
   const ids = new Set();
-  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, CF_HMAC_SECRET: hmacSecret, BRIDGE_STATE: { getByName: () => ({ claimEvent: async id => !ids.has(id) && (ids.add(id), true) }) } };
+  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, CF_HMAC_SECRET: hmacSecret, BRIDGE_STATE: { getByName: () => ({
+    dispatchEvent: async id => ids.has(id)
+      ? { deduplicated: true, idempotency_key: id }
+      : (ids.add(id), { deduplicated: false, status: 'queued', idempotency_key: id }),
+  }) } };
   const request = () => new Request('https://example.test/webhooks/email', { method: 'POST', body, headers: { 'x-bridge-timestamp': timestamp, 'x-bridge-signature': signature } });
   const first = await handleIngress(request(), env);
   const replay = await handleIngress(request(), env);
@@ -69,6 +73,66 @@ test('email webhook authenticates, stores once, and deduplicates replay', async 
   assert.equal(first.status, 200);
   assert.equal((await replay.json()).deduped, true);
   assert.equal(tampered.status, 401);
+});
+
+test('email webhook returns retryable backpressure without consuming the event dedupe key', async () => {
+  const hmacSecret = 'test-independent-hmac-secret';
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const body = JSON.stringify({ message_id: 'email-backpressure', subject: 'retry me' });
+  const signature = `sha256=${createHmac('sha256', hmacSecret).update(`${timestamp}.${body}`).digest('hex')}`;
+  let dispatchCalls = 0;
+  const env = {
+    CF_WEBHOOK_SHARED_SECRET: 'test-bridge-secret',
+    CF_HMAC_SECRET: hmacSecret,
+    BRIDGE_STATE: { getByName: () => ({ dispatchEvent: async id => {
+      dispatchCalls += 1;
+      if (dispatchCalls === 1) return { queue_full: true, queue_depth: 50, retry_after_sec: 30 };
+      if (dispatchCalls === 2) return { status: 'queued', idempotency_key: id };
+      return { deduplicated: true, status: 'queued', idempotency_key: id };
+    } }) },
+  };
+  const send = () => handleIngress(new Request('https://example.test/webhooks/email', {
+    method: 'POST', body, headers: { 'x-bridge-timestamp': timestamp, 'x-bridge-signature': signature },
+  }), env);
+
+  const full = await send();
+  assert.equal(full.status, 429);
+  assert.equal(full.headers.get('retry-after'), '30');
+  assert.equal((await full.json()).error, 'queue_full');
+  assert.equal((await send()).status, 200);
+  assert.equal((await (await send()).json()).deduped, true);
+  assert.equal(dispatchCalls, 3);
+});
+
+test('Slack webhook returns retryable backpressure and does not persist a text event before enqueue', async () => {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const payload = { ...event, event_id: 'EvSlackBackpressure', event: { ...event.event, ts: `${timestamp}.001`, text: 'please retry' } };
+  const body = JSON.stringify(payload);
+  const signature = `v0=${createHmac('sha256', secret).update(`v0:${timestamp}:${body}`).digest('hex')}`;
+  let dispatchCalls = 0;
+  const env = {
+    SLACK_SIGNING_SECRET: secret, SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1',
+    BRIDGE_STATE: { getByName: () => ({
+      recordSlackEvent: async () => assert.fail('text event must be persisted atomically with dispatch'),
+      dispatchEvent: async id => {
+        dispatchCalls += 1;
+        if (dispatchCalls === 1) return { queue_full: true, queue_depth: 50, retry_after_sec: 30 };
+        if (dispatchCalls === 2) return { status: 'queued', idempotency_key: id };
+        return { deduplicated: true, status: 'queued', idempotency_key: id };
+      },
+    }) },
+  };
+  const send = () => handleIngress(new Request('https://example.test/webhooks/slack', {
+    method: 'POST', body, headers: { 'x-slack-request-timestamp': timestamp, 'x-slack-signature': signature },
+  }), env);
+
+  const full = await send();
+  assert.equal(full.status, 429);
+  assert.equal(full.headers.get('retry-after'), '30');
+  assert.equal((await full.json()).error, 'queue_full');
+  assert.equal((await send()).status, 200);
+  assert.equal((await send()).status, 200);
+  assert.equal(dispatchCalls, 3);
 });
 
 test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts email telemetry publicly', async () => {

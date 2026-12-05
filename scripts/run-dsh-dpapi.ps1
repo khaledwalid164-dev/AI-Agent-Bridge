@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath $vaultPath) {
   )
   try {
     $parsed = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
-    foreach ($key in @('ZAI_API_KEY', 'NVIDIA_NIM_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY')) {
+    foreach ($key in @('ZAI_API_KEY', 'NVIDIA_NIM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY')) {
       $prop = $parsed.PSObject.Properties[$key]
       if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
         [Environment]::SetEnvironmentVariable($key, [string]$prop.Value, 'Process')
@@ -48,10 +48,23 @@ $env:DSH_TELEMETRY_MODE = 'DISABLED'
 if ($Provider) { $env:DSH_DEFAULT_PROVIDER = $Provider }
 if ($Model) { $env:DSH_DEFAULT_MODEL = $Model }
 
-$argsList = @($dshEntry, '--profile', 'headless', '--permission-mode', $PermissionMode, '--approval-policy', $ApprovalPolicy, '-')
-if ($Prompt) {
-  $Prompt | & node @argsList
-} else {
-  & node @argsList
+$repoRoot = 'C:\Users\khale\AI-Agent-Bridge'
+$syncScript = Join-Path $repoRoot 'scripts\agent-live-sync.mjs'
+if (Test-Path -LiteralPath $syncScript) {
+  & node $syncScript --harness=dsh --mode=session-start --repo $repoRoot *> $null
 }
-exit $LASTEXITCODE
+
+$argsList = @($dshEntry, '--profile', 'headless', '--permission-mode', $PermissionMode, '--approval-policy', $ApprovalPolicy, '-')
+try {
+  if ($Prompt) {
+    $Prompt | & node @argsList
+  } else {
+    & node @argsList
+  }
+  $code = $LASTEXITCODE
+} finally {
+  if (Test-Path -LiteralPath $syncScript) {
+    & node $syncScript --harness=dsh --mode=stop --repo $repoRoot *> $null
+  }
+}
+exit $code

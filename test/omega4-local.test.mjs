@@ -59,6 +59,33 @@ test('nonzero command evidence overrides a provider success label and preserves 
   assert.ok(completion.error_details.stderr_tail.length > 400);
 });
 
+test('daemon rejects top-level provider error envelopes, including cloud fallback output', async () => {
+  for (const output of [
+    JSON.stringify({ error: 'requested README task was not performed' }),
+    '[Cloud fallback: workers-ai] {"error":"requested README task was not performed"}',
+    JSON.stringify({ status: 'failure', message: 'provider task failed' }),
+    JSON.stringify({ exit_code: 17, message: 'command failed' }),
+  ]) {
+    let completion;
+    const result = await processClaimedJob({
+      secret: 'fixture-secret',
+      job: { idempotency_key: `false-success-${Buffer.from(output).toString('hex').slice(0, 12)}`, lease_token: 1, payload: { task: 'perform task' } },
+      route: async () => ({ status: 'succeeded', provider: 'codex', output }),
+      request: async (route, _secret, body) => {
+        if (route === '/jobs/complete') { completion = body; return { status: 'retry_wait' }; }
+        return { ok: true };
+      },
+      outputDir: process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp\\daemon-false-success-test' : undefined,
+    });
+    assert.equal(completion.ok, false, output);
+    assert.equal(completion.blocked, false, output);
+    assert.equal(completion.provider, 'codex', output);
+    assert.match(completion.error, /requested README|reported failure|command failed|reported exit_code/);
+    assert.ok(completion.error_details.root_cause.length > 0);
+    assert.notEqual(result.status, 'succeeded');
+  }
+});
+
 test('non-Codex builder-reviewer cannot bypass isolation by using ordinary text routing', async () => {
   const result = await routeLocalTask('modify source', { provider: 'goose', mode: 'builder-reviewer' });
   assert.equal(result.status, 'blocked');
