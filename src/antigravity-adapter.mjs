@@ -15,7 +15,7 @@ export async function executeAntigravityCloud({ prompt, mode = 'router', model =
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`;
       const resp = await fetchImpl(url, {
         method: 'POST',
-        redirect: 'error',
+        redirect: 'manual',
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': env.GEMINI_API_KEY,
@@ -76,7 +76,7 @@ export async function dispatchGitHubCloudRunner({ job, leaseToken = 0, env = {},
   const startedAt = Date.now();
   const resp = await fetchImpl(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     headers: {
       authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
       accept: 'application/vnd.github+json',

@@ -155,7 +155,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     try {
       const res = await fetch('https://api.notion.com/v1/comments', {
         method: 'POST',
-        redirect: 'error', signal: AbortSignal.timeout(8000),
+        redirect: 'manual', signal: AbortSignal.timeout(8000),
         headers: { authorization: `Bearer ${env.NOTION_TOKEN}`, 'notion-version': '2022-06-28', 'content-type': 'application/json' },
         body: JSON.stringify({ parent: { page_id: pageId }, rich_text: [{ type: 'text', text: { content: `[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`.slice(0, 1800) } }] }),
       });
@@ -169,7 +169,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     try {
       const res = await fetch('https://api.linear.app/graphql', {
         method: 'POST',
-        redirect: 'error', signal: AbortSignal.timeout(8000),
+        redirect: 'manual', signal: AbortSignal.timeout(8000),
         headers: { authorization: env.LINEAR_API_KEY, 'content-type': 'application/json' },
         body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: `[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}` } }),
       });
