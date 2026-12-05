@@ -525,8 +525,8 @@ export async function handleOAuthRequest(request, env, getState) {
       return Response.json({ error: 'invalid_client_metadata', error_description: err.message }, { status: 400 });
     }
     const rawUris = body?.redirect_uris;
-    if (!Array.isArray(rawUris) || rawUris.length === 0) {
-      return Response.json({ error: 'invalid_redirect_uri', error_description: 'redirect_uris must be a non-empty array' }, { status: 400 });
+    if (!Array.isArray(rawUris) || rawUris.length === 0 || rawUris.length > 20 || rawUris.some(u => typeof u !== 'string' || u.length > 2048)) {
+      return Response.json({ error: 'invalid_redirect_uri', error_description: 'redirect_uris must be a non-empty array of at most 20 valid URIs' }, { status: 400 });
     }
     let redirectUris;
     try {
@@ -592,8 +592,8 @@ export async function handleOAuthRequest(request, env, getState) {
     const stateParam = params.state || '';
     const resource = normalizeResourceUrl(`${issuer}/mcp`);
 
-    if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !codeChallenge || !clientId || !redirectUri) {
-      return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, code_challenge, and S256' }, { status: 400 });
+    if (responseType !== 'code' || codeChallengeMethod !== 'S256' || !/^[A-Za-z0-9\-_]{43,128}$/.test(codeChallenge) || !clientId || !redirectUri) {
+      return Response.json({ error: 'invalid_request', error_description: 'Requires client_id, redirect_uri, response_type=code, valid S256 code_challenge, and S256' }, { status: 400 });
     }
     try {
       validateRedirectUri(redirectUri);
@@ -796,6 +796,9 @@ export async function handleOAuthRequest(request, env, getState) {
     }
     if (body.grant_type !== 'authorization_code' || !body.code || !body.client_id || !body.redirect_uri || !body.code_verifier) {
       return Response.json({ error: 'invalid_request', error_description: 'authorization_code, code, client_id, redirect_uri, and code_verifier are required' }, { status: 400 });
+    }
+    if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(String(body.code_verifier))) {
+      return Response.json({ error: 'invalid_grant', error_description: 'code_verifier violates RFC 7636 length/character requirements' }, { status: 400 });
     }
     const computedChallenge = await sha256Base64Url(String(body.code_verifier));
     const consumed = await getState().consumeOAuthCode({

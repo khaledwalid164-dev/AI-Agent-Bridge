@@ -16,6 +16,7 @@ const OAUTH_REG_BUCKET_LIMIT = 20;
 const OAUTH_REG_GLOBAL_LIMIT = 60;
 const OAUTH_PIN_WINDOW_MS = 15 * 60 * 1000;
 const WS_STALE_MS = 120_000;
+const MAX_DAEMON_WS = 16;
 
 function safeJsonParse(raw, fallback = null) {
   if (raw == null) return fallback;
@@ -122,6 +123,11 @@ export class BridgeState extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/ws/daemon' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      const active = this.activeDaemonSockets();
+      while (active.length >= MAX_DAEMON_WS) {
+        const oldest = active.shift();
+        try { oldest?.close(1008, 'connection_limit'); } catch {}
+      }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ['daemon']);

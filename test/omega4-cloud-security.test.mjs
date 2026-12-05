@@ -616,3 +616,84 @@ test('C1, N1, N2, N3, N7, D1, D2: F1 prose failure block, lease fencing/redactio
     rig.close();
   }
 });
+
+test('Hardened SSRF, redaction, timestamp parsing, OAuth PKCE/DCR limits, Linear body dedupe, WS cap, and obfuscated prefix downgrade', async () => {
+  const { assertPublicUrl, isTimestampFresh, redactSensitiveText } = await import('../src/security.mjs');
+  for (const blocked of [
+    'https://localhost./',
+    'https://foo.local./',
+    'https://x.internal./',
+    'https://[fd00::1]/',
+    'https://[2001:db8::1]/',
+    'https://user:pw@example.com/',
+    'https://127.0.0.1.nip.io/',
+    'https://localtest.me/',
+  ]) {
+    assert.throws(() => assertPublicUrl(blocked), /SSRF_BLOCKED/, blocked);
+  }
+
+  const secretSample = [
+    'password=hunter2',
+    'Authorization: Basic dXNlcjpwYXNz',
+    'sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123',
+    'gsk_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    'cfut_dddddddddddddddddddddddddddddddddddddddd',
+    'ab_oauth_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'AKIAIOSFODNN7EXAMPLE',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123def456',
+    `-----B${'EGIN'} PRIVATE KEY-----MIIE-----E${'ND'} PRIVATE KEY-----`,
+  ].join(' ');
+  const redacted = redactSensitiveText(secretSample);
+  assert.doesNotMatch(redacted, /hunter2|dXNlcjpwYXNz|sk-ant-|gsk_eeee|cfut_dddd|ab_oauth_aaaa|AKIAIOSFODNN7EXAMPLE|eyJhbGci|MIIE/);
+
+  assert.equal(isTimestampFresh('0x10'), false);
+  assert.equal(isTimestampFresh('1e3'), false);
+  assert.equal(isTimestampFresh(' '), false);
+
+  const rig = createRealDurableObjectEnv({ LINEAR_WEBHOOK_SECRET: 'lin-sec', SLACK_SIGNING_SECRET: 'slack-sec', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1' });
+  try {
+    // DCR > 20 redirect_uris rejected cleanly
+    const many = Array.from({ length: 21 }, (_, i) => `https://e${i}.example/cb`);
+    const tooMany = await rig.postJson('/oauth/register', { redirect_uris: many });
+    assert.equal(tooMany.status, 400);
+
+    // PKCE < 43 chars rejected on /oauth/token (even if challenge matches sha256('x'))
+    const reg = await rig.postJson('/oauth/register', { redirect_uris: [REDIRECT_URI] });
+    const { client_id: clientId } = await reg.json();
+    const shortCh = await sha256Base64Url('x');
+    const g = await rig.call(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT_URI, response_type: 'code', code_challenge: shortCh, code_challenge_method: 'S256', state: 's1' })}`);
+    const nonce = (await g.text()).match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1];
+    const authRes = await rig.call('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT_URI, code_challenge: shortCh, code_challenge_method: 'S256', state: 's1', consent_nonce: nonce, pin: OWNER_PIN }),
+    });
+    const code = new URL(authRes.headers.get('location')).searchParams.get('code');
+    const badPkce = await rig.postJson('/oauth/token', { grant_type: 'authorization_code', client_id: clientId, redirect_uri: REDIRECT_URI, code, code_verifier: 'x' });
+    assert.equal(badPkce.status, 400);
+    assert.equal((await badPkce.json()).error, 'invalid_grant');
+
+    // Linear exact body replay with forged new delivery ID is deduplicated
+    const linBody = JSON.stringify({ webhookTimestamp: Math.floor(Date.now() / 1000), action: 'create', data: { id: 'iss-r', title: 'check' } });
+    const linSig = createHmac('sha256', 'lin-sec').update(linBody).digest('hex');
+    const lin1 = await rig.call('/webhooks/linear', { method: 'POST', headers: { 'content-type': 'application/json', 'linear-signature': linSig, 'linear-delivery': 'del-1' }, body: linBody });
+    assert.equal((await lin1.json()).deduplicated, false);
+    const lin2 = await rig.call('/webhooks/linear', { method: 'POST', headers: { 'content-type': 'application/json', 'linear-signature': linSig, 'linear-delivery': 'del-FORGED' }, body: linBody });
+    assert.equal((await lin2.json()).deduplicated, true);
+
+    // Obfuscated Slack mention + zero-width /code is parsed cleanly AND downgraded to router
+    const ts = String(Math.floor(Date.now() / 1000));
+    const slkBody = JSON.stringify({
+      type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev-obf-1',
+      event: { type: 'message', channel: 'C1', user: 'U1', ts: `${ts}.000100`, text: '<@U123> \u200B／code edit repo' },
+    });
+    const slkSig = `v0=${createHmac('sha256', 'slack-sec').update(`v0:${ts}:${slkBody}`).digest('hex')}`;
+    const slkRes = await rig.call('/webhooks/slack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-slack-request-timestamp': ts, 'x-slack-signature': slkSig }, body: slkBody });
+    assert.equal(slkRes.status, 200);
+    const slkJob = rig.db.prepare("SELECT decision_json FROM jobs WHERE idempotency_key='Ev-obf-1'").get();
+    assert.equal(JSON.parse(slkJob.decision_json).mode, 'router');
+    assert.equal(JSON.parse(slkJob.decision_json).privilege_downgraded, true);
+  } finally {
+    rig.close();
+  }
+});

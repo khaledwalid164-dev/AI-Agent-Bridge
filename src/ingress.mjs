@@ -67,7 +67,12 @@ function validateTaskSize(task) {
 }
 
 function extractCommandPrefix(text) {
-  return String(text || '').match(/^\/(code|review|research|council|ops|linear|solo|router|builder-reviewer|parallel-research|autonomous-pipeline)\b/i)?.[1]?.toLowerCase() ?? null;
+  const normalized = String(text || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/^(?:\s*(?:<@[A-Z0-9]+>[\s,:-]*))+/i, '')
+    .trimStart()
+    .replace(/^\uFF0F/, '/');
+  return normalized.match(/^\/(code|review|research|council|ops|linear|solo|router|builder-reviewer|parallel-research|autonomous-pipeline)\b/i)?.[1]?.toLowerCase() ?? null;
 }
 
 async function readBoundedBody(request, limit = maxBytes) {
@@ -752,7 +757,8 @@ export async function handleIngress(request, env, ctx = null) {
     const delivery = request.headers.get('linear-delivery');
     if (!delivery) return new Response('Missing delivery', { status: 400 });
     const doState = state();
-    const claimed = await doState.claimEvent(delivery, 'linear');
+    const bodyReplayKey = `linear_body:${await sha256Hex(raw)}`;
+    const claimed = (await doState.claimEvent(bodyReplayKey, 'linear-body')) && (await doState.claimEvent(delivery, 'linear'));
     if (claimed && typeof doState.dispatchEvent === 'function') {
       const task = String(payload.task || payload.data?.title || payload.action || 'Linear webhook event');
       const prefix = extractCommandPrefix(task);

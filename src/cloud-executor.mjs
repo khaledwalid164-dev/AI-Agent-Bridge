@@ -1,4 +1,5 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
+import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
 export const MUSE_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
@@ -57,18 +58,7 @@ export function sanitizeText(value, secrets = [], maxLength = MAX_ERROR_CHARS) {
     .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
     .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
     .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '');
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length >= 8) text = text.replaceAll(secret, '[REDACTED]');
-  }
-  text = text
-    .replace(/(Bearer\s+)[A-Za-z0-9._\-+/=]+/gi, '$1[REDACTED]')
-    .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
-    .replace(/\bAIza[0-9A-Za-z\-_]{20,}/g, '[API_KEY_REDACTED]')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,})/g, '[TOKEN_REDACTED]')
-    .replace(/\bsk-[A-Za-z0-9\-_]{20,}/g, '[API_KEY_REDACTED]')
-    .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
-    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
-    .trim();
+  text = redactSensitiveText(text, secrets, Number.POSITIVE_INFINITY).trim();
   if (text.length <= maxLength) return text;
   return text.slice(-maxLength);
 }
