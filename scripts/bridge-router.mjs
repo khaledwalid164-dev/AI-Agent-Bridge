@@ -16,7 +16,7 @@ const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
 const PREFERRED_SECRET_PATH = 'E:\\AI-Workspace\\secrets\\bridge-secret.txt';
 const FALLBACK_SECRET_PATH = path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt');
 
-export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
+export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b/im;
 const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|local execution helper exited|before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
 
 function assertValidOutput(providerName, stdout, stderr = '') {
@@ -30,8 +30,10 @@ function assertValidOutput(providerName, stdout, stderr = '') {
   }
 }
 
-function codexArgs(task) {
-  if (process.env.BRIDGE_ALLOW_WRITE === '1') return ['exec', '--skip-git-repo-check', '-'];
+export function codexArgs(_task, mode = 'ask') {
+  if (mode === 'builder-reviewer' || (process.env.BRIDGE_ALLOW_WRITE === '1' && !['ask', 'solo', 'router', 'parallel-research'].includes(mode))) {
+    return ['exec', '--skip-git-repo-check', '-'];
+  }
   return ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
 }
 
@@ -89,12 +91,12 @@ export async function runWorkersAi(task, options = {}) {
 
 export const PROVIDERS = [
   { name: 'codex', command: 'codex', args: codexArgs },
-  { name: 'agy', command: 'agy', args: task => ['-p', task] },
+  { name: 'agy', command: 'agy', args: task => (typeof task === 'string' && /^\s*-/.test(task) ? ['-p', '--', task] : ['-p', task]) },
   { name: 'gemini', command: 'gemini', args: () => ['-m', process.env.BRIDGE_GEMINI_MODEL ?? 'gemini-3.1-flash-lite', '-p', ''] },
   { name: 'gemini-api', run: runGeminiApi },
   { name: 'goose', command: 'goose', args: () => ['run', '--no-profile', '--no-session', '--instructions', '-'] },
   { name: 'local-llm', run: runLocalLlm },
-  { name: 'ollama', command: 'ollama', args: task => ['run', 'codellama', task] },
+  { name: 'ollama', command: 'ollama', args: () => ['run', 'codellama'] },
   { name: 'workers-ai', run: runWorkersAi },
 ];
 
@@ -161,7 +163,7 @@ export async function runProvider(provider, task, options = {}) {
   const platform = options.platform ?? process.platform;
   const tempDir = options.tempDir ?? DEFAULT_TEMP_DIR;
   let command = provider.command;
-  let args = provider.args(task);
+  let args = provider.args(task, options.mode ?? 'ask');
   const shell = false;
   let tempPayloadFile = null;
   if (platform === 'win32') {
@@ -205,7 +207,7 @@ export async function runProvider(provider, task, options = {}) {
   const env = { ...process.env, GEMINI_CLI_TRUST_WORKSPACE: 'true', ...(options.env ?? {}) };
   if (platform === 'win32') delete env.TERM;
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
-  const useStdinPipe = ['codex', 'goose', 'gemini'].includes(provider.name);
+  const useStdinPipe = ['codex', 'goose', 'gemini', 'ollama'].includes(provider.name);
   try {
     return await new Promise((resolve, reject) => {
       const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });

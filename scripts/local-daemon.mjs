@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir as mkdirDefault, readFile, rename, stat, writeFile as writeFileDefault } from 'node:fs/promises';
+import { appendFile, mkdir as mkdirDefault, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_LOG_BACKUPS = 3;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime/i;
+export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command/im;
 
 const modeAliases = Object.freeze({
   code: 'router',
@@ -37,9 +37,9 @@ async function rotateLogsIfNeeded() {
     for (let i = MAX_LOG_BACKUPS - 1; i >= 1; i -= 1) {
       const src = `${logPath}.${i}`;
       const dst = `${logPath}.${i + 1}`;
-      if (existsSync(src)) await rename(src, dst).catch(() => {});
+      if (existsSync(src)) await renameDefault(src, dst).catch(() => {});
     }
-    await rename(logPath, `${logPath}.1`).catch(() => {});
+    await renameDefault(logPath, `${logPath}.1`).catch(() => {});
   } catch {}
 }
 
@@ -106,6 +106,8 @@ export async function processOne(secret, options = {}) {
   const call = options.request ?? request;
   const makeDir = options.mkdir ?? mkdirDefault;
   const saveFile = options.writeFile ?? writeFileDefault;
+  const renameFile = options.rename ?? renameDefault;
+  const removeFile = options.rm ?? rmDefault;
   const writeLog = options.log ?? log;
   const targetAgent = options.targetAgent ?? process.env.BRIDGE_AGENT_NAME ?? null;
   const claimBody = targetAgent ? { target_agent: targetAgent } : {};
@@ -114,11 +116,29 @@ export async function processOne(secret, options = {}) {
   const job = claimed.job;
   const startedAt = Date.now();
   const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
+  const heartbeatMs = Math.max(5000, Number(options.heartbeatMs ?? 60_000));
+  let heartbeatInFlight = false;
+  let leaseLost = false;
+  const sendHeartbeat = async () => {
+    if (heartbeatInFlight || leaseLost || job.lease_token === undefined || job.lease_token === null) return;
+    heartbeatInFlight = true;
+    try {
+      await call('/jobs/heartbeat', secret, { job_id: job.idempotency_key, lease_token: job.lease_token, extend_seconds: 180 });
+    } catch {
+      leaseLost = true;
+    } finally {
+      heartbeatInFlight = false;
+    }
+  };
+  const hbTimer = job.lease_token !== undefined && job.lease_token !== null
+    ? setInterval(() => { void sendHeartbeat(); }, heartbeatMs)
+    : null;
   let ok = false;
   let blocked = false;
   let output = '';
   let provider = null;
   let error = '';
+  let errorDetails = null;
   try {
     const requestedMode = String(job.decision?.mode ?? 'router').toLowerCase();
     const mode = modeAliases[requestedMode] ?? requestedMode;
@@ -156,6 +176,11 @@ export async function processOne(secret, options = {}) {
     if (routed && typeof routed === 'object') {
       output = String(routed.output ?? '');
       provider = typeof routed.provider === 'string' ? routed.provider : null;
+      const exitCode = routed.exit_code ?? routed.exitCode;
+      if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) {
+        errorDetails = { provider, stage: 'local-exec', exit_code: Number(exitCode), stderr_tail: safeDiagnostic(routed.stderr ?? output).slice(0, 800) };
+        throw new Error(safeDiagnostic(routed.error || `Provider exited with status ${exitCode}: ${output}`));
+      }
       if (routed.ok === false || routed.approved === false || routed.status === 'blocked') {
         throw new Error(String(routed.error ?? routed.feedback ?? 'Provider did not approve the task'));
       }
@@ -164,26 +189,51 @@ export async function processOne(secret, options = {}) {
     }
     if (!output.trim()) throw new Error('Router returned empty output');
     if (RUNTIME_FAILURE_RE.test(output)) throw new Error(`Router returned provider runtime error: ${safeDiagnostic(output)}`);
-    await makeDir(options.outputDir ?? outputDir, { recursive: true });
-    const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
-    await saveFile(path.join(options.outputDir ?? outputDir, `${safeName}.md`), `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
     ok = true;
   } catch (cause) {
     error = safeDiagnostic(cause?.message ?? cause);
     blocked = /No diff was produced|did not approve|refusing implicit approval|runtime provisioning service/i.test(error);
+  } finally {
+    if (hbTimer) clearInterval(hbTimer);
+  }
+  while (heartbeatInFlight) await sleep(10);
+  if (leaseLost) return false;
+  const resolvedOutDir = options.outputDir ?? outputDir;
+  const safeName = job.idempotency_key.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  const finalFile = path.join(resolvedOutDir, `${safeName}.md`);
+  const useAtomicPending = ok && !options.writeFile;
+  const pendingFile = useAtomicPending ? `${finalFile}.${job.lease_token ?? 'none'}.pending` : finalFile;
+  if (ok) {
+    try {
+      await makeDir(resolvedOutDir, { recursive: true });
+      await saveFile(pendingFile, `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
+    } catch (ioErr) {
+      ok = false;
+      error = safeDiagnostic(ioErr?.message ?? ioErr);
+    }
   }
   const latencyMs = Date.now() - startedAt;
-  await call('/jobs/complete', secret, {
-    idempotency_key: job.idempotency_key,
-    ok,
-    blocked,
-    output: ok ? output : '',
-    provider,
-    error,
-    task,
-    ...(job.lease_token !== undefined ? { lease_token: job.lease_token } : {}),
-    latency_ms: latencyMs,
-  });
+  try {
+    await call('/jobs/complete', secret, {
+      idempotency_key: job.idempotency_key,
+      ok,
+      blocked,
+      output: ok ? output : '',
+      provider,
+      error,
+      ...(errorDetails ? { error_details: errorDetails } : {}),
+      task,
+      ...(job.lease_token !== undefined ? { lease_token: job.lease_token } : {}),
+      execution_plane: 'local-daemon',
+      latency_ms: latencyMs,
+    });
+  } catch (completeErr) {
+    if (useAtomicPending) await removeFile(pendingFile, { force: true }).catch(() => {});
+    throw completeErr;
+  }
+  if (useAtomicPending && ok) {
+    await renameFile(pendingFile, finalFile).catch(() => {});
+  }
   await writeLog(`job=${job.idempotency_key} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${safeDiagnostic(error)}`}`);
   return true;
 }
@@ -242,6 +292,7 @@ async function main() {
   let wakeRequested = true;
   let lastTick = Date.now();
   let lastPing = 0;
+  let lastPong = Date.now();
   let lastFallbackPoll = 0;
 
   const connectWs = () => {
@@ -251,17 +302,22 @@ async function main() {
       ws.addEventListener('open', async () => {
         wsConnected = true;
         reconnectAttempt = 0;
+        lastPong = Date.now();
         wakeRequested = true;
         await log(`wss connected to ${wsUrl}`);
       });
       ws.addEventListener('message', event => {
-        if (event.data === 'pong') return;
+        if (event.data === 'pong') {
+          lastPong = Date.now();
+          return;
+        }
         try {
           const msg = JSON.parse(String(event.data));
           if (msg?.type === 'job_available') wakeRequested = true;
         } catch {}
       });
       ws.addEventListener('close', async () => {
+        if (activeWs !== ws) return;
         wsConnected = false;
         activeWs = null;
         const delay = fullJitterBackoff(reconnectAttempt);
@@ -291,8 +347,20 @@ async function main() {
     }
     lastTick = now;
 
-    if (wsConnected && activeWs && now - lastPing >= 25000) {
-      try { activeWs.send('ping'); lastPing = now; } catch {}
+    if (wsConnected && activeWs && now - lastPong > 60000) {
+      await log('wss pong watchdog expired; resetting stale socket');
+      const stale = activeWs;
+      wsConnected = false;
+      activeWs = null;
+      try { stale.terminate?.(); stale.close?.(); } catch {}
+      connectWs();
+    } else if (wsConnected && activeWs && now - lastPing >= 25000) {
+      try { activeWs.send('ping'); lastPing = now; } catch {
+        const stale = activeWs;
+        wsConnected = false;
+        activeWs = null;
+        try { stale.terminate?.(); stale.close?.(); } catch {}
+      }
     }
 
     if (wakeRequested || now - lastFallbackPoll >= 60000) {

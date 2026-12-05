@@ -27,6 +27,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     throw new Error(`No local provider completed the task. ${failures.join(' | ')}`);
   }
   const canonical = aliases[provider] ?? provider;
+  if (mode === 'builder-reviewer' && canonical !== 'chatgpt' && canonical !== 'codex') {
+    return { status: 'blocked', provider: canonical, reason: 'This provider has no isolated builder and reviewer execution contract' };
+  }
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
     if (canonical === 'chatgpt' || canonical === 'codex') {
       const result = await runChatgptCodex(task, { mode, runner, ...options });
@@ -35,6 +38,10 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         error.exitCode = result.error_details?.exit_code;
         error.stderr = result.error_details?.stderr_tail ?? '';
         error.stdout = result.error_details?.stdout_tail ?? '';
+        const providerFault = /timeout|timed out|quota|429|rate[_ ]?limit|ENOENT|spawn|circuit|CreateProcessWithLogonW|provisioning service|local execution helper/i.test(result.error || '');
+        if (typeof error.exitCode === 'number' && error.exitCode !== 0 && !providerFault) {
+          error.isTaskFailure = true;
+        }
         throw error;
       }
       return result;

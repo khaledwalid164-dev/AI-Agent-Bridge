@@ -31,7 +31,7 @@ export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebS
         if (data === 'pong' || data?.toString?.() === 'pong') { lastPong = now(); return; }
         try { if (JSON.parse(String(data))?.type === 'job_available') onWake('job_available'); } catch {}
       });
-      const closed = () => { if (socket === ws) socket = null; scheduleReconnect(); };
+      const closed = () => { if (socket !== ws) return; socket = null; connected = false; scheduleReconnect(); };
       add('close', closed); add('error', closed);
     } catch { socket = null; scheduleReconnect(); }
   };
@@ -39,7 +39,7 @@ export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebS
     if (stopped) return;
     if (connected && socket) {
       if (now() - lastPong > watchdogMs) { const stale = socket; socket = null; connected = false; try { stale.terminate?.(); stale.close?.(); } catch {} scheduleReconnect(); }
-      else try { socket.send('ping'); } catch { scheduleReconnect(); }
+      else try { socket.send('ping'); } catch { const stale = socket; socket = null; connected = false; try { stale.terminate?.(); stale.close?.(); } catch {} scheduleReconnect(); }
     }
     pingTimer = setTimer(ping, pingIntervalMs);
   };
@@ -48,7 +48,11 @@ export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebS
 }
 
 export function prepareRuntimeEnvironment(env = process.env, platform = process.platform, base = workspace) {
-  env.CODEX_HOME = path.join(base, 'home', '.codex');
+  const paths = platform === 'win32' ? path.win32 : path;
+  const configuredHome = env.CODEX_HOME && paths.resolve(env.CODEX_HOME);
+  const relativeHome = configuredHome && paths.relative(paths.resolve(base), configuredHome);
+  env.CODEX_HOME = configuredHome && relativeHome !== '..' && !relativeHome.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relativeHome)
+    ? configuredHome : paths.join(base, 'codex-home');
   env.TEMP = path.join(base, 'tmp');
   env.TMP = path.join(base, 'tmp');
   env.NPM_CONFIG_CACHE = path.join(base, 'npm-cache');
@@ -121,6 +125,14 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   let result;
   try {
     result = await route(task, { provider, mode });
+    const exitCode = result.exit_code ?? result.exitCode;
+    if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) {
+      const error = new Error(result.error || 'Provider command exited unsuccessfully');
+      error.exitCode = exitCode;
+      error.stderr = result.stderr ?? '';
+      error.stdout = result.stdout ?? result.output ?? '';
+      throw error;
+    }
     if (result.status === 'succeeded' && isHelperFailureOutput(result.output)) {
       throw new Error(String(result.output ?? '').trim() || 'Provider returned empty output');
     }
@@ -147,10 +159,10 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     const rawMsg = error?.message ?? error;
     result = {
       status: 'failed',
-      provider,
+      provider: result?.provider ?? provider,
       error: sanitizeProviderError(rawMsg, secrets),
       error_details: buildDiagnosticErrorDetails({
-        provider,
+        provider: result?.provider ?? provider,
         stage: 'local-exec',
         mode,
         exitCode: error?.exitCode ?? null,
@@ -199,7 +211,9 @@ export async function drainConcurrentJobs({ secret, request = bridgeRequest, pro
   if (!secret) throw new Error('Bridge secret is required');
   const limit = Math.min(5, Math.max(1, Math.floor(Number(maxConcurrent) || 1)));
   const active = new Set();
+  const observerErrors = [];
   let claimed = 0;
+  try {
   for (;;) {
     while (active.size < limit) {
       const { job } = await request('/jobs/claim-next', secret);
@@ -207,17 +221,25 @@ export async function drainConcurrentJobs({ secret, request = bridgeRequest, pro
       claimed += 1;
       const running = Promise.resolve().then(() => processJob({ secret, request, job }))
         .then(result => onResult(result), error => onResult({ idempotency_key: job.idempotency_key, status: 'error', error }))
+        .catch(error => { observerErrors.push(error); })
         .finally(() => active.delete(running));
       active.add(running);
     }
-    if (!active.size) return claimed;
+    if (!active.size) break;
     await Promise.race(active);
   }
+  } finally {
+    // A failed claim must not release the drain guard while providers still run.
+    await Promise.allSettled([...active]);
+  }
+  if (observerErrors.length) throw new AggregateError(observerErrors, 'Daemon result observer failed');
+  return claimed;
 }
 
 async function main() {
   prepareRuntimeEnvironment();
-  await Promise.all(['home/.codex', 'tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
+  await mkdir(process.env.CODEX_HOME, { recursive: true });
+  await Promise.all(['tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
   const secret = await readBridgeSecret();
   const logDir = path.join(workspace, 'logs');
   await mkdir(logDir, { recursive: true });

@@ -13,7 +13,7 @@ on:
         required: true
         default: goose
         type: choice
-        options: [goose, gemini, chemeng-cloud]
+        options: [goose, gemini, github-runner, antigravity-runner, chemeng-cloud]
 
 permissions:
   contents: read
@@ -28,6 +28,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Validate credentials and job contract before provisioning
+        env:
+          BRIDGE_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          JOB_KEY: ${{ github.event.client_payload.idempotency_key }}
+          LEASE_TOKEN: ${{ github.event.client_payload.lease_token }}
+          TASK_TEXT: ${{ github.event.client_payload.task || inputs.task }}
+          TARGET_AGENT: ${{ github.event.client_payload.target_agent || inputs.target_agent || 'gemini' }}
+        run: node --input-type=module -e "import { validateRunnerEnvironment } from './deploy/cloud-runner-contract.mjs'; validateRunnerEnvironment(process.env)"
 
       - name: Install pinned headless Goose CLI
         if: ${{ github.event.client_payload.target_agent == 'goose' || inputs.target_agent == 'goose' }}
@@ -82,10 +92,13 @@ jobs:
           const { promisify } = await import('node:util');
           const runFile = promisify(execFile);
           const { sanitizeProviderError } = await import('./local/lib/resilience.mjs');
+          const { validateRunnerEnvironment, postBridgeResult } = await import('./deploy/cloud-runner-contract.mjs');
+          validateRunnerEnvironment(process.env);
           const { appendFileSync } = await import('node:fs');
           let ok = false;
           let output = '';
           let error = null;
+          let exitCode = null;
           let provider = process.env.TARGET_AGENT || 'github-runner';
           const bridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch';
           if (!process.env.TASK_TEXT) throw new Error('Task text is required');
@@ -99,6 +112,7 @@ jobs:
             try {
               await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/heartbeat', {
                 method: 'POST',
+                signal: AbortSignal.timeout(15000), redirect: 'error',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.BRIDGE_SECRET}` },
                 body: JSON.stringify({ job_id: process.env.JOB_KEY, lease_token: Number(process.env.LEASE_TOKEN), extend_seconds: 180 }),
               });
@@ -110,28 +124,46 @@ jobs:
               if (!process.env.GOOGLE_API_KEY) throw new Error('GEMINI_API_KEY GitHub Secret is not configured');
               output = (await runFile('goose', [
                 'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
-                '--model', process.env.GOOSE_MODEL || 'gemini-3.1-flash-lite', '--text', process.env.TASK_TEXT,
+                '--model', process.env.GOOSE_MODEL || 'gemini-3.5-flash-lite', '--text', process.env.TASK_TEXT,
               ], { encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024, shell: false })).stdout.trim();
               ok = Boolean(output);
-              if (!ok) error = 'Goose returned empty output';
+              if (!ok) {
+                exitCode = 1;
+                error = 'Goose returned empty output';
+              }
             } else if (provider === 'chemeng-cloud') {
               output = (await runFile('python3', ['-c', 'import json, CoolProp.CoolProp as CP; T=CP.PropsSI("T","P",101325.0,"Q",0,"Water"); print(json.dumps({"T_sat_K":round(T,4),"status":"CLOUD_CHEMENG_OK"}))'], { encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
               ok = true;
             } else if (process.env.GEMINI_API_KEY) {
               provider = 'gemini';
-              const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-                body: JSON.stringify({ contents: [{ parts: [{ text: process.env.TASK_TEXT || '' }] }] })
-              });
-              const data = await res.json();
-              output = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-              ok = Boolean(output);
-              if (!ok) error = `Gemini HTTP ${res.status}`;
+              const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+              let lastErr = 'Gemini request failed';
+              for (const model of models) {
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+                  method: 'POST',
+                  signal: AbortSignal.timeout(120000), redirect: 'error',
+                  headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+                  body: JSON.stringify({ contents: [{ parts: [{ text: process.env.TASK_TEXT || '' }] }] })
+                });
+                const data = await res.json().catch(() => ({}));
+                const candidateText = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+                if (res.ok && candidateText) {
+                  output = candidateText;
+                  ok = true;
+                  break;
+                }
+                lastErr = `${model}: Gemini HTTP ${res.status} ${data?.error?.message || ''}`.trim();
+              }
+              if (!ok) {
+                exitCode = 1;
+                error = lastErr;
+              }
             } else {
+              exitCode = 1;
               error = 'No cloud executor configured in runner';
             }
           } catch (err) {
+            exitCode = err?.code ?? 1;
             error = sanitizeProviderError(err.message || err, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]);
           }
           clearInterval(heartbeat);
@@ -146,22 +178,16 @@ jobs:
             process.exit(0);
           }
 
-          const completed = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/jobs/complete', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${process.env.BRIDGE_SECRET}`
-            },
-            body: JSON.stringify({
+          await postBridgeResult({
               idempotency_key: process.env.JOB_KEY,
-              lease_token: Number(process.env.LEASE_TOKEN || 1),
+              lease_token: Number(process.env.LEASE_TOKEN),
               ok,
               output: ok ? output.slice(0, 8000) : null,
               error: ok ? null : error,
+              error_details: ok ? null : { provider, stage: 'github-runner', exit_code: Number(exitCode ?? 1), root_cause: error },
               provider,
+              execution_plane: 'github-cloud',
               latency_ms: Date.now() - started
-            })
-          });
-          if (!completed.ok) throw new Error(`Bridge completion HTTP ${completed.status}`);
+          }, { secret: process.env.BRIDGE_SECRET });
           if (!ok) throw new Error(error || 'Cloud task failed');
           EOF
