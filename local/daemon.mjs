@@ -11,6 +11,36 @@ const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khale
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
+function parseProviderOutputEnvelope(output) {
+  const text = String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function providerEnvelopeFailure(envelope) {
+  if (!envelope) return null;
+  const errorText = typeof envelope.error === 'string'
+    ? envelope.error.trim()
+    : envelope.error && typeof envelope.error === 'object'
+      ? JSON.stringify(envelope.error)
+      : '';
+  if (errorText) return errorText;
+
+  if (envelope.exit_code !== undefined && envelope.exit_code !== null && Number(envelope.exit_code) !== 0) {
+    return `Provider output reported exit_code=${String(envelope.exit_code)}`;
+  }
+
+  const state = String(envelope.verdict ?? envelope.status ?? '').trim().toLowerCase();
+  if (['failure', 'failed', 'error', 'errored', 'rejected', 'cancelled', 'canceled'].includes(state)) {
+    return `Provider output reported ${state}`;
+  }
+  return null;
+}
+
 export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebSocketImpl = globalThis.WebSocket, onWake = () => {}, onState = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, random = Math.random, pingIntervalMs = 25_000, watchdogMs = 60_000 } = {}) {
   if (!secret) throw new Error('Bridge secret is required');
   let socket = null, stopped = false, connected = false, attempt = 0, lastPong = now(), reconnectTimer = null;
@@ -147,10 +177,26 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       throw new Error(String(result.output ?? '').trim() || 'Provider returned empty output');
     }
     if (result.status === 'succeeded') {
-      let verdict = null;
-      try { verdict = JSON.parse(String(result.output)); } catch {}
+      const verdict = parseProviderOutputEnvelope(result.output);
       if (verdict?.approved === false || verdict?.ok === false) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
+      } else {
+        const failure = providerEnvelopeFailure(verdict);
+        if (failure) {
+          result = {
+            status: 'failed',
+            provider: result.provider ?? provider,
+            error: sanitizeProviderError(failure, secrets),
+            error_details: buildDiagnosticErrorDetails({
+              provider: result.provider ?? provider,
+              stage: 'provider-output',
+              mode,
+              rootCause: failure,
+              stdout: result.output ?? '',
+              secrets,
+            }),
+          };
+        }
       }
     } else if (result.status === 'failed') {
       result = {
