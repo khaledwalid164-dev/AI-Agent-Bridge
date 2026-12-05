@@ -27,7 +27,7 @@ $env:AI_BRIDGE_WORKSPACE = 'E:\AI-Workspace'
 .\scripts\setup-windows.ps1 -WorkspaceRoot $env:AI_BRIDGE_WORKSPACE
 ```
 
-If your computer has no `E:` drive, choose another suitable path, such as a folder on another drive. The installer creates workspace subfolders, sets User cache/workspace variables, copies the bundled Goose recipes, creates example configuration only when missing, and runs tests plus a Wrangler dry run. A new Goose config defaults to chat mode with code execution disabled; existing settings are preserved. The installer does not install third-party AI CLIs.
+If your computer has no `E:` drive, choose another suitable path, such as a folder on another drive. The installer creates workspace subfolders, sets User cache/workspace variables, installs locked Node dependencies using the workspace npm cache, copies the bundled Goose recipes, creates example configuration only when missing, and runs tests plus a Wrangler dry run. A new Goose config defaults to chat mode with code execution disabled; existing settings are preserved. The installer does not install third-party AI CLIs.
 
 ## 3. Check the installation
 

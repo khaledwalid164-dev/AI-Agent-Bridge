@@ -110,6 +110,8 @@ if (-not $nodeExe) {
 }
 
 Write-Host '=== 4. Verify tests and Cloudflare dry run ===' -ForegroundColor Cyan
+npm.cmd ci
+if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed. Check Node.js/npm and the selected workspace cache path.' }
 npm.cmd test
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
 $env:WRANGLER_SEND_METRICS = 'false'
