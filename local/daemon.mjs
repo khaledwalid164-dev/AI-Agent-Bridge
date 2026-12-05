@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readVaultSecret } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, isHelperFailureOutput, sanitizeProviderError } from './lib/resilience.mjs';
 
@@ -78,8 +79,16 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
 
 export async function readBridgeSecret() {
   if (process.env.BRIDGE_SECRET) return process.env.BRIDGE_SECRET;
-  const candidates = [process.env.BRIDGE_SECRET_FILE, path.join(workspace, 'secrets', 'bridge-secret.txt')].filter(Boolean);
-  if (process.platform === 'win32') candidates.push(path.join(process.env.USERPROFILE ?? '', '.config', 'ai-agent-bridge', 'bridge-secret.txt'));
+  if (process.env.BRIDGE_SECRET_FILE && existsSync(process.env.BRIDGE_SECRET_FILE)) {
+    const secret = (await readFile(process.env.BRIDGE_SECRET_FILE, 'utf8')).trim();
+    if (secret) return secret;
+  }
+  if (process.platform === 'win32') {
+    try {
+      return readVaultSecret('BRIDGE_MASTER_TOKEN');
+    } catch {}
+  }
+  const candidates = [path.join(process.platform === 'win32' ? (process.env.USERPROFILE ?? '') : (process.env.HOME ?? ''), '.config', 'ai-agent-bridge', 'bridge-secret.txt')].filter(Boolean);
   for (const file of candidates) if (existsSync(file)) {
     const secret = (await readFile(file, 'utf8')).trim();
     if (secret) return secret;

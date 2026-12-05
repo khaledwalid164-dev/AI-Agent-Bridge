@@ -984,3 +984,17 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
     bridgeRig.close();
   }
 });
+
+test('Issue #26 polish: BridgeState reconciles audit_total_ever to at least MAX(seq) after migration', () => {
+  const rig = createRealDurableObjectEnv();
+  try {
+    rig.db.exec("DELETE FROM bridge_metrics WHERE name='audit_total_ever'");
+    rig.db.exec("INSERT INTO audit_events (seq, task_id, event_type, source, detail, recorded_at) VALUES (1680, NULL, 'legacy', 'test', '{}', 1)");
+    const rehydrated = new BridgeState(rig.doInstance.ctx, rig.env);
+    const s = rehydrated.status();
+    assert.equal(s.audit_window.total_ever, 1680);
+    assert.equal(s.audit_window.retained, 1);
+  } finally {
+    rig.close();
+  }
+});
