@@ -11,6 +11,7 @@
 4. **No Test Tampering:** Never pass a verification gate by deleting, skipping, or weakening existing assertions. If `AGENTS.md` conflicts with live source code, trust the code and flag the drift.
 5. **Drift Guardian:** Run `node scripts/drift-guardian.mjs --mode=pre-tool --harness=codex` before risky operations and `node scripts/drift-guardian.mjs --mode=stop` before completion. A failed gate means fix the specific invariant, not suppress the check.
 6. **Shared Memory:** Read `.agents/PROJECT_MEMORY.md` and `.agents/target-invariants.json` before edits. Keep the memory inventory under 150 lines and update evidence dates rather than repeating stale status as current.
+7. **Codex Model & Reasoning Cap:** Codex MUST NEVER use any model above `gpt-6-luna` (`GPT-6 Luna`) or any `model_reasoning_effort` above `low` (`Light`). Keep `model = "gpt-6-luna"` and `model_reasoning_effort = "low"` pinned in `E:\AI-Workspace\codex-home\config.toml`.
 
 ## Exact Verification Commands (Run Before Any Completion Claim)
 - Unit & integration tests: `node --test`

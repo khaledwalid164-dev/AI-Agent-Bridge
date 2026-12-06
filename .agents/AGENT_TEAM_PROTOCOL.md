@@ -11,7 +11,7 @@ This contract coordinates Antigravity, Codex, DeepSeek Harness (`dsh`), Goose, P
 ## Ownership and handoff
 
 - **Antigravity:** Worker edge core and deployment configuration in `src/` and `wrangler.jsonc`, unless a task explicitly assigns a different owner.
-- **Codex:** local runtimes, `scripts/`, `local/`, CI workflows, docs, and integration tests outside the edge owner's files.
+- **Codex:** local runtimes, `scripts/`, `local/`, CI workflows, docs, and integration tests outside the edge owner's files. **Hard cap:** never invoke Codex above `gpt-6-luna` or reasoning effort `low` (`Light`).
 - **ChatGPT Dots:** authenticated client and MCP consumer behavior; report exact tool requests/results, never assume access to local files or credentials.
 - **Gemini:** bounded review/research tasks with cited evidence; it does not merge or publish changes. Quota/auth failure is a blocked review, not approval.
 - **Goose:** recipe-driven execution and local MCP client tasks; report actual extension/provider status and errors.
