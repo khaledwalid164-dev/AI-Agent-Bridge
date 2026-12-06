@@ -64,9 +64,12 @@ function Invoke-Dsh {
 
 function Launch-DshDesktop {
   [CmdletBinding()]
-  param([switch]$UseEWorkspaceHome)
+  param(
+    [switch]$UseEWorkspaceHome,
+    [switch]$ForceRestart
+  )
   $launcher = Join-Path $script:BridgeRepoRoot 'scripts\launch-dsh-desktop.ps1'
-  & $launcher @PSBoundParameters
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher @PSBoundParameters
 }
 
 function Send-BridgeChat {

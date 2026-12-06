@@ -46,6 +46,8 @@ if (Test-Path -LiteralPath $vaultPath) {
 $env:DSH_HOME = $dshHome
 $env:DSH_PERMISSION_MODE = $PermissionMode
 $env:DSH_TELEMETRY_MODE = 'DISABLED'
+$env:FASTMCP_CHECK_FOR_UPDATES = 'off'
+$env:PYTHONUNBUFFERED = '1'
 
 $repoRoot = 'C:\Users\khale\AI-Agent-Bridge'
 $syncScript = Join-Path $repoRoot 'scripts\agent-live-sync.mjs'

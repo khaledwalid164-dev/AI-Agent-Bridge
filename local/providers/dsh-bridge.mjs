@@ -105,6 +105,8 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   sanitized.DSH_HOME = dshHome;
   sanitized.DSH_PERMISSION_MODE = readOnly ? 'read-only' : 'workspace-write';
   sanitized.DSH_TELEMETRY_MODE = baseEnv.DSH_TELEMETRY_MODE || 'DISABLED';
+  sanitized.FASTMCP_CHECK_FOR_UPDATES = 'off';
+  sanitized.PYTHONUNBUFFERED = '1';
   // Forward only configured BYOK LLM provider keys (never bridge master, HMAC, or external connector tokens).
   for (const key of DSH_BYOK_KEYS) {
     if (typeof extraEnv[key] === 'string' && extraEnv[key]) {
