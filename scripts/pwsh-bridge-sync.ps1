@@ -12,7 +12,7 @@ function Sync-BridgeLive {
   [CmdletBinding()]
   param(
     [ValidateSet('session-start', 'brief', 'stop')][string]$Mode = 'brief',
-    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'cli')][string]$Harness = 'powershell',
+    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'goose', 'cli')][string]$Harness = 'powershell',
     [string]$Repo = $script:BridgeRepoRoot
   )
   & node $script:LiveSyncScript "--harness=$Harness" "--mode=$Mode" --repo $Repo
@@ -23,7 +23,7 @@ function Lock-BridgeWork {
   param(
     [Parameter(Mandatory)][string]$Task,
     [string]$Target = $script:BridgeRepoRoot,
-    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'cli')][string]$Harness = 'powershell',
+    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'goose', 'cli')][string]$Harness = 'powershell',
     [string]$Repo = $script:BridgeRepoRoot
   )
   & node $script:LiveSyncScript "--harness=$Harness" --mode=lock --repo $Repo --target $Target --task $Task
@@ -33,7 +33,7 @@ function Unlock-BridgeWork {
   [CmdletBinding()]
   param(
     [string]$Target = $script:BridgeRepoRoot,
-    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'cli')][string]$Harness = 'powershell',
+    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'goose', 'cli')][string]$Harness = 'powershell',
     [string]$Repo = $script:BridgeRepoRoot
   )
   & node $script:LiveSyncScript "--harness=$Harness" --mode=unlock --repo $Repo --target $Target
@@ -74,7 +74,7 @@ function Send-BridgeChat {
   param(
     [Parameter(Mandatory)][string]$Message,
     [string]$Topic = '',
-    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'cli')][string]$Harness = 'powershell',
+    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'goose', 'cli')][string]$Harness = 'powershell',
     [string]$Repo = $script:BridgeRepoRoot
   )
   & node $script:LiveSyncScript "--harness=$Harness" --mode=chat-post --repo $Repo --target $Topic --task $Message
@@ -84,4 +84,16 @@ function Read-BridgeChat {
   [CmdletBinding()]
   param([string]$Repo = $script:BridgeRepoRoot)
   & node $script:LiveSyncScript --mode=chat-read --repo $Repo
+}
+
+function Split-BridgeTask {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Goal,
+    [Parameter(Mandatory)][object[]]$Assignments,
+    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'goose', 'cli')][string]$Harness = 'powershell',
+    [string]$Repo = $script:BridgeRepoRoot
+  )
+  $json = ConvertTo-Json -InputObject @($Assignments) -Compress -Depth 4
+  & node $script:LiveSyncScript "--harness=$Harness" --mode=team-split --repo $Repo --target $json --task $Goal
 }

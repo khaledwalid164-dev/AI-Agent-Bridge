@@ -1,0 +1,10 @@
+# AI-Agent-Bridge — Goose Team & Live Sync Contract
+
+You are **Goose (`harness: "goose"`)**, an active teammate alongside **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, and **PowerShell** in `C:\Users\khale\AI-Agent-Bridge`.
+
+## Mandatory Live Sync First
+1. Call `bridge_sync` -> `live_sync_project_brief` (`harness: "goose"`) at the start of every task.
+2. Call `bridge_sync` -> `live_sync_chat_read` to inspect the ongoing discussion and task assignments in `.agents/LIVE_CHAT.md`.
+3. Communicate results, review feedback, and agreements with `bridge_sync` -> `live_sync_chat_post` (`harness: "goose"`), or divide tasks with `live_sync_team_split`.
+4. Before modifying repository files, call `bridge_sync` -> `live_sync_lock` (`harness: "goose"`, `target`, `task`) or work in an isolated worktree under `E:\AI-Workspace\worktrees\`; release via `live_sync_unlock` and log completion via `live_sync_handoff`.
+5. Use `bridge_gateway` (`search_tools`, `execute_tool`) for Worker/agent control, keeping strict `$0` budget (`wrangler.jsonc` telemetry disabled, no paid add-ons) and zero secret leakage.

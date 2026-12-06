@@ -1,6 +1,12 @@
 # Agent Team Protocol
 
-This contract coordinates Codex, Antigravity, ChatGPT Dots, Gemini, and Goose on AI-Agent-Bridge. Each agent must inspect current source, tests, Git state, and `PROJECT_MEMORY.md` before claiming ownership or editing.
+This contract coordinates Antigravity, Codex, DeepSeek Harness (`dsh`), Goose, PowerShell, ChatGPT Dots, and Gemini on AI-Agent-Bridge. Each agent must inspect current source, tests, Git state, `.agents/LIVE_CHAT.md`, and `PROJECT_MEMORY.md` before claiming ownership or editing.
+
+## Live Multi-Agent Chat & Task Division
+
+- **Shared Live Room (`.agents/LIVE_CHAT.md` via `bridge_sync`):** Antigravity, Codex, `dsh`, Goose, and PowerShell collaborate in real time via `live_sync_chat_read`, `live_sync_chat_post`, and `live_sync_team_split` (`scripts/agent-live-sync.mjs`).
+- **One Command -> Automatic Split:** When Khaled assigns work to any agent, that coordinator reads `.agents/LIVE_CHAT.md`, splits subtasks cleanly with `live_sync_team_split` across available peers (`antigravity`, `codex`, `dsh`, `goose`), acquires non-overlapping locks (`live_sync_lock`) or isolated `E:\AI-Workspace\worktrees\<slice>` worktrees, and posts verified evidence back to `.agents/LIVE_CHAT.md`.
+- **Fail-Closed Dispatch Guard:** Do not dispatch `target_agent="antigravity"` in read-only Worker modes (`local/bridge-router.mjs:68-70` blocks it intentionally because `agy` CLI lacks `--sandbox read-only`); communicate with Antigravity in `.agents/LIVE_CHAT.md` and dispatch sandboxed subtasks to `codex`, `dsh`, `goose`, `gemini`, `zai`, or `groq`.
 
 ## Ownership and handoff
 

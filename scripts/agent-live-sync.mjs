@@ -11,6 +11,7 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
 const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'cli', 'ci']);
+const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'powershell']);
 const LOCK_TTL_MS = 30 * 60 * 1000;
 const STDIN_TIMEOUT_MS = 40;
 const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>)\s*\S+/i;
@@ -26,10 +27,26 @@ function parseArgs(argv) {
   return out;
 }
 
+function isValidWorkspaceDir(dir) {
+  if (!dir) return false;
+  const resolved = path.resolve(dir);
+  if (existsSync(path.join(resolved, '.git'))) return true;
+  const norm = resolved.toLowerCase();
+  // Never treat DSH Electron profile subdirectories with only cached .agents state as a separate git workspace.
+  if (norm.includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`)) return false;
+  return existsSync(path.join(resolved, '.agents', 'HANDOFF_LOG.md')) || existsSync(path.join(resolved, '.agents', 'PROJECT_MEMORY.md'));
+}
+
 function resolveDefaultRepo(explicitRepo) {
-  if (explicitRepo) return path.resolve(explicitRepo);
+  if (explicitRepo) {
+    const candidate = path.resolve(explicitRepo);
+    if (existsSync(path.join(candidate, '.git')) || !candidate.toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`)) {
+      return candidate;
+    }
+    return DEFAULT_ROOT;
+  }
   const cwd = process.cwd();
-  if (existsSync(path.join(cwd, '.git')) || existsSync(path.join(cwd, '.agents'))) return cwd;
+  if (isValidWorkspaceDir(cwd)) return cwd;
   return DEFAULT_ROOT;
 }
 
@@ -214,9 +231,10 @@ function partnerOf(harness) {
 
 function inferLastPartnerActivity(commits, handoffs, harness) {
   const partner = partnerOf(harness);
+  const currentTag = `(${String(harness || '').toLowerCase()})`;
   const matchingHandoff = partner
     ? [...handoffs].reverse().find(h => h.toLowerCase().includes(partner))
-    : handoffs.at(-1);
+    : [...handoffs].reverse().find(h => !h.toLowerCase().includes(currentTag));
   return {
     latest_commit: commits[0] || 'none',
     latest_handoff: matchingHandoff || handoffs.at(-1) || 'none',
@@ -308,9 +326,9 @@ function buildCompactSummary(state) {
 }
 
 function detectLockConflict({ harness, locks, primaryRepo, repo, payload }) {
-  const partner = partnerOf(harness);
+  const currentOwner = String(harness || '').toLowerCase();
   const corruptLock = locks.find(l => l.owner === 'corrupt-lock-file');
-  const partnerLocks = partner ? locks.filter(l => String(l.owner).toLowerCase() === partner) : [];
+  const partnerLocks = locks.filter(l => l.owner !== 'corrupt-lock-file' && String(l.owner || '').toLowerCase() !== currentOwner);
   const blockingLocks = corruptLock ? [corruptLock, ...partnerLocks] : partnerLocks;
   if (blockingLocks.length === 0) return null;
   const normalizedPrimary = path.resolve(primaryRepo).toLowerCase();
@@ -649,6 +667,26 @@ async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', 
   return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md' };
 }
 
+async function postLiveTeamSplit(repoRoot, coordinator, goal, assignments = [], topic = 'task-split') {
+  const cleanGoal = sanitizeChatText(goal, 300);
+  if (!cleanGoal) throw new Error('goal is required');
+  if (!Array.isArray(assignments) || assignments.length === 0) {
+    throw new Error('assignments must be a non-empty array of { agent, task, target? }');
+  }
+  const parts = [];
+  for (const item of assignments.slice(0, 8)) {
+    const rawAgent = String(item?.agent ?? '').trim().toLowerCase();
+    const agent = TEAM_HARNESSES.has(rawAgent) ? rawAgent : 'cli';
+    const cleanTask = sanitizeChatText(item?.task, 200);
+    if (!cleanTask) continue;
+    const cleanTarget = item?.target ? ` (${sanitizeChatText(item.target, 80)})` : '';
+    parts.push(`${agent}${cleanTarget}: ${cleanTask}`);
+  }
+  if (parts.length === 0) throw new Error('assignments must include at least one valid task');
+  const msg = `TEAM SPLIT by ${coordinator} | Goal: ${cleanGoal} | Assignments -> ${parts.join(' ; ')}`;
+  return postLiveChatMessage(repoRoot, coordinator, msg, { topic: topic || 'task-split', status: 'propose' });
+}
+
 async function readLiveChatMessages(repoRoot, limit = 30) {
   const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
   const raw = await safeReadText(chatPath, '');
@@ -697,8 +735,9 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
         { name: 'live_sync_project_brief', description: 'Return complete real-time project memory, A-to-Z repo map, recent handoffs across Antigravity/Codex/DSH/PowerShell, target invariants, and vault key names.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, recent_handoffs: { type: 'integer', minimum: 1, maximum: 40 } }, additionalProperties: false } },
         { name: 'live_sync_read_doc', description: 'Read any project documentation, blueprint, or source file cleanly inside AI-Agent-Bridge (secrets excluded).', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, path: { type: 'string' }, start_line: { type: 'integer', minimum: 1 }, max_lines: { type: 'integer', minimum: 1, maximum: 400 } }, required: ['path'], additionalProperties: false } },
         { name: 'live_sync_handoff', description: 'Record a timestamped real-time handoff note into .agents/HANDOFF_LOG.md and refresh shared live workspace state.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, message: { type: 'string' } }, required: ['message'], additionalProperties: false } },
-        { name: 'live_sync_chat_post', description: 'Post a live real-time discussion message to .agents/LIVE_CHAT.md across Antigravity, DeepSeek Harness (dsh), Codex, and PowerShell.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, topic: { type: 'string' }, status: { type: 'string', enum: ['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved'] }, message: { type: 'string' } }, required: ['message'], additionalProperties: false } },
+        { name: 'live_sync_chat_post', description: 'Post a live real-time discussion message to .agents/LIVE_CHAT.md across Antigravity, Codex, DeepSeek Harness (dsh), Goose, and PowerShell.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, topic: { type: 'string' }, status: { type: 'string', enum: ['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved'] }, message: { type: 'string' } }, required: ['message'], additionalProperties: false } },
         { name: 'live_sync_chat_read', description: 'Read recent live discussion messages from .agents/LIVE_CHAT.md.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false } },
+        { name: 'live_sync_team_split', description: 'Divide a user task across Antigravity, Codex, DeepSeek Harness (dsh), Goose, and PowerShell and post the live plan to .agents/LIVE_CHAT.md.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, topic: { type: 'string' }, goal: { type: 'string' }, assignments: { type: 'array', items: { type: 'object', properties: { agent: { type: 'string' }, task: { type: 'string' }, target: { type: 'string' } }, required: ['agent', 'task'], additionalProperties: false } } }, required: ['goal', 'assignments'], additionalProperties: false } },
         { name: 'live_sync_lock', description: 'Acquire a 30m TTL workspace lock for a branch/path.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' }, task: { type: 'string' } }, additionalProperties: false } },
         { name: 'live_sync_unlock', description: 'Release a previously acquired workspace lock.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' } }, additionalProperties: false } },
       ],
@@ -708,7 +747,7 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
     const name = msg.params?.name;
     const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
     const modeMap = { live_sync_status: 'brief', live_sync_lock: 'lock', live_sync_unlock: 'unlock' };
-    const knownTools = new Set(['live_sync_status', 'live_sync_lock', 'live_sync_unlock', 'live_sync_project_brief', 'live_sync_read_doc', 'live_sync_handoff', 'live_sync_chat_post', 'live_sync_chat_read']);
+    const knownTools = new Set(['live_sync_status', 'live_sync_lock', 'live_sync_unlock', 'live_sync_project_brief', 'live_sync_read_doc', 'live_sync_handoff', 'live_sync_chat_post', 'live_sync_chat_read', 'live_sync_team_split']);
     if (!knownTools.has(name)) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     }
@@ -744,6 +783,13 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
       if (name === 'live_sync_chat_read') {
         const chat = await readLiveChatMessages(resolvedCandidate, args.limit);
         return reply({ content: [{ type: 'text', text: JSON.stringify(chat) }] });
+      }
+      if (name === 'live_sync_team_split') {
+        if (!existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
+          return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
+        }
+        const split = await postLiveTeamSplit(resolvedCandidate, activeHarness, args.goal, args.assignments, args.topic);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(split) }] });
       }
       if ((modeMap[name] === 'lock' || modeMap[name] === 'unlock') && !existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
         return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
@@ -795,6 +841,14 @@ async function main() {
     const repo = resolveDefaultRepo(args.repo);
     const chat = await readLiveChatMessages(repo, 30);
     process.stdout.write(`${chat.messages.join('\n')}\n`);
+    return;
+  }
+  if (args.mode === 'team-split') {
+    const repo = resolveDefaultRepo(args.repo);
+    const harness = HARNESSES.has(args.harness) ? args.harness : 'cli';
+    const rawAssignments = args.target ? JSON.parse(args.target) : [];
+    const posted = await postLiveTeamSplit(repo, harness, args.task, rawAssignments);
+    process.stdout.write(`${posted.posted}\n`);
     return;
   }
   const input = await readInputNonBlocking();
