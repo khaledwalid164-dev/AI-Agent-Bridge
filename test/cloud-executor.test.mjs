@@ -8,6 +8,9 @@ test('cloud rejects a fenced error envelope without rejecting ordinary explanato
   assert.deepEqual(detectFalseSuccessOutput('[Cloud fallback: workers-ai] ' + fencedError), { invalid: true, reason: 'provider_error' });
   assert.deepEqual(detectFalseSuccessOutput('Example response:\n' + fencedError), { invalid: false });
   assert.deepEqual(detectFalseSuccessOutput('```json\n{"result":"OK"}\n```'), { invalid: false });
+  assert.deepEqual(detectFalseSuccessOutput('CRITICAL_FAILURE: provider refused task'), { invalid: true, reason: 'explicit_error_indicator' });
+  assert.deepEqual(detectFalseSuccessOutput('ERROR_CODE: E_REFUSED'), { invalid: true, reason: 'explicit_error_indicator' });
+  assert.deepEqual(detectFalseSuccessOutput('Review passed cleanly with no errors found.'), { invalid: false });
 });
 
 test('cloud-executor runs workers-ai directly when AI binding exists', async () => {

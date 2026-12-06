@@ -172,3 +172,25 @@ test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc
   const logText = readFileSync(path.join(repo, '.agents/HANDOFF_LOG.md'), 'utf8');
   assert.match(logText, /DSH synced full project context/);
 });
+
+test('mcp stdio mode supports live_sync_chat_post and live_sync_chat_read with secret redaction', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const sampleSecret = ['sk', '1234567890abcdef'].join('-');
+  const requests = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'live_sync_chat_post', arguments: { repo, harness: 'antigravity', topic: 'pr44', status: 'propose', message: `Fix duplicate import and hide ${sampleSecret}` } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'live_sync_chat_post', arguments: { repo, harness: 'dsh', topic: 'pr44', status: 'agree', message: 'Confirmed duplicate import on line 10' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'live_sync_chat_read', arguments: { repo, limit: 10 } } }),
+  ].join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp'], {
+    input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(responses.length, 3);
+  const readBack = JSON.parse(responses[2].result.content[0].text);
+  assert.equal(readBack.total_messages, 2);
+  assert.doesNotMatch(readBack.messages[0], new RegExp(sampleSecret));
+  assert.match(readBack.messages[0], /\[REDACTED\]/);
+  assert.match(readBack.messages[1], /\[dsh\] \(agree\)/);
+});

@@ -12,6 +12,8 @@ const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khale
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
+const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
+
 function parseProviderOutputEnvelope(output) {
   const text = String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
   try {
@@ -183,7 +185,8 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       if (verdict?.approved === false || verdict?.ok === false) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       } else {
-        const failure = providerEnvelopeFailure(verdict);
+        const indicatorMatch = !verdict && EXPLICIT_ERROR_INDICATOR_RE.exec(String(result.output ?? ''));
+        const failure = providerEnvelopeFailure(verdict) || (indicatorMatch ? String(result.output).trim().split(/\r?\n/)[0] : null);
         if (failure) {
           result = {
             status: 'failed',

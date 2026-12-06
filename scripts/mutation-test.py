@@ -31,12 +31,14 @@ CASES = [
     ("json_nonzero_fractional_exit", '{"exit_code":0.5}'),
     ("json_provider_error", '{"error":"request failed"}'),
     ("json_failed_verdict", '{"status":"failed"}'),
+    ("explicit_error_indicator", "CRITICAL_FAILURE: provider refused execution"),
 ]
 
 MUTATIONS = [
     ("empty_output", "if (!visible) return { invalid: true, reason: 'empty_output' };", "if (!visible) return { invalid: false, reason: 'empty_output' };"),
     ("helper_failure", "if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };", "if (false) return { invalid: true, reason: 'helper_failure' };"),
     ("runtime_failure", "if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };", "if (false) return { invalid: true, reason: 'runtime_error_in_output' };"),
+    ("explicit_error_indicator", "if (EXPLICIT_ERROR_INDICATOR_RE.test(text)) return { invalid: true, reason: 'explicit_error_indicator' };", "if (false) return { invalid: true, reason: 'explicit_error_indicator' };"),
     ("refusal", "return { invalid: true, reason: 'model_refusal' };", "return { invalid: false, reason: 'model_refusal' };"),
     ("approved_false_regex", "if (/\"(?:approved|ok)\"\\s*:\\s*false\\b/i.test(text) || /\"(?:approved|ok)\"\\s*:\\s*\"false\"/i.test(text)) {", "if (false) {"),
     ("ok_false_string_regex", "if (/\"(?:approved|ok)\"\\s*:\\s*false\\b/i.test(text) || /\"(?:approved|ok)\"\\s*:\\s*\"false\"/i.test(text)) {", "if (/\"(?:approved|ok)\"\\s*:\\s*false\\b/i.test(text)) {"),

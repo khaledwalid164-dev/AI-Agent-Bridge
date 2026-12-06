@@ -68,3 +68,20 @@ function Launch-DshDesktop {
   $launcher = Join-Path $script:BridgeRepoRoot 'scripts\launch-dsh-desktop.ps1'
   & $launcher @PSBoundParameters
 }
+
+function Send-BridgeChat {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Message,
+    [string]$Topic = '',
+    [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'cli')][string]$Harness = 'powershell',
+    [string]$Repo = $script:BridgeRepoRoot
+  )
+  & node $script:LiveSyncScript "--harness=$Harness" --mode=chat-post --repo $Repo --target $Topic --task $Message
+}
+
+function Read-BridgeChat {
+  [CmdletBinding()]
+  param([string]$Repo = $script:BridgeRepoRoot)
+  & node $script:LiveSyncScript --mode=chat-read --repo $Repo
+}

@@ -1,0 +1,250 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { access, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildBridgeStatusRequest, classifyDaemonHealth, runSelfHeal } from './lib/self-heal-controller.mjs';
+import { sanitizeProviderError } from '../local/lib/resilience.mjs';
+import { readVaultSecret } from './lib/vault-secret.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WINDOWS_ROOT = 'E:\\AI-Workspace';
+const workspaceRoot = process.env.AI_BRIDGE_WORKSPACE || (process.platform === 'win32' ? WINDOWS_ROOT : path.join(os.tmpdir(), 'ai-agent-bridge'));
+const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs'];
+const taskName = 'AI-Agent-Bridge-Daemon';
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function safeChildEnv() {
+  const env = {};
+  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  env.TEMP = path.join(workspaceRoot, 'tmp');
+  env.TMP = path.join(workspaceRoot, 'tmp');
+  env.AI_BRIDGE_WORKSPACE = workspaceRoot;
+  if (process.platform === 'win32') {
+    env.CODEX_HOME = path.join(WINDOWS_ROOT, 'codex-home');
+    env.RTK_DB_PATH = path.join(WINDOWS_ROOT, 'state', 'rtk.db');
+    env.RTK_CONFIG_DIR = path.join(WINDOWS_ROOT, 'config', 'rtk');
+    env.UV_TOOL_DIR = path.join(WINDOWS_ROOT, 'uv-tools');
+    env.npm_config_prefix = path.join(WINDOWS_ROOT, 'npm-global');
+    env.npm_config_cache = path.join(WINDOWS_ROOT, 'npm-cache');
+  }
+  env.CI = 'true';
+  return env;
+}
+
+function command(name, args, timeout = 120_000) {
+  const result = spawnSync(name, args, {
+    cwd: repoRoot,
+    env: safeChildEnv(),
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout,
+    maxBuffer: 3 * 1024 * 1024,
+  });
+  const ok = result.status === 0 && !result.error;
+  const detail = ok ? '' : sanitizeProviderError(result.stderr || result.error?.message || 'command_failed', [], 240).split(/\r?\n/)[0];
+  return { ok, exit_code: result.status ?? null, detail };
+}
+
+function powershell(script, timeout = 15_000) {
+  const exe = process.env.PWSH_EXE || (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
+  const result = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+    cwd: repoRoot, env: safeChildEnv(), encoding: 'utf8', shell: false, windowsHide: true, timeout, maxBuffer: 32 * 1024,
+  });
+  return result.status === 0 && !result.error ? (result.stdout || '').trim() : null;
+}
+
+async function getDaemonTaskState() {
+  if (process.platform !== 'win32') return 'NOT_APPLICABLE';
+  const state = powershell(`$t=Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue; if($null -eq $t){'NOT_REGISTERED'}else{[string]$t.State}`);
+  return state || 'UNKNOWN';
+}
+
+async function probeBridgeDaemonStatus() {
+  if (process.platform !== 'win32') return { ok: true, skipped: true };
+  let secret;
+  try { secret = readVaultSecret('BRIDGE_MASTER_TOKEN'); }
+  catch { return { ok: false, reason: 'dpapi_secret_unavailable' }; }
+  try {
+    const response = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {
+      ...buildBridgeStatusRequest(secret),
+    });
+    if (!response.ok) return { ok: false, reason: `mcp_http_${response.status}` };
+    const rpc = await response.json();
+    const text = rpc?.result?.content?.find(item => item?.type === 'text')?.text;
+    const status = typeof text === 'string' ? JSON.parse(text) : null;
+    if (!status || !Number.isFinite(Number(status.daemons_connected))) return { ok: false, reason: 'mcp_status_shape_invalid' };
+    return { ok: true, status: { daemons_connected: Number(status.daemons_connected), control_mode: status.control_mode ?? null } };
+  } catch { return { ok: false, reason: 'mcp_status_unavailable' }; }
+  finally { secret = ''; }
+}
+
+async function probeHttp(pathname) {
+  try {
+    const response = await fetch(`https://ai-agent-bridge.khaledwalid164.workers.dev${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+    if (!response.ok) return { ok: false, status: response.status };
+    if (pathname === '/health') {
+      const body = await response.json();
+      return { ok: body?.ok === true && body?.budget === '$0', status: response.status };
+    }
+    const body = await response.json();
+    return { ok: pathname.endsWith('agent-card.json') ? body?.name === 'AI-Agent-Bridge' : true, status: response.status };
+  } catch { return { ok: false, status: 'offline' }; }
+}
+
+async function collectFailures() {
+  const failures = [];
+  const dirsMissing = [];
+  for (const name of requiredDirs) {
+    try { await access(path.join(workspaceRoot, name)); } catch { dirsMissing.push(name); }
+  }
+  if (dirsMissing.length) failures.push({ id: 'workspace_dirs', repairable: true, detail: `${dirsMissing.length} E workspace directory/directories missing` });
+
+  const daemonState = await getDaemonTaskState();
+  if (daemonState === 'NOT_REGISTERED' || daemonState === 'Disabled' || daemonState === 'UNKNOWN') {
+    failures.push({ id: 'daemon_unavailable', repairable: false, detail: `scheduled daemon state: ${daemonState}` });
+  }
+  const bridgeDaemon = await probeBridgeDaemonStatus();
+  if (!bridgeDaemon.ok) failures.push({ id: 'bridge_mcp_unavailable', repairable: false, detail: `authenticated bridge status unavailable (${bridgeDaemon.reason})` });
+  else if (!bridgeDaemon.skipped) {
+    const disconnected = classifyDaemonHealth(daemonState, bridgeDaemon.status);
+    if (disconnected) failures.push(disconnected);
+  }
+
+  for (const pathname of ['/health', '/.well-known/agent-card.json']) {
+    let result;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      result = await probeHttp(pathname);
+      if (result.ok) break;
+      if (attempt < 2) await delay(500 * (attempt + 1));
+    }
+    if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
+  }
+
+  const gates = [
+    ['tests', ['--test'], 180_000],
+    ['evals', ['evals/run-zero-cost-evals.mjs'], 90_000],
+    ['mcp_gateway', ['scripts/mcp-dynamic-gateway.mjs', '--self-test'], 30_000],
+    ['doctor', ['scripts/bridge-doctor.mjs', '--lint'], 30_000],
+    ['drift_guardian', ['scripts/drift-guardian.mjs', '--harness=ci', '--mode=ci'], 60_000],
+  ];
+  for (const [id, args, timeout] of gates) {
+    const result = command(process.execPath, args, timeout);
+    if (!result.ok) failures.push({ id, repairable: false, detail: `${id} command failed (${result.exit_code ?? 'timeout'})${result.detail ? `: ${result.detail}` : ''}` });
+  }
+
+  const gitleaksPath = process.platform === 'win32' ? path.join(WINDOWS_ROOT, 'bin', 'gitleaks.exe') : 'gitleaks';
+  const gitleaksExists = process.platform !== 'win32' || await access(gitleaksPath).then(() => true).catch(() => false);
+  if (!gitleaksExists) failures.push({ id: 'gitleaks_missing', repairable: false, detail: 'gitleaks binary is not installed in the required workspace location' });
+  else {
+    const result = command(gitleaksPath, ['detect', '--source', repoRoot, '--log-opts=--all', '--no-banner', '--exit-code', '1'], 60_000);
+    if (!result.ok) failures.push({ id: 'secret_scan', repairable: false, detail: 'gitleaks scan failed; inspect locally without exposing matches' });
+  }
+
+  return {
+    ok: failures.length === 0,
+    failures,
+    data: { daemon_task_state: daemonState, bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null, control_mode: bridgeDaemon.status?.control_mode ?? null },
+  };
+}
+
+async function createWorkspaceDirs() {
+  for (const name of requiredDirs) await mkdir(path.join(workspaceRoot, name), { recursive: true });
+  return { ok: true };
+}
+
+async function restartDaemonTask() {
+  if (process.platform !== 'win32') return { ok: false, reason: 'windows_task_scheduler_only' };
+  const output = powershell(`$t=Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue; if($null -eq $t){exit 3}; if($t.State -eq 'Disabled'){exit 4}; Start-ScheduledTask -TaskName '${taskName}'; Start-Sleep -Milliseconds 500; $t=Get-ScheduledTask -TaskName '${taskName}'; [string]$t.State`);
+  return output === 'Running' ? { ok: true } : { ok: false, reason: 'task_did_not_start' };
+}
+
+export async function withReportLock(lockPath, fn, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let handle = null;
+  await mkdir(path.dirname(lockPath), { recursive: true });
+  while (!handle) {
+    try {
+      handle = await open(lockPath, 'wx');
+    } catch (err) {
+      if (!['EEXIST', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+      const info = await stat(lockPath).catch(() => null);
+      if (info && Date.now() - info.mtimeMs > 120_000) {
+        await unlink(lockPath).catch(() => {});
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for self-heal report lock');
+      await delay(25);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await handle.close().catch(() => {});
+    await unlink(lockPath).catch(() => {});
+  }
+}
+
+export async function writeAtomicReport(reportPath, report) {
+  const dir = path.dirname(reportPath);
+  const lockPath = `${reportPath}.lock`;
+  const tmpPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
+  await mkdir(dir, { recursive: true });
+  return withReportLock(lockPath, async () => {
+    try {
+      await writeFile(tmpPath, `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await rename(tmpPath, reportPath);
+    } catch (err) {
+      await unlink(tmpPath).catch(() => {});
+      throw err;
+    }
+  });
+}
+
+function parseArgs(argv) {
+  const modeArg = argv.find(arg => arg.startsWith('--mode='));
+  const mode = modeArg?.slice('--mode='.length) || (argv.includes('--repair') ? 'repair' : 'check');
+  return { mode, json: argv.includes('--json'), help: argv.includes('--help') || argv.includes('-h') };
+}
+
+export async function runSelfHealCommand({ mode = 'check', json = false, help = false } = {}) {
+  if (help) {
+    process.stdout.write('Usage: node scripts/self-heal.mjs [--mode=check|repair] [--json]\n');
+    return { status: 'help', failures: [], actions: [] };
+  }
+  if (process.platform === 'win32') {
+    const resolved = path.resolve(workspaceRoot).toLowerCase();
+    const root = path.resolve(WINDOWS_ROOT).toLowerCase();
+    const relative = path.relative(root, resolved);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new Error('Windows self-heal workspace must be under E:\\AI-Workspace');
+    }
+  }
+  await mkdir(path.join(workspaceRoot, 'logs', 'self-heal'), { recursive: true });
+  const result = await runSelfHeal({
+    mode,
+    maxAttempts: 2,
+    probe: collectFailures,
+    repairs: { workspace_dirs: createWorkspaceDirs, daemon_stopped: restartDaemonTask },
+  });
+  const report = { schema_version: 1, checked_at: new Date().toISOString(), mode, ...result };
+  const reportPath = path.join(workspaceRoot, 'logs', 'self-heal', 'latest.json');
+  await writeAtomicReport(reportPath, report);
+  if (json) process.stdout.write(`${JSON.stringify({ ...report, report_path: reportPath })}\n`);
+  else process.stdout.write(`[self-heal] ${report.status}; failures=${report.failures.length}; repairs=${report.actions.filter(action => action.ok).length}; report=${reportPath}\n`);
+  return report;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  runSelfHealCommand(parseArgs(process.argv.slice(2))).then(result => {
+    if (result.status !== 'help' && !['pass', 'repaired'].includes(result.status)) process.exitCode = 1;
+  }).catch(error => {
+    const safe = sanitizeProviderError(error.message, [], 300);
+    process.stderr.write(`[self-heal] blocked: ${safe}\n`);
+    process.exitCode = 2;
+  });
+}
