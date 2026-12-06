@@ -29,3 +29,4 @@ At the start of every task (or whenever continuing work), call **`bridge_sync` â
 - Strict `$0` budget (`wrangler.jsonc` `traces.enabled = false`, `invocation_logs = false`, no KV namespaces).
 - Keep caches, temp files, logs, and worktrees under `E:\AI-Workspace\`.
 - Never print, log, or commit secret values (`master-keys.dpapi` is accessed in memory only via `scripts/lib/vault-secret.mjs` / `E:\AI-Workspace\scripts\use-vault-secret.ps1`).
+- Never run **Codex** with any model above `gpt-6-luna` (`GPT-6 Luna`) or any `model_reasoning_effort` above `low` (`Light`).
