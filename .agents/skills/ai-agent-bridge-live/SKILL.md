@@ -20,8 +20,9 @@ At the start of every task (or whenever continuing work), call **`bridge_sync` �
 - **ChemEng Scientific MCP (`plugins/chemeng-core-mcp/`):** Zero-cost CoolProp, Cantera, chemicals, and `< 1e-6` mass/energy closure.
 
 ## 3. Controlling Everything & Coordinating With Partner Agents
+- **Live Real-Time Discussion with Antigravity & Codex:** Use `bridge_sync` → `live_sync_chat_read` / `live_sync_chat_post` (`.agents/LIVE_CHAT.md`). Do **not** use `bridge_dispatch(target_agent="antigravity")` in read-only modes (`solo`/`ask`/`router`) — `local/bridge-router.mjs:68-70` intentionally blocks `antigravity` without `BRIDGE_ALLOW_WRITE=1` because `agy` CLI lacks a `--sandbox read-only` flag.
 - **Edge & Cross-Agent Dispatch:** Use **`bridge_gateway` → `search_tools` / `execute_tool`**:
-  - `bridge_status`, `bridge_jobs_list`, `bridge_job_status`, `bridge_job_result`, `bridge_audit_list`, `bridge_dispatch` (can dispatch to `codex`, `dsh`, `gemini`, `goose`, `zai`, `groq`, `github-runner`, `workers-ai`), `bridge_email_route`, `bridge_email_release`, `search`, `fetch`.
+  - `bridge_status`, `bridge_jobs_list`, `bridge_job_status`, `bridge_job_result`, `bridge_audit_list`, `bridge_dispatch` (use sandboxed targets: `codex`, `dsh`, `goose`, `gemini`, `zai`, `groq`, `github-runner`, `workers-ai`), `bridge_email_route`, `bridge_email_release`, `search`, `fetch`.
 - **Safe Parallel Editing:** Before modifying files in `C:\Users\khale\AI-Agent-Bridge`, call **`bridge_sync` → `live_sync_lock`** (`target`, `task`, `harness: "dsh"`). Never collide with an active `antigravity`, `codex`, or `powershell` lock on the same target (use `E:\AI-Workspace\worktrees\<task>` if locked). Release with **`live_sync_unlock`** and record what you finished using **`live_sync_handoff`** so Antigravity, Codex, and PowerShell immediately see your update.
 
 ## 4. Non-Negotiable Rules
