@@ -42,6 +42,38 @@ const DEFAULT_DSH_DIRECT_ENTRY = process.platform === 'win32'
   : 'dsh';
 
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
+const STRONGEST_MODES = new Set(['council', 'review', 'plan', 'builder-reviewer']);
+const STRONGEST_TASK_RE = /\b(?:architect|architecture|audit|security|root\s*cause|complex|hardest|prove|theorem|deep|refactor|analyze)\b/i;
+
+/** Pick ordered $0 DSH candidates: strongest free model for hard tasks vs unlimited efficient flash otherwise. */
+export function buildDshFailoverSequence({ task = '', mode = 'ask', env = process.env, strength = 'auto' } = {}) {
+  const normalizedStrength = String(strength || 'auto').toLowerCase();
+  const useStrongest = normalizedStrength === 'strongest'
+    || (normalizedStrength !== 'unlimited' && (STRONGEST_MODES.has(String(mode || '').toLowerCase()) || STRONGEST_TASK_RE.test(String(task || ''))));
+  const pool = useStrongest
+    ? [
+        { provider: 'nvidia-nim', model: 'moonshotai/kimi-k3.1-pro', envKey: 'NVIDIA_NIM_API_KEY', tier: 'strongest' },
+        { provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
+        { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' },
+        { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+      ]
+    : [
+        { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+        { provider: 'nvidia-nim', model: 'z-ai/glm-5.3-flash', envKey: 'NVIDIA_NIM_API_KEY', tier: 'unlimited' },
+        { provider: 'groq', model: 'qwen/qwen3.8-27b', envKey: 'GROQ_API_KEY', tier: 'unlimited' },
+      ];
+  return pool
+    .filter(item => typeof env[item.envKey] === 'string' && env[item.envKey].trim().length > 0)
+    .map(({ provider, model, tier }) => ({ provider, model, tier }));
+}
+
+export function selectDshFreeModel(opts = {}) {
+  return buildDshFailoverSequence(opts)[0] || null;
+}
 
 export function resolveDshInvocation(env = process.env, exists = existsSync) {
   const configured = env.DSH_BIN;
@@ -67,7 +99,7 @@ export function buildDshArgs({ readOnly = true } = {}) {
   return args;
 }
 
-export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnly = true, dshHome = baseEnv.DSH_HOME || DEFAULT_DSH_HOME } = {}) {
+export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnly = true, dshHome = baseEnv.DSH_HOME || DEFAULT_DSH_HOME, task = '', mode = 'ask', strength = 'auto' } = {}) {
   const sanitized = buildSanitizedChildEnv('dsh', extraEnv, readOnly);
   // Ensure DSH stays cleanly isolated on E:\AI-Workspace\dsh\.dsh and telemetry is disabled.
   sanitized.DSH_HOME = dshHome;
@@ -80,6 +112,19 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
     } else if (typeof baseEnv[key] === 'string' && baseEnv[key]) {
       sanitized[key] = baseEnv[key];
     }
+  }
+  const explicitProvider = extraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER;
+  const explicitModel = extraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL;
+  const chosen = selectDshFreeModel({ task, mode, env: sanitized, strength });
+  if (explicitProvider) {
+    sanitized.DSH_DEFAULT_PROVIDER = explicitProvider;
+  } else if (chosen) {
+    sanitized.DSH_DEFAULT_PROVIDER = chosen.provider;
+  }
+  if (explicitModel) {
+    sanitized.DSH_DEFAULT_MODEL = explicitModel;
+  } else if (chosen) {
+    sanitized.DSH_DEFAULT_MODEL = chosen.model;
   }
   return sanitized;
 }
@@ -103,7 +148,7 @@ export async function runDshHarness(task, {
   const { command, prefixArgs } = resolveDshInvocation(process.env, exists);
   const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...process.env, ...extraEnv }, platform }) : {};
   const mergedExtraEnv = { ...vaultKeys, ...extraEnv };
-  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv: mergedExtraEnv, readOnly });
+  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv: mergedExtraEnv, readOnly, task, mode, strength: mergedExtraEnv.DSH_TASK_TIER || 'auto' });
   const providerSpec = {
     name: 'dsh',
     command,
@@ -113,21 +158,41 @@ export async function runDshHarness(task, {
   const syncRepo = cwd && existsSync(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
   if (syncLive) syncDshWorkspace('session-start', syncRepo);
 
+  const explicitOverride = Boolean(mergedExtraEnv.DSH_DEFAULT_PROVIDER || mergedExtraEnv.DSH_DEFAULT_MODEL || process.env.DSH_DEFAULT_PROVIDER || process.env.DSH_DEFAULT_MODEL);
+  const candidates = explicitOverride
+    ? [{ provider: childEnv.DSH_DEFAULT_PROVIDER, model: childEnv.DSH_DEFAULT_MODEL }]
+    : buildDshFailoverSequence({ task, mode, env: childEnv, strength: mergedExtraEnv.DSH_TASK_TIER || 'auto' });
+  const attempts = candidates.length > 0 ? candidates : [{ provider: childEnv.DSH_DEFAULT_PROVIDER, model: childEnv.DSH_DEFAULT_MODEL }];
+
   try {
-    const output = await runner(providerSpec, task, {
-      cwd,
-      mode,
-      readOnly,
-      timeoutMs,
-      platform,
-      env: childEnv,
-      ...(exists ? { exists } : {}),
-      ...(spawn ? { spawn } : {}),
-    });
-    if (isHelperFailureOutput(output)) {
-      throw new Error(String(output ?? '').trim() || 'dsh returned empty or helper-failure output');
+    let lastError = null;
+    for (let i = 0; i < attempts.length; i += 1) {
+      const attemptEnv = attempts[i].provider
+        ? { ...childEnv, DSH_DEFAULT_PROVIDER: attempts[i].provider, DSH_DEFAULT_MODEL: attempts[i].model }
+        : childEnv;
+      try {
+        const output = await runner(providerSpec, task, {
+          cwd,
+          mode,
+          readOnly,
+          timeoutMs,
+          platform,
+          env: attemptEnv,
+          ...(exists ? { exists } : {}),
+          ...(spawn ? { spawn } : {}),
+        });
+        if (isHelperFailureOutput(output)) {
+          throw new Error(String(output ?? '').trim() || 'dsh returned empty or helper-failure output');
+        }
+        return { status: 'succeeded', provider: 'dsh', output: String(output) };
+      } catch (err) {
+        lastError = err;
+        const msg = `${err?.message || ''}\n${err?.stderr || ''}\n${err?.stdout || ''}`;
+        const retryable = /RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable/i.test(msg);
+        if (!retryable || i + 1 >= attempts.length) break;
+      }
     }
-    return { status: 'succeeded', provider: 'dsh', output: String(output) };
+    throw lastError;
   } catch (error) {
     const secrets = [
       process.env.BRIDGE_SECRET,

@@ -20,7 +20,7 @@ import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from '../sr
 import { redactSensitiveText, verifyBridgeHmac } from '../src/security.mjs';
 import { handleIngress } from '../src/ingress.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
-import { buildDshArgs, buildDshChildEnv, runDshHarness } from '../local/providers/dsh-bridge.mjs';
+import { buildDshArgs, buildDshChildEnv, buildDshFailoverSequence, runDshHarness, selectDshFreeModel } from '../local/providers/dsh-bridge.mjs';
 import { runProvider } from '../scripts/bridge-router.mjs';
 
 test('v34 SSRF allowlist blocks off-host URLs and excludes forbidden paid/banned providers', async () => {
@@ -236,6 +236,45 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   assert.equal(codexSanitized.ZAI_API_KEY, undefined);
   assert.equal(codexSanitized.GEMINI_API_KEY, undefined);
   assert.equal(codexSanitized.GROQ_API_KEY, undefined);
+
+  const unlimitedPick = selectDshFreeModel({
+    task: 'Summarize status',
+    mode: 'ask',
+    env: { ZAI_API_KEY: 'zai-ok', GEMINI_API_KEY: 'gem-ok', GROQ_API_KEY: 'groq-ok' },
+  });
+  assert.deepEqual(unlimitedPick, { provider: 'zai', model: 'glm-4.7-flash', tier: 'unlimited' });
+
+  const strongestWithGem = selectDshFreeModel({
+    task: 'Perform deep security audit and root cause architecture review',
+    mode: 'review',
+    env: { ZAI_API_KEY: 'zai-ok', GEMINI_API_KEY: 'gem-ok', GROQ_API_KEY: 'groq-ok' },
+  });
+  assert.deepEqual(strongestWithGem, { provider: 'google', model: 'gemini-3-flash-preview', tier: 'strongest' });
+
+  const strongestWithNim = selectDshFreeModel({
+    task: 'Complex security audit',
+    mode: 'review',
+    env: { NVIDIA_NIM_API_KEY: 'nim-ok', GEMINI_API_KEY: 'gem-ok', ZAI_API_KEY: 'zai-ok' },
+  });
+  assert.deepEqual(strongestWithNim, { provider: 'nvidia-nim', model: 'moonshotai/kimi-k3.1-pro', tier: 'strongest' });
+
+  const seenAttempts = [];
+  const failoverRes = await runDshHarness('Summarize normal task', {
+    useVault: false,
+    syncLive: false,
+    env: { ZAI_API_KEY: 'zai-ok', GEMINI_API_KEY: 'gem-ok' },
+    runner: async (_spec, _prompt, opts) => {
+      seenAttempts.push(`${opts.env.DSH_DEFAULT_PROVIDER}/${opts.env.DSH_DEFAULT_MODEL}`);
+      if (seenAttempts.length === 1) {
+        const err = new Error('dsh: RATE_LIMIT: 429 overloaded');
+        throw err;
+      }
+      return 'DSH_FAILOVER_OK';
+    },
+  });
+  assert.equal(failoverRes.status, 'succeeded');
+  assert.equal(failoverRes.output, 'DSH_FAILOVER_OK');
+  assert.deepEqual(seenAttempts, ['zai/glm-4.7-flash', 'zai/glm-4.5-flash']);
 });
 
 test('v34 Windows Goose resolver prefers native CLI directory before .local GUI binary', async () => {

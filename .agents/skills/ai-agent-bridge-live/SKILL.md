@@ -30,3 +30,4 @@ At the start of every task (or whenever continuing work), call **`bridge_sync` â
 - Keep caches, temp files, logs, and worktrees under `E:\AI-Workspace\`.
 - Never print, log, or commit secret values (`master-keys.dpapi` is accessed in memory only via `scripts/lib/vault-secret.mjs` / `E:\AI-Workspace\scripts\use-vault-secret.ps1`).
 - Never run **Codex** with any model above `gpt-6-luna` (`GPT-6 Luna`) or any `model_reasoning_effort` above `low` (`Light`).
+- For **DeepSeek (`dsh`)**, route hardest/review/audit tasks to the strongest `$0` free model (`nvidia-nim/moonshotai/kimi-k3.1-pro` when configured -> `google/gemini-3-flash-preview` -> `zai/glm-4.7-flash` -> `groq/openai/gpt-oss-120b`) and standard/high-volume tasks to the most efficient unlimited free Flash (`zai/glm-4.7-flash` -> `zai/glm-4.5-flash` -> `google/gemini-3.1-flash-lite`; never paid `zai/glm-5.3-flash`).
