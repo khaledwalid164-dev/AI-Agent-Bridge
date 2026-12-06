@@ -9,7 +9,8 @@ param(
   [ValidateSet('read-only', 'workspace-write')][string]$PermissionMode = 'read-only',
   [ValidateSet('ask', 'never')][string]$ApprovalPolicy = 'ask',
   [string]$Provider,
-  [string]$Model
+  [string]$Model,
+  [ValidateSet('auto', 'strongest', 'unlimited')][string]$TaskTier = 'auto'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,23 +46,65 @@ if (Test-Path -LiteralPath $vaultPath) {
 $env:DSH_HOME = $dshHome
 $env:DSH_PERMISSION_MODE = $PermissionMode
 $env:DSH_TELEMETRY_MODE = 'DISABLED'
-if ($Provider) { $env:DSH_DEFAULT_PROVIDER = $Provider }
-if ($Model) { $env:DSH_DEFAULT_MODEL = $Model }
 
 $repoRoot = 'C:\Users\khale\AI-Agent-Bridge'
 $syncScript = Join-Path $repoRoot 'scripts\agent-live-sync.mjs'
+$bridgeModule = Join-Path $PSScriptRoot '..\local\providers\dsh-bridge.mjs'
+if (-not (Test-Path -LiteralPath $bridgeModule)) {
+  $bridgeModule = Join-Path $repoRoot 'local\providers\dsh-bridge.mjs'
+}
+$bridgeUrl = ([System.Uri]::new((Resolve-Path -LiteralPath $bridgeModule).Path)).AbsoluteUri
 if (Test-Path -LiteralPath $syncScript) {
   & node $syncScript --harness=dsh --mode=session-start --repo $repoRoot *> $null
 }
 
-$argsList = @($dshEntry, '--profile', 'headless', '--permission-mode', $PermissionMode, '--approval-policy', $ApprovalPolicy, '-')
-try {
-  if ($Prompt) {
-    $Prompt | & node @argsList
-  } else {
-    & node @argsList
+$attempts = @()
+if ($Provider -or $Model) {
+  $attempts += [pscustomobject]@{ provider = $Provider; model = $Model }
+} else {
+  $env:_DSH_TASK = [string]$Prompt
+  $env:_DSH_MODE = 'ask'
+  $env:_DSH_TIER = [string]$TaskTier
+  try {
+    $planJson = node -e "import('$bridgeUrl').then(m => console.log(JSON.stringify(m.buildDshFailoverSequence({ task: process.env._DSH_TASK || '', mode: process.env._DSH_MODE || 'ask', env: process.env, strength: process.env._DSH_TIER || 'auto' }))))"
+    $parsedPlan = $planJson | ConvertFrom-Json
+    if ($parsedPlan) { $attempts = @($parsedPlan) }
+  } finally {
+    Remove-Item Env:_DSH_TASK, Env:_DSH_MODE, Env:_DSH_TIER -ErrorAction SilentlyContinue
   }
-  $code = $LASTEXITCODE
+}
+if ($attempts.Count -eq 0) { $attempts = @([pscustomobject]@{ provider = ''; model = '' }) }
+
+$argsList = @($dshEntry, '--profile', 'headless', '--permission-mode', $PermissionMode, '--approval-policy', $ApprovalPolicy, '-')
+$code = 1
+try {
+  for ($i = 0; $i -lt $attempts.Count; $i += 1) {
+    $cand = $attempts[$i]
+    if ($cand.provider) { $env:DSH_DEFAULT_PROVIDER = [string]$cand.provider } else { Remove-Item Env:DSH_DEFAULT_PROVIDER -ErrorAction SilentlyContinue }
+    if ($cand.model) { $env:DSH_DEFAULT_MODEL = [string]$cand.model } else { Remove-Item Env:DSH_DEFAULT_MODEL -ErrorAction SilentlyContinue }
+    $prevErrAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      if ($Prompt) {
+        $runOut = ($Prompt | & node @argsList 2>&1 | ForEach-Object { "$_" } | Out-String)
+      } else {
+        & node @argsList
+        $runOut = ''
+      }
+      $code = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevErrAction
+    }
+    if ($code -eq 0) {
+      if ($runOut) { [Console]::Out.Write($runOut) }
+      break
+    }
+    $retryable = ($i + 1 -lt $attempts.Count) -and ($runOut -match 'RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable')
+    if (-not $retryable) {
+      if ($runOut) { [Console]::Out.Write($runOut) }
+      break
+    }
+  }
 } finally {
   if (Test-Path -LiteralPath $syncScript) {
     & node $syncScript --harness=dsh --mode=stop --repo $repoRoot *> $null
