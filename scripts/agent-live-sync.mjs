@@ -846,7 +846,9 @@ async function main() {
   if (args.mode === 'team-split') {
     const repo = resolveDefaultRepo(args.repo);
     const harness = HARNESSES.has(args.harness) ? args.harness : 'cli';
-    const rawAssignments = args.target ? JSON.parse(args.target) : [];
+    const stdinText = !args.target ? (await readInputNonBlocking(250)).trim() : '';
+    const jsonSource = args.target || stdinText;
+    const rawAssignments = jsonSource ? JSON.parse(jsonSource) : [];
     const posted = await postLiveTeamSplit(repo, harness, args.task, rawAssignments);
     process.stdout.write(`${posted.posted}\n`);
     return;

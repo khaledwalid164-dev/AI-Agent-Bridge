@@ -225,6 +225,19 @@ test('mcp stdio mode supports live_sync_team_split and multi-harness locks block
   });
   assert.equal(blocked.pass, false);
   assert.equal(blocked.conflict.owner, 'goose');
+
+  const cliSplit = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts/agent-live-sync.mjs'),
+    '--mode=team-split',
+    '--harness=powershell',
+    `--repo=${repo}`,
+    '--task=Verify stdin task split',
+  ], {
+    input: JSON.stringify([{ agent: 'goose', task: 'run verification', target: 'test/' }]),
+    encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(cliSplit.status, 0, cliSplit.stderr);
+  assert.match(cliSplit.stdout, /\[powershell\] \(propose\) `task-split`: TEAM SPLIT by powershell/);
 });
 
 test('resolveDefaultRepo ignores non-git stray .dsh profiles directories', async t => {

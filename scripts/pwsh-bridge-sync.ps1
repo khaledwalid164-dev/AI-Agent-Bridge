@@ -94,6 +94,8 @@ function Split-BridgeTask {
     [ValidateSet('powershell', 'dsh', 'codex', 'antigravity', 'goose', 'cli')][string]$Harness = 'powershell',
     [string]$Repo = $script:BridgeRepoRoot
   )
+  $syncExec = Join-Path $Repo 'scripts\agent-live-sync.mjs'
+  if (-not (Test-Path -LiteralPath $syncExec)) { $syncExec = $script:LiveSyncScript }
   $json = ConvertTo-Json -InputObject @($Assignments) -Compress -Depth 4
-  & node $script:LiveSyncScript "--harness=$Harness" --mode=team-split --repo $Repo --target $json --task $Goal
+  $json | & node $syncExec "--harness=$Harness" --mode=team-split --repo $Repo --task $Goal
 }
