@@ -194,3 +194,63 @@ test('mcp stdio mode supports live_sync_chat_post and live_sync_chat_read with s
   assert.match(readBack.messages[0], /\[REDACTED\]/);
   assert.match(readBack.messages[1], /\[dsh\] \(agree\)/);
 });
+
+test('mcp stdio mode supports live_sync_team_split and multi-harness locks block across goose, dsh, codex, and antigravity', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const sampleSecret = ['nvapi', 'a'.repeat(16)].join('-');
+  const requests = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'live_sync_lock', arguments: { repo, harness: 'goose', target: repo, task: 'goose slice' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'live_sync_team_split', arguments: { repo, harness: 'codex', goal: `Split audit without ${sampleSecret}`, assignments: [{ agent: 'antigravity', task: 'check src/', target: 'src/' }, { agent: 'codex', task: 'check scripts/', target: 'scripts/' }, { agent: 'dsh', task: 'check docs/', target: 'docs/' }, { agent: 'goose', task: 'verify plugins/', target: 'plugins/' }] } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'live_sync_chat_read', arguments: { repo, limit: 5 } } }),
+  ].join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp', '--harness=codex'], {
+    input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.equal(responses.length, 3);
+  const splitOut = JSON.parse(responses[1].result.content[0].text);
+  assert.match(splitOut.posted, /\[codex\] \(propose\) `task-split`: TEAM SPLIT by codex/);
+  assert.doesNotMatch(splitOut.posted, new RegExp(sampleSecret));
+  const chatOut = JSON.parse(responses[2].result.content[0].text);
+  assert.match(chatOut.messages[0], /goose \(plugins\/\): verify plugins\//);
+
+  const blocked = await runLiveSync({
+    repo,
+    mode: 'pre-tool',
+    harness: 'codex',
+    input: JSON.stringify({ tool_name: 'exec_command', tool_input: { command: 'git commit -m test' } }),
+    workspaceRoot: tempRoot,
+  });
+  assert.equal(blocked.pass, false);
+  assert.equal(blocked.conflict.owner, 'goose');
+
+  const cliSplit = spawnSync(process.execPath, [
+    path.join(repoRoot, 'scripts/agent-live-sync.mjs'),
+    '--mode=team-split',
+    '--harness=powershell',
+    `--repo=${repo}`,
+    '--task=Verify stdin task split',
+  ], {
+    input: JSON.stringify([{ agent: 'goose', task: 'run verification', target: 'test/' }]),
+    encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(cliSplit.status, 0, cliSplit.stderr);
+  assert.match(cliSplit.stdout, /\[powershell\] \(propose\) `task-split`: TEAM SPLIT by powershell/);
+});
+
+test('resolveDefaultRepo ignores non-git stray .dsh profiles directories', async t => {
+  const strayParent = mkdtempSync(path.join(tempRoot, 'fake-home-'));
+  t.after(() => rmSync(strayParent, { recursive: true, force: true }));
+  const strayDsh = path.join(strayParent, '.dsh', 'profiles', 'desktop', 'AI-Agent-Bridge');
+  mkdirSync(path.join(strayDsh, '.agents'), { recursive: true });
+  writeFileSync(path.join(strayDsh, '.agents', 'LIVE_WORKSPACE_STATE.json'), '{}', 'utf8');
+  const res = await runLiveSync({ repo: strayDsh, mode: 'brief', harness: 'dsh', workspaceRoot: tempRoot });
+  assert.notEqual(res.state.active_repo.toLowerCase(), strayDsh.toLowerCase());
+  assert.equal(res.state.git.branch !== 'detached' || existsSyncLikeRepo(res.state.active_repo), true);
+});
+
+function existsSyncLikeRepo(dir) {
+  return readFileSync(path.join(dir, '.agents', 'PROJECT_MEMORY.md'), 'utf8').length > 0;
+}
