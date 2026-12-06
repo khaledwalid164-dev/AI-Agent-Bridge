@@ -59,3 +59,23 @@ test('simultaneous outputs with equivalent sanitized names keep separate backups
   assert.ok(contents.some(content => content.includes('result 0')));
   assert.ok(contents.some(content => content.includes('result 1')));
 });
+
+test('explicit CRITICAL_FAILURE or ERROR_CODE line markers never complete as succeeded', async t => {
+  const outputDir = await fixture(t);
+  for (const marker of ['CRITICAL_FAILURE: provider aborted', 'ERROR_CODE: E_FAIL']) {
+    let bodySeen;
+    const result = await processClaimedJob({
+      secret: 'fixture',
+      job: job('marker-' + marker.slice(0, 6)),
+      route: route(marker),
+      outputDir,
+      request: async (_endpoint, _secret, body) => {
+        bodySeen = body;
+        return { updated: true, status: 'retry_wait' };
+      },
+    });
+    assert.equal(result.status, 'retry_wait');
+    assert.equal(bodySeen.ok, false);
+    assert.equal(bodySeen.output, '');
+  }
+});

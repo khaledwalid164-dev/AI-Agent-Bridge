@@ -605,6 +605,63 @@ async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
   };
 }
 
+function sanitizeChatText(raw, maxLen = 800) {
+  return String(raw ?? '')
+    .replace(/[\x00-\x1F\x7F]+/g, ' ')
+    .replace(/`/g, "'")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[REDACTED]')
+    .trim()
+    .slice(0, maxLen);
+}
+
+const VALID_CHAT_STATUSES = new Set(['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved']);
+
+async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', status = 'discuss' } = {}) {
+  const cleanMsg = sanitizeChatText(rawMessage, 1000);
+  if (!cleanMsg) throw new Error('message is required');
+  const cleanTopic = sanitizeChatText(topic, 80);
+  const safeStatus = VALID_CHAT_STATUSES.has(status) ? status : 'discuss';
+  const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
+  const header = '# AI-Agent-Bridge — Live Real-Time Agent Chat (Antigravity <-> DeepSeek <-> Codex <-> PowerShell)\n\n';
+  const topicTag = cleanTopic ? ` \`${cleanTopic}\`` : '';
+  const entry = `- [${new Date().toISOString()}] [${harness}] (${safeStatus})${topicTag}: ${cleanMsg}`;
+  let totalMessages = 0;
+  await withFileMutex(`${chatPath}.lock`, async () => {
+    const existing = await safeReadText(chatPath, header);
+    const rawLines = existing.split(/\r?\n/);
+    const nonChatLines = [];
+    const chatLines = [];
+    for (const line of rawLines) {
+      if (/^\s*-\s+\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[[^\]]+\]\s+\([^)]+\)/.test(line)) {
+        chatLines.push(line);
+      } else {
+        nonChatLines.push(line);
+      }
+    }
+    chatLines.push(entry);
+    const boundedChat = chatLines.slice(-200);
+    totalMessages = boundedChat.length;
+    const prefix = nonChatLines.join('\n').trimEnd();
+    const out = prefix ? `${prefix}\n\n${boundedChat.join('\n')}\n` : `${header}${boundedChat.join('\n')}\n`;
+    await mkdir(path.dirname(chatPath), { recursive: true });
+    await writeFile(chatPath, out, 'utf8');
+  });
+  return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md' };
+}
+
+async function readLiveChatMessages(repoRoot, limit = 30) {
+  const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
+  const raw = await safeReadText(chatPath, '');
+  const chatLines = raw.split(/\r?\n/).filter(l => /^\s*-\s+\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[[^\]]+\]/.test(l));
+  const boundedLimit = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 30)));
+  return {
+    path: '.agents/LIVE_CHAT.md',
+    total_messages: chatLines.length,
+    messages: chatLines.slice(-boundedLimit).map(l => l.trim().slice(2)),
+    raw_tail: raw.slice(-4000),
+  };
+}
+
 async function appendLiveHandoffNote(repoRoot, harness, rawMessage) {
   const cleanMsg = sanitizeSingleLineNote(rawMessage);
   if (!cleanMsg) throw new Error('message is required');
@@ -640,6 +697,8 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
         { name: 'live_sync_project_brief', description: 'Return complete real-time project memory, A-to-Z repo map, recent handoffs across Antigravity/Codex/DSH/PowerShell, target invariants, and vault key names.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, recent_handoffs: { type: 'integer', minimum: 1, maximum: 40 } }, additionalProperties: false } },
         { name: 'live_sync_read_doc', description: 'Read any project documentation, blueprint, or source file cleanly inside AI-Agent-Bridge (secrets excluded).', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, path: { type: 'string' }, start_line: { type: 'integer', minimum: 1 }, max_lines: { type: 'integer', minimum: 1, maximum: 400 } }, required: ['path'], additionalProperties: false } },
         { name: 'live_sync_handoff', description: 'Record a timestamped real-time handoff note into .agents/HANDOFF_LOG.md and refresh shared live workspace state.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, message: { type: 'string' } }, required: ['message'], additionalProperties: false } },
+        { name: 'live_sync_chat_post', description: 'Post a live real-time discussion message to .agents/LIVE_CHAT.md across Antigravity, DeepSeek Harness (dsh), Codex, and PowerShell.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, topic: { type: 'string' }, status: { type: 'string', enum: ['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved'] }, message: { type: 'string' } }, required: ['message'], additionalProperties: false } },
+        { name: 'live_sync_chat_read', description: 'Read recent live discussion messages from .agents/LIVE_CHAT.md.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false } },
         { name: 'live_sync_lock', description: 'Acquire a 30m TTL workspace lock for a branch/path.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' }, task: { type: 'string' } }, additionalProperties: false } },
         { name: 'live_sync_unlock', description: 'Release a previously acquired workspace lock.', inputSchema: { type: 'object', properties: { repo: { type: 'string' }, harness: { type: 'string' }, target: { type: 'string' } }, additionalProperties: false } },
       ],
@@ -649,7 +708,7 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
     const name = msg.params?.name;
     const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
     const modeMap = { live_sync_status: 'brief', live_sync_lock: 'lock', live_sync_unlock: 'unlock' };
-    const knownTools = new Set(['live_sync_status', 'live_sync_lock', 'live_sync_unlock', 'live_sync_project_brief', 'live_sync_read_doc', 'live_sync_handoff']);
+    const knownTools = new Set(['live_sync_status', 'live_sync_lock', 'live_sync_unlock', 'live_sync_project_brief', 'live_sync_read_doc', 'live_sync_handoff', 'live_sync_chat_post', 'live_sync_chat_read']);
     if (!knownTools.has(name)) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     }
@@ -674,6 +733,17 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
         }
         const saved = await appendLiveHandoffNote(resolvedCandidate, activeHarness, args.message);
         return reply({ content: [{ type: 'text', text: JSON.stringify(saved) }] });
+      }
+      if (name === 'live_sync_chat_post') {
+        if (!existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
+          return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
+        }
+        const posted = await postLiveChatMessage(resolvedCandidate, activeHarness, args.message, { topic: args.topic, status: args.status });
+        return reply({ content: [{ type: 'text', text: JSON.stringify(posted) }] });
+      }
+      if (name === 'live_sync_chat_read') {
+        const chat = await readLiveChatMessages(resolvedCandidate, args.limit);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(chat) }] });
       }
       if ((modeMap[name] === 'lock' || modeMap[name] === 'unlock') && !existsSync(path.join(resolvedCandidate, '.git')) && !existsSync(path.join(resolvedCandidate, '.agents'))) {
         return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
@@ -712,6 +782,19 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.mcp) {
     await runMcpServer(args.repo, args.harness);
+    return;
+  }
+  if (args.mode === 'chat-post') {
+    const repo = resolveDefaultRepo(args.repo);
+    const harness = HARNESSES.has(args.harness) ? args.harness : 'cli';
+    const posted = await postLiveChatMessage(repo, harness, args.task, { topic: args.target });
+    process.stdout.write(`${posted.posted}\n`);
+    return;
+  }
+  if (args.mode === 'chat-read') {
+    const repo = resolveDefaultRepo(args.repo);
+    const chat = await readLiveChatMessages(repo, 30);
+    process.stdout.write(`${chat.messages.join('\n')}\n`);
     return;
   }
   const input = await readInputNonBlocking();

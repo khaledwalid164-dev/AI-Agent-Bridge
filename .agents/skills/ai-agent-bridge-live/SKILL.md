@@ -11,6 +11,7 @@ Use this protocol whenever running inside **DeepSeek Harness (`dsh` desktop or h
 At the start of every task (or whenever continuing work), call **`bridge_sync` → `live_sync_project_brief`** (with `harness: "dsh"`):
 - Gives you the live git branch, latest commits, dirty files, active worktrees, active locks (`ACTIVE_LOCKS.json`), partner's latest activity (`Antigravity` / `Codex` / `PowerShell`), configured DPAPI vault key names (keys only), `.agents/PROJECT_MEMORY.md`, recent `.agents/HANDOFF_LOG.md`, `.agents/target-invariants.json`, and the complete `repo_map`.
 - To read any specific architecture doc, blueprint, claim matrix, or source file cleanly (even if your current working directory is not the repo), call **`bridge_sync` → `live_sync_read_doc`** (e.g. `docs/CLAIMS.md`, `.agents/SYSTEM_BLUEPRINT_A_TO_Z.md`, `README.md`, `src/worker.mjs`, `local/daemon.mjs`).
+- To hold a real-time multi-agent discussion with Antigravity, Codex, and PowerShell, call **`bridge_sync` → `live_sync_chat_read`** and **`live_sync_chat_post`** (backed by `.agents/LIVE_CHAT.md`).
 
 ## 2. Project Architecture Overview (A-to-Z)
 - **Repository Root:** `C:\Users\khale\AI-Agent-Bridge` (Storage/Caches/Worktrees/Secrets Root: `E:\AI-Workspace\`).
