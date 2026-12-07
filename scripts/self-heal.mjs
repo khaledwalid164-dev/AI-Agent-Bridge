@@ -9,7 +9,8 @@ import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const workspaceRoot = path.resolve(process.env.AI_BRIDGE_WORKSPACE || (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.tmpdir(), 'ai-agent-bridge')));
+const WINDOWS_ROOT = 'E:\\AI-Workspace';
+const workspaceRoot = path.resolve(process.env.AI_BRIDGE_WORKSPACE || (process.platform === 'win32' ? WINDOWS_ROOT : path.join(os.tmpdir(), 'ai-agent-bridge')));
 const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs'];
 const taskName = 'AI-Agent-Bridge-Daemon';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
