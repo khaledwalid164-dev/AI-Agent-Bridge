@@ -99,7 +99,7 @@ jobs:
           const { promisify } = await import('node:util');
           const runFile = promisify(execFile);
           const { sanitizeProviderError } = await import('./local/lib/resilience.mjs');
-          const { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult } = await import('./deploy/cloud-runner-contract.mjs');
+          const { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult, boundRunnerResultBody } = await import('./deploy/cloud-runner-contract.mjs');
           validateRunnerEnvironment(process.env);
           const { appendFileSync } = await import('node:fs');
           let ok = false;
@@ -209,12 +209,13 @@ jobs:
             error = sanitizeProviderError(err.message || err, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]);
           }
           clearInterval(heartbeat);
-          output = sanitizeProviderError(output, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY], 8000);
+          output = sanitizeProviderError(output, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY], Number.MAX_SAFE_INTEGER);
           error = error ? sanitizeProviderError(error, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]) : null;
 
           if (!bridgeJob) {
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-            if (summaryPath) appendFileSync(summaryPath, `## Headless cloud task\n\n- Provider: ${provider}\n- Result: ${ok ? 'completed' : 'failed'}\n\n${(ok ? output : error || 'Task failed').slice(0, 8000)}\n`);
+            const summaryOutput = boundRunnerResultBody({ output: ok ? output : error || 'Task failed' }).body.output;
+            if (summaryPath) appendFileSync(summaryPath, `## Headless cloud task\n\n- Provider: ${provider}\n- Result: ${ok ? 'completed' : 'failed'}\n\n${summaryOutput}\n`);
             if (!ok) throw new Error(error || 'Cloud task failed');
             process.stdout.write(`Headless ${provider} task completed.\n`);
             process.exit(0);
@@ -224,7 +225,7 @@ jobs:
               idempotency_key: process.env.JOB_KEY,
               lease_token: Number(process.env.LEASE_TOKEN),
               ok,
-              output: ok ? output.slice(0, 8000) : null,
+              output: ok ? output : null,
               error: ok ? null : error,
               error_details: ok ? null : { provider, stage: 'github-runner', exit_code: Number(exitCode ?? 1), root_cause: error },
               provider,

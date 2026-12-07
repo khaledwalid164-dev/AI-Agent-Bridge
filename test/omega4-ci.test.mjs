@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult } from '../deploy/cloud-runner-contract.mjs';
+import { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult, boundRunnerResultBody } from '../deploy/cloud-runner-contract.mjs';
 import { createStandaloneMcpA2aHandler, dispatchGitHubCloudRunner, executeAntigravityCloud } from '../src/antigravity-adapter.mjs';
 import { deliverReplyTarget } from '../src/ingress.mjs';
 
@@ -97,6 +97,39 @@ test('cloud runner refuses HTTP-200 completion rejection and preserves lease fen
   } }), /rejected job completion/);
   const result = await postBridgeResult(body, { secret: 'fixture', request: async () => Response.json({ updated: true, status: 'retry_wait' }) });
   assert.equal(result.status, 'retry_wait');
+});
+
+test('cloud runner bounds fully encoded result JSON and makes Unicode truncation explicit', () => {
+  const maxBytes = 4096;
+  const source = `العربية \"quoted\" \\\\ 😀`.repeat(500);
+  const bounded = boundRunnerResultBody({ idempotency_key: 'fixture', ok: true, output: source }, maxBytes);
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.body.output_truncated, true);
+  assert.equal(bounded.body.output_original_bytes, Buffer.byteLength(source, 'utf8'));
+  assert.match(bounded.body.output, /\[Result truncated by GitHub runner: original output was \d+ UTF-8 bytes\]/);
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded.body), 'utf8') <= maxBytes);
+  const prefix = bounded.body.output.split('\n\n[Result truncated by GitHub runner:')[0];
+  assert.match(prefix, /😀/);
+  assert.doesNotMatch(prefix, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+
+  const complete = { output: 'ع'.repeat(10) };
+  const unchanged = boundRunnerResultBody(complete, 1024);
+  assert.equal(unchanged.truncated, false);
+  assert.equal(unchanged.body, complete);
+});
+
+test('bridge completion posts the bounded payload instead of silently dropping the tail', async () => {
+  const fullOutput = 'نتيجة\n'.repeat(50_000);
+  let transmitted;
+  await postBridgeResult({ idempotency_key: 'fixture', lease_token: 1, ok: true, output: fullOutput }, {
+    secret: 'fixture', request: async (_url, options) => {
+      transmitted = JSON.parse(options.body);
+      return Response.json({ updated: true });
+    },
+  });
+  assert.equal(transmitted.output_truncated, true);
+  assert.match(transmitted.output, /\[Result truncated by GitHub runner: original output was \d+ UTF-8 bytes\]/);
+  assert.ok(Buffer.byteLength(JSON.stringify(transmitted), 'utf8') <= 240 * 1024);
 });
 
 test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate runner contracts, and set gemini-3.5-flash-lite review model', () => {
