@@ -15,9 +15,14 @@ export function buildBridgeStatusRequest(secret) {
   };
 }
 
+export function normalizeBridgeDaemonStatus(status) {
+  if (!status || typeof status.daemons_connected !== 'number' || !Number.isSafeInteger(status.daemons_connected) || status.daemons_connected < 0) return null;
+  return { daemons_connected: status.daemons_connected, control_mode: status.control_mode ?? null };
+}
+
 export function classifyDaemonHealth(taskState, bridgeStatus) {
+  if (taskState === 'Ready') return { id: 'daemon_stopped', repairable: true, detail: 'local scheduled daemon task is ready but not running' };
   if (Number(bridgeStatus?.daemons_connected) > 0) return null;
-  if (taskState === 'Ready') return { id: 'daemon_stopped', repairable: true, detail: 'bridge reports zero connected daemons' };
   return {
     id: 'daemon_disconnected',
     repairable: false,
@@ -35,9 +40,10 @@ export async function runSelfHeal({ mode = 'check', probe, repairs = {}, maxAtte
   const actions = [];
   let snapshot = await probe();
   for (let attempt = 1; !snapshot.ok && mode === 'repair' && attempt <= maxAttempts; attempt += 1) {
+    const seenThisAttempt = new Set();
     const eligible = (snapshot.failures ?? []).filter(failure =>
       failure.repairable === true && typeof repairs[failure.id] === 'function' &&
-      !actions.some(action => action.attempt === attempt && action.id === failure.id));
+      !seenThisAttempt.has(failure.id) && seenThisAttempt.add(failure.id));
     if (!eligible.length) break;
 
     for (const failure of eligible) {

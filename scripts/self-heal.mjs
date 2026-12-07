@@ -4,7 +4,7 @@ import { access, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildBridgeStatusRequest, classifyDaemonHealth, runSelfHeal } from './lib/self-heal-controller.mjs';
+import { buildBridgeStatusRequest, classifyDaemonHealth, normalizeBridgeDaemonStatus, runSelfHeal } from './lib/self-heal-controller.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
@@ -77,8 +77,9 @@ async function probeBridgeDaemonStatus() {
     const rpc = await response.json();
     const text = rpc?.result?.content?.find(item => item?.type === 'text')?.text;
     const status = typeof text === 'string' ? JSON.parse(text) : null;
-    if (!status || !Number.isFinite(Number(status.daemons_connected))) return { ok: false, reason: 'mcp_status_shape_invalid' };
-    return { ok: true, status: { daemons_connected: Number(status.daemons_connected), control_mode: status.control_mode ?? null } };
+    const normalizedStatus = normalizeBridgeDaemonStatus(status);
+    if (!normalizedStatus) return { ok: false, reason: 'mcp_status_shape_invalid' };
+    return { ok: true, status: normalizedStatus };
   } catch { return { ok: false, reason: 'mcp_status_unavailable' }; }
   finally { secret = ''; }
 }
