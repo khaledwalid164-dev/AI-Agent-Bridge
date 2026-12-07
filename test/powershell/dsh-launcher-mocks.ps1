@@ -51,10 +51,11 @@ try {
     param($taskText, $tier)
     $planTask.Value = $taskText
     $planTier.Value = $tier
-    '[{"provider":"google","model":"gemini-3-flash-preview"}]'
+    '[{"provider":"google","model":"gemini-3-flash-preview"},{"provider":"groq","model":"openai/gpt-oss-120b"}]'
   })
-  Assert-Equal $attempts.Count 1 'planner result has one candidate'
-  Assert-Equal $attempts[0].provider 'google' 'planner candidate parsed'
+  Assert-Equal $attempts.Count 2 'planner result has two separate candidates'
+  Assert-Equal ([string]$attempts[0].provider) 'google' 'first planner candidate provider is scalar'
+  Assert-Equal ([string]$attempts[1].provider) 'groq' 'second planner candidate provider is scalar'
   Assert-Equal $planTask.Value $task 'the same stdin text reaches task classification'
   Assert-Equal $planTier.Value 'strongest' 'selected tier reaches task classification'
 
