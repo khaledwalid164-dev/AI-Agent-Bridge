@@ -5,7 +5,7 @@ import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
+const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',
@@ -65,6 +65,7 @@ function isEmailSenderAuthorized(payload, env) {
 
 function validateTargetAgent(targetAgent) {
   if (targetAgent === undefined || targetAgent === null || targetAgent === '') return null;
+  if (targetAgent === 'antigravity') throw new Error('Invalid target_agent: antigravity; the local CLI has no enforced read-only sandbox');
   if (typeof targetAgent !== 'string' || !validTargetAgents.has(targetAgent.trim())) {
     throw new Error(`Invalid target_agent: ${targetAgent}`);
   }
@@ -328,6 +329,16 @@ async function processTelegramUpdate(update, env, ctx, state) {
   await scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
 }
 
+export function workerVersionMetadata(env = {}) {
+  const value = env.CF_VERSION_METADATA;
+  if (!value || typeof value !== 'object') return null;
+  const metadata = {};
+  for (const key of ['id', 'tag', 'timestamp']) {
+    if (typeof value[key] === 'string' && value[key].length <= 160) metadata[key] = value[key];
+  }
+  return Object.keys(metadata).length ? metadata : null;
+}
+
 export async function handleIngress(request, env, ctx = null) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -372,11 +383,12 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json(card);
   }
   if (request.method === 'GET' && path === '/status') {
+    const workerVersion = workerVersionMetadata(env);
     if (daemonAuthorized()) {
       const full = await state().status();
-      return Response.json(full);
+      return Response.json({ ...full, ...(workerVersion ? { worker_version: workerVersion } : {}) });
     }
-    return Response.json({ ok: true, budget: '$0' });
+    return Response.json({ ok: true, budget: '$0', ...(workerVersion ? { worker_version: workerVersion } : {}) });
   }
   if (request.method === 'GET' && path === '/admin/audits') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });

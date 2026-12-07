@@ -1,5 +1,5 @@
 import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
-import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery } from './ingress.mjs';
+import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './ingress.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { redactSensitiveText } from './security.mjs';
 
@@ -29,6 +29,19 @@ const TOOL_REQUIRED_SCOPE = Object.freeze({
   bridge_control: 'bridge:control',
 });
 
+const TERMINAL_FALSE_SUCCESS_REASONS = new Set([
+  'provider_error',
+  'rejected_or_not_ok',
+  'nonzero_exit_code',
+  'review_rejected',
+  'model_refusal',
+  'helper_failure',
+  'runtime_error_in_output',
+  'explicit_error_indicator',
+  'empty_output',
+  'empty_json_output',
+]);
+
 function sanitizePublicJob(job) {
   if (!job || typeof job !== 'object') return job;
   const { lease_token: _omittedLeaseToken, ...rest } = job;
@@ -36,7 +49,7 @@ function sanitizePublicJob(job) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-const VALID_TARGET_AGENTS = ['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh'];
+const VALID_TARGET_AGENTS = ['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh'];
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   if (!value || targetAgent !== 'muse') return value;
@@ -124,6 +137,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         deliveryPayload = {
           ok: false,
           blocked: decision?.mode === 'builder-reviewer',
+          terminal: TERMINAL_FALSE_SUCCESS_REASONS.has(completeResult.reason),
           exit_code: 1,
           error: `Rejected false-success cloud output (${completeResult.reason || 'invalid_success'})`,
           error_details: {
@@ -405,7 +419,11 @@ export async function handleMcpRequest({
     }
     let value;
     try {
-      if (name === 'bridge_status') value = await doState.status();
+      if (name === 'bridge_status') {
+        value = await doState.status();
+        const workerVersion = workerVersionMetadata(env);
+        if (workerVersion) value.worker_version = workerVersion;
+      }
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {
         if (typeof args.lease_id !== 'string' || !args.lease_id) throw new Error('lease_id is required');

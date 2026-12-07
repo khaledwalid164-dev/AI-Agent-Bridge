@@ -1023,11 +1023,20 @@ export class BridgeState extends OAuthState {
       const plane = execution_plane || row.execution_plane || 'local-daemon';
       if (ok) {
         if (exit_code !== null && exit_code !== undefined && Number(exit_code) !== 0) {
+          this.recordHopTelemetry(key, 'invalid_success', {
+            agent: provider ?? row.target_agent ?? 'auto', status: 'rejected', source: plane,
+            extra: { reason: 'non_zero_exit_code' },
+          }, now);
           return { updated: false, invalid_success: true, reason: 'non_zero_exit_code' };
         }
         const falseSuccess = detectFalseSuccessOutput(output, { mode: storedDecision?.mode });
         if (error || !provider || falseSuccess.invalid) {
-          return { updated: false, invalid_success: true, reason: falseSuccess.reason || 'invalid_success' };
+          const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
+          this.recordHopTelemetry(key, 'invalid_success', {
+            agent: provider ?? row.target_agent ?? 'auto', status: 'rejected', source: plane,
+            extra: { reason },
+          }, now);
+          return { updated: false, invalid_success: true, reason };
         }
         this.ctx.storage.sql.exec(
           "UPDATE jobs SET status='succeeded',result_json=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
@@ -1066,7 +1075,12 @@ export class BridgeState extends OAuthState {
       if (ok) {
         const falseSuccess = detectFalseSuccessOutput(output, { mode: storedDecision?.mode });
         if (error || !provider || falseSuccess.invalid) {
-          return { updated: false, invalid_success: true, reason: falseSuccess.reason || 'invalid_success' };
+          const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
+          this.recordHopTelemetry(key, 'invalid_success', {
+            agent: provider ?? 'muse', status: 'rejected', source: execution_plane,
+            extra: { reason, handoff: true },
+          }, now);
+          return { updated: false, invalid_success: true, reason };
         }
         this.ctx.storage.sql.exec(
           "UPDATE jobs SET status='succeeded',attempts=attempts+1,result_json=?,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=NULL,error_details=NULL,updated_at=? WHERE idempotency_key=?",

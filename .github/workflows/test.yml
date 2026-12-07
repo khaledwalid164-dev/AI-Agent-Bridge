@@ -16,6 +16,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Parse every workflow YAML file
+        run: |
+          ruby -e 'require "yaml"; Dir.glob(".github/workflows/*.{yml,yaml}").sort.each { |path| YAML.parse_file(path); puts "valid YAML: #{path}" }'
       - run: npm test
       - run: node scripts/fuzz-endpoints.mjs
       - run: python3 scripts/mutation-test.py

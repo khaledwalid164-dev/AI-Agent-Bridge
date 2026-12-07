@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readVaultSecret } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
-import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, isHelperFailureOutput, sanitizeProviderError } from './lib/resilience.mjs';
+import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 
 const workspace = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(process.env.HOME ?? '/tmp', 'ai-workspace'));
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
@@ -130,23 +129,12 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
   return env;
 }
 
-export async function readBridgeSecret() {
-  if (process.env.BRIDGE_SECRET) return process.env.BRIDGE_SECRET;
-  if (process.env.BRIDGE_SECRET_FILE && existsSync(process.env.BRIDGE_SECRET_FILE)) {
-    const secret = (await readFile(process.env.BRIDGE_SECRET_FILE, 'utf8')).trim();
-    if (secret) return secret;
+export async function readBridgeSecret({ env = process.env, platform = process.platform } = {}) {
+  try {
+    return readVaultSecret('BRIDGE_MASTER_TOKEN', { env, platform });
+  } catch {
+    throw new Error('Bridge secret is unavailable from process environment or DPAPI vault');
   }
-  if (process.platform === 'win32') {
-    try {
-      return readVaultSecret('BRIDGE_MASTER_TOKEN');
-    } catch {}
-  }
-  const candidates = [path.join(process.platform === 'win32' ? (process.env.USERPROFILE ?? '') : (process.env.HOME ?? ''), '.config', 'ai-agent-bridge', 'bridge-secret.txt')].filter(Boolean);
-  for (const file of candidates) if (existsSync(file)) {
-    const secret = (await readFile(file, 'utf8')).trim();
-    if (secret) return secret;
-  }
-  throw new Error('Bridge secret is unavailable');
 }
 
 export async function bridgeRequest(route, secret, body = {}, request = fetch) {
@@ -300,6 +288,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       lease_token: lease,
       ok: succeeded,
       blocked: result.status === 'blocked',
+      terminal: result.status === 'failed' && isTerminalProviderError(`${result.error ?? ''}\n${JSON.stringify(result.error_details ?? {})}`),
       output: succeeded ? result.output : '',
       error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
       error_details: succeeded ? null : (result.error_details ?? null),

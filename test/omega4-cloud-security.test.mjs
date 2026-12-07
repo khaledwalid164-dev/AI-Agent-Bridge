@@ -851,6 +851,38 @@ test('issue 26: audit retention is transactionally capped at 1000 rows while tot
   } finally { rig.close(); }
 });
 
+test('Omega-8 F21: classified provider/rejection envelopes dead-letter on the first cloud attempt', async () => {
+  const cases = [
+    ['provider-error-envelope', '```json\n{"error":"PI_AI_ERROR: provider unavailable"}\n```'],
+    ['rejected-envelope', '{"approved":false}'],
+  ];
+
+  for (const [key, response] of cases) {
+    const rig = createRealDurableObjectEnv({ AI: { run: async () => ({ response }) } });
+    try {
+      rig.doInstance.setControlMode('RUNNING');
+      await rig.doInstance.dispatchEvent(key, 'omega8-test', { task: 'return the test envelope' }, {
+        mode: 'solo', task: 'return the test envelope', target_agent: 'workers-ai',
+      });
+      const execResult = await runCloudExecutionForJob({
+        env: rig.env,
+        state: () => rig.doInstance,
+        key,
+        decision: { mode: 'solo', task: 'return the test envelope', target_agent: 'workers-ai', control_mode: 'RUNNING' },
+        daemonsConnected: 1,
+      });
+
+      const job = await rig.doInstance.jobStatus(key);
+      assert.equal(job.status, 'dead_letter', JSON.stringify({ execResult, job, bridge: await rig.doInstance.status() }));
+      assert.equal(job.attempts, 1);
+      assert.equal(job.is_terminal_failure, true);
+      assert.match(job.error, /Rejected false-success cloud output/);
+    } finally {
+      rig.close();
+    }
+  }
+});
+
 test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coercion, retry_wait queue cap, false-success variants, and trigger defense', async () => {
   const rig = createRealDurableObjectEnv({ MAX_QUEUED_JOBS: '2' });
   rig.doInstance.setControlMode('RUNNING');
@@ -1043,6 +1075,8 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
     });
     assert.equal(badComplete.status, 409);
     assert.equal((await badComplete.json()).invalid_success, true);
+    const invalidAudit = bridgeRig.doInstance.listAudits({ eventType: 'invalid_success', limit: 10 });
+    assert.ok(invalidAudit.audits.some(audit => audit.details?.job_id === 'exit-code-1' && audit.details?.reason === 'non_zero_exit_code'));
 
     const emptyPrefixPurge = await callIsolated('/admin/purge-jobs', {
       method: 'POST',

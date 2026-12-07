@@ -141,6 +141,7 @@ export async function runDshHarness(task, {
   mode = 'ask',
   cwd,
   runner = runProvider,
+  baseEnv = process.env,
   env: extraEnv = {},
   timeoutMs = 120_000,
   platform = process.platform,
@@ -153,11 +154,11 @@ export async function runDshHarness(task, {
     throw new Error('task is required');
   }
   const readOnly = READ_ONLY_MODES.has(mode) || process.env.BRIDGE_ALLOW_WRITE !== '1';
-  const { command, prefixArgs } = resolveDshInvocation(process.env, exists);
-  const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...process.env, ...extraEnv }, platform }) : {};
+  const { command, prefixArgs } = resolveDshInvocation(baseEnv, exists);
+  const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...baseEnv, ...extraEnv }, platform }) : {};
   const mergedExtraEnv = { ...vaultKeys, ...extraEnv };
-  const strength = mergedExtraEnv.DSH_TASK_TIER || process.env.DSH_TASK_TIER || 'auto';
-  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv: mergedExtraEnv, readOnly, task, mode, strength });
+  const strength = mergedExtraEnv.DSH_TASK_TIER || baseEnv.DSH_TASK_TIER || 'auto';
+  const childEnv = buildDshChildEnv({ baseEnv, extraEnv: mergedExtraEnv, readOnly, task, mode, strength });
   const providerSpec = {
     name: 'dsh',
     command,
@@ -165,13 +166,24 @@ export async function runDshHarness(task, {
     stdinMode: 'pipe',
   };
   const syncRepo = cwd && existsSync(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
-  if (syncLive) syncDshWorkspace('session-start', syncRepo);
 
-  const explicitOverride = Boolean(mergedExtraEnv.DSH_DEFAULT_PROVIDER || mergedExtraEnv.DSH_DEFAULT_MODEL || process.env.DSH_DEFAULT_PROVIDER || process.env.DSH_DEFAULT_MODEL);
+  const explicitOverride = Boolean(mergedExtraEnv.DSH_DEFAULT_PROVIDER || mergedExtraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_MODEL);
+  const sequence = buildDshFailoverSequence({ task, mode, env: childEnv, strength });
   const candidates = explicitOverride
-    ? [{ provider: childEnv.DSH_DEFAULT_PROVIDER, model: childEnv.DSH_DEFAULT_MODEL }]
-    : buildDshFailoverSequence({ task, mode, env: childEnv, strength });
-  const attempts = candidates.length > 0 ? candidates : [{ provider: childEnv.DSH_DEFAULT_PROVIDER, model: childEnv.DSH_DEFAULT_MODEL }];
+    ? sequence.filter(item => (!childEnv.DSH_DEFAULT_PROVIDER || item.provider === childEnv.DSH_DEFAULT_PROVIDER)
+      && (!childEnv.DSH_DEFAULT_MODEL || item.model === childEnv.DSH_DEFAULT_MODEL)).slice(0, 1)
+    : sequence;
+  if (!candidates.length) {
+    const error = 'No BYOK provider configured; refusing the DSH default credential path';
+    return {
+      status: 'failed',
+      provider: 'dsh',
+      error,
+      error_details: buildDiagnosticErrorDetails({ provider: 'dsh', stage: 'provider-selection', mode, rootCause: error }),
+    };
+  }
+  if (syncLive) syncDshWorkspace('session-start', syncRepo);
+  const attempts = candidates;
 
   try {
     let lastError = null;
@@ -204,9 +216,9 @@ export async function runDshHarness(task, {
     throw lastError;
   } catch (error) {
     const secrets = [
-      process.env.BRIDGE_SECRET,
-      process.env.BRIDGE_MASTER_TOKEN,
-      ...DSH_BYOK_KEYS.map(k => childEnv[k] || process.env[k]),
+      baseEnv.BRIDGE_SECRET,
+      baseEnv.BRIDGE_MASTER_TOKEN,
+      ...DSH_BYOK_KEYS.map(k => childEnv[k] || baseEnv[k]),
     ];
     const rawMsg = error?.message ?? error;
     return {
