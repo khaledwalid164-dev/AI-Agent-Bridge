@@ -125,4 +125,15 @@ test('self-heal CLI entry loads without syntax errors and concurrent report writ
   await Promise.all([1, 2, 3, 4].map(n => writeAtomicReport(reportPath, { seq: n })));
   const parsed = JSON.parse(await readFile(reportPath, 'utf8'));
   assert.ok([1, 2, 3, 4].includes(parsed.seq));
+
+  if (process.platform === 'win32') {
+    const blocked = spawnSync(process.execPath, ['scripts/self-heal.mjs', '--mode', 'check'], {
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      env: { ...process.env, AI_BRIDGE_WORKSPACE: 'C:\\outside-workspace' },
+    });
+    assert.equal(blocked.status, 2);
+    assert.match(blocked.stderr, /must be under E:\\AI-Workspace/);
+  }
 });
