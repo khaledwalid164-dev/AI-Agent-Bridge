@@ -14,6 +14,11 @@ export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = 
 
 const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 
+function explicitErrorIndicatorInProse(text) {
+  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
+  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
+}
+
 function parseProviderOutputEnvelope(output) {
   const text = String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
   try {
@@ -185,7 +190,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       if (verdict?.approved === false || verdict?.ok === false) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       } else {
-        const indicatorMatch = !verdict && EXPLICIT_ERROR_INDICATOR_RE.exec(String(result.output ?? ''));
+        const indicatorMatch = !verdict && explicitErrorIndicatorInProse(result.output);
         const failure = providerEnvelopeFailure(verdict) || (indicatorMatch ? String(result.output).trim().split(/\r?\n/)[0] : null);
         if (failure) {
           result = {
