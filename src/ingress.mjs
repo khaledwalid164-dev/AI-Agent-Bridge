@@ -4,6 +4,7 @@ import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequ
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
+const completionMaxBytes = 262144;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
 const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
 const inboxModeMap = Object.freeze({
@@ -548,7 +549,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/jobs/complete') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
-    const parsed = await readJsonBounded(request);
+    const parsed = await readJsonBounded(request, completionMaxBytes);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const body = parsed.data;
     if (typeof body?.idempotency_key !== 'string' || !body.idempotency_key || typeof body.ok !== 'boolean') {
@@ -607,7 +608,7 @@ export async function handleIngress(request, env, ctx = null) {
     const configuredCallbackBearer = Boolean(env.CLOUD_CALLBACK_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CLOUD_CALLBACK_SECRET}`));
     if (!hmacSecret && !daemonBearer && !configuredCallbackBearer) return authMisconfiguredResponse();
     let rawBody;
-    try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
+    try { rawBody = await readBoundedBody(request, completionMaxBytes); } catch { return new Response('Payload too large', { status: 413 }); }
     const hmacValid = await verifyBridgeHmac({
       rawBody,
       timestamp: request.headers.get('x-bridge-timestamp'),
