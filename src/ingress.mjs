@@ -137,8 +137,8 @@ function validateReplyTarget(replyTarget) {
   throw new Error('Invalid reply_target format');
 }
 
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider }) {
-  const statusTag = ok ? 'succeeded' : 'failed';
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
+  const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
   if (replyTarget && /^https:/i.test(replyTarget)) {
     try {
       const res = await safeFetch(replyTarget, {
@@ -223,7 +223,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
       body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: ok
         ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
-        : `[Bridge failed] ${taskSummary}\n${resultSummary}` }),
+        : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}` }),
       });
       const slackJson = await slackRes.json().catch(() => ({}));
       return { delivered: Boolean(slackRes.ok && slackJson?.ok === true), channel: 'slack' };
@@ -250,9 +250,12 @@ function splitTelegramReply(text, maxChars = 3500) {
   return chunks;
 }
 
-export function completionReplySummary(body, replyTarget, secrets) {
+export function completionReplySummary(body, replyTarget, secrets, jobStatus = null) {
+  const retrying = jobStatus === 'retry_wait';
   const isTelegram = replyTarget?.startsWith('telegram:');
-  const answer = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
+  const answer = redactSensitiveText(String(retrying
+    ? `This attempt failed and the job will be retried. ${body.error ?? ''}`
+    : body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
   // Preserve the answer's formatting for Telegram and do not include its echoed prompt header.
   return isTelegram ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
@@ -579,7 +582,7 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = completionReplySummary(body, result.reply_target, secrets);
+    const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
@@ -588,6 +591,7 @@ export async function handleIngress(request, env, ctx = null) {
       resultSummary,
       ok: body.ok,
       provider: body.provider ?? null,
+      jobStatus: result.status,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -647,7 +651,7 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = completionReplySummary(body, result.reply_target, secrets);
+    const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
@@ -656,6 +660,7 @@ export async function handleIngress(request, env, ctx = null) {
       resultSummary,
       ok: body.ok,
       provider: completionOpts.provider,
+      jobStatus: result.status,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
