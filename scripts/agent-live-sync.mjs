@@ -263,11 +263,12 @@ function parseToolPayload(inputRaw) {
       raw: inputRaw,
       toolName: String(parsed.tool_name || ''),
       command: String(parsed.command || ti.command || ti.cmd || ''),
-      targetPath: String(ti.Path || ti.path || ti.TargetFile || ti.file_path || ''),
+      targetPaths: Array.isArray(ti.paths) ? ti.paths.map(String) : [],
+      targetPath: String(ti.Path || ti.path || ti.TargetFile || ti.target_file || ti.file_path || ti.filePath || ti.file || ''),
       cwd: String(parsed.cwd || ti.cwd || ''),
     };
   } catch {
-    return { raw: inputRaw, toolName: '', command: inputRaw, targetPath: '', cwd: '' };
+    return { raw: inputRaw, toolName: '', command: inputRaw, targetPaths: [], targetPath: '', cwd: '' };
   }
 }
 
@@ -340,6 +341,22 @@ function detectLockConflict({ harness, locks, primaryRepo, repo, payload }) {
   const touchesPrimary = normalizedRepo === normalizedPrimary || (normalizedTarget && (normalizedTarget === normalizedPrimary || normalizedTarget.startsWith(primaryPrefix)));
   const mutates = Boolean(normalizedTarget) || MUTATING_GIT_OR_FS_RE.test(payload.command || '');
   if (!touchesPrimary || !mutates) return null;
+  const targetPaths = [...(payload.targetPaths || []), ...(payload.targetPath ? [payload.targetPath] : [])]
+    .map(target => path.resolve(repo, target).toLowerCase());
+  const isWithin = (base, target) => {
+    const relative = path.relative(base, target).toLowerCase();
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  };
+  const scopesOverlap = (left, right) => isWithin(left, right) || isWithin(right, left);
+  if (targetPaths.length) {
+    const inRepoTargets = targetPaths.filter(target => isWithin(normalizedPrimary, target));
+    if (!inRepoTargets.length) return null;
+    return blockingLocks.find(lock => {
+      if (lock.owner === 'corrupt-lock-file') return true;
+      const lockTarget = path.resolve(lock.target || primaryRepo).toLowerCase();
+      return inRepoTargets.some(target => scopesOverlap(lockTarget, target));
+    }) || null;
+  }
   return blockingLocks.find(l => path.resolve(l.target || primaryRepo).toLowerCase() === normalizedPrimary) || blockingLocks[0];
 }
 
@@ -685,8 +702,46 @@ async function postLiveTeamSplit(repoRoot, coordinator, goal, assignments = [], 
     parts.push(`${agent}${cleanTarget}: ${cleanTask}`);
   }
   if (parts.length === 0) throw new Error('assignments must include at least one valid task');
-  const msg = `TEAM SPLIT by ${coordinator} | Goal: ${cleanGoal} | Assignments -> ${parts.join(' ; ')}`;
-  return postLiveChatMessage(repoRoot, coordinator, msg, { topic: topic || 'task-split', status: 'propose' });
+  const basePrefix = `TEAM SPLIT by ${coordinator} | Goal: ${cleanGoal} | Assignments -> `;
+  const maxMessageChars = 900;
+  const contentBudget = maxMessageChars - basePrefix.length - 24;
+  if (contentBudget < 1) throw new Error('goal is too long to post a complete team split');
+  const groups = [];
+  let group = [];
+  let groupLength = 0;
+  for (const part of parts) {
+    if (part.length > contentBudget) throw new Error('an assignment is too long to post without truncation');
+    const extra = part.length + (group.length ? 3 : 0);
+    if (group.length && groupLength + extra > contentBudget) {
+      groups.push(group);
+      group = [];
+      groupLength = 0;
+    }
+    group.push(part);
+    groupLength += part.length + (group.length > 1 ? 3 : 0);
+  }
+  if (group.length) groups.push(group);
+
+  const posts = [];
+  for (let index = 0; index < groups.length; index += 1) {
+    const prefix = groups.length === 1
+      ? basePrefix
+      : `TEAM SPLIT by ${coordinator} | Part ${index + 1}/${groups.length} | Goal: ${cleanGoal} | Assignments -> `;
+    const msg = `${prefix}${groups[index].join(' ; ')}`;
+    if (msg.length > maxMessageChars) throw new Error('team split message exceeded the safe chat limit');
+    try {
+      posts.push(await postLiveChatMessage(repoRoot, coordinator, msg, { topic: topic || 'task-split', status: 'propose' }));
+    } catch (error) {
+      throw new Error(`team split partially posted (${posts.length}/${groups.length} messages): ${error?.message || 'post failed'}`);
+    }
+  }
+  return {
+    posted: posts.map(post => post.posted).join('\n'),
+    posts,
+    assignments_posted: parts.length,
+    messages_posted: posts.length,
+    truncated: false,
+  };
 }
 
 async function readLiveChatMessages(repoRoot, limit = 30) {

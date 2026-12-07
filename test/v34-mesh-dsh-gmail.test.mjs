@@ -376,3 +376,41 @@ test('Batch B hardening: gateway propagates upstream isError, chemeng catalog ma
   assert.equal(groqEnv.DSH_DEFAULT_PROVIDER, 'groq');
   assert.equal(groqEnv.DSH_DEFAULT_MODEL, 'openai/gpt-oss-120b');
 });
+
+test('DSH automatic task tier recognizes deep Arabic requests and honors explicit tier', () => {
+  const credentials = { ZAI_API_KEY: 'fixture-zai', GEMINI_API_KEY: 'fixture-gemini' };
+  const arabicDeep = buildDshFailoverSequence({ task: 'افحص بشكل عميق كل شي عن المشروع', mode: 'ask', env: credentials });
+  const arabicSummary = buildDshFailoverSequence({ task: 'لخص المشروع باختصار', mode: 'ask', env: credentials });
+  const englishDeep = buildDshFailoverSequence({ task: 'Deeply inspect everything about the project', mode: 'ask', env: credentials });
+  assert.equal(arabicDeep[0].provider, 'google');
+  assert.equal(arabicDeep[0].tier, 'strongest');
+  assert.equal(arabicSummary[0].provider, 'zai');
+  assert.equal(arabicSummary[0].tier, 'unlimited');
+  assert.equal(englishDeep[0].provider, 'google');
+  assert.equal(englishDeep[0].tier, 'strongest');
+  assert.equal(buildDshFailoverSequence({ task: 'افحص بشكل عميق كل شي عن المشروع', env: credentials, strength: 'unlimited' })[0].tier, 'unlimited');
+  assert.equal(buildDshFailoverSequence({ task: 'لخص المشروع باختصار', env: credentials, strength: 'strongest' })[0].tier, 'strongest');
+});
+
+test('DSH never replays a timed-out write when the first provider outcome is unknown', async () => {
+  const managedKeys = ['DSH_TASK_TIER', 'DSH_DEFAULT_PROVIDER', 'DSH_DEFAULT_MODEL', 'BRIDGE_ALLOW_WRITE', 'NVIDIA_NIM_API_KEY', 'ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY'];
+  const previous = Object.fromEntries(managedKeys.map(key => [key, process.env[key]]));
+  try {
+    for (const key of managedKeys) delete process.env[key];
+    process.env.BRIDGE_ALLOW_WRITE = '1';
+    process.env.DSH_TASK_TIER = 'unlimited';
+    let calls = 0;
+    const result = await runDshHarness('write fixture file', {
+      mode: 'autonomous-pipeline', useVault: false, syncLive: false,
+      env: { ZAI_API_KEY: 'fixture-zai', GEMINI_API_KEY: 'fixture-gemini' },
+      runner: async () => { calls += 1; throw new Error('request timed out after dispatch'); },
+    });
+    assert.equal(result.status, 'failed');
+    assert.equal(calls, 1);
+  } finally {
+    for (const key of managedKeys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});

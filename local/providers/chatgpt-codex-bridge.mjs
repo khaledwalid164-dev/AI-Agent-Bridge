@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { runProvider, runBuilderReviewer, routeTask, PROVIDERS } from '../../scripts/bridge-router.mjs';
 import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
+import { CODEX_CAP_ARGS } from '../lib/codex-launch-policy.mjs';
 
 const readOnlyModes = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 
@@ -13,7 +14,7 @@ function authArgs() {
 
 async function executeBuilderCommand(command, args, cwd) {
   if (command === 'codex') {
-    return runProvider({ name: 'codex', command: 'codex', args: () => [...authArgs(), 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'] }, args[1], { cwd });
+    return runProvider({ name: 'codex', command: 'codex', args: () => [...authArgs(), ...CODEX_CAP_ARGS, 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'] }, args[1], { cwd });
   }
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -61,7 +62,7 @@ export async function runChatgptCodex(task, { mode = 'ask', worktree, runner = r
   }
   const provider = {
     name: 'codex', command: 'codex',
-    args: () => [...authArgs(), 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
+    args: () => [...authArgs(), ...CODEX_CAP_ARGS, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
   };
   try {
     const output = await runner(provider, task, { ...options, cwd: options.cwd });

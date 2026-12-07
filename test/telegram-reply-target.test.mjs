@@ -52,6 +52,51 @@ test('Telegram completion target sends a bounded status summary to the exact cha
   }
 });
 
+test('Slack failure completion honors the authorized reply target and thread', async () => {
+  const originalFetch = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({ ok: true, ts: '1710000000.000002' });
+  };
+  try {
+    const result = await deliverReplyTarget({
+      env: { SLACK_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'slack:C123:1710000000.000001',
+      idempotencyKey: 'slack-failure-fixture',
+      taskSummary: 'run report',
+      resultSummary: 'execution failed',
+      ok: false,
+      provider: 'fixture',
+    });
+    assert.deepEqual(result, { delivered: true, channel: 'slack' });
+    assert.equal(sent.channel, 'C123');
+    assert.equal(sent.thread_ts, '1710000000.000001');
+    assert.match(sent.text, /^\[Bridge failed\] run report/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Slack HTTP 200 without explicit API success is not recorded as delivered', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ ts: '1710000000.000002' });
+  try {
+    const result = await deliverReplyTarget({
+      env: { SLACK_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'slack:C123:1710000000.000001',
+      idempotencyKey: 'slack-unconfirmed-fixture',
+      taskSummary: 'run report',
+      resultSummary: 'done',
+      ok: true,
+      provider: 'fixture',
+    });
+    assert.deepEqual(result, { delivered: false, channel: 'slack' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('job completion records Telegram reply delivery without persisting chat identifiers', async () => {
   const originalFetch = globalThis.fetch;
   const events = [];
@@ -107,6 +152,41 @@ test('both completion handlers preserve Telegram answer newlines, omit the echoe
       assert.match(text, /^\[Bridge succeeded\]\nfirst line\n/);
       assert.ok(text.length > 240);
       assert.doesNotMatch(text, /Summarize the private prompt/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('retry_wait Telegram completion reports a retry and does not claim terminal failure', async () => {
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body).text);
+    return Response.json({ ok: true, result: { message_id: sent.length } });
+  };
+  const complete = async (path, authorization, env) => handleIngress(new Request(`https://bridge.test${path}`, {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify({ idempotency_key: `retry-${path}`, ok: false, error: 'temporary provider timeout', provider: 'fixture' }),
+  }), {
+    ...env,
+    TELEGRAM_BOT_TOKEN: 'fixture-token',
+    BRIDGE_STATE: { getByName: () => ({
+      completeJob: async () => ({ updated: true, status: 'retry_wait', attempts: 1, task: 'make report', reply_target: 'telegram:1234567' }),
+    }) },
+  });
+  try {
+    const completeResponse = await complete('/jobs/complete', 'Bearer fixture', { CF_WEBHOOK_SHARED_SECRET: 'fixture' });
+    const callbackResponse = await complete('/jobs/cloud-callback', 'Bearer callback', { CLOUD_CALLBACK_SECRET: 'callback' });
+    assert.equal(completeResponse.status, 200);
+    assert.equal(callbackResponse.status, 200);
+    assert.equal(sent.length, 2);
+    for (const message of sent) {
+      assert.match(message, /will be retried/);
+      assert.match(message, /temporary provider timeout/);
+      assert.match(message, /^\[Bridge retry scheduled\]/);
+      assert.doesNotMatch(message, /permanent|terminal/i);
     }
   } finally {
     globalThis.fetch = originalFetch;

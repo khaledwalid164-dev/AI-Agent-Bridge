@@ -9,6 +9,7 @@ import os from 'node:os';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
+import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
 import { createDaemonWebSocketClient, drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
 test('Codex nonzero exit preserves sanitized stderr through router and daemon completion', async () => {
@@ -40,13 +41,15 @@ test('chatgpt provider passes prompt to direct Codex runner with read-only sandb
     rmSync(home, { recursive: true, force: true });
   });
   const task = 'اقتباس " \' ` $() && || ;';
-  const readOnlyArgs = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
+  const readOnlyArgs = [...CODEX_CAP_ARGS, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
   for (const withAuthFile of [false, true]) {
     if (withAuthFile) writeFileSync(path.join(home, 'auth.json'), '{}');
     const expectedArgs = withAuthFile ? ['-c', 'cli_auth_credentials_store="file"', ...readOnlyArgs] : readOnlyArgs;
     const result = await runChatgptCodex(task, { runner: async (provider, prompt, options) => {
       assert.equal(provider.name, 'codex');
       assert.deepEqual(provider.args(), expectedArgs);
+      assert.ok(provider.args().includes('model="gpt-6-luna"'));
+      assert.ok(provider.args().includes('model_reasoning_effort="low"'));
       assert.equal(prompt, task);
       assert.equal(options.cwd, undefined);
       return 'OK';

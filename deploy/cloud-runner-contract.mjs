@@ -32,8 +32,46 @@ export async function postBridgeHeartbeat(body, options) {
   return postBridgeJob('/jobs/heartbeat', body, options);
 }
 
+// Leave headroom beneath the Worker's 256 KiB completion limit for future fields.
+export const RUNNER_RESULT_MAX_JSON_BYTES = 240 * 1024;
+
+export function boundRunnerResultBody(body, maxBytes = RUNNER_RESULT_MAX_JSON_BYTES) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 256) throw new RangeError('maxBytes must be a safe integer of at least 256');
+  const encodedBytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8');
+  if (encodedBytes(body) <= maxBytes) return { body, truncated: false };
+
+  const original = typeof body.output === 'string' ? body.output : '';
+  const originalBytes = Buffer.byteLength(original, 'utf8');
+  const chars = Array.from(original);
+  const marker = `\n\n[Result truncated by GitHub runner: original output was ${originalBytes} UTF-8 bytes]\n`;
+  const make = count => ({
+    ...body,
+    output: `${chars.slice(0, count).join('')}${marker}`,
+    output_truncated: true,
+    output_original_bytes: originalBytes,
+  });
+
+  // Find the longest Unicode-safe prefix whose fully escaped JSON body fits.
+  let low = 0;
+  let high = chars.length;
+  let best = null;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate = make(middle);
+    if (encodedBytes(candidate) <= maxBytes) {
+      best = candidate;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  if (!best) throw new RangeError('Runner result metadata exceeds the JSON byte limit');
+  return { body: best, truncated: true };
+}
+
 export async function postBridgeResult(body, options) {
-  const result = await postBridgeJob('/jobs/complete', body, options);
+  const bounded = boundRunnerResultBody(body);
+  const result = await postBridgeJob('/jobs/complete', bounded.body, options);
   if (result.updated !== true) throw new Error('Bridge rejected job completion; no success acknowledged');
   return result;
 }
