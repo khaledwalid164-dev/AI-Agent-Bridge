@@ -15,11 +15,6 @@ export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = 
 const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'plan', 'review']);
 
-function explicitErrorIndicatorInProse(text) {
-  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
-  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
-}
-
 function stripCloudFallbackPrefix(output) {
   return String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
 }
