@@ -158,6 +158,41 @@ test('both completion handlers preserve Telegram answer newlines, omit the echoe
   }
 });
 
+test('retry_wait Telegram completion reports a retry and does not claim terminal failure', async () => {
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body).text);
+    return Response.json({ ok: true, result: { message_id: sent.length } });
+  };
+  const complete = async (path, authorization, env) => handleIngress(new Request(`https://bridge.test${path}`, {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify({ idempotency_key: `retry-${path}`, ok: false, error: 'temporary provider timeout', provider: 'fixture' }),
+  }), {
+    ...env,
+    TELEGRAM_BOT_TOKEN: 'fixture-token',
+    BRIDGE_STATE: { getByName: () => ({
+      completeJob: async () => ({ updated: true, status: 'retry_wait', attempts: 1, task: 'make report', reply_target: 'telegram:1234567' }),
+    }) },
+  });
+  try {
+    const completeResponse = await complete('/jobs/complete', 'Bearer fixture', { CF_WEBHOOK_SHARED_SECRET: 'fixture' });
+    const callbackResponse = await complete('/jobs/cloud-callback', 'Bearer callback', { CLOUD_CALLBACK_SECRET: 'callback' });
+    assert.equal(completeResponse.status, 200);
+    assert.equal(callbackResponse.status, 200);
+    assert.equal(sent.length, 2);
+    for (const message of sent) {
+      assert.match(message, /will be retried/);
+      assert.match(message, /temporary provider timeout/);
+      assert.match(message, /^\[Bridge retry scheduled\]/);
+      assert.doesNotMatch(message, /permanent|terminal/i);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('long Telegram replies are split at newline boundaries and sent sequentially', async () => {
   const originalFetch = globalThis.fetch;
   const sent = [];
