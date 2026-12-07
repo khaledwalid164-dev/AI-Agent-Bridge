@@ -65,10 +65,10 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
-  reasoning: Object.freeze(['nvidia-nim', 'zai', 'sambanova', 'groq']),
-  coding: Object.freeze(['nvidia-nim', 'zai', 'groq', 'sambanova']),
+  reasoning: Object.freeze(['nvidia-nim', 'zai', 'groq']),
+  coding: Object.freeze(['nvidia-nim', 'zai', 'groq']),
   vision: Object.freeze(['zai']),
-  'high-volume': Object.freeze(['zai', 'sambanova', 'groq', 'nvidia-nim']),
+  'high-volume': Object.freeze(['zai', 'groq', 'nvidia-nim']),
 });
 
 const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -105,7 +105,7 @@ function getMeshSecrets(env = {}) {
     env.GEMINI_API_KEY,
     env.BRIDGE_MASTER_TOKEN,
     env.CF_WEBHOOK_SHARED_SECRET,
-  ].filter(v => typeof v === 'string' && v.length >= 6);
+  ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 6);
 }
 
 function createMeshError(message, { provider, httpStatus = null, isProviderFault = true } = {}) {
@@ -131,10 +131,10 @@ function pickPreferredSambaNovaModel(modelIds = [], taskClass = 'high-volume') {
     .map(id => id.trim());
   if (filtered.length === 0) return [];
   const preference = taskClass === 'reasoning'
-    ? [/deepseek-r1/i, /deepseek/i, /qwen3/i, /llama-3\.3-70b/i, /llama/i]
+    ? [/deepseek-r1/i, /deepseek/i, /qwen3/i, /llama-3\.3-70b/i, /llama/i, /gpt-oss/i, /glm-5\.3/i]
     : taskClass === 'coding'
-      ? [/qwen.*coder|qwen3/i, /deepseek-v3|deepseek/i, /llama-3\.3-70b/i, /llama/i]
-      : [/llama-3\.3-70b|llama-4/i, /qwen/i, /deepseek/i, /llama/i];
+      ? [/qwen.*coder|qwen3/i, /deepseek-v3|deepseek/i, /glm-5\.3/i, /gpt-oss/i, /llama-3\.3-70b/i, /llama/i]
+      : [/minimax/i, /glm-5\.3/i, /gemma-4/i, /llama-3\.3-70b|llama-4/i, /qwen/i, /deepseek/i, /llama/i, /gpt-oss/i];
   const ranked = [];
   for (const rx of preference) {
     for (const id of filtered) {
@@ -144,7 +144,7 @@ function pickPreferredSambaNovaModel(modelIds = [], taskClass = 'high-volume') {
   for (const id of filtered) {
     if (!ranked.includes(id)) ranked.push(id);
   }
-  return ranked.slice(0, 3);
+  return ranked.slice(0, 4);
 }
 
 export async function discoverSambaNovaModels({
@@ -337,7 +337,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
       }
       // Model-specific overload 429 or 404/400 should try the next fallback model on the same provider.
       if (res.status === 404 || res.status === 400 || (res.status === 429 && /overload|busy|capacity|high demand/i.test(apiMsg))) break;
-      // Auth/account-wide 429 exhausted on this provider -> fail over to next provider in cascade.
+      // Auth/account-wide 401/403 or exhausted last model on this provider -> fail over to next provider in cascade.
       if (res.status === 401 || res.status === 403 || res.status === 429) {
         throw lastError;
       }

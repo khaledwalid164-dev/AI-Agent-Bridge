@@ -1241,6 +1241,49 @@ test('Edge audit hardening: SSRF/redaction, OAuthState telemetry+alarm+revoke, c
       headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' },
       body: 'null',
     }), { ...rig.env, SLACK_BOT_TOKEN: 'xoxb-1' })).status, 400);
+
+    // Final audit regression checks: ISATAP IPv6 SSRF, short PIN redaction, cross-client JTI, /oauth/token CORS, and non-string output 409
+    assert.throws(() => assertPublicUrl('https://[::5efe:169.254.169.254]/hook'), /SSRF_BLOCKED/);
+    assert.throws(() => assertPublicUrl('https://[::200:5efe:127.0.0.1]/hook'), /SSRF_BLOCKED/);
+    assert.equal(redactSensitiveText('pin 4321 owner_pin=9876 code_verifier=verif_secret', ['4321']), 'pin [REDACTED] pin=[REDACTED] code_verifier=[REDACTED]');
+
+    const linBody = JSON.stringify({ type: 'Comment', action: 'create', data: { id: 'cmt-1', issueId: 'ISS-42', body: 'Check comment' }, webhookTimestamp: Date.now() });
+    const linEnc = new TextEncoder();
+    const linKey = await crypto.subtle.importKey('raw', linEnc.encode('lin-sec'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const linSig = [...new Uint8Array(await crypto.subtle.sign('HMAC', linKey, linEnc.encode(linBody)))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const waited = [];
+    const linRes = await handleIngress(new Request(`${ORIGIN}/webhooks/linear`, {
+      method: 'POST',
+      headers: { 'linear-delivery': 'deliv-cmt-1', 'linear-signature': linSig, 'content-type': 'application/json' },
+      body: linBody,
+    }), { ...rig.env, LINEAR_WEBHOOK_SECRET: 'lin-sec' }, { waitUntil: p => waited.push(p) });
+    assert.equal(linRes.status, 200);
+    assert.equal(rig.doInstance.jobStatus('linear:deliv-cmt-1').reply_target, 'linear:ISS-42');
+    await Promise.allSettled(waited);
+
+    assert.equal(oauthDo.consumeOAuthJti({ jti: 'shared-jti', clientId: 'client-a', expiresAt: Date.now() + 60_000 }).ok, true);
+    assert.equal(oauthDo.consumeOAuthJti({ jti: 'shared-jti', clientId: 'client-b', expiresAt: Date.now() + 60_000 }).ok, true);
+    assert.equal(oauthDo.consumeOAuthJti({ jti: 'shared-jti', clientId: 'client-a', expiresAt: Date.now() + 60_000 }).ok, false);
+
+    const tokenErr = await handleIngress(new Request(`${ORIGIN}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ grant_type: 'authorization_code', code: 'x', client_id: 'c', redirect_uri: REDIRECT_URI, code_verifier: 'short' }),
+    }), { ...oauthRig.env, OAUTH_STATE: { getByName: () => oauthDo }, BRIDGE_STATE: { getByName: () => rig.doInstance } });
+    assert.equal(tokenErr.status, 400);
+    assert.equal(tokenErr.headers.get('access-control-allow-origin'), '*');
+
+    await rig.doInstance.dispatchEvent('non-str-1', 'inbox', { task: 'x' }, { mode: 'router', task: 'x' });
+    const cNonStr = rig.doInstance.claimJobForCloud('non-str-1');
+    const nonStrComplete = rig.doInstance.completeJob('non-str-1', { ok: true, output: { approved: false }, provider: 'codex', lease_token: cNonStr.lease_token });
+    assert.equal(nonStrComplete.updated, false);
+    assert.equal(nonStrComplete.invalid_success, true);
+    assert.equal(nonStrComplete.reason, 'non_string_output');
+
+    const cEmptyErr = rig.doInstance.completeJob('non-str-1', { ok: true, output: '{"error":""}', provider: 'codex', lease_token: cNonStr.lease_token });
+    assert.equal(cEmptyErr.updated, false);
+    assert.equal(cEmptyErr.invalid_success, true);
+    assert.equal(cEmptyErr.reason, 'empty_error_field');
   } finally {
     globalThis.fetch = origFetch;
     oauthRig.close();
