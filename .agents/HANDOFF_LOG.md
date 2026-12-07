@@ -143,3 +143,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-07T03:06:50.194Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
 - [2026-12-07T22:41:34.070Z] (antigravity) branch `fix/unify-62-64`: Unified PR #62 + PR #64 onto main @ 0157441; all verification gates passed (218/219 tests, 17/17 mutants, 400 fuzz, 5/5 evals, 5/5 ChemEng, 0 secret leaks).
 - [2026-12-07T22:47:23.978Z] (dsh) branch `fix/dsh-winps51-attempts`: modified scripts/lib/dsh-launcher.psm1, test/powershell/dsh-launcher-mocks.ps1.
+- [2026-12-07T23:32:45.000Z] (antigravity+codex+dsh+goose) branch `fix/ws-docs-ci`: Merged PR #69 (ws-dsh-local), PR #70 (ws-edge-cloud), PR #71 (ws-scripts-ci) and reconciled CI/docs/LIVE_CHAT in ws-docs-ci (PR #72).

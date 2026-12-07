@@ -26,4 +26,4 @@ jobs:
       - name: Run Golden-Trace Credentialless Evals
         run: node evals/run-zero-cost-evals.mjs
       - name: Run ChemEng Closure Verification Tests
-        run: python plugins/chemeng-core-mcp/tests/test_chemeng_core.py
+        run: python -m unittest discover -s plugins/chemeng-core-mcp/tests -p "test_*.py"
