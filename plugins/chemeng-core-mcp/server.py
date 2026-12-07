@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 RUNS_DIR = Path(os.environ.get("CHEMENG_RUNS_DIR", r"E:\AI-Workspace\chemeng-runs"))
 CLOSURE_TOLERANCE = 1e-6
@@ -14,7 +15,7 @@ CLOSURE_TOLERANCE = 1e-6
 def _write_run_artifact(kind: str, payload: dict[str, Any]) -> str:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out = RUNS_DIR / f"{kind}-{ts}.json"
+    out = RUNS_DIR / f"{kind}-{ts}-{uuid4().hex[:8]}.json"
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return str(out)
 
@@ -78,7 +79,7 @@ def verify_mass_energy_balance(
 
 
 def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any]:
-    """Compute SI thermodynamic state via CoolProp (fallback to chemicals/thermo metadata if optional lib absent)."""
+    """Compute SI thermodynamic state via CoolProp (requires CoolProp installed)."""
     if temp_k <= 0 or pressure_pa <= 0:
         raise ValueError("SI temperature (K) and pressure (Pa) must be strictly positive")
     try:
@@ -120,26 +121,29 @@ def reactor_ignition_delay(
     reactor = ct.IdealGasConstPressureReactor(gas)
     sim = ct.ReactorNet([reactor])
     t_peak = 0.0
-    max_dp_dt = 0.0
+    max_dtemp_dt = 0.0
     prev_t = float(gas.T)
     prev_time = 0.0
     while sim.time < end_time_s:
         t_now = sim.step()
         dt = max(t_now - prev_time, 1e-12)
         d_temp_dt = (gas.T - prev_t) / dt
-        if d_temp_dt > max_dp_dt:
-            max_dp_dt = d_temp_dt
+        if d_temp_dt > max_dtemp_dt:
+            max_dtemp_dt = d_temp_dt
             t_peak = t_now
         prev_t = float(gas.T)
         prev_time = t_now
 
+    ignited = bool(max_dtemp_dt > 100.0 or (float(gas.T) - float(temp_k)) >= 200.0)
     result = {
         "backend": "Cantera",
         "mechanism": mechanism,
         "initial_temp_k": float(temp_k),
         "pressure_pa": float(pressure_pa),
         "final_temp_k": float(gas.T),
-        "ignition_delay_s": float(t_peak),
+        "ignition_delay_s": float(t_peak) if ignited else None,
+        "ignited": ignited,
+        "max_dtemp_dt_k_s": float(max_dtemp_dt),
     }
     result["artifact_path"] = _write_run_artifact("reactor", result)
     return result

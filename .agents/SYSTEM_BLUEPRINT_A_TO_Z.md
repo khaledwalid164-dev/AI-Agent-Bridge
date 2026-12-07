@@ -1,6 +1,6 @@
 # AI-Agent-Bridge — A-to-Z System Blueprint
 
-Updated 2026-12-03. This is an on-demand architecture map, not a claim that every external integration or runtime is currently live. For current evidence, read `PROJECT_MEMORY.md`; for enforced invariants, read `target-invariants.json` and run the Drift Guardian.
+Updated 2026-12-07. This is an on-demand architecture map, not a claim that every external integration or runtime is currently live. For current evidence, read `PROJECT_MEMORY.md`; for enforced invariants, read `target-invariants.json` and run the Drift Guardian.
 
 ## A. North star and operating boundary
 
@@ -8,7 +8,7 @@ The target is a $0 incremental-cost, reliable bridge between authenticated agent
 
 ## B. Edge, state, and request flow
 
-`src/worker.mjs` is the Worker entry point. `src/ingress.mjs` routes HTTP/MCP/webhook and daemon traffic; `src/mcp.mjs` implements MCP JSON-RPC tools; `src/oauth-mcp.mjs` implements OAuth metadata, registration/client resolution, authorization, token grants, and bearer verification. `BridgeState` is the SQLite Durable Object bound in `wrangler.jsonc`; it owns dedupe, job leases/status, audit records, email leases, OAuth clients/codes/tokens, and serialized state transitions. Keep its binding and migrations stable.
+`src/worker.mjs` is the Worker entry point exporting both `BridgeState` and isolated `OAuthState` Durable Objects. `src/ingress.mjs` routes HTTP/MCP/webhook and daemon traffic; `src/mcp.mjs` implements MCP JSON-RPC tools and triggers cloud reply delivery (`deliverReplyTarget`); `src/oauth-mcp.mjs` implements OAuth 2.1 metadata, DCR/CIMD client resolution, PIN consent, PKCE S256, `private_key_jwt`, rotating `refresh_token`, and bearer verification. `BridgeState` owns dedupe, job leases/status, audit records, email leases, and serialized state transitions, while `OAuthState` isolates OAuth clients/codes/tokens/telemetry and periodic alarm pruning. Keep both bindings and migrations stable.
 
 Request path: client → Worker authentication and validation → atomic `BridgeState` operation → local daemon or configured edge/cloud executor → completion persisted to `BridgeState` → status/result/audit readback. The local daemon uses the Worker HTTP lease API and `/ws/daemon` wake path when available; polling remains a recovery fallback. A wake is an optimization, not a durable queue by itself.
 
@@ -53,7 +53,7 @@ The ChemEng Core MCP is a separate local plugin/runtime under `plugins/chemeng-c
 
 - Notion hub: `4261aa68-f3c5-81ae-baa2-c829bef3eeb3`
 - Notion Apps Map: `4271aa68-f3c5-812a-a4ab-d999782b43e5`
-- Slack channel: `C0CML04BXS6` (integration currently marked disabled in the dated inventory)
+- Slack channel: `C0CML04BXS6` (`SLACK_BOT_TOKEN` + `SLACK_SIGNING_SECRET` + `SLACK_TEAM_ID` + `SLACK_APP_ID` configured; `socket_mode_enabled: false`)
 - Linear project: `P-KHA-1`
 - Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev`
 

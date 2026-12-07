@@ -53,8 +53,9 @@ foreach ($entry in $workspaceEnvironment.GetEnumerator()) {
 }
 
 Write-Host '=== 2. Verify Goose & configure local recipes ===' -ForegroundColor Cyan
-if (Get-Command goose -ErrorAction SilentlyContinue) {
-  goose --version
+$gooseCli = @('E:\Downloads\Goose\resources\bin\goose.exe', (Get-Command goose -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+if ($gooseCli) {
+  & $gooseCli --version
 } else {
   Write-Warning 'Goose CLI is not in PATH. Install a current release from https://github.com/block/goose/releases'
 }
@@ -63,8 +64,9 @@ $gooseDir = Join-Path $env:USERPROFILE '.config\goose'
 $recipeDir = Join-Path $gooseDir 'recipes'
 New-Item -ItemType Directory -Force -Path $recipeDir | Out-Null
 $gooseConfig = Join-Path $gooseDir 'config.yaml'
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 if (-not (Test-Path -LiteralPath $gooseConfig)) {
-  "GOOSE_MODE: chat`nGOOSE_ENABLE_CODE_EXECUTION: false`n" | Out-File -Encoding utf8 -LiteralPath $gooseConfig
+  [System.IO.File]::WriteAllText($gooseConfig, "GOOSE_MODE: chat`nGOOSE_ENABLE_CODE_EXECUTION: false`n", $utf8NoBom)
 } else {
   if (-not (Select-String -LiteralPath $gooseConfig -Pattern '^GOOSE_MODE:' -Quiet)) {
     Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_MODE: chat"
@@ -93,7 +95,8 @@ if (-not $nodeExe) {
   Write-Warning "Daemon task was not registered because the DPAPI vault or loader is missing at $WorkspaceRoot. Configure the local vault first, then rerun setup."
 } else {
   $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
-  if (-not $pwshExe) { $pwshExe = 'pwsh.exe' }
+  if (-not $pwshExe) { $pwshExe = (Get-Command powershell.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source) }
+  if (-not $pwshExe) { $pwshExe = 'powershell.exe' }
   $cmd = ". '$dpapiLoader' -Name 'BRIDGE_MASTER_TOKEN' -AsEnv; `$env:BRIDGE_SECRET = `$env:BRIDGE_MASTER_TOKEN; & '$nodeExe' '$daemonScript'"
   $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $repoRoot
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable

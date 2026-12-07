@@ -11,13 +11,12 @@ export const semaphore = new ProviderSemaphore();
 export const circuitBreaker = new ProviderCircuitBreaker();
 
 const aliases = { agy: 'antigravity', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh' };
-const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
+const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
   const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
-    for (const candidate of ['chatgpt', 'goose', 'dsh', 'gemini', 'workers-ai']) {
-      if (isReadOnly && !executeProvider && !runner && candidate === 'antigravity') continue;
+    for (const candidate of ['chatgpt', 'goose', 'dsh']) {
       try {
         const result = executeProvider
           ? await executeProvider(candidate, task, { mode, ...options })
@@ -72,7 +71,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       ? { GOOSE_MODE: 'chat', GOOSE_ENABLE_CODE_EXECUTION: 'false', GEMINI_CLI_TRUST_WORKSPACE: 'false' }
       : {};
     const result = await routeTask(task, {
-      targetAgent: provider === 'antigravity' ? 'agy' : provider,
+      targetAgent: canonical === 'antigravity' ? 'agy' : canonical,
       mode,
       readOnly: isReadOnly,
       ...options,

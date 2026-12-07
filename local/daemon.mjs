@@ -13,13 +13,31 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
 const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
+const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'plan', 'review']);
+
+function stripCloudFallbackPrefix(output) {
+  return String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
+}
+
+function isFalseLikeFlag(val) {
+  return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
+}
 
 function parseProviderOutputEnvelope(output) {
-  const text = String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
+  const text = stripCloudFallbackPrefix(output);
   try {
     const fenced = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
-    const value = JSON.parse(fenced?.[1] ?? text);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    const raw = fenced?.[1] ?? text;
+    const value = JSON.parse(raw);
+    if (value === null || value === '' || (Array.isArray(value) && value.length === 0)) {
+      return { __empty_json__: true };
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const entries = Object.entries(value);
+      if (entries.length === 0) return { __empty_json__: true };
+      return Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
+    }
+    return null;
   } catch {
     return null;
   }
@@ -27,6 +45,7 @@ function parseProviderOutputEnvelope(output) {
 
 function providerEnvelopeFailure(envelope) {
   if (!envelope) return null;
+  if (envelope.__empty_json__) return 'Provider returned empty JSON payload';
   const errorText = typeof envelope.error === 'string'
     ? envelope.error.trim()
     : envelope.error && typeof envelope.error === 'object'
@@ -34,7 +53,7 @@ function providerEnvelopeFailure(envelope) {
       : '';
   if (errorText) return errorText;
 
-  if (envelope.exit_code !== undefined && envelope.exit_code !== null && Number(envelope.exit_code) !== 0) {
+  if (typeof envelope.exit_code === 'number' && envelope.exit_code !== 0) {
     return `Provider output reported exit_code=${String(envelope.exit_code)}`;
   }
 
@@ -152,23 +171,28 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   }
   const lease = job.lease_token;
   const task = String(job.payload?.task ?? job.decision?.task ?? '');
-  const mode = job.decision?.mode === 'builder-reviewer' ? 'builder-reviewer' : (job.decision?.mode === 'council' ? 'council' : 'ask');
+  const requestedMode = String(job.decision?.mode ?? 'ask').toLowerCase();
+  const mode = SUPPORTED_MODES.has(requestedMode) ? requestedMode : 'ask';
   const provider = job.target_agent && job.target_agent !== 'auto' ? job.target_agent : 'auto';
   const started = Date.now();
+  const abortController = new AbortController();
   let heartbeatInFlight = false;
   let leaseLost = false;
   const heartbeat = async () => {
     if (heartbeatInFlight || leaseLost || lease == null) return;
     heartbeatInFlight = true;
     try { await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 }); }
-    catch { leaseLost = true; }
+    catch {
+      leaseLost = true;
+      abortController.abort();
+    }
     finally { heartbeatInFlight = false; }
   };
   const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
   const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY];
   let result;
   try {
-    result = await route(task, { provider, mode });
+    result = await route(task, { provider, mode, signal: abortController.signal });
     const exitCode = result.exit_code ?? result.exitCode;
     if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) {
       const error = new Error(result.error || 'Provider command exited unsuccessfully');
@@ -177,16 +201,24 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       error.stdout = result.stdout ?? result.output ?? '';
       throw error;
     }
-    if (result.status === 'succeeded' && isHelperFailureOutput(result.output)) {
+    const strippedOutput = stripCloudFallbackPrefix(result.output);
+    if (result.status === 'succeeded' && isHelperFailureOutput(strippedOutput)) {
       throw new Error(String(result.output ?? '').trim() || 'Provider returned empty output');
     }
     if (result.status === 'succeeded') {
       const verdict = parseProviderOutputEnvelope(result.output);
-      if (verdict?.approved === false || verdict?.ok === false) {
+      if (isFalseLikeFlag(verdict?.approved) || isFalseLikeFlag(verdict?.ok) || /"(?:approved|ok)"\s*:\s*(?:false|"false")\b/i.test(strippedOutput)) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       } else {
-        const indicatorMatch = !verdict && EXPLICIT_ERROR_INDICATOR_RE.exec(String(result.output ?? ''));
-        const failure = providerEnvelopeFailure(verdict) || (indicatorMatch ? String(result.output).trim().split(/\r?\n/)[0] : null);
+        const indicatorMatch = !verdict && EXPLICIT_ERROR_INDICATOR_RE.exec(strippedOutput);
+        const refusalMatch = !verdict && strippedOutput.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(strippedOutput);
+        const verdictRejected = !verdict && /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(strippedOutput);
+        const inlineExit = !verdict && /"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(strippedOutput);
+        const failure = providerEnvelopeFailure(verdict)
+          || (indicatorMatch ? strippedOutput.split(/\r?\n/)[0] : null)
+          || (refusalMatch ? 'Model refused task execution' : null)
+          || (verdictRejected ? 'Provider output reported VERDICT/STATUS: REJECTED' : null)
+          || (inlineExit ? 'Provider output reported non-zero exit_code' : null);
         if (failure) {
           result = {
             status: 'failed',
@@ -327,10 +359,17 @@ async function main() {
   await mkdir(logDir, { recursive: true });
   let wakeRequested = true;
   let draining = false;
+  let stopped = false;
   let lastPoll = 0;
-  createDaemonWebSocketClient({ secret, onWake: () => { wakeRequested = true; } });
+  const wsClient = createDaemonWebSocketClient({ secret, onWake: () => { wakeRequested = true; } });
+  const shutdown = () => {
+    stopped = true;
+    wsClient.close();
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   const runDrain = async () => {
-    if (draining) return;
+    if (draining || stopped) return;
     draining = true;
     try {
       const count = await drainConcurrentJobs({ secret, onResult: async result => {
@@ -341,7 +380,7 @@ async function main() {
       if (count === 0) lastPoll = Date.now();
     } finally { draining = false; }
   };
-  for (;;) {
+  while (!stopped) {
     try {
       const now = Date.now();
       if (wakeRequested || now - lastPoll >= 60_000) {

@@ -153,7 +153,15 @@ export async function processOne(secret, options = {}) {
         cwd: options.cwd ?? process.cwd(),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        env: { ...process.env, TEMP: tempDir, TMP: tempDir, BRIDGE_STATE_DIR: stateDir, BRIDGE_TEMP_DIR: tempDir, NPM_CONFIG_CACHE: npmCacheDir },
+        env: {
+          ...process.env,
+          ...(process.platform === 'win32' && !process.env.CODEX_HOME ? { CODEX_HOME: 'E:\\AI-Workspace\\codex-home' } : {}),
+          TEMP: tempDir,
+          TMP: tempDir,
+          BRIDGE_STATE_DIR: stateDir,
+          BRIDGE_TEMP_DIR: tempDir,
+          NPM_CONFIG_CACHE: npmCacheDir,
+        },
       });
       let stdout = '';
       let stderr = '';
@@ -188,7 +196,18 @@ export async function processOne(secret, options = {}) {
       output = String(routed ?? '');
     }
     if (!output.trim()) throw new Error('Router returned empty output');
-    if (RUNTIME_FAILURE_RE.test(output)) throw new Error(`Router returned provider runtime error: ${safeDiagnostic(output)}`);
+    const cleanedOut = output.replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '').trim();
+    if (RUNTIME_FAILURE_RE.test(cleanedOut) || /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im.test(cleanedOut) || /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(cleanedOut)) {
+      throw new Error(`Router returned provider runtime error: ${safeDiagnostic(cleanedOut)}`);
+    }
+    try {
+      const parsedOut = JSON.parse(cleanedOut);
+      if (parsedOut === null || parsedOut === '' || (Array.isArray(parsedOut) && parsedOut.length === 0) || (typeof parsedOut === 'object' && !Array.isArray(parsedOut) && (Object.keys(parsedOut).length === 0 || parsedOut.approved === false || parsedOut.ok === false || (parsedOut.error != null && parsedOut.error !== false && String(parsedOut.error).trim() !== '')))) {
+        throw new Error(`Provider envelope declined or reported failure: ${safeDiagnostic(cleanedOut)}`);
+      }
+    } catch (jsonErr) {
+      if (jsonErr instanceof Error && jsonErr.message.startsWith('Provider envelope')) throw jsonErr;
+    }
     ok = true;
   } catch (cause) {
     error = safeDiagnostic(cause?.message ?? cause);
@@ -228,7 +247,10 @@ export async function processOne(secret, options = {}) {
       execution_plane: 'local-daemon',
       latency_ms: latencyMs,
     });
-    if (completion?.updated !== true) throw new Error('Bridge rejected job completion');
+    const expectedStatuses = ok ? ['succeeded'] : (blocked ? ['blocked'] : ['retry_wait', 'dead_letter']);
+    if (completion?.updated !== true || (completion.status && !expectedStatuses.includes(completion.status))) {
+      throw new Error(`Bridge rejected job completion (${completion?.status ?? 'unacknowledged'})`);
+    }
   } catch (completeErr) {
     if (useAtomicPending) await removeFile(pendingFile, { force: true }).catch(() => {});
     throw completeErr;
@@ -272,11 +294,11 @@ async function main() {
     const additions = [
       process.env.GOOSE_BIN_DIR ?? 'E:\\Downloads\\Goose\\resources\\bin',
       process.env.BRIDGE_NPM_GLOBAL ?? 'E:\\AI-Workspace\\npm-global',
-      path.join(process.env.USERPROFILE ?? '', '.local', 'bin'),
       path.join(process.env.APPDATA ?? '', 'npm'),
     ];
+    const trailing = [path.join(process.env.USERPROFILE ?? '', '.local', 'bin')];
     const seen = new Set();
-    process.env.PATH = [...additions, ...inherited].filter(dir => {
+    process.env.PATH = [...additions, ...inherited, ...trailing].filter(dir => {
       if (!dir) return false;
       const key = dir.toLowerCase();
       if (seen.has(key)) return false;
