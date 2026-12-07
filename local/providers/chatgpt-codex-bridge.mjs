@@ -40,9 +40,15 @@ async function collectDiff(worktree) {
 async function reviewDiff(diff) {
   const reviewerProviders = PROVIDERS.filter(provider => provider.name !== 'codex');
   const prompt = `Review this Git diff only. Reply with strict JSON: {"approved":boolean,"feedback":"..."}. Reject unresolved defects.\n\n${diff.slice(0, 12_000)}`;
-  const verdict = await routeTask(prompt, { providers: reviewerProviders });
+  const verdict = await routeTask(prompt, {
+    providers: reviewerProviders,
+    readOnly: true,
+    env: { GOOSE_MODE: 'chat', GOOSE_ENABLE_CODE_EXECUTION: 'false', GEMINI_CLI_TRUST_WORKSPACE: 'false' },
+  });
   try {
-    const parsed = JSON.parse(verdict.output.trim());
+    const raw = String(verdict.output ?? '').trim();
+    const fenced = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(raw);
+    const parsed = JSON.parse(fenced?.[1] ?? raw);
     return { approved: parsed.approved === true, feedback: String(parsed.feedback ?? '') };
   } catch { return { approved: false, feedback: 'Reviewer did not return valid JSON' }; }
 }

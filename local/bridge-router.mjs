@@ -4,7 +4,7 @@ import { runChatgptCodex } from './providers/chatgpt-codex-bridge.mjs';
 import { runDshHarness } from './providers/dsh-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './lib/resilience.mjs';
 import { sanitizeProviderError } from './lib/resilience.mjs';
-import { routeTask } from '../scripts/bridge-router.mjs';
+import { routeTask, runParallelResearch, runAutonomousPipeline } from '../scripts/bridge-router.mjs';
 
 export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
 export const semaphore = new ProviderSemaphore();
@@ -21,7 +21,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         const result = executeProvider
           ? await executeProvider(candidate, task, { mode, ...options })
           : await routeLocalTask(task, { provider: candidate, mode, runner, ...options });
-        if (result.status === 'succeeded' || result.status === 'blocked') return result;
+        if (result.status === 'succeeded') return result;
+        if (result.status === 'blocked' && mode !== 'builder-reviewer') return result;
+        if (result.status === 'blocked' && (candidate === 'chatgpt' || candidate === 'codex')) return result;
         failures.push(`${candidate}: ${result.error ?? result.reason ?? 'failed'}`);
       } catch (error) {
         failures.push(`${candidate}: ${error.message}`);
@@ -70,14 +72,31 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     const readOnlyEnv = isReadOnly
       ? { GOOSE_MODE: 'chat', GOOSE_ENABLE_CODE_EXECUTION: 'false', GEMINI_CLI_TRUST_WORKSPACE: 'false' }
       : {};
-    const result = await routeTask(task, {
-      targetAgent: canonical === 'antigravity' ? 'agy' : canonical,
-      mode,
-      readOnly: isReadOnly,
-      ...options,
-      env: { ...readOnlyEnv, ...(options.env ?? {}) },
-    });
-    return { status: 'succeeded', provider: result.provider, output: result.output };
+    if (mode === 'parallel-research' && !options.runProvider && !runner) {
+      const pr = await runParallelResearch(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...(options.env ?? {}) } });
+      return { status: 'succeeded', provider: canonical, output: JSON.stringify(pr) };
+    }
+    if (mode === 'autonomous-pipeline' && !options.runProvider && !runner) {
+      const ap = await runAutonomousPipeline(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...(options.env ?? {}) } });
+      return { status: 'succeeded', provider: canonical, output: JSON.stringify(ap) };
+    }
+    try {
+      const result = await routeTask(task, {
+        targetAgent: canonical === 'antigravity' ? 'agy' : canonical,
+        mode,
+        readOnly: isReadOnly,
+        ...(runner ? { runProvider: runner } : {}),
+        ...options,
+        env: { ...readOnlyEnv, ...(options.env ?? {}) },
+      });
+      return { status: 'succeeded', provider: result.provider, output: result.output };
+    } catch (err) {
+      const providerFault = /timeout|timed out|quota|429|rate[_ ]?limit|ENOENT|spawn|circuit|CreateProcessWithLogonW|provisioning service|local execution helper|unavailable|cooldown/i.test(err?.message || '');
+      if (typeof err?.exitCode === 'number' && err.exitCode !== 0 && !providerFault) {
+        err.isTaskFailure = true;
+      }
+      throw err;
+    }
   }));
 }
 

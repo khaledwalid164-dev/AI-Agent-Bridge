@@ -22,7 +22,9 @@ $dshHome = 'E:\AI-Workspace\dsh\.dsh'
 $dshEntry = 'E:\AI-Workspace\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js'
 $repoRoot = Resolve-DshBridgeRepoRoot -ScriptRoot $PSScriptRoot -PreferredPath $BridgeRepo
 $pushedRepo = $false
-if ((Get-Location).Path -notlike "$repoRoot*" -and (Test-Path -LiteralPath $repoRoot)) {
+$resolvedLocation = [System.IO.Path]::GetFullPath((Get-Location).Path).TrimEnd('\')
+$resolvedRepoRoot = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
+if (($resolvedLocation -ne $resolvedRepoRoot -and -not $resolvedLocation.StartsWith("$resolvedRepoRoot\", [System.StringComparison]::OrdinalIgnoreCase)) -and (Test-Path -LiteralPath $repoRoot)) {
   Push-Location -LiteralPath $repoRoot
   $pushedRepo = $true
 }
@@ -41,7 +43,10 @@ if (Test-Path -LiteralPath $vaultPath) {
   )
   try {
     $parsed = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
-    foreach ($key in @('ZAI_API_KEY', 'NVIDIA_NIM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY')) {
+    $nimAllowed = ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1')
+    $loadedKeys = @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'GROQ_API_KEY')
+    if ($nimAllowed) { $loadedKeys += 'NVIDIA_NIM_API_KEY' }
+    foreach ($key in $loadedKeys) {
       $prop = $parsed.PSObject.Properties[$key]
       if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
         [Environment]::SetEnvironmentVariable($key, [string]$prop.Value, 'Process')
@@ -69,7 +74,20 @@ $syncRunner = {
 $syncResult = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'session-start' -Repo $repoRoot -Runner $syncRunner
 if ($syncResult.Succeeded) { Write-Output $syncResult.Message } else { Write-Warning $syncResult.Message }
 
-$taskText = Get-DshTaskInput -Prompt $Prompt -ReadInput { [Console]::In.ReadToEnd() }
+if ($Provider -eq 'sambanova') {
+  throw 'SambaNova is excluded under the $0 no-card rule'
+}
+if ($Provider -eq 'nvidia-nim') {
+  if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -ne '1' -or [string]::IsNullOrWhiteSpace($env:NVIDIA_NIM_API_KEY)) {
+    throw 'DSH_NVIDIA_NIM_FREE_ENDPOINT=1 and NVIDIA_NIM_API_KEY are required to use NVIDIA free NIM endpoint'
+  }
+  if ($Model -and $Model -notin @('nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3.5-super-vl-120b-a12b')) {
+    throw "NVIDIA NIM model is not in the verified free-endpoint allowlist: $Model"
+  }
+}
+
+$interactiveLaunch = (-not $Prompt) -and (-not [Console]::IsInputRedirected)
+$taskText = if ($interactiveLaunch) { '' } else { Get-DshTaskInput -Prompt $Prompt -ReadInput { [Console]::In.ReadToEnd() } }
 $tierWasExplicit = $PSBoundParameters.ContainsKey('TaskTier')
 $selectedTier = Resolve-DshTaskTier -ExplicitTier $TaskTier -WasExplicit $tierWasExplicit -ProcessTier $env:DSH_TASK_TIER
 
@@ -92,7 +110,27 @@ try {
   $null = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'stop' -Repo $repoRoot -Runner $syncRunner
   throw
 }
-if ($attempts.Count -eq 0) { $attempts = @([pscustomobject]@{ provider = ''; model = '' }) }
+if ($attempts.Count -eq 0) {
+  $null = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'stop' -Repo $repoRoot -Runner $syncRunner
+  if ($pushedRepo) { Pop-Location }
+  throw 'No BYOK provider configured; refusing the DSH default credential path'
+}
+
+if ($interactiveLaunch) {
+  $cand = $attempts[0]
+  if ($cand.provider) { $env:DSH_DEFAULT_PROVIDER = [string]$cand.provider } else { Remove-Item Env:DSH_DEFAULT_PROVIDER -ErrorAction SilentlyContinue }
+  if ($cand.model) { $env:DSH_DEFAULT_MODEL = [string]$cand.model } else { Remove-Item Env:DSH_DEFAULT_MODEL -ErrorAction SilentlyContinue }
+  try {
+    & node $dshEntry --profile headless --permission-mode $PermissionMode --approval-policy $ApprovalPolicy
+    $code = $LASTEXITCODE
+  } finally {
+    Remove-Item Env:_DSH_TASK, Env:_DSH_MODE, Env:_DSH_TIER -ErrorAction SilentlyContinue
+    $stopResult = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'stop' -Repo $repoRoot -Runner $syncRunner
+    if ($stopResult.Succeeded) { Write-Output $stopResult.Message } else { Write-Warning $stopResult.Message }
+    if ($pushedRepo) { Pop-Location }
+  }
+  exit $code
+}
 
 $argsList = @($dshEntry, '--profile', 'headless', '--permission-mode', $PermissionMode, '--approval-policy', $ApprovalPolicy, '-')
 try {

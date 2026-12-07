@@ -321,3 +321,20 @@ test('local daemon preserves router mode and rejects empty JSON, VERDICT: REJECT
   }
   assert.ok(seenModes.every(m => m === 'router'));
 });
+
+test('auto routing in builder-reviewer mode preserves Codex block instead of falling back', async () => {
+  let fallbackCalled = false;
+  const result = await routeLocalTask('refactor module', {
+    mode: 'builder-reviewer',
+    provider: 'auto',
+    allowWrite: true,
+    builderRun: async () => ({ approved: false, feedback: 'Needs tests' }),
+    runner: async () => {
+      fallbackCalled = true;
+      return 'should not fall back to non-isolated provider';
+    },
+  });
+  assert.equal(fallbackCalled, false);
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.approved, false);
+});

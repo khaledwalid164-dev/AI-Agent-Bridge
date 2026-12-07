@@ -315,6 +315,41 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   assert.equal(failoverRes.status, 'succeeded');
   assert.equal(failoverRes.output, 'DSH_FAILOVER_OK');
   assert.deepEqual(seenAttempts, ['zai/glm-4.7-flash', 'zai/glm-4.5-flash']);
+
+  // Exit-code-0 dsh CLI errors (503 / 413 TPM) must fail over cleanly in read-only mode
+  const exit0DshAttempts = [];
+  const exit0Recovered = await runDshHarness('Complex security audit', {
+    useVault: false,
+    syncLive: false,
+    env: { GEMINI_API_KEY: 'gem-ok', ZAI_API_KEY: 'zai-ok' },
+    runner: async (_spec, _prompt, opts) => {
+      exit0DshAttempts.push(`${opts.env.DSH_DEFAULT_PROVIDER}/${opts.env.DSH_DEFAULT_MODEL}`);
+      if (exit0DshAttempts.length === 1) return 'dsh: SERVER: {"error":{"code":503,"status":"UNAVAILABLE"}}';
+      if (exit0DshAttempts.length === 2) return 'dsh: CONTEXT_WINDOW_EXCEEDED: 413: tokens per minute (TPM)';
+      return 'RECOVERED_AFTER_EXIT0_DSH_ERR';
+    },
+  });
+  assert.equal(exit0Recovered.status, 'succeeded');
+  assert.equal(exit0Recovered.output, 'RECOVERED_AFTER_EXIT0_DSH_ERR');
+  assert.deepEqual(exit0DshAttempts, [
+    'google/gemini-3.6-flash',
+    'google/gemini-3-flash-preview',
+    'zai/glm-4.7-flash',
+  ]);
+
+  // Explicit provider/model override outside the tier pool works when its BYOK key exists
+  const explicitOverrideRes = await runDshHarness('Summarize normal task', {
+    useVault: false,
+    syncLive: false,
+    env: {
+      OPENAI_API_KEY: 'openai-ok',
+      DSH_DEFAULT_PROVIDER: 'openai',
+      DSH_DEFAULT_MODEL: 'gpt-4.1-mini',
+    },
+    runner: async () => 'EXPLICIT_OVERRIDE_OK',
+  });
+  assert.equal(explicitOverrideRes.status, 'succeeded');
+  assert.equal(explicitOverrideRes.output, 'EXPLICIT_OVERRIDE_OK');
 });
 
 test('v35 DSH NIM free endpoints are opt-in, quota-safe, and have an explicit free-tier fallback', async () => {
@@ -517,6 +552,43 @@ test('DSH never replays a timed-out write when the first provider outcome is unk
     });
     assert.equal(result.status, 'failed');
     assert.equal(calls, 1);
+  } finally {
+    for (const key of managedKeys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
+
+test('DSH fails over on pre-turn quota/overload without replaying mid-turn timeouts, and prioritizes zai before groq', async () => {
+  const seq = buildDshFailoverSequence({
+    task: 'Deeply audit the entire codebase',
+    mode: 'ask',
+    env: { GROQ_API_KEY: 'gsk_fixture', ZAI_API_KEY: 'zai_fixture', GEMINI_API_KEY: 'gem_fixture' },
+  });
+  const providers = seq.map(entry => entry.provider);
+  assert.ok(providers.includes('zai') && providers.includes('groq'));
+  assert.ok(providers.indexOf('zai') < providers.indexOf('groq'));
+  assert.ok(!providers.includes('sambanova'));
+
+  const managedKeys = ['DSH_TASK_TIER', 'DSH_DEFAULT_PROVIDER', 'DSH_DEFAULT_MODEL', 'BRIDGE_ALLOW_WRITE', 'NVIDIA_NIM_API_KEY', 'ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY'];
+  const previous = Object.fromEntries(managedKeys.map(key => [key, process.env[key]]));
+  try {
+    for (const key of managedKeys) delete process.env[key];
+    process.env.BRIDGE_ALLOW_WRITE = '1';
+    process.env.DSH_TASK_TIER = 'unlimited';
+    let calls = 0;
+    const result = await runDshHarness('write fixture file', {
+      mode: 'autonomous-pipeline', useVault: false, syncLive: false,
+      env: { ZAI_API_KEY: 'fixture-zai', GEMINI_API_KEY: 'fixture-gemini' },
+      runner: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('dsh: QUOTA_EXCEEDED: free tier limit reached before turn');
+        return 'Recovered on fallback provider';
+      },
+    });
+    assert.equal(result.status, 'succeeded');
+    assert.equal(calls, 2);
   } finally {
     for (const key of managedKeys) {
       if (previous[key] === undefined) delete process.env[key];

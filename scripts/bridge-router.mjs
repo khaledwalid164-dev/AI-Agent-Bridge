@@ -277,7 +277,12 @@ export async function runProvider(provider, task, options = {}) {
   }
 
   const env = buildSanitizedChildEnv(provider.name, options.env, options.readOnly === true);
-  if (platform === 'win32') delete env.TERM;
+  if (platform === 'win32') {
+    delete env.TERM;
+    if (provider.name === 'codex' && !env.CODEX_HOME && existsSync('E:\\AI-Workspace\\codex-home')) {
+      env.CODEX_HOME = 'E:\\AI-Workspace\\codex-home';
+    }
+  }
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
   const useStdinPipe = ['codex', 'dsh', 'goose', 'gemini', 'ollama'].includes(provider.name);
   try {
@@ -287,15 +292,26 @@ export async function runProvider(provider, task, options = {}) {
       let stdout = '';
       let stderr = '';
       let timedOut = false;
+      let aborted = false;
+      const onAbort = () => {
+        aborted = true;
+        terminateChildTree(child, platform);
+      };
+      if (options.signal) {
+        if (options.signal.aborted) onAbort();
+        else options.signal.addEventListener('abort', onAbort, { once: true });
+      }
       const timer = setTimeout(() => {
         timedOut = true;
         terminateChildTree(child, platform);
       }, timeoutMs);
       child.stdout?.on('data', chunk => { stdout += chunk; });
       child.stderr?.on('data', chunk => { stderr += chunk; });
-      child.on('error', err => { clearTimeout(timer); reject(err); });
+      child.on('error', err => { clearTimeout(timer); options.signal?.removeEventListener?.('abort', onAbort); reject(err); });
       child.on('close', code => {
         clearTimeout(timer);
+        options.signal?.removeEventListener?.('abort', onAbort);
+        if (aborted) return reject(new Error(`${provider.name} aborted due to lost lease or cancellation`));
         if (timedOut) return reject(new Error(`${provider.name} timed out after ${timeoutMs}ms`));
         if (code !== 0) {
           const combined = [stderr.trim(), stdout.trim()].filter(Boolean).join('\n') || `${provider.name} exited ${code}`;

@@ -98,6 +98,15 @@ try {
   Assert-Equal $retryResult.Attempts 2 'retry count is recorded'
   Assert-Equal ($retryTasks -join '|') "$task|$task" 'one captured task string is reused across retry'
 
+  $exit0Trap = Invoke-DshAttempts -Task $task -PermissionMode 'read-only' -Attempts @([pscustomobject]@{ provider = 'groq' }, [pscustomobject]@{ provider = 'zai' }) -Runner {
+    param($promptText, $candidate, $index)
+    if ($index -eq 0) { [pscustomobject]@{ ExitCode = 0; Output = "dsh: CONTEXT_WINDOW_EXCEEDED: 413: tokens per minute (TPM)" } }
+    else { [pscustomobject]@{ ExitCode = 0; Output = 'recovered_after_exit0_trap' } }
+  }
+  Assert-True $exit0Trap.Succeeded 'exit-0 dsh error prefix triggers read-only failover to recovery'
+  Assert-Equal $exit0Trap.Attempts 2 'exit-0 dsh error prefix records second attempt'
+  Assert-Equal $exit0Trap.Output 'recovered_after_exit0_trap' 'exit-0 failover preserves recovered output'
+
   $writeCalls = [ref]0
   $writeResult = Invoke-DshAttempts -Task $task -PermissionMode 'workspace-write' -Attempts @([pscustomobject]@{ provider = 'first' }, [pscustomobject]@{ provider = 'second' }) -Runner {
     param($promptText, $candidate, $index)
