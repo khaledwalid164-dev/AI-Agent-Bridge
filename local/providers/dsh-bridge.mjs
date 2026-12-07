@@ -82,10 +82,10 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
         { provider: 'google', model: 'gemini-3.6-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
-        { provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+        { provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' },
       ]
     : [
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
@@ -129,6 +129,7 @@ export function buildDshArgs({ readOnly = true } = {}) {
 
 export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnly = true, dshHome = baseEnv.DSH_HOME || DEFAULT_DSH_HOME, task = '', mode = 'ask', strength = 'auto' } = {}) {
   const sanitized = buildSanitizedChildEnv('dsh', extraEnv, readOnly);
+  delete sanitized.SAMBANOVA_API_KEY;
   const mergedProviderEnv = { ...baseEnv, ...extraEnv, ...sanitized };
   const nvidiaNimEnabled = hasNvidiaNimFreeOptIn(mergedProviderEnv);
   if (nvidiaNimEnabled) {
@@ -143,6 +144,9 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   }
   const explicitProvider = extraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER;
   const explicitModel = extraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL;
+  if (explicitProvider === 'sambanova') {
+    throw new Error('SambaNova is excluded under the $0 no-card rule');
+  }
   if (explicitProvider === 'nvidia-nim' && !nvidiaNimEnabled) {
     throw new Error(`${NVIDIA_NIM_FREE_OPT_IN}=1 and NVIDIA_NIM_API_KEY are required to use NVIDIA's free NIM endpoint`);
   }
@@ -156,8 +160,9 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   sanitized.DSH_TELEMETRY_MODE = baseEnv.DSH_TELEMETRY_MODE || 'DISABLED';
   sanitized.FASTMCP_CHECK_FOR_UPDATES = 'off';
   sanitized.PYTHONUNBUFFERED = '1';
-  // Forward only configured BYOK LLM provider keys (never bridge master, HMAC, or external connector tokens).
+  // Forward only configured BYOK LLM provider keys (never bridge master, HMAC, SambaNova, or external connector tokens).
   for (const key of DSH_BYOK_KEYS) {
+    if (key === 'SAMBANOVA_API_KEY') continue;
     if (key === 'NVIDIA_NIM_API_KEY' && !nvidiaNimEnabled) continue;
     if (typeof extraEnv[key] === 'string' && extraEnv[key]) {
       sanitized[key] = extraEnv[key];
@@ -189,6 +194,7 @@ export async function runDshHarness(task, {
   baseEnv = process.env,
   env: extraEnv = {},
   timeoutMs = 120_000,
+  signal,
   platform = process.platform,
   exists = existsSync,
   spawn,
@@ -212,12 +218,29 @@ export async function runDshHarness(task, {
   };
   const syncRepo = cwd && existsSync(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
 
-  const explicitOverride = Boolean(mergedExtraEnv.DSH_DEFAULT_PROVIDER || mergedExtraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_MODEL);
+  const DSH_PROVIDER_ENV_KEYS = {
+    'nvidia-nim': 'NVIDIA_NIM_API_KEY',
+    google: 'GEMINI_API_KEY',
+    zai: 'ZAI_API_KEY',
+    groq: 'GROQ_API_KEY',
+    openai: 'OPENAI_API_KEY',
+  };
+  const explicitProvider = mergedExtraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER || '';
+  const explicitModel = mergedExtraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL || '';
+  const explicitOverride = Boolean(explicitProvider || explicitModel);
   const sequence = buildDshFailoverSequence({ task, mode, env: childEnv, strength });
-  const candidates = explicitOverride
-    ? sequence.filter(item => (!childEnv.DSH_DEFAULT_PROVIDER || item.provider === childEnv.DSH_DEFAULT_PROVIDER)
-      && (!childEnv.DSH_DEFAULT_MODEL || item.model === childEnv.DSH_DEFAULT_MODEL)).slice(0, 1)
-    : sequence;
+  let candidates;
+  if (explicitOverride) {
+    const targetProvider = explicitProvider || childEnv.DSH_DEFAULT_PROVIDER || '';
+    const targetModel = explicitModel || childEnv.DSH_DEFAULT_MODEL || '';
+    const reqKey = DSH_PROVIDER_ENV_KEYS[targetProvider];
+    const hasKey = Boolean(reqKey && typeof childEnv[reqKey] === 'string' && childEnv[reqKey].trim().length > 0);
+    candidates = hasKey && targetProvider && targetModel
+      ? [{ provider: targetProvider, model: targetModel, tier: 'explicit' }]
+      : [];
+  } else {
+    candidates = sequence;
+  }
   if (!candidates.length) {
     const error = 'No BYOK provider configured; refusing the DSH default credential path';
     return {
@@ -242,6 +265,7 @@ export async function runDshHarness(task, {
           mode,
           readOnly,
           timeoutMs,
+          ...(signal ? { signal } : {}),
           platform,
           env: attemptEnv,
           ...(exists ? { exists } : {}),
@@ -264,9 +288,12 @@ export async function runDshHarness(task, {
           i = approvedFallback - 1;
           continue;
         }
-        const retryable = /RATE_LIMIT|QUOTA|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
+        const retryable = /RATE_LIMIT|QUOTA|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|\b413\b|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
+        const preTurnQuotaOrOverload = /(?:QUOTA|RATE_LIMIT|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|\b429\b|\b413\b|\b503\b|"code"\s*:\s*"1305"|overloaded)/i.test(msg)
+          && !/timeout|timed out|STREAM_CLOSED/i.test(msg)
+          && !/^\s*dsh:\s*tool\s*:/im.test(msg);
         // A timeout in workspace-write mode may hide an already-applied edit; never replay it.
-        if (!readOnly || !retryable || i + 1 >= attempts.length) break;
+        if ((!readOnly && !preTurnQuotaOrOverload) || !retryable || i + 1 >= attempts.length) break;
       }
     }
     throw lastError;

@@ -12,7 +12,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
 const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
-const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'plan', 'review']);
+const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'plan', 'review']);
 
 function stripCloudFallbackPrefix(output) {
   return String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
@@ -22,9 +22,10 @@ function isFalseLikeFlag(val) {
   return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
 }
 
-function explicitErrorIndicatorInProse(text) {
+function explicitErrorIndicatorLine(text) {
   const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
-  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
+  const m = EXPLICIT_ERROR_INDICATOR_RE.exec(prose);
+  return m ? m[0].trim() : null;
 }
 
 function parseProviderOutputEnvelope(output) {
@@ -52,9 +53,11 @@ function providerEnvelopeFailure(envelope) {
   if (envelope.__empty_json__) return 'Provider returned empty JSON payload';
   const errorText = typeof envelope.error === 'string'
     ? envelope.error.trim()
-    : envelope.error && typeof envelope.error === 'object'
-      ? JSON.stringify(envelope.error)
-      : '';
+    : (typeof envelope.error === 'boolean' || typeof envelope.error === 'number')
+      ? String(envelope.error)
+      : (envelope.error && typeof envelope.error === 'object')
+        ? JSON.stringify(envelope.error)
+        : '';
   if (errorText) return errorText;
 
   if (typeof envelope.exit_code === 'number' && envelope.exit_code !== 0) {
@@ -160,6 +163,16 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   if (!job) return null;
   const key = job.idempotency_key;
   if (CLOUD_ONLY_TARGET_AGENTS.has(job.target_agent)) {
+    if (job.lease_token != null) {
+      await request('/jobs/complete', secret, {
+        idempotency_key: key,
+        lease_token: job.lease_token,
+        ok: false,
+        error: `Cloud-only target_agent ${job.target_agent} cannot run on local daemon`,
+        provider: job.target_agent,
+        execution_plane: 'local-daemon',
+      }).catch(() => {});
+    }
     return { idempotency_key: key, status: 'skipped_cloud_only', skipped: true, target_agent: job.target_agent };
   }
   const lease = job.lease_token;
@@ -200,15 +213,15 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     }
     if (result.status === 'succeeded') {
       const verdict = parseProviderOutputEnvelope(result.output);
-      if (isFalseLikeFlag(verdict?.approved) || isFalseLikeFlag(verdict?.ok) || /"(?:approved|ok)"\s*:\s*(?:false|"false")\b/i.test(strippedOutput)) {
+      if (isFalseLikeFlag(verdict?.approved) || isFalseLikeFlag(verdict?.ok) || /"(?:approved|ok)"\s*:\s*(?:false\b|"false")/i.test(strippedOutput)) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       } else {
-        const indicatorMatch = !verdict && explicitErrorIndicatorInProse(strippedOutput);
-        const refusalMatch = !verdict && strippedOutput.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(strippedOutput);
-        const verdictRejected = !verdict && /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(strippedOutput);
-        const inlineExit = !verdict && /"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(strippedOutput);
+        const matchedIndicatorLine = explicitErrorIndicatorLine(strippedOutput);
+        const refusalMatch = strippedOutput.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(strippedOutput);
+        const verdictRejected = /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(strippedOutput);
+        const inlineExit = /"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(strippedOutput);
         const failure = providerEnvelopeFailure(verdict)
-          || (indicatorMatch ? strippedOutput.split(/\r?\n/)[0] : null)
+          || matchedIndicatorLine
           || (refusalMatch ? 'Model refused task execution' : null)
           || (verdictRejected ? 'Provider output reported VERDICT/STATUS: REJECTED' : null)
           || (inlineExit ? 'Provider output reported non-zero exit_code' : null);

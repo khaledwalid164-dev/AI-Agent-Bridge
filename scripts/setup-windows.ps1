@@ -38,6 +38,11 @@ if ($env:USERNAME) {
 
 $workspaceEnvironment = @{
   AI_BRIDGE_WORKSPACE = $WorkspaceRoot
+  CODEX_HOME = (Join-Path $WorkspaceRoot 'codex-home')
+  RTK_DB_PATH = (Join-Path $WorkspaceRoot 'state\rtk.db')
+  RTK_CONFIG_DIR = (Join-Path $WorkspaceRoot 'config\rtk')
+  UV_TOOL_DIR = (Join-Path $WorkspaceRoot 'uv-tools')
+  npm_config_prefix = (Join-Path $WorkspaceRoot 'npm-global')
   OLLAMA_MODELS = (Join-Path $WorkspaceRoot 'models')
   LLAMA_CACHE = (Join-Path $WorkspaceRoot 'models')
   HF_HOME = (Join-Path $WorkspaceRoot 'models')
@@ -97,7 +102,11 @@ if (-not $nodeExe) {
   $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
   if (-not $pwshExe) { $pwshExe = (Get-Command powershell.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source) }
   if (-not $pwshExe) { $pwshExe = 'powershell.exe' }
-  $cmd = ". '$dpapiLoader' -Name 'BRIDGE_MASTER_TOKEN' -AsEnv; `$env:BRIDGE_SECRET = `$env:BRIDGE_MASTER_TOKEN; & '$nodeExe' '$daemonScript'"
+  $quotedLoader = $dpapiLoader.Replace("'", "''")
+  $quotedNode = $nodeExe.Replace("'", "''")
+  $quotedDaemon = $daemonScript.Replace("'", "''")
+  $quotedWorkspace = $WorkspaceRoot.Replace("'", "''")
+  $cmd = "`$env:AI_BRIDGE_WORKSPACE = '$quotedWorkspace'; . '$quotedLoader' -Name 'BRIDGE_MASTER_TOKEN' -AsEnv; `$env:BRIDGE_SECRET = `$env:BRIDGE_MASTER_TOKEN; & '$quotedNode' '$quotedDaemon'"
   $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $repoRoot
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
   try {

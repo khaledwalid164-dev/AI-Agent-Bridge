@@ -37,7 +37,7 @@ function createFixtureRepo() {
 
 test('session-start writes LIVE_WORKSPACE_STATE json/md with key names only and no secrets', async t => {
   const repo = createFixtureRepo();
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
   const res = await runLiveSync({ repo, mode: 'session-start', harness: 'antigravity', workspaceRoot: tempRoot });
   assert.equal(res.pass, true);
   assert.match(res.summary, /\[LIVE-SYNC antigravity\]/);
@@ -53,7 +53,7 @@ test('session-start writes LIVE_WORKSPACE_STATE json/md with key names only and 
 
 test('pre-tool blocks mutating operations when partner holds active lock and auto-expires stale locks after 30m', async t => {
   const repo = createFixtureRepo();
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
   const now = new Date();
   writeFileSync(path.join(repo, '.agents/ACTIVE_LOCKS.json'), JSON.stringify({
     locks: [
@@ -137,8 +137,9 @@ test('mcp stdio mode preserves dsh and powershell harness defaults and locks acc
 
 test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc, and live_sync_handoff', async t => {
   const repo = createFixtureRepo();
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
   writeFileSync(path.join(repo, '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md'), '# A-to-Z Blueprint\nLine two\nLine three\n');
+  writeFileSync(path.join(repo, '.agents/SHORT.md'), 'only one line\n');
   writeFileSync(path.join(repo, '.env'), 'SECRET=never-expose\n');
   const requests = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
@@ -147,19 +148,21 @@ test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc
     JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '.env' } } }),
     JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '../outside.txt' } } }),
     JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'live_sync_handoff', arguments: { repo, message: 'DSH synced full project context' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '.agents/SHORT.md', start_line: 50, max_lines: 2 } } }),
   ].join('\n') + '\n';
   const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp', '--harness=dsh'], {
     input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
   });
   assert.equal(proc.status, 0, proc.stderr);
   const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
-  assert.equal(responses.length, 6);
+  assert.equal(responses.length, 7);
   const toolNames = responses[0].result.tools.map(tool => tool.name);
   assert.ok(toolNames.includes('live_sync_project_brief'));
   assert.ok(toolNames.includes('live_sync_read_doc'));
   assert.ok(toolNames.includes('live_sync_handoff'));
   const brief = JSON.parse(responses[1].result.content[0].text);
   assert.match(brief.summary, /\[LIVE-SYNC dsh\]/);
+  assert.match(brief.summary, /Goose/);
   assert.ok(brief.repo_map.agents_dir.includes('SYSTEM_BLUEPRINT_A_TO_Z.md'));
   const doc = JSON.parse(responses[2].result.content[0].text);
   assert.equal(doc.path, '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md');
@@ -171,6 +174,7 @@ test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc
   assert.match(handoff.recorded, /\(dsh\).*DSH synced full project context/);
   const logText = readFileSync(path.join(repo, '.agents/HANDOFF_LOG.md'), 'utf8');
   assert.match(logText, /DSH synced full project context/);
+  assert.equal(JSON.parse(responses[6].result.content[0].text).end_line, 2);
 });
 
 test('mcp stdio mode supports live_sync_chat_post and live_sync_chat_read with secret redaction', async t => {

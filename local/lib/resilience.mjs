@@ -4,6 +4,7 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'workers-ai',
   'gemini',
   'antigravity-cloud',
+  'gemini-api',
   'github-runner',
   'antigravity-runner',
   'chemeng-cloud',
@@ -16,6 +17,8 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
 ]);
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
+export const DSH_CLI_ERROR_RE = /(?:^|\r?\n)dsh:\s*(?:SERVER|QUOTA|RATE_LIMIT|CONTEXT_WINDOW_EXCEEDED|TIMEOUT|TRANSPORT|EMPTY_RESPONSE|MALFORMED_RESPONSE|ERROR)\s*:/i;
+export const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g;
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 export const TERMINAL_PROVIDER_ERROR_RE = /\bPI_AI_ERROR\b|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured/i;
 
@@ -24,8 +27,8 @@ export function isTerminalProviderError(value) {
 }
 
 export function isHelperFailureOutput(value) {
-  const text = String(value ?? '').trim();
-  if (!text || HELPER_FAILURE_RE.test(text) || PROSE_RUNTIME_FAILURE_RE.test(text)) return true;
+  const text = String(value ?? '').replace(INVISIBLE_UNICODE_RE, ' ').trim();
+  if (!text || HELPER_FAILURE_RE.test(text) || PROSE_RUNTIME_FAILURE_RE.test(text) || DSH_CLI_ERROR_RE.test(text)) return true;
   try {
     const parsed = JSON.parse(text);
     if (parsed && typeof parsed === 'object' && typeof parsed.exit_code === 'number' && parsed.exit_code !== 0) {

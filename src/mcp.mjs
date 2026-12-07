@@ -40,6 +40,13 @@ const TERMINAL_FALSE_SUCCESS_REASONS = new Set([
   'explicit_error_indicator',
   'empty_output',
   'empty_json_output',
+  'verdict_rejected',
+  'verdict_failed',
+  'verdict_failure',
+  'verdict_error',
+  'verdict_errored',
+  'verdict_cancelled',
+  'verdict_canceled',
 ]);
 
 function sanitizePublicJob(job) {
@@ -426,8 +433,9 @@ export async function handleMcpRequest({
       }
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {
-        if (typeof args.lease_id !== 'string' || !args.lease_id) throw new Error('lease_id is required');
-        const releaseOk = args.ok === undefined ? true : (args.ok === true || (args.ok !== false && String(args.ok).trim().toLowerCase() !== 'false'));
+        if (typeof args.lease_id !== 'string' || !args.lease_id.trim()) throw new Error('lease_id is required');
+        if (args.ok !== undefined && typeof args.ok !== 'boolean') throw new Error('ok must be boolean');
+        const releaseOk = args.ok === undefined ? true : args.ok;
         value = await doState.releaseEmail(args.lease_id, { ok: releaseOk, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
         if (!value.released) value = { error: 'Lease not found or already released' };
       } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
@@ -494,7 +502,7 @@ export async function handleMcpRequest({
           };
         }
       } else if (name === 'bridge_dispatch') {
-        if (typeof args.idempotency_key !== 'string' || !args.idempotency_key) throw new Error('idempotency_key is required');
+        if (typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim()) throw new Error('idempotency_key is required');
         const rawTask = args.task ?? args.prompt;
         validateTaskSize(rawTask);
         const mode = resolveValidMode(args.mode, extractCommandPrefix(rawTask));
@@ -512,15 +520,17 @@ export async function handleMcpRequest({
           ...(typeof args.approval_id === 'string' && args.approval_id ? { approval_id: args.approval_id } : {}),
         };
         value = await doState.dispatchEvent(
-          args.idempotency_key,
+          args.idempotency_key.trim(),
           'mcp',
           { task: rawTask, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(args.approval_id ? { approval_id: args.approval_id } : {}) },
           decision,
         );
         if (value?.blocked) value = { error: value.reason === 'approval_required' || value.reason === 'approval_invalid' ? 'HITL approval required or invalid' : 'Bridge control mode is STOPPED', status: value.status, reason: value.reason };
         else if (value?.queue_full) value = { error: 'QUEUE_FULL', queue_depth: value.queue_depth, max_queued: value.max_queued, retry_after_sec: 30 };
-        else if (targetAgent === 'muse') value = addMuseHandoffMetadata(value, targetAgent);
-        else await scheduleCloudExecutionIfEligible({ env, ctx, state, key: args.idempotency_key, decision, dispatchResult: value });
+        else {
+          const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: args.idempotency_key.trim(), decision, dispatchResult: value });
+          if (!ctx?.waitUntil) await pending;
+        }
       } else {
         return mcpJson({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });
       }

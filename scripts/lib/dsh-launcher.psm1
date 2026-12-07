@@ -220,15 +220,25 @@ function Invoke-DshAttempts {
   for ($index = 0; $index -lt $Attempts.Count; $index += 1) {
     $last = & $Runner $Task $Attempts[$index] $index
     $exitCode = if ($null -ne $last.PSObject.Properties['ExitCode']) { [int]$last.ExitCode } else { 1 }
-    if ($exitCode -eq 0) {
-      return [pscustomobject]@{ Succeeded = $true; ExitCode = 0; Output = [string]$last.Output; Attempts = $index + 1 }
+    $outText = [string]$last.Output
+    $dshErrorInOutput = $outText -match '(?im)(?:^|\r?\n)dsh:\s*(?:SERVER|QUOTA|RATE_LIMIT|CONTEXT_WINDOW_EXCEEDED|TIMEOUT|TRANSPORT|EMPTY_RESPONSE|MALFORMED_RESPONSE|ERROR)\s*:'
+    if ($exitCode -eq 0 -and -not $dshErrorInOutput) {
+      return [pscustomobject]@{ Succeeded = $true; ExitCode = 0; Output = $outText; Attempts = $index + 1 }
     }
-    $retryable = $PermissionMode -eq 'read-only' -and $index + 1 -lt $Attempts.Count -and
-      ([string]$last.Output -match 'RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable')
+    if ($exitCode -eq 0 -and $dshErrorInOutput) { $exitCode = 1 }
+    $isTimeoutOrStream = $outText -match 'timeout|timed out|STREAM_CLOSED'
+    $isPreExecutionRejection = ($outText -match 'RATE_LIMIT|QUOTA|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|"code"\s*:\s*"1305"|overloaded|\b413\b|\b429\b|\b503\b') -and -not $isTimeoutOrStream -and ($outText -notmatch '(?im)^\s*dsh:\s*tool\s*:')
+    $retryable = $index + 1 -lt $Attempts.Count -and (
+      ($PermissionMode -eq 'read-only' -and ($outText -match 'RATE_LIMIT|QUOTA|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|\b413\b|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|timeout|timed out|overloaded|unavailable')) -or
+      $isPreExecutionRejection
+    )
     if (-not $retryable) { break }
   }
-  $exitCode = if ($null -ne $last -and $null -ne $last.PSObject.Properties['ExitCode']) { [int]$last.ExitCode } else { 1 }
-  return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Output = [string]$last.Output; Attempts = [Math]::Min($Attempts.Count, $index + 1) }
+  if ($exitCode -eq 0 -and $null -ne $last -and ([string]$last.Output -match '(?im)(?:^|\r?\n)dsh:\s*(?:SERVER|QUOTA|RATE_LIMIT|CONTEXT_WINDOW_EXCEEDED|TIMEOUT|TRANSPORT|EMPTY_RESPONSE|MALFORMED_RESPONSE|ERROR)\s*:')) {
+    $exitCode = 1
+  }
+  if ($null -eq $last -or $null -eq $last.PSObject.Properties['ExitCode']) { $exitCode = 1 }
+  return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Output = $(if ($null -ne $last) { [string]$last.Output } else { '' }); Attempts = [Math]::Min($Attempts.Count, $index + 1) }
 }
 
 Export-ModuleMember -Function Resolve-DshBridgeRepoRoot, Get-DshCurrentProcessIdentity, Test-DshSameProcessIdentity, Get-DshProcessSnapshot, Get-DshOwnedProcessTree, Get-DshUncertainAppProcess, Test-DshFocusSucceeded, Assert-DshRestartReady, Confirm-DshRestartSequence, Invoke-DshAgentSync, Get-DshTaskInput, Resolve-DshTaskTier, Resolve-DshAttempts, Invoke-DshAttempts

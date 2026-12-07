@@ -5,7 +5,7 @@ const PEM_KEY_RE = new RegExp(`-----B${'EGIN'} [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S
 export function redactSensitiveText(value, secrets = [], maxLength = 500) {
   let text = String(value ?? '');
   for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length >= 6) text = text.replaceAll(secret, '[REDACTED]');
+    if (typeof secret === 'string' && secret.length >= 4) text = text.replaceAll(secret, '[REDACTED]');
   }
   text = text
     .replace(PEM_KEY_RE, '[PRIVATE_KEY_REDACTED]')
@@ -21,7 +21,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
-    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|passphrase|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|passphrase|pin|owner[_-]?pin|code[_-]?verifier|private[_-]?key|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
 }
 
@@ -29,9 +29,11 @@ export function timingSafeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const left = enc.encode(a);
   const right = enc.encode(b);
-  if (left.length !== right.length) return false;
-  let diff = 0;
-  for (let i = 0; i < left.length; i += 1) diff |= left[i] ^ right[i];
+  const len = Math.max(left.length, right.length);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < len; i += 1) {
+    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  }
   return diff === 0;
 }
 
@@ -177,9 +179,12 @@ function isBlockedIpv6(groups) {
   if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true;
   if (groups[0] === 0x2002 && isBlockedIpv4([groups[1] >> 8, groups[1] & 255, groups[2] >> 8, groups[2] & 255])) return true;
   if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
+  // ISATAP (RFC 5214): *::5efe:a.b.c.d or *::200:5efe:a.b.c.d embeds IPv4 in the final 32 bits.
+  if (groups[5] === 0x5efe && embeddedV4Blocked(groups[6], groups[7])) return true;
   return (groups[0] & 0xfe00) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 ||
     (groups[0] & 0xffc0) === 0xfec0 || (groups[0] & 0xff00) === 0xff00 ||
-    (groups[0] === 0x2001 && (groups[1] === 0 || groups[1] === 0x0db8 || (groups[1] === 2 && groups[2] === 0))) ||
+    (groups[0] === 0x2001 && (groups[1] === 0 || groups[1] === 0x0db8 || (groups[1] === 2 && groups[2] === 0) || (groups[1] >= 0x10 && groups[1] <= 0x2f))) ||
+    groups[0] === 0x5f00 ||
     (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0);
 }
 
@@ -203,5 +208,6 @@ export function assertPublicUrl(rawUrl) {
 }
 
 export async function safeFetch(url, init = {}) {
-  return fetch(assertPublicUrl(url), { ...init, redirect: 'manual' });
+  const signal = init.signal ?? (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(10_000) : undefined);
+  return fetch(assertPublicUrl(url), { ...init, ...(signal ? { signal } : {}), redirect: 'manual' });
 }

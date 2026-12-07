@@ -10,9 +10,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {
   const result = { mode: 'brief', harness: 'cli', repo: ROOT };
-  for (const item of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const item = argv[i];
     const match = /^--(mode|harness|repo)(?:=|$)(.*)$/.exec(item);
-    if (match) result[match[1]] = match[2] || argv[argv.indexOf(item) + 1] || '';
+    if (match) {
+      if (match[2]) result[match[1]] = match[2];
+      else { result[match[1]] = argv[i + 1] || ''; i += 1; }
+    }
   }
   return result;
 }
@@ -102,7 +106,7 @@ function walkFiles(root, relative = '', out = []) {
   for (const entry of entries) {
     const rel = path.posix.join(relative.replaceAll('\\', '/'), entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.wrangler') continue;
       out.push(...walkFiles(root, rel, []));
     } else out.push(rel);
   }
@@ -155,7 +159,7 @@ function checkWindowsEnv(invariant, env, errors) {
   const prefix = (invariant.windowsWorkspacePrefix ?? 'E:\\AI-Workspace\\').replace(/\//g, '\\').toLowerCase();
   for (const name of invariant.windowsWorkspaceEnv ?? []) {
     const value = env[name];
-    if (value && !value.replace(/\//g, '\\').toLowerCase().startsWith(prefix)) errors.push(`${name} must point under E:\\AI-Workspace`);
+    if (value && !path.win32.resolve(value).replace(/\//g, '\\').toLowerCase().startsWith(prefix)) errors.push(`${name} must point under E:\\AI-Workspace`);
   }
 }
 
@@ -164,7 +168,8 @@ function changedText(repo, mode, env) {
   if (mode === 'pre-commit') {
     chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
   } else if (mode === 'pre-push' || mode === 'ci') {
-    const base = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : (env.GITHUB_BASE_SHA || env.GITHUB_EVENT_BEFORE || 'origin/main');
+    const before = env.GITHUB_EVENT_BEFORE && !/^0+$/.test(env.GITHUB_EVENT_BEFORE) ? env.GITHUB_EVENT_BEFORE : '';
+    const base = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : (env.GITHUB_BASE_SHA || before || 'origin/main');
     chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', `${base}...HEAD`, '--']));
     if (!chunks[0]) chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD~1', 'HEAD', '--']));
   } else {
@@ -172,7 +177,8 @@ function changedText(repo, mode, env) {
     chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
   }
   const raw = chunks.filter(Boolean).join('\n');
-  return raw.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++ ')).join('\n');
+  return raw.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++ ')).join('\n')
+    .replace(/(?:^|\s)(?:2>&1|\*>)(?=\s|$)/g, ' ');
 }
 
 function checkDiff(repo, mode, invariant, env, errors) {
@@ -218,6 +224,7 @@ function checkSecurityCodeInvariants(repo, errors) {
   const checks = [
     ['src/worker.mjs', /CREATE TRIGGER\s+(?:IF NOT EXISTS\s+)?trg_no_false_success_update/i, 'Missing trg_no_false_success_update false-success trigger'],
     ['scripts/bridge-router.mjs', /['"]--sandbox['"],\s*['"]read-only['"]/, 'Missing --sandbox read-only guard in scripts/bridge-router.mjs'],
+    ['local/bridge-router.mjs', /read-only|sandbox/i, 'Missing read-only sandbox guard in local/bridge-router.mjs'],
     ['src/mcp.mjs', /\bhasRequiredScope\b/, 'Missing per-tool hasRequiredScope check in src/mcp.mjs'],
     ['src/security.mjs', /(?=[\s\S]*\bassertPublicUrl\b)(?=[\s\S]*0xfe00)/, 'Missing assertPublicUrl or IPv6 ULA 0xfe00 guard in src/security.mjs'],
   ];
@@ -226,6 +233,14 @@ function checkSecurityCodeInvariants(repo, errors) {
     if (!statSync(abs, { throwIfNoEntry: false })?.isFile()) continue;
     const text = readFileSync(abs, 'utf8');
     if (!pattern.test(text)) errors.push(message);
+  }
+  const providersDir = path.join(repo, 'local', 'providers');
+  if (statSync(providersDir, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const rel of walkFiles(repo, 'local/providers')) {
+      if (!/\.(?:mjs|cjs|js)$/.test(rel)) continue;
+      const text = readFileSync(path.join(repo, rel), 'utf8');
+      if (/\b(?:exec|spawn|execFile)\s*\(/.test(text) && !/read-only|sandbox/i.test(text)) errors.push(`Provider may lack read-only guard: ${rel}`);
+    }
   }
 }
 
