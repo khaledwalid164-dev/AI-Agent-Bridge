@@ -172,6 +172,7 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
       GEMINI_API_KEY: ['gemini', 'byok', 'fixture'].join('_'),
       OPENAI_API_KEY: ['openai', 'byok', 'fixture'].join('_'),
       NVIDIA_NIM_API_KEY: ['nvapi', 'byok', '123456'].join('-'),
+      DSH_NVIDIA_NIM_FREE_ENDPOINT: '1',
     },
     readOnly: true,
   });
@@ -182,6 +183,7 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   assert.equal(dshEnv.GEMINI_API_KEY, ['gemini', 'byok', 'fixture'].join('_'));
   assert.equal(dshEnv.OPENAI_API_KEY, ['openai', 'byok', 'fixture'].join('_'));
   assert.equal(dshEnv.NVIDIA_NIM_API_KEY, ['nvapi', 'byok', '123456'].join('-'));
+  assert.equal(dshEnv.DSH_NVIDIA_NIM_FREE_ENDPOINT, '1');
   assert.equal(dshEnv.DSH_PERMISSION_MODE, 'read-only');
   assert.equal(dshEnv.DSH_TELEMETRY_MODE, 'DISABLED');
   if (process.platform === 'win32') {
@@ -212,6 +214,37 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
     runner: async () => 'DSH_DIRECT_OK',
   });
   assert.equal(direct.status, 'succeeded');
+
+  const nvidiaKeyWithoutOptIn = buildDshChildEnv({
+    baseEnv: { NVIDIA_NIM_API_KEY: 'fixture-nim-key' },
+    readOnly: true,
+  });
+  assert.equal(nvidiaKeyWithoutOptIn.NVIDIA_NIM_API_KEY, undefined);
+  const forwardedFallback = buildDshChildEnv({
+    baseEnv: {
+      NVIDIA_NIM_API_KEY: 'fixture-nim-key',
+      DSH_NVIDIA_NIM_FREE_ENDPOINT: '1',
+      DSH_NVIDIA_NIM_FREE_FALLBACK: 'google',
+      GEMINI_API_KEY: 'fixture-gemini-key',
+    },
+    task: 'deep coding review',
+    mode: 'review',
+    readOnly: true,
+  });
+  assert.equal(forwardedFallback.DSH_NVIDIA_NIM_FREE_FALLBACK, 'google');
+  assert.throws(() => buildDshChildEnv({
+    baseEnv: { NVIDIA_NIM_API_KEY: 'fixture-nim-key', DSH_DEFAULT_PROVIDER: 'nvidia-nim' },
+    readOnly: true,
+  }), /DSH_NVIDIA_NIM_FREE_ENDPOINT=1/);
+  assert.throws(() => buildDshChildEnv({
+    baseEnv: {
+      NVIDIA_NIM_API_KEY: 'fixture-nim-key',
+      DSH_NVIDIA_NIM_FREE_ENDPOINT: '1',
+      DSH_DEFAULT_PROVIDER: 'nvidia-nim',
+      DSH_DEFAULT_MODEL: 'moonshotai/kimi-k3.1-pro',
+    },
+    readOnly: true,
+  }), /not in the verified free-endpoint allowlist/);
 
   const { buildSanitizedChildEnv } = await import('../scripts/bridge-router.mjs');
   const dshSanitized = buildSanitizedChildEnv('dsh', {
@@ -256,9 +289,14 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   const strongestWithNim = selectDshFreeModel({
     task: 'Complex security audit',
     mode: 'review',
-    env: { NVIDIA_NIM_API_KEY: 'nim-ok', GEMINI_API_KEY: 'gem-ok', ZAI_API_KEY: 'zai-ok' },
+    env: {
+      NVIDIA_NIM_API_KEY: 'nim-ok',
+      DSH_NVIDIA_NIM_FREE_ENDPOINT: '1',
+      GEMINI_API_KEY: 'gem-ok',
+      ZAI_API_KEY: 'zai-ok',
+    },
   });
-  assert.deepEqual(strongestWithNim, { provider: 'nvidia-nim', model: 'moonshotai/kimi-k3.1-pro', tier: 'strongest' });
+  assert.deepEqual(strongestWithNim, { provider: 'nvidia-nim', model: 'nvidia/nemotron-3-ultra-550b-a55b', tier: 'strongest' });
 
   const seenAttempts = [];
   const failoverRes = await runDshHarness('Summarize normal task', {
@@ -277,6 +315,78 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   assert.equal(failoverRes.status, 'succeeded');
   assert.equal(failoverRes.output, 'DSH_FAILOVER_OK');
   assert.deepEqual(seenAttempts, ['zai/glm-4.7-flash', 'zai/glm-4.5-flash']);
+});
+
+test('v35 DSH NIM free endpoints are opt-in, quota-safe, and have an explicit free-tier fallback', async () => {
+  const nimOnly = {
+    NVIDIA_NIM_API_KEY: 'fixture-nim-key',
+    DSH_NVIDIA_NIM_FREE_ENDPOINT: '1',
+  };
+  assert.deepEqual(
+    buildDshFailoverSequence({ task: 'deep coding review', mode: 'review', env: nimOnly }),
+    [
+      { provider: 'nvidia-nim', model: 'nvidia/nemotron-3-ultra-550b-a55b', tier: 'strongest' },
+      { provider: 'nvidia-nim', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tier: 'strongest' },
+    ],
+  );
+  assert.equal(buildDshFailoverSequence({ task: 'summarize', mode: 'ask', env: nimOnly }).some(x => x.provider === 'nvidia-nim'), false);
+
+  const unoptedIn = buildDshFailoverSequence({
+    task: 'deep coding review', mode: 'review',
+    env: { NVIDIA_NIM_API_KEY: 'fixture-nim-key', GEMINI_API_KEY: 'fixture-gemini-key' },
+  });
+  assert.equal(unoptedIn[0].provider, 'google');
+  assert.equal(unoptedIn.some(x => x.provider === 'nvidia-nim'), false);
+
+  for (const message of ['HTTP 402 payment required', 'HTTP 403 quota exhausted', 'HTTP 429 rate limit', 'CREDIT_EXHAUSTED']) {
+    const quotaCalls = [];
+    const quotaStopped = await runDshHarness('deep coding review', {
+      useVault: false,
+      syncLive: false,
+      env: nimOnly,
+      runner: async (_spec, _prompt, opts) => {
+        quotaCalls.push(`${opts.env.DSH_DEFAULT_PROVIDER}/${opts.env.DSH_DEFAULT_MODEL}`);
+        throw new Error(message);
+      },
+    });
+    assert.equal(quotaStopped.status, 'failed', message);
+    assert.deepEqual(quotaCalls, ['nvidia-nim/nvidia/nemotron-3-ultra-550b-a55b'], message);
+  }
+
+  const fallbackCalls = [];
+  const explicitFallback = await runDshHarness('deep coding review', {
+    useVault: false,
+    syncLive: false,
+    env: { ...nimOnly, DSH_NVIDIA_NIM_FREE_FALLBACK: 'google', GEMINI_API_KEY: 'fixture-gemini-key' },
+    runner: async (_spec, _prompt, opts) => {
+      fallbackCalls.push(`${opts.env.DSH_DEFAULT_PROVIDER}/${opts.env.DSH_DEFAULT_MODEL}`);
+      if (fallbackCalls.length === 1) throw new Error('HTTP 429 rate limit');
+      return 'GEMINI_FREE_FALLBACK_OK';
+    },
+  });
+  assert.equal(explicitFallback.status, 'succeeded');
+  assert.equal(explicitFallback.output, 'GEMINI_FREE_FALLBACK_OK');
+  assert.deepEqual(fallbackCalls, [
+    'nvidia-nim/nvidia/nemotron-3-ultra-550b-a55b',
+    'google/gemini-3-flash-preview',
+  ]);
+
+  const modelFallbackCalls = [];
+  const modelFallback = await runDshHarness('deep coding review', {
+    useVault: false,
+    syncLive: false,
+    env: nimOnly,
+    runner: async (_spec, _prompt, opts) => {
+      modelFallbackCalls.push(`${opts.env.DSH_DEFAULT_PROVIDER}/${opts.env.DSH_DEFAULT_MODEL}`);
+      if (modelFallbackCalls.length === 1) throw new Error('HTTP 503 temporarily unavailable');
+      return 'NIM_FREE_MODEL_FALLBACK_OK';
+    },
+  });
+  assert.equal(modelFallback.status, 'succeeded');
+  assert.deepEqual(modelFallbackCalls, [
+    'nvidia-nim/nvidia/nemotron-3-ultra-550b-a55b',
+    'nvidia-nim/nvidia/nemotron-3.5-super-vl-120b-a12b',
+  ]);
 });
 
 test('v34 Windows Goose resolver prefers native CLI directory before .local GUI binary', async () => {

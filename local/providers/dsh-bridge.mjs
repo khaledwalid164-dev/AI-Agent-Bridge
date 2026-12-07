@@ -44,15 +44,41 @@ const DEFAULT_DSH_DIRECT_ENTRY = process.platform === 'win32'
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 const STRONGEST_MODES = new Set(['council', 'review', 'plan', 'builder-reviewer']);
 const STRONGEST_TASK_RE = /\b(?:architect|architecture|audit|security|root\s*cause|complex|hardest|prove|theorem|deep(?:ly)?|refactor|analyze)\b|(?:بشكل\s+عميق|تحليل\s+عميق|افحص.{0,24}عميق|تحقيق\s+جذري|سبب\s+جذري|إثبات|مبرهنة|أعد\s+هيكلة)/i;
+const NVIDIA_NIM_FREE_OPT_IN = 'DSH_NVIDIA_NIM_FREE_ENDPOINT';
+const NVIDIA_NIM_FREE_FALLBACK = 'DSH_NVIDIA_NIM_FREE_FALLBACK';
+const NVIDIA_NIM_PRIMARY_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+const NVIDIA_NIM_FALLBACK_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+
+function hasNvidiaNimFreeOptIn(env) {
+  const apiKey = env.NVIDIA_NIM_API_KEY;
+  return env[NVIDIA_NIM_FREE_OPT_IN] === '1' && typeof apiKey === 'string' && apiKey.trim().length > 0;
+}
+
+function isNvidiaNimQuotaOrAccountLimit(message) {
+  return /\b(?:402|403|429)\b|RATE.?LIMIT|QUOTA|CREDIT.{0,24}(?:EXHAUST|EXPIRED|LIMIT)|PAYMENT REQUIRED|BILLING/i.test(String(message || ''));
+}
 
 /** Pick ordered $0 DSH candidates: strongest free model for hard tasks vs unlimited efficient flash otherwise. */
 export function buildDshFailoverSequence({ task = '', mode = 'ask', env = process.env, strength = 'auto' } = {}) {
   const normalizedStrength = String(strength || 'auto').toLowerCase();
   const useStrongest = normalizedStrength === 'strongest'
     || (normalizedStrength !== 'unlimited' && (STRONGEST_MODES.has(String(mode || '').toLowerCase()) || STRONGEST_TASK_RE.test(String(task || ''))));
-  const pool = useStrongest
+  const nvidiaNimEnabled = hasNvidiaNimFreeOptIn(env);
+  const nvidiaNimPool = [
+    { provider: 'nvidia-nim', model: NVIDIA_NIM_PRIMARY_MODEL, envKey: 'NVIDIA_NIM_API_KEY', tier: 'strongest' },
+    { provider: 'nvidia-nim', model: NVIDIA_NIM_FALLBACK_MODEL, envKey: 'NVIDIA_NIM_API_KEY', tier: 'strongest' },
+  ];
+  const optInGoogleFallback = nvidiaNimEnabled
+    && env[NVIDIA_NIM_FREE_FALLBACK] === 'google'
+    && typeof env.GEMINI_API_KEY === 'string'
+    && env.GEMINI_API_KEY.trim().length > 0;
+  const pool = useStrongest && nvidiaNimEnabled
     ? [
-        { provider: 'nvidia-nim', model: 'moonshotai/kimi-k3.1-pro', envKey: 'NVIDIA_NIM_API_KEY', tier: 'strongest' },
+        ...nvidiaNimPool,
+        ...(optInGoogleFallback ? [{ provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' }] : []),
+      ]
+    : useStrongest
+    ? [
         { provider: 'google', model: 'gemini-3.6-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
@@ -66,7 +92,6 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
-        { provider: 'nvidia-nim', model: 'z-ai/glm-5.3-flash', envKey: 'NVIDIA_NIM_API_KEY', tier: 'unlimited' },
         { provider: 'groq', model: 'qwen/qwen3.8-27b', envKey: 'GROQ_API_KEY', tier: 'unlimited' },
       ];
   return pool
@@ -104,6 +129,27 @@ export function buildDshArgs({ readOnly = true } = {}) {
 
 export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnly = true, dshHome = baseEnv.DSH_HOME || DEFAULT_DSH_HOME, task = '', mode = 'ask', strength = 'auto' } = {}) {
   const sanitized = buildSanitizedChildEnv('dsh', extraEnv, readOnly);
+  const mergedProviderEnv = { ...baseEnv, ...extraEnv, ...sanitized };
+  const nvidiaNimEnabled = hasNvidiaNimFreeOptIn(mergedProviderEnv);
+  if (nvidiaNimEnabled) {
+    sanitized[NVIDIA_NIM_FREE_OPT_IN] = '1';
+    if (typeof mergedProviderEnv[NVIDIA_NIM_FREE_FALLBACK] === 'string') {
+      sanitized[NVIDIA_NIM_FREE_FALLBACK] = mergedProviderEnv[NVIDIA_NIM_FREE_FALLBACK];
+    }
+  } else {
+    delete sanitized.NVIDIA_NIM_API_KEY;
+    delete sanitized[NVIDIA_NIM_FREE_OPT_IN];
+    delete sanitized[NVIDIA_NIM_FREE_FALLBACK];
+  }
+  const explicitProvider = extraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER;
+  const explicitModel = extraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL;
+  if (explicitProvider === 'nvidia-nim' && !nvidiaNimEnabled) {
+    throw new Error(`${NVIDIA_NIM_FREE_OPT_IN}=1 and NVIDIA_NIM_API_KEY are required to use NVIDIA's free NIM endpoint`);
+  }
+  if (explicitProvider === 'nvidia-nim' && explicitModel
+    && ![NVIDIA_NIM_PRIMARY_MODEL, NVIDIA_NIM_FALLBACK_MODEL].includes(explicitModel)) {
+    throw new Error(`NVIDIA NIM model is not in the verified free-endpoint allowlist: ${explicitModel}`);
+  }
   // Ensure DSH stays cleanly isolated on E:\AI-Workspace\dsh\.dsh and telemetry is disabled.
   sanitized.DSH_HOME = dshHome;
   sanitized.DSH_PERMISSION_MODE = readOnly ? 'read-only' : 'workspace-write';
@@ -112,14 +158,13 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   sanitized.PYTHONUNBUFFERED = '1';
   // Forward only configured BYOK LLM provider keys (never bridge master, HMAC, or external connector tokens).
   for (const key of DSH_BYOK_KEYS) {
+    if (key === 'NVIDIA_NIM_API_KEY' && !nvidiaNimEnabled) continue;
     if (typeof extraEnv[key] === 'string' && extraEnv[key]) {
       sanitized[key] = extraEnv[key];
     } else if (typeof baseEnv[key] === 'string' && baseEnv[key]) {
       sanitized[key] = baseEnv[key];
     }
   }
-  const explicitProvider = extraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER;
-  const explicitModel = extraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL;
   const sequence = buildDshFailoverSequence({ task, mode, env: sanitized, strength });
   const chosen = explicitProvider
     ? (sequence.find(item => item.provider === explicitProvider) || selectDshFreeModel({ task, mode, env: sanitized, strength }))
@@ -209,6 +254,16 @@ export async function runDshHarness(task, {
       } catch (err) {
         lastError = err;
         const msg = `${err?.message || ''}\n${err?.stderr || ''}\n${err?.stdout || ''}`;
+        if (attempts[i].provider === 'nvidia-nim' && isNvidiaNimQuotaOrAccountLimit(msg)) {
+          // NVIDIA hosted trial limits can mean quota exhaustion or shared-endpoint throttling.
+          // Stop here unless the user explicitly opted into the verified free Gemini tier.
+          const approvedFallback = readOnly && childEnv.DSH_NVIDIA_NIM_FREE_FALLBACK === 'google'
+            ? attempts.findIndex((candidate, index) => index > i && candidate.provider === 'google' && candidate.model === 'gemini-3-flash-preview')
+            : -1;
+          if (approvedFallback < 0) break;
+          i = approvedFallback - 1;
+          continue;
+        }
         const retryable = /RATE_LIMIT|QUOTA|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
         // A timeout in workspace-write mode may hide an already-applied edit; never replay it.
         if (!readOnly || !retryable || i + 1 >= attempts.length) break;
