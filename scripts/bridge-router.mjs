@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
+import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
@@ -32,9 +33,9 @@ function assertValidOutput(providerName, stdout, stderr = '') {
 
 export function codexArgs(_task, mode = 'ask') {
   if (mode === 'builder-reviewer' || (process.env.BRIDGE_ALLOW_WRITE === '1' && !['ask', 'solo', 'router', 'parallel-research'].includes(mode))) {
-    return ['exec', '--skip-git-repo-check', '-'];
+    return [...CODEX_CAP_ARGS, 'exec', '--skip-git-repo-check', '-'];
   }
-  return ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
+  return [...CODEX_CAP_ARGS, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
 }
 
 export async function runGeminiApi(task, options = {}) {
@@ -412,7 +413,7 @@ export async function runBuilderReviewer(task, options = {}) {
   }
   const exec = options.exec ?? (async (command, args, cwd) => {
     if (command === 'codex') {
-      return runProvider({ name: 'codex', command: 'codex', args: value => ['--ask-for-approval', 'never', 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--', value] }, args[1] ?? task, { cwd });
+      return runProvider({ name: 'codex', command: 'codex', args: value => [...CODEX_CAP_ARGS, '--ask-for-approval', 'never', 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--', value] }, args[1] ?? task, { cwd });
     }
     const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
     return new Promise((resolve, reject) => {

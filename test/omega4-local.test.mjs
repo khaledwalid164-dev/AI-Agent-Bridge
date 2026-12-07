@@ -151,9 +151,10 @@ test('read-only codexArgs ignores BRIDGE_ALLOW_WRITE and agy/ollama avoid argv f
   const prev = process.env.BRIDGE_ALLOW_WRITE;
   process.env.BRIDGE_ALLOW_WRITE = '1';
   try {
-    assert.deepEqual(codexArgs('hi', 'ask'), ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']);
-    assert.deepEqual(codexArgs('hi', 'router'), ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']);
-    assert.deepEqual(codexArgs('hi', 'builder-reviewer'), ['exec', '--skip-git-repo-check', '-']);
+    const pinned = ['-c', 'model="gpt-6-luna"', '-c', 'model_reasoning_effort="low"'];
+    assert.deepEqual(codexArgs('hi', 'ask'), [...pinned, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']);
+    assert.deepEqual(codexArgs('hi', 'router'), [...pinned, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-']);
+    assert.deepEqual(codexArgs('hi', 'builder-reviewer'), [...pinned, 'exec', '--skip-git-repo-check', '-']);
   } finally {
     if (prev === undefined) delete process.env.BRIDGE_ALLOW_WRITE;
     else process.env.BRIDGE_ALLOW_WRITE = prev;

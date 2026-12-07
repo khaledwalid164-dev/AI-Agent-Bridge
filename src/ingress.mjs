@@ -4,6 +4,7 @@ import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequ
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 
 const maxBytes = 32768;
+const completionMaxBytes = 262144;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
 const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
 const inboxModeMap = Object.freeze({
@@ -138,8 +139,8 @@ function validateReplyTarget(replyTarget) {
   throw new Error('Invalid reply_target format');
 }
 
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider }) {
-  const statusTag = ok ? 'succeeded' : 'failed';
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
+  const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
   if (replyTarget && /^https:/i.test(replyTarget)) {
     try {
       const res = await safeFetch(replyTarget, {
@@ -208,7 +209,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'telegram' };
     }
   }
-  if (env.SLACK_BOT_TOKEN && ok) {
+  if (env.SLACK_BOT_TOKEN && (ok || replyTarget?.startsWith('slack:') || /^\d+\.\d+$/.test(replyTarget ?? ''))) {
     let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
     let threadTs;
     if (replyTarget?.startsWith('slack:')) {
@@ -222,10 +223,12 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
         method: 'POST',
         headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: `Bridge task: ${taskSummary}\nResult: ${resultSummary}` }),
+      body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: ok
+        ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
+        : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}` }),
       });
       const slackJson = await slackRes.json().catch(() => ({}));
-      return { delivered: Boolean(slackRes.ok && slackJson?.ok !== false), channel: 'slack' };
+      return { delivered: Boolean(slackRes.ok && slackJson?.ok === true), channel: 'slack' };
     } catch {
       return { delivered: false, channel: 'slack' };
     }
@@ -249,9 +252,12 @@ function splitTelegramReply(text, maxChars = 3500) {
   return chunks;
 }
 
-export function completionReplySummary(body, replyTarget, secrets) {
+export function completionReplySummary(body, replyTarget, secrets, jobStatus = null) {
+  const retrying = jobStatus === 'retry_wait';
   const isTelegram = replyTarget?.startsWith('telegram:');
-  const answer = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
+  const answer = redactSensitiveText(String(retrying
+    ? `This attempt failed and the job will be retried. ${body.error ?? ''}`
+    : body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
   // Preserve the answer's formatting for Telegram and do not include its echoed prompt header.
   return isTelegram ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
@@ -555,7 +561,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/jobs/complete') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
-    const parsed = await readJsonBounded(request);
+    const parsed = await readJsonBounded(request, completionMaxBytes);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const body = parsed.data;
     if (typeof body?.idempotency_key !== 'string' || !body.idempotency_key || typeof body.ok !== 'boolean') {
@@ -589,7 +595,7 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = completionReplySummary(body, result.reply_target, secrets);
+    const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
@@ -598,6 +604,7 @@ export async function handleIngress(request, env, ctx = null) {
       resultSummary,
       ok: body.ok,
       provider: body.provider ?? null,
+      jobStatus: result.status,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -613,7 +620,7 @@ export async function handleIngress(request, env, ctx = null) {
     const configuredCallbackBearer = Boolean(env.CLOUD_CALLBACK_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CLOUD_CALLBACK_SECRET}`));
     if (!hmacSecret && !daemonBearer && !configuredCallbackBearer) return authMisconfiguredResponse();
     let rawBody;
-    try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
+    try { rawBody = await readBoundedBody(request, completionMaxBytes); } catch { return new Response('Payload too large', { status: 413 }); }
     const hmacValid = await verifyBridgeHmac({
       rawBody,
       timestamp: request.headers.get('x-bridge-timestamp'),
@@ -657,7 +664,7 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = completionReplySummary(body, result.reply_target, secrets);
+    const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
@@ -666,6 +673,7 @@ export async function handleIngress(request, env, ctx = null) {
       resultSummary,
       ok: body.ok,
       provider: completionOpts.provider,
+      jobStatus: result.status,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;

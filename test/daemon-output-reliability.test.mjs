@@ -79,3 +79,17 @@ test('explicit CRITICAL_FAILURE or ERROR_CODE line markers never complete as suc
     assert.equal(bodySeen.output, '');
   }
 });
+
+test('documented fenced ERROR_CODE example is not a live provider failure marker', async t => {
+  const outputDir = await fixture(t);
+  let completion;
+  const result = await processClaimedJob({
+    secret: 'fixture', job: job('documented-error-example'),
+    route: route('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'),
+    outputDir,
+    request: async (_endpoint, _secret, body) => { completion = body; return { updated: true, status: 'succeeded' }; },
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(completion.ok, true);
+  assert.match(completion.output, /ERROR_CODE: EXAMPLE_ONLY/);
+});

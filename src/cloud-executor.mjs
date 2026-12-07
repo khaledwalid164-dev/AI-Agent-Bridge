@@ -26,6 +26,11 @@ export const HELPER_FAILURE_RE = /The local execution helper exited with status|
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 
+function explicitErrorIndicatorInProse(text) {
+  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
+  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
+}
+
 export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b|\bPI_AI_ERROR\b|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured)/i;
 
 function isFalseLikeFlag(val) {
@@ -40,7 +45,7 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (!visible) return { invalid: true, reason: 'empty_output' };
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
-  if (EXPLICIT_ERROR_INDICATOR_RE.test(text)) return { invalid: true, reason: 'explicit_error_indicator' };
+  if (explicitErrorIndicatorInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
   if (text.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(text)) {
     return { invalid: true, reason: 'model_refusal' };
   }

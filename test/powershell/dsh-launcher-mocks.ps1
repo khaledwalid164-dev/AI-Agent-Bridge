@@ -1,0 +1,112 @@
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$modulePath = Join-Path $repoRoot 'scripts/lib/dsh-launcher.psm1'
+Import-Module $modulePath -Force
+
+function Assert-True([bool]$Condition, [string]$Message) {
+  if (-not $Condition) { throw "Assertion failed: $Message" }
+}
+
+function Assert-Equal($Actual, $Expected, [string]$Message) {
+  if ($Actual -cne $Expected) { throw "Assertion failed: $Message (actual='$Actual', expected='$Expected')" }
+}
+
+foreach ($file in @(
+  (Join-Path $repoRoot 'scripts/launch-dsh-desktop.ps1'),
+  (Join-Path $repoRoot 'scripts/run-dsh-dpapi.ps1'),
+  $modulePath
+)) {
+  $tokens = $null
+  $parseErrors = $null
+  [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$parseErrors) | Out-Null
+  Assert-Equal $parseErrors.Count 0 "PowerShell parser accepts $file"
+}
+
+$fixture = Join-Path ([System.IO.Path]::GetTempPath()) ("dsh-launcher-fixture-" + [Guid]::NewGuid().ToString('N'))
+try {
+  New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts') -Force | Out-Null
+  New-Item -ItemType Directory -Path (Join-Path $fixture '.git') -Force | Out-Null
+  Set-Content -LiteralPath (Join-Path $fixture 'scripts/agent-live-sync.mjs') -Value '// isolated fixture' -NoNewline
+  Assert-Equal (Resolve-DshBridgeRepoRoot -ScriptRoot (Join-Path $fixture 'scripts')) $fixture 'repo root is discovered from script location'
+
+  $sync = Invoke-DshAgentSync -ScriptPath (Join-Path $fixture 'scripts/agent-live-sync.mjs') -Mode 'session-start' -Repo $fixture -Runner {
+    param($scriptPath, $mode, $repoPath)
+    [pscustomobject]@{ ExitCode = 7; Output = 'SENSITIVE_FIXTURE_TEXT' }
+  }
+  Assert-True (-not $sync.Succeeded) 'sync failure is exposed'
+  Assert-True ($sync.Message -match 'exit code 7') 'sync failure includes exit code'
+  Assert-True (-not ($sync | ConvertTo-Json -Compress).Contains('SENSITIVE_FIXTURE_TEXT')) 'sync output is not copied into status'
+
+  $reads = [ref]0
+  $arabicFixture = [regex]::Unescape('\u0627\u0641\u062d\u0635 \u0628\u0634\u0643\u0644 \u0639\u0645\u064a\u0642 fixture')
+  $task = Get-DshTaskInput -ReadInput { $reads.Value += 1; $arabicFixture }
+  Assert-Equal $reads.Value 1 'stdin is consumed once'
+  Assert-Equal $task $arabicFixture 'stdin task text is preserved'
+  Assert-Equal (Resolve-DshTaskTier -ExplicitTier 'auto' -WasExplicit $false -ProcessTier 'strongest') 'strongest' 'process tier applies when no CLI override was supplied'
+  Assert-Equal (Resolve-DshTaskTier -ExplicitTier 'unlimited' -WasExplicit $true -ProcessTier 'strongest') 'unlimited' 'explicit CLI tier wins'
+
+  $planTask = [ref]$null
+  $planTier = [ref]$null
+  $attempts = @(Resolve-DshAttempts -Task $task -TaskTier 'strongest' -Provider '' -Model '' -PlanRunner {
+    param($taskText, $tier)
+    $planTask.Value = $taskText
+    $planTier.Value = $tier
+    '[{"provider":"google","model":"gemini-3-flash-preview"}]'
+  })
+  Assert-Equal $attempts.Count 1 'planner result has one candidate'
+  Assert-Equal $attempts[0].provider 'google' 'planner candidate parsed'
+  Assert-Equal $planTask.Value $task 'the same stdin text reaches task classification'
+  Assert-Equal $planTier.Value 'strongest' 'selected tier reaches task classification'
+
+  $expectedExe = 'C:\Programs\DeepSeek Harness\DeepSeek Harness.exe'
+  $snapshot = @(
+    [pscustomobject]@{ ProcessId = 100; ParentProcessId = 1; Name = 'DeepSeek Harness.exe'; ExecutablePath = $expectedExe; CreationDate = 'root-time'; MainWindowHandle = [IntPtr]::Zero; Responding = $false; CommandLine = '' },
+    [pscustomobject]@{ ProcessId = 101; ParentProcessId = 100; Name = 'node.exe'; ExecutablePath = 'C:\Node\node.exe'; CreationDate = 'child-time'; MainWindowHandle = [IntPtr]::Zero; Responding = $false; CommandLine = 'node --harness dsh' },
+    [pscustomobject]@{ ProcessId = 102; ParentProcessId = 99; Name = 'node.exe'; ExecutablePath = 'C:\Node\node.exe'; CreationDate = 'foreign-time'; MainWindowHandle = [IntPtr]::Zero; Responding = $false; CommandLine = 'node --harness dsh' },
+    [pscustomobject]@{ ProcessId = 103; ParentProcessId = 99; Name = 'python.exe'; ExecutablePath = 'C:\Python\python.exe'; CreationDate = 'helper-time'; MainWindowHandle = [IntPtr]::Zero; Responding = $false; CommandLine = 'chemeng-core-mcp' },
+    [pscustomobject]@{ ProcessId = 104; ParentProcessId = 1; Name = 'DeepSeek Harness.exe'; ExecutablePath = ''; CreationDate = 'unknown-time'; MainWindowHandle = [IntPtr]::Zero; Responding = $false; CommandLine = '' }
+  )
+  $owned = @(Get-DshOwnedProcessTree -Snapshot $snapshot -ExpectedExecutable $expectedExe)
+  Assert-Equal (($owned | ForEach-Object { $_.Process.ProcessId }) -join ',') '101,100' 'only the exact app and its descendants are owned; hidden app included'
+  Assert-Equal (@(Get-DshUncertainAppProcess -Snapshot $snapshot -ExpectedExecutable $expectedExe).Count) 1 'unknown executable identity blocks a second launch'
+  $identity = [pscustomobject]@{ ProcessId = 100; CreationDate = 'root-time'; ExecutablePath = $expectedExe }
+  Assert-True (Test-DshSameProcessIdentity -Expected $identity -Actual $identity) 'same PID, creation time, and image confirm identity'
+  Assert-True (-not (Test-DshSameProcessIdentity -Expected $identity -Actual ([pscustomobject]@{ ProcessId = 100; CreationDate = 'reused-pid'; ExecutablePath = $expectedExe }))) 'reused PID is not treated as the same process'
+  Assert-True (-not (Test-DshFocusSucceeded -TargetHandle ([IntPtr]123) -ForegroundHandle ([IntPtr]456))) 'refused focus is not reported as success'
+  Assert-True (Test-DshFocusSucceeded -TargetHandle ([IntPtr]123) -ForegroundHandle ([IntPtr]123)) 'confirmed foreground handle reports success'
+
+  $events = [System.Collections.Generic.List[string]]::new()
+  $startCalls = [ref]0
+  try {
+    Confirm-DshRestartSequence -InitialSnapshot $snapshot -ExpectedExecutable $expectedExe -StopOwned { param($tree) $events.Add('stop') } `
+      -RefreshSnapshot { $events.Add('refresh'); return $snapshot } -OnReady { $startCalls.Value += 1; $events.Add('start') } | Out-Null
+    throw 'Expected a still-running owned process to block restart.'
+  } catch {
+    Assert-True ($_.Exception.Message -match 'no second launch was attempted') 'failed termination reports a clear restart block'
+  }
+  Assert-Equal $startCalls.Value 0 'failed termination never starts a second instance'
+
+  $retryTasks = [System.Collections.Generic.List[string]]::new()
+  $retryResult = Invoke-DshAttempts -Task $task -PermissionMode 'read-only' -Attempts @([pscustomobject]@{ provider = 'first' }, [pscustomobject]@{ provider = 'second' }) -Runner {
+    param($promptText, $candidate, $index)
+    $retryTasks.Add($promptText)
+    if ($index -eq 0) { [pscustomobject]@{ ExitCode = 1; Output = 'HTTP 503 timeout' } }
+    else { [pscustomobject]@{ ExitCode = 0; Output = 'mock success' } }
+  }
+  Assert-True $retryResult.Succeeded 'read-only transient failure retries to success'
+  Assert-Equal $retryResult.Attempts 2 'retry count is recorded'
+  Assert-Equal ($retryTasks -join '|') "$task|$task" 'one captured task string is reused across retry'
+
+  $writeCalls = [ref]0
+  $writeResult = Invoke-DshAttempts -Task $task -PermissionMode 'workspace-write' -Attempts @([pscustomobject]@{ provider = 'first' }, [pscustomobject]@{ provider = 'second' }) -Runner {
+    param($promptText, $candidate, $index)
+    $writeCalls.Value += 1
+    [pscustomobject]@{ ExitCode = 1; Output = 'request timed out after dispatch' }
+  }
+  Assert-Equal $writeCalls.Value 1 'unknown write outcome is never replayed'
+  Assert-True (-not $writeResult.Succeeded) 'write timeout remains a failure'
+
+  'PowerShell parser and isolated launcher mocks passed.'
+} finally {
+  Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+}

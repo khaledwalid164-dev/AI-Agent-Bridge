@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { buildBridgeStatusRequest, classifyDaemonHealth, runSelfHeal } from '../scripts/lib/self-heal-controller.mjs';
+import { buildBridgeStatusRequest, classifyDaemonHealth, normalizeBridgeDaemonStatus, runSelfHeal } from '../scripts/lib/self-heal-controller.mjs';
 import { writeAtomicReport } from '../scripts/self-heal.mjs';
 
 test('Bridge status probe uses authenticated Streamable HTTP JSON-RPC headers', () => {
@@ -18,12 +18,15 @@ test('Bridge status probe uses authenticated Streamable HTTP JSON-RPC headers', 
 
 test('daemon reconnect repair is allowed only when its scheduled task is stopped', () => {
   assert.deepEqual(classifyDaemonHealth('Ready', { daemons_connected: 0 }), {
-    id: 'daemon_stopped', repairable: true, detail: 'bridge reports zero connected daemons',
+    id: 'daemon_stopped', repairable: true, detail: 'local scheduled daemon task is ready but not running',
   });
   assert.deepEqual(classifyDaemonHealth('Running', { daemons_connected: 0 }), {
     id: 'daemon_disconnected', repairable: false, detail: 'bridge reports zero connected daemons while the scheduled task is running',
   });
   assert.equal(classifyDaemonHealth('Running', { daemons_connected: 1 }), null);
+  assert.deepEqual(classifyDaemonHealth('Ready', { daemons_connected: 1 }), {
+    id: 'daemon_stopped', repairable: true, detail: 'local scheduled daemon task is ready but not running',
+  });
 });
 
 test('check mode audits failures without invoking repair actions', async () => {
@@ -75,6 +78,28 @@ test('repair loop stops at its deterministic attempt cap', async () => {
   assert.equal(result.status, 'needs_action');
   assert.equal(result.attempts, 2);
   assert.equal(repairs, 2);
+});
+
+test('duplicate failure IDs trigger one repair action per attempt', async () => {
+  let repairs = 0;
+  const result = await runSelfHeal({
+    mode: 'repair', maxAttempts: 1,
+    probe: async () => ({ ok: false, failures: [
+      { id: 'daemon_stopped', repairable: true }, { id: 'daemon_stopped', repairable: true },
+    ] }),
+    repairs: { daemon_stopped: async () => { repairs += 1; return { ok: false, reason: 'fixture' }; } },
+  });
+  assert.equal(repairs, 1);
+  assert.equal(result.actions.length, 1);
+});
+
+test('self-heal status rejects coercible but non-numeric daemon counts', () => {
+  for (const daemons_connected of [null, '', '0', NaN, Infinity, -1, 1.5]) {
+    assert.equal(normalizeBridgeDaemonStatus({ daemons_connected }), null);
+  }
+  assert.deepEqual(normalizeBridgeDaemonStatus({ daemons_connected: 0, control_mode: 'RUNNING' }), {
+    daemons_connected: 0, control_mode: 'RUNNING',
+  });
 });
 
 test('self-heal CLI entry loads without syntax errors and concurrent report writes serialize cleanly', async t => {
