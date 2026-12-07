@@ -13,6 +13,7 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_status', server: 'ai-agent-bridge', description: 'Read Worker job counts, connected daemons, and email caps.', parameters: {} },
   { name: 'bridge_dispatch', server: 'ai-agent-bridge', description: 'Enqueue a task into BridgeState with mode, target_agent, and reply_target.', parameters: { idempotency_key: 'string', task: 'string', mode: 'string?', target_agent: 'string?', reply_target: 'string?' } },
   { name: 'bridge_jobs_list', server: 'ai-agent-bridge', description: 'List recent jobs filtered by status.', parameters: { status: 'string?', limit: 'number?' } },
+  { name: 'bridge_job_status', server: 'ai-agent-bridge', description: 'Fetch job status without returning sensitive error payloads unless authorized.', parameters: { idempotency_key: 'string' } },
   { name: 'bridge_job_result', server: 'ai-agent-bridge', description: 'Fetch full completion result and error for a job.', parameters: { idempotency_key: 'string' } },
   { name: 'bridge_email_route', server: 'ai-agent-bridge', description: 'Acquire a TTL-bounded email provider lease.', parameters: {} },
   { name: 'bridge_email_release', server: 'ai-agent-bridge', description: 'Release an email lease and log send status.', parameters: { lease_id: 'string', ok: 'boolean?', rate_limited: 'boolean?' } },
@@ -21,8 +22,9 @@ const BUILTIN_CATALOG = [
   { name: 'search', server: 'ai-agent-bridge', description: 'Search Worker jobs and audit events by query.', parameters: { query: 'string' } },
   { name: 'fetch', server: 'ai-agent-bridge', description: 'Fetch full Worker job details by id.', parameters: { id: 'string' } },
   { name: 'thermo_flash', server: 'chemeng-core-mcp', description: 'Compute SI thermodynamic state & enthalpy/entropy closure via CoolProp/thermo.', parameters: { fluid: 'string', temp_k: 'number', pressure_pa: 'number' } },
-  { name: 'reactor_ignition_delay', server: 'chemeng-core-mcp', description: 'Compute 0D constant-pressure reactor simulation via Cantera.', parameters: { mechanism: 'string', fuel: 'string', phi: 'number', temp_k: 'number', pressure_pa: 'number' } },
-  { name: 'mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { streams: 'array' } },
+  { name: 'reactor_ignition_delay', server: 'chemeng-core-mcp', description: 'Compute 0D constant-pressure reactor simulation via Cantera.', parameters: { mechanism: 'string', composition: 'string', temp_k: 'number', pressure_pa: 'number', end_time_s: 'number?' } },
+  { name: 'chemical_identifiers', server: 'chemeng-core-mcp', description: 'Lookup CAS, molar mass (kg/mol), normal boiling point, and critical constants via chemicals.', parameters: { query: 'string' } },
+  { name: 'verify_mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { inlet_streams: 'array', outlet_streams: 'array', heat_duty_w: 'number?', work_power_w: 'number?' } },
 ];
 
 export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
@@ -77,10 +79,19 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: toolName, arguments: args } }),
       signal: AbortSignal.timeout(20_000),
     });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`MCP HTTP ${response.status}${errText ? `: ${errText.slice(0, 200)}` : ''}`);
+    }
     const json = await response.json();
-    if (json?.error) throw new Error(json.error.message);
+    if (json?.error) throw new Error(json.error.message || 'MCP error');
     const text = json?.result?.content?.[0]?.text ?? '{}';
-    return JSON.parse(text);
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { parsed = { text }; }
+    if (json?.result?.isError) {
+      throw new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text);
+    }
+    return parsed;
   }
   throw new Error(`Upstream tool "${toolName}" requires launching its local MCP server directly`);
 }

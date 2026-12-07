@@ -117,7 +117,10 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   }
   const explicitProvider = extraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER;
   const explicitModel = extraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL;
-  const chosen = selectDshFreeModel({ task, mode, env: sanitized, strength });
+  const sequence = buildDshFailoverSequence({ task, mode, env: sanitized, strength });
+  const chosen = explicitProvider
+    ? (sequence.find(item => item.provider === explicitProvider) || selectDshFreeModel({ task, mode, env: sanitized, strength }))
+    : selectDshFreeModel({ task, mode, env: sanitized, strength });
   if (explicitProvider) {
     sanitized.DSH_DEFAULT_PROVIDER = explicitProvider;
   } else if (chosen) {
@@ -125,7 +128,7 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   }
   if (explicitModel) {
     sanitized.DSH_DEFAULT_MODEL = explicitModel;
-  } else if (chosen) {
+  } else if (chosen && (!explicitProvider || chosen.provider === explicitProvider)) {
     sanitized.DSH_DEFAULT_MODEL = chosen.model;
   }
   return sanitized;
@@ -150,7 +153,8 @@ export async function runDshHarness(task, {
   const { command, prefixArgs } = resolveDshInvocation(process.env, exists);
   const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...process.env, ...extraEnv }, platform }) : {};
   const mergedExtraEnv = { ...vaultKeys, ...extraEnv };
-  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv: mergedExtraEnv, readOnly, task, mode, strength: mergedExtraEnv.DSH_TASK_TIER || 'auto' });
+  const strength = mergedExtraEnv.DSH_TASK_TIER || process.env.DSH_TASK_TIER || 'auto';
+  const childEnv = buildDshChildEnv({ baseEnv: process.env, extraEnv: mergedExtraEnv, readOnly, task, mode, strength });
   const providerSpec = {
     name: 'dsh',
     command,
@@ -163,7 +167,7 @@ export async function runDshHarness(task, {
   const explicitOverride = Boolean(mergedExtraEnv.DSH_DEFAULT_PROVIDER || mergedExtraEnv.DSH_DEFAULT_MODEL || process.env.DSH_DEFAULT_PROVIDER || process.env.DSH_DEFAULT_MODEL);
   const candidates = explicitOverride
     ? [{ provider: childEnv.DSH_DEFAULT_PROVIDER, model: childEnv.DSH_DEFAULT_MODEL }]
-    : buildDshFailoverSequence({ task, mode, env: childEnv, strength: mergedExtraEnv.DSH_TASK_TIER || 'auto' });
+    : buildDshFailoverSequence({ task, mode, env: childEnv, strength });
   const attempts = candidates.length > 0 ? candidates : [{ provider: childEnv.DSH_DEFAULT_PROVIDER, model: childEnv.DSH_DEFAULT_MODEL }];
 
   try {
@@ -190,7 +194,7 @@ export async function runDshHarness(task, {
       } catch (err) {
         lastError = err;
         const msg = `${err?.message || ''}\n${err?.stderr || ''}\n${err?.stdout || ''}`;
-        const retryable = /RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable/i.test(msg);
+        const retryable = /RATE_LIMIT|QUOTA|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
         if (!retryable || i + 1 >= attempts.length) break;
       }
     }

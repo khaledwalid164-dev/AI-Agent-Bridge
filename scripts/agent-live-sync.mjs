@@ -40,7 +40,9 @@ function isValidWorkspaceDir(dir) {
 function resolveDefaultRepo(explicitRepo) {
   if (explicitRepo) {
     const candidate = path.resolve(explicitRepo);
-    if (existsSync(path.join(candidate, '.git')) || !candidate.toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`)) {
+    if (existsSync(path.join(candidate, '.git'))) return candidate;
+    const isPhantomSubdir = !path.isAbsolute(explicitRepo) && !existsSync(candidate);
+    if (!isPhantomSubdir && !candidate.toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`)) {
       return candidate;
     }
     return DEFAULT_ROOT;

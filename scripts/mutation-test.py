@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TMP_BASE = Path(os.environ.get("BRIDGE_MUTATION_TMP", r"E:\AI-Workspace\tmp"))
+TMP_BASE = Path(os.environ.get("BRIDGE_MUTATION_TMP", r"E:\AI-Workspace\tmp" if os.name == "nt" else str(Path(tempfile.gettempdir()) / "bridge-mutation")))
 NODE = shutil.which("node") or shutil.which("node.exe")
 
 CASES = [

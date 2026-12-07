@@ -10,12 +10,11 @@ flowchart LR
   Email[Instinct email wakeups] --> Worker
   Notion[Notion webhooks] --> Worker
   Worker --> State[(BridgeState SQLite Durable Object)]
-  Worker -->|signed dispatch| Router[Local bridge-router]
+  Worker -->|signed dispatch| Router[Local daemon & bridge-router]
   Router --> Codex[Codex CLI]
-  Router --> Agy[Antigravity CLI]
-  Router --> Gemini[Gemini CLI]
-  Router --> Ollama[Local Ollama]
-  Goose[Goose recipes and scheduler] --> Router
+  Router --> DSH[DeepSeek Harness dsh]
+  Router --> Gemini[Gemini API & Mesh]
+  Goose[Goose CLI & recipes] --> Router
   Git[GitHub repository] --> Actions[Free Gemini diff review]
   Actions --> Git
   State --> Projection[Notion read-only projections]

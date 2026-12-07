@@ -294,3 +294,27 @@ test('F2: local daemon refuses executing cloud-only targets even if handed direc
     assert.equal(outcome.skipped, true);
   }
 });
+
+test('local daemon preserves router mode and rejects empty JSON, VERDICT: REJECTED, and prefixed CRITICAL_FAILURE parity', async () => {
+  const seenModes = [];
+  for (const output of ['{}', '[]', 'VERDICT: REJECTED\nbroken', '[Cloud fallback: gemini] CRITICAL_FAILURE: refused', 'Error: spawn codex ENOENT']) {
+    let bodySent;
+    await processClaimedJob({
+      secret: 'fixture-secret',
+      job: { idempotency_key: `parity-${seenModes.length}`, target_agent: 'codex', lease_token: 1, payload: { task: 'x' }, decision: { mode: 'router' } },
+      request: async (route, _secret, body) => {
+        if (route === '/jobs/complete') {
+          bodySent = body;
+          return { updated: true, status: 'retry_wait' };
+        }
+        return { ok: true };
+      },
+      route: async (_task, opts) => {
+        seenModes.push(opts.mode);
+        return { status: 'succeeded', provider: 'codex', output };
+      },
+    });
+    assert.equal(bodySent.ok, false, `expected false-success rejection for: ${output}`);
+  }
+  assert.ok(seenModes.every(m => m === 'router'));
+});

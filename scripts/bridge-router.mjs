@@ -463,7 +463,7 @@ async function main() {
   }
   if (mode === 'builder-reviewer') {
     const res = await runBuilderReviewer(task, { getDiff: defaultReviewCollector, review: defaultDiffReviewer });
-    process.stdout.write(`${JSON.stringify(res.approved && res.iterations > 0
+    process.stdout.write(`${JSON.stringify(res.approved
       ? { ok: true, provider: 'codex', output: JSON.stringify(res), ...res }
       : { ok: false, status: 'blocked', provider: 'codex', error: res.feedback || 'Builder review did not approve a change', output: JSON.stringify(res), ...res })}\n`);
     return;

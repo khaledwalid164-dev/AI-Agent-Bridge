@@ -152,10 +152,10 @@ function checkAgents(repo, errors) {
 
 function checkWindowsEnv(invariant, env, errors) {
   if (process.platform !== 'win32') return;
-  const prefix = (invariant.windowsWorkspacePrefix ?? 'E:\\AI-Workspace\\').toLowerCase();
+  const prefix = (invariant.windowsWorkspacePrefix ?? 'E:\\AI-Workspace\\').replace(/\//g, '\\').toLowerCase();
   for (const name of invariant.windowsWorkspaceEnv ?? []) {
     const value = env[name];
-    if (value && !value.toLowerCase().startsWith(prefix)) errors.push(`${name} must point under E:\\AI-Workspace`);
+    if (value && !value.replace(/\//g, '\\').toLowerCase().startsWith(prefix)) errors.push(`${name} must point under E:\\AI-Workspace`);
   }
 }
 
@@ -164,14 +164,15 @@ function changedText(repo, mode, env) {
   if (mode === 'pre-commit') {
     chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
   } else if (mode === 'pre-push' || mode === 'ci') {
-    const base = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : (env.GITHUB_BASE_SHA || 'origin/main');
+    const base = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : (env.GITHUB_BASE_SHA || env.GITHUB_EVENT_BEFORE || 'origin/main');
     chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', `${base}...HEAD`, '--']));
-    if (!chunks[0]) chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD^', 'HEAD', '--']));
+    if (!chunks[0]) chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD~1', 'HEAD', '--']));
   } else {
     chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD', '--']));
     chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
   }
-  return chunks.filter(Boolean).join('\n');
+  const raw = chunks.filter(Boolean).join('\n');
+  return raw.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++ ')).join('\n');
 }
 
 function checkDiff(repo, mode, invariant, env, errors) {

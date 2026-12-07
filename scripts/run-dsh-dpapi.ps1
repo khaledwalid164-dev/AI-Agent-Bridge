@@ -10,13 +10,20 @@ param(
   [ValidateSet('ask', 'never')][string]$ApprovalPolicy = 'ask',
   [string]$Provider,
   [string]$Model,
-  [ValidateSet('auto', 'strongest', 'unlimited')][string]$TaskTier = 'auto'
+  [ValidateSet('auto', 'strongest', 'unlimited')][string]$TaskTier = 'auto',
+  [string]$Mode = 'ask'
 )
 
 $ErrorActionPreference = 'Stop'
 $vaultPath = 'E:\AI-Workspace\secrets\master-keys.dpapi'
 $dshHome = 'E:\AI-Workspace\dsh\.dsh'
 $dshEntry = 'E:\AI-Workspace\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js'
+$repoRoot = 'C:\Users\khale\AI-Agent-Bridge'
+$pushedRepo = $false
+if ((Get-Location).Path -notlike "$repoRoot*" -and (Test-Path -LiteralPath $repoRoot)) {
+  Push-Location -LiteralPath $repoRoot
+  $pushedRepo = $true
+}
 
 if (-not (Test-Path -LiteralPath $dshEntry)) {
   throw "DSH entry not found at $dshEntry"
@@ -49,7 +56,6 @@ $env:DSH_TELEMETRY_MODE = 'DISABLED'
 $env:FASTMCP_CHECK_FOR_UPDATES = 'off'
 $env:PYTHONUNBUFFERED = '1'
 
-$repoRoot = 'C:\Users\khale\AI-Agent-Bridge'
 $syncScript = Join-Path $repoRoot 'scripts\agent-live-sync.mjs'
 $bridgeModule = Join-Path $PSScriptRoot '..\local\providers\dsh-bridge.mjs'
 if (-not (Test-Path -LiteralPath $bridgeModule)) {
@@ -65,7 +71,7 @@ if ($Provider -or $Model) {
   $attempts += [pscustomobject]@{ provider = $Provider; model = $Model }
 } else {
   $env:_DSH_TASK = [string]$Prompt
-  $env:_DSH_MODE = 'ask'
+  $env:_DSH_MODE = [string]$Mode
   $env:_DSH_TIER = [string]$TaskTier
   try {
     $planJson = node -e "import('$bridgeUrl').then(m => console.log(JSON.stringify(m.buildDshFailoverSequence({ task: process.env._DSH_TASK || '', mode: process.env._DSH_MODE || 'ask', env: process.env, strength: process.env._DSH_TIER || 'auto' }))))"
@@ -101,13 +107,14 @@ try {
       if ($runOut) { [Console]::Out.Write($runOut) }
       break
     }
-    $retryable = ($i + 1 -lt $attempts.Count) -and ($runOut -match 'RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable')
+    $retryable = ($i + 1 -lt $attempts.Count) -and ($runOut -match 'RATE_LIMIT|QUOTA|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable')
     if (-not $retryable) {
       if ($runOut) { [Console]::Out.Write($runOut) }
       break
     }
   }
 } finally {
+  if ($pushedRepo) { Pop-Location }
   if (Test-Path -LiteralPath $syncScript) {
     & node $syncScript --harness=dsh --mode=stop --repo $repoRoot *> $null
   }

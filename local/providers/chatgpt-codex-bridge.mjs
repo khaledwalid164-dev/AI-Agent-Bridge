@@ -4,10 +4,10 @@ import path from 'node:path';
 import { runProvider, runBuilderReviewer, routeTask, PROVIDERS } from '../../scripts/bridge-router.mjs';
 import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
 
-const readOnlyModes = new Set(['ask', 'plan', 'review', 'council']);
+const readOnlyModes = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 
 function authArgs() {
-  const home = process.env.CODEX_HOME;
+  const home = process.env.CODEX_HOME || (process.platform === 'win32' && existsSync('E:\\AI-Workspace\\codex-home') ? 'E:\\AI-Workspace\\codex-home' : '');
   return home && existsSync(path.join(home, 'auth.json')) ? ['-c', 'cli_auth_credentials_store="file"'] : [];
 }
 
@@ -64,7 +64,7 @@ export async function runChatgptCodex(task, { mode = 'ask', worktree, runner = r
     args: () => [...authArgs(), 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'],
   };
   try {
-    const output = await runner(provider, task, { ...options, cwd: mode === 'builder-reviewer' ? worktree : options.cwd });
+    const output = await runner(provider, task, { ...options, cwd: options.cwd });
     if (isHelperFailureOutput(output)) {
       throw new Error(String(output ?? '').trim() || 'Codex returned empty or helper-failure output');
     }

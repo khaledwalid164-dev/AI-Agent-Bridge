@@ -8,4 +8,4 @@ Inbox records retain Slack user and thread identifiers. Their message text can c
 
 ## Deployment settings
 
-Set `SLACK_SIGNING_SECRET` through the provider's secret interface. Supply `SLACK_TEAM_ID` and `SLACK_APP_ID` for the installed bridge app. `SLACK_CHANNEL_ID` is configured for the project channel. Keep the deployment disabled until the Slack app and cloud account have been verified. Live activation also requires dispatch, retention, and emergency control handlers.
+Set `SLACK_SIGNING_SECRET` through the Worker secret store. Supply `SLACK_TEAM_ID`, `SLACK_APP_ID`, and `SLACK_CHANNEL_ID` (`C0CML04BXS6`) for the installed bridge app, plus `SLACK_BOT_TOKEN` for HITL notifications and replies. Note `local/slack/manifest.json` keeps Socket Mode disabled (`socket_mode_enabled: false`) so Slack stays serverless HTTP under `$0` guardrails.

@@ -42,7 +42,7 @@ function isAllowedEmailSender(senderEmail, allowedSendersCsv) {
     .split(',')
     .map(function (s) { return s.trim().toLowerCase(); })
     .filter(Boolean);
-  if (entries.length === 0) return true;
+  if (entries.length === 0) return false;
   return entries.indexOf(senderEmail) !== -1;
 }
 
@@ -119,6 +119,9 @@ function pollInstinctBridge() {
       if (code === 200 || code === 202 || code === 409) {
         msg.markRead();
         forwarded += 1;
+      } else if (code === 400 || code === 401 || code === 403) {
+        msg.markRead();
+        Logger.log('Bridge permanently rejected message ' + msg.getId() + ': HTTP ' + code);
       } else {
         allHandled = false;
         Logger.log('Bridge delivery failed for message ' + msg.getId() + ': HTTP ' + code);

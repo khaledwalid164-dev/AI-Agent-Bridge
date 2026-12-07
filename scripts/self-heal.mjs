@@ -159,7 +159,7 @@ async function createWorkspaceDirs() {
 
 async function restartDaemonTask() {
   if (process.platform !== 'win32') return { ok: false, reason: 'windows_task_scheduler_only' };
-  const output = powershell(`$t=Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue; if($null -eq $t){exit 3}; if($t.State -eq 'Disabled'){exit 4}; Start-ScheduledTask -TaskName '${taskName}'; Start-Sleep -Milliseconds 500; $t=Get-ScheduledTask -TaskName '${taskName}'; [string]$t.State`);
+  const output = powershell(`$t=Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue; if($null -eq $t){exit 3}; if($t.State -eq 'Disabled'){exit 4}; Start-ScheduledTask -TaskName '${taskName}'; for($i=0;$i -lt 10;$i++){ Start-Sleep -Milliseconds 500; $t=Get-ScheduledTask -TaskName '${taskName}'; if($t.State -eq 'Running'){break} }; [string]$t.State`);
   return output === 'Running' ? { ok: true } : { ok: false, reason: 'task_did_not_start' };
 }
 

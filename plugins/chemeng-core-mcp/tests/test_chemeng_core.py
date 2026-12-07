@@ -44,6 +44,25 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.thermo_flash("Water", -10.0, 101325.0)
 
+    def test_concurrent_artifacts_have_unique_paths(self):
+        p1 = SERVER._write_run_artifact("flash", {"i": 1})
+        p2 = SERVER._write_run_artifact("flash", {"i": 2})
+        self.assertNotEqual(p1, p2)
+        self.assertTrue(Path(p1).exists() and Path(p2).exists())
+
+    def test_live_scientific_packages_and_mcp_server_when_installed(self):
+        import importlib.util
+        if importlib.util.find_spec("CoolProp"):
+            res = SERVER.thermo_flash("Water", 300.0, 101325.0)
+            self.assertEqual(res["backend"], "CoolProp")
+            self.assertGreater(res["density_kg_m3"], 990.0)
+        if importlib.util.find_spec("chemicals"):
+            chem = SERVER.chemical_identifiers("water")
+            self.assertEqual(chem["cas"], "7732-18-5")
+        if importlib.util.find_spec("fastmcp"):
+            mcp = SERVER.build_mcp_server()
+            self.assertEqual(mcp.name, "chemeng-core-mcp")
+
 
 if __name__ == "__main__":
     unittest.main()

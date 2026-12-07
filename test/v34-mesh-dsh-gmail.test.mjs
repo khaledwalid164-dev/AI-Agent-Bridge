@@ -352,3 +352,25 @@ test('v34 Gmail Apps Script signs identically to verifyBridgeHmac and /inbox blo
   assert.equal(storedDecision.privilege_downgraded, true);
   assert.equal(storedDecision.untrusted_source, true);
 });
+
+test('Batch B hardening: gateway propagates upstream isError, chemeng catalog matches server.py, and dsh-bridge pairs provider override cleanly', async () => {
+  const { loadCatalog, executeGatewayTool } = await import('../scripts/mcp-dynamic-gateway.mjs');
+  const catalog = await loadCatalog('Z:\\nonexistent-registry.json');
+  assert.ok(catalog.some(t => t.name === 'verify_mass_energy_balance'));
+  assert.ok(catalog.some(t => t.name === 'chemical_identifiers'));
+  await assert.rejects(
+    executeGatewayTool('bridge_dispatch', { idempotency_key: 'k1', task: 'x' }, {
+      secret: 's',
+      fetch: async () => Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify({ error: 'QUEUE_FULL' }) }], isError: true } }),
+    }),
+    /QUEUE_FULL/,
+  );
+
+  const groqEnv = buildDshChildEnv({
+    baseEnv: { GROQ_API_KEY: 'gsk_123', ZAI_API_KEY: 'zai_123', DSH_DEFAULT_PROVIDER: 'groq' },
+    task: 'architect audit',
+    strength: 'strongest',
+  });
+  assert.equal(groqEnv.DSH_DEFAULT_PROVIDER, 'groq');
+  assert.equal(groqEnv.DSH_DEFAULT_MODEL, 'openai/gpt-oss-120b');
+});

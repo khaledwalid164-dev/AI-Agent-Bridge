@@ -35,9 +35,9 @@ function command(name, cmdArgs = ['--version']) {
 function gooseCommand() {
   const candidates = [
     process.env.GOOSE_EXE,
-    path.join(process.env.USERPROFILE ?? os.homedir(), '.local', 'bin', gooseExecutable),
     process.env.GOOSE_BIN_DIR ? path.join(process.env.GOOSE_BIN_DIR, gooseExecutable) : null,
     process.platform === 'win32' ? path.join('E:\\Downloads\\Goose\\resources\\bin', gooseExecutable) : null,
+    path.join(process.env.USERPROFILE ?? os.homedir(), '.local', 'bin', gooseExecutable),
   ].filter(Boolean);
   for (const candidate of candidates) {
     const r = spawnSync(candidate, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
