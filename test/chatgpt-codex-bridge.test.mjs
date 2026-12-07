@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdtemp, readdir, rmdir } from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -187,7 +187,7 @@ test('daemon blocks JSON approved:false instead of persisting a false success', 
   assert.equal(completion.output, '');
 });
 
-test('rejected completion retains pending output and reports the conflict', async () => {
+test('rejected completion removes pending output and reports the conflict', async () => {
   const base = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
   const outputDir = await mkdtemp(path.join(base, 'bridge-lease-test-'));
   try {
@@ -198,10 +198,8 @@ test('rejected completion retains pending output and reports the conflict', asyn
       request: async route => { if (route === '/jobs/complete') throw new Error('HTTP 409 stale lease'); throw new Error('Unexpected route'); },
     });
     assert.equal(result.status, 'completion_rejected');
-    const files = await readdir(outputDir);
-    assert.equal(files.length, 1);
-    assert.match(files[0], /\.pending$/);
-  } finally { rmSync(outputDir, { recursive: true, force: true }); }
+    assert.deepEqual(await readdir(outputDir), []);
+  } finally { await rmdir(outputDir); }
 });
 
 test('daemon connects authenticated /ws/daemon and wakes immediate job claim on job_available', async () => {
