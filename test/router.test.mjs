@@ -5,7 +5,17 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { TEST_TEMP_DIR } from '../test-support/temp-dir.mjs';
-import { COOLDOWN_MS, MAX_FIX_ITERATIONS, failoverOrder, parseArgs, recordCooldown, routeTask, runAutonomousPipeline, runBuilderReviewer, runParallelResearch, runProvider, runGeminiApi, runLocalLlm, PROVIDERS } from '../scripts/bridge-router.mjs';
+import { COOLDOWN_MS, MAX_FIX_ITERATIONS, codexArgs, failoverOrder, parseArgs, recordCooldown, routeTask, runAutonomousPipeline, runBuilderReviewer, runParallelResearch, runProvider, runGeminiApi, runLocalLlm, PROVIDERS } from '../scripts/bridge-router.mjs';
+import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
+
+test('Codex router pins GPT-6 Luna and Light effort in each launch argument list', () => {
+  for (const mode of ['ask', 'builder-reviewer']) {
+    const args = codexArgs('mock task', mode);
+    assert.deepEqual(args.slice(0, CODEX_CAP_ARGS.length), [...CODEX_CAP_ARGS]);
+    assert.ok(args.includes('model="gpt-6-luna"'));
+    assert.ok(args.includes('model_reasoning_effort="low"'));
+  }
+});
 
 test('quota failover cools only the exhausted provider for exactly 16 minutes', async () => {
   const root = await mkdtemp(path.join(TEST_TEMP_DIR, 'bridge-router-'));
