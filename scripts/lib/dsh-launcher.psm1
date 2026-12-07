@@ -1,0 +1,231 @@
+Set-StrictMode -Version Latest
+
+function Resolve-DshBridgeRepoRoot {
+  [CmdletBinding()]
+  param(
+    [string]$ScriptRoot,
+    [string]$PreferredPath = $env:AI_AGENT_BRIDGE_REPO,
+    [string]$StartPath = (Get-Location).Path
+  )
+  $candidates = @()
+  if ($PreferredPath) { $candidates += $PreferredPath }
+  if ($ScriptRoot) { $candidates += (Split-Path -Parent $ScriptRoot) }
+  $cursor = $StartPath
+  while ($cursor) {
+    $candidates += $cursor
+    $parent = Split-Path -Parent $cursor
+    if (-not $parent -or $parent -eq $cursor) { break }
+    $cursor = $parent
+  }
+  foreach ($candidate in $candidates) {
+    if (-not $candidate) { continue }
+    try { $root = [System.IO.Path]::GetFullPath($candidate) } catch { continue }
+    if ((Test-Path -LiteralPath (Join-Path $root 'scripts/agent-live-sync.mjs')) -and
+        (Test-Path -LiteralPath (Join-Path $root '.git'))) {
+      return $root
+    }
+  }
+  throw 'AI-Agent-Bridge checkout could not be identified; set AI_AGENT_BRIDGE_REPO or launch from a checkout.'
+}
+
+function Get-DshCurrentProcessIdentity {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][int]$ProcessId)
+  $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop
+  if (-not $process) { return $null }
+  [pscustomobject]@{
+    ProcessId = [int]$process.ProcessId
+    ParentProcessId = [int]$process.ParentProcessId
+    Name = [string]$process.Name
+    ExecutablePath = [string]$process.ExecutablePath
+    CreationDate = [string]$process.CreationDate
+  }
+}
+
+function Test-DshSameProcessIdentity {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][object]$Expected, [AllowNull()][object]$Actual)
+  if (-not $Actual -or -not $Expected.CreationDate -or -not $Actual.CreationDate) { return $false }
+  [string]::Equals([string]$Expected.ProcessId, [string]$Actual.ProcessId, [StringComparison]::Ordinal) -and
+    [string]::Equals([string]$Expected.CreationDate, [string]$Actual.CreationDate, [StringComparison]::Ordinal) -and
+    [string]::Equals(([string]$Expected.ExecutablePath).Replace('/', '\').TrimEnd('\'), ([string]$Actual.ExecutablePath).Replace('/', '\').TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-DshProcessSnapshot {
+  [CmdletBinding()]
+  param()
+  $windows = @{}
+  foreach ($process in @(Get-Process -ErrorAction SilentlyContinue)) {
+    try { $windows[[int]$process.Id] = $process } catch {}
+  }
+  foreach ($process in @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)) {
+    $window = $windows[[int]$process.ProcessId]
+    $handle = [IntPtr]::Zero
+    $responding = $false
+    if ($window) {
+      try { $handle = $window.MainWindowHandle; $responding = [bool]$window.Responding } catch {}
+    }
+    [pscustomobject]@{
+      ProcessId = [int]$process.ProcessId
+      ParentProcessId = [int]$process.ParentProcessId
+      Name = [string]$process.Name
+      ExecutablePath = [string]$process.ExecutablePath
+      CommandLine = [string]$process.CommandLine
+      CreationDate = [string]$process.CreationDate
+      MainWindowHandle = $handle
+      Responding = $responding
+    }
+  }
+}
+
+function Get-DshOwnedProcessTree {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][object[]]$Snapshot,
+    [Parameter(Mandatory)][string]$ExpectedExecutable
+  )
+  $expected = $ExpectedExecutable.Replace('/', '\').TrimEnd('\')
+  $owned = @{}
+  foreach ($process in $Snapshot) {
+    $actual = [string]$process.ExecutablePath
+    if ($actual -and [string]::Equals($actual.Replace('/', '\').TrimEnd('\'), $expected, [StringComparison]::OrdinalIgnoreCase)) {
+      $owned[[int]$process.ProcessId] = [pscustomobject]@{ Process = $process; Depth = 0 }
+    }
+  }
+  $changed = $true
+  while ($changed) {
+    $changed = $false
+    foreach ($process in $Snapshot) {
+      $id = [int]$process.ProcessId
+      $parentId = [int]$process.ParentProcessId
+      if (-not $owned.ContainsKey($id) -and $owned.ContainsKey($parentId)) {
+        $owned[$id] = [pscustomobject]@{ Process = $process; Depth = $owned[$parentId].Depth + 1 }
+        $changed = $true
+      }
+    }
+  }
+  @($owned.Values | Sort-Object -Property @{ Expression = 'Depth'; Descending = $true }, @{ Expression = { $_.Process.ProcessId }; Descending = $true })
+}
+
+function Get-DshUncertainAppProcess {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][object[]]$Snapshot, [Parameter(Mandatory)][string]$ExpectedExecutable)
+  $expectedName = [System.IO.Path]::GetFileNameWithoutExtension(($ExpectedExecutable -replace '\\', '/'))
+  $expected = $ExpectedExecutable.Replace('/', '\').TrimEnd('\')
+  @($Snapshot | Where-Object {
+    ([string]::Equals([string]$_.Name, $expectedName, [StringComparison]::OrdinalIgnoreCase) -or
+      [string]::Equals([string]$_.Name, "$expectedName.exe", [StringComparison]::OrdinalIgnoreCase)) -and
+    (-not $_.ExecutablePath -or -not [string]::Equals(([string]$_.ExecutablePath).Replace('/', '\').TrimEnd('\'), $expected, [StringComparison]::OrdinalIgnoreCase))
+  })
+}
+
+function Test-DshFocusSucceeded {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][IntPtr]$TargetHandle, [Parameter(Mandatory)][IntPtr]$ForegroundHandle)
+  return $TargetHandle -ne [IntPtr]::Zero -and $ForegroundHandle -eq $TargetHandle
+}
+
+function Assert-DshRestartReady {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][object[]]$Snapshot, [Parameter(Mandatory)][string]$ExpectedExecutable)
+  $remaining = @(Get-DshOwnedProcessTree -Snapshot $Snapshot -ExpectedExecutable $ExpectedExecutable)
+  if ($remaining.Count -gt 0) {
+    $ids = @($remaining | ForEach-Object { [string]$_.Process.ProcessId }) -join ', '
+    throw "Cannot restart DeepSeek Harness: owned process tree is still running (PID $ids); no second launch was attempted."
+  }
+  return $true
+}
+
+function Confirm-DshRestartSequence {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][object[]]$InitialSnapshot,
+    [Parameter(Mandatory)][string]$ExpectedExecutable,
+    [Parameter(Mandatory)][scriptblock]$StopOwned,
+    [Parameter(Mandatory)][scriptblock]$RefreshSnapshot,
+    [Parameter(Mandatory)][scriptblock]$OnReady
+  )
+  $owned = @(Get-DshOwnedProcessTree -Snapshot $InitialSnapshot -ExpectedExecutable $ExpectedExecutable)
+  if ($owned.Count -gt 0) { & $StopOwned $owned }
+  $refreshed = @(& $RefreshSnapshot)
+  Assert-DshRestartReady -Snapshot $refreshed -ExpectedExecutable $ExpectedExecutable | Out-Null
+  & $OnReady
+  return [pscustomobject]@{ ReadyForLaunch = $true; StoppedProcessCount = $owned.Count }
+}
+
+function Invoke-DshAgentSync {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$ScriptPath,
+    [Parameter(Mandatory)][string]$Mode,
+    [Parameter(Mandatory)][string]$Repo,
+    [Parameter(Mandatory)][scriptblock]$Runner
+  )
+  if (-not (Test-Path -LiteralPath $ScriptPath)) {
+    return [pscustomobject]@{ Succeeded = $false; ExitCode = $null; Message = 'agent-live-sync script is missing' }
+  }
+  try { $result = & $Runner $ScriptPath $Mode $Repo }
+  catch { return [pscustomobject]@{ Succeeded = $false; ExitCode = $null; Message = 'agent-live-sync could not be started' } }
+  $exitCode = if ($null -ne $result -and $null -ne $result.PSObject.Properties['ExitCode']) { [int]$result.ExitCode } else { 1 }
+  if ($exitCode -eq 0) {
+    return [pscustomobject]@{ Succeeded = $true; ExitCode = 0; Message = "agent-live-sync $Mode completed" }
+  }
+  return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Message = "agent-live-sync $Mode failed (exit code $exitCode)" }
+}
+
+function Get-DshTaskInput {
+  [CmdletBinding()]
+  param([AllowNull()][string]$Prompt, [Parameter(Mandatory)][scriptblock]$ReadInput)
+  if ($PSBoundParameters.ContainsKey('Prompt') -and $null -ne $Prompt) { return $Prompt }
+  $value = & $ReadInput
+  return [string]$value
+}
+
+function Resolve-DshTaskTier {
+  [CmdletBinding()]
+  param([string]$ExplicitTier, [bool]$WasExplicit, [string]$ProcessTier)
+  if ($WasExplicit -and $ExplicitTier) { return $ExplicitTier }
+  if ($ProcessTier) { return $ProcessTier }
+  return 'auto'
+}
+
+function Resolve-DshAttempts {
+  [CmdletBinding()]
+  param(
+    [string]$Provider,
+    [string]$Model,
+    [Parameter(Mandatory)][string]$Task,
+    [Parameter(Mandatory)][string]$TaskTier,
+    [Parameter(Mandatory)][scriptblock]$PlanRunner
+  )
+  if ($Provider -or $Model) { return @([pscustomobject]@{ provider = $Provider; model = $Model }) }
+  $raw = & $PlanRunner $Task $TaskTier
+  if (-not $raw) { return @() }
+  try { return @($raw | ConvertFrom-Json -ErrorAction Stop) }
+  catch { throw 'DSH task plan was invalid JSON; refusing to guess a provider or model.' }
+}
+
+function Invoke-DshAttempts {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Task,
+    [Parameter(Mandatory)][ValidateSet('read-only', 'workspace-write')][string]$PermissionMode,
+    [Parameter(Mandatory)][object[]]$Attempts,
+    [Parameter(Mandatory)][scriptblock]$Runner
+  )
+  $last = $null
+  for ($index = 0; $index -lt $Attempts.Count; $index += 1) {
+    $last = & $Runner $Task $Attempts[$index] $index
+    $exitCode = if ($null -ne $last.PSObject.Properties['ExitCode']) { [int]$last.ExitCode } else { 1 }
+    if ($exitCode -eq 0) {
+      return [pscustomobject]@{ Succeeded = $true; ExitCode = 0; Output = [string]$last.Output; Attempts = $index + 1 }
+    }
+    $retryable = $PermissionMode -eq 'read-only' -and $index + 1 -lt $Attempts.Count -and
+      ([string]$last.Output -match 'RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable')
+    if (-not $retryable) { break }
+  }
+  $exitCode = if ($null -ne $last -and $null -ne $last.PSObject.Properties['ExitCode']) { [int]$last.ExitCode } else { 1 }
+  return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Output = [string]$last.Output; Attempts = [Math]::Min($Attempts.Count, $index + 1) }
+}
+
+Export-ModuleMember -Function Resolve-DshBridgeRepoRoot, Get-DshCurrentProcessIdentity, Test-DshSameProcessIdentity, Get-DshProcessSnapshot, Get-DshOwnedProcessTree, Get-DshUncertainAppProcess, Test-DshFocusSucceeded, Assert-DshRestartReady, Confirm-DshRestartSequence, Invoke-DshAgentSync, Get-DshTaskInput, Resolve-DshTaskTier, Resolve-DshAttempts, Invoke-DshAttempts
