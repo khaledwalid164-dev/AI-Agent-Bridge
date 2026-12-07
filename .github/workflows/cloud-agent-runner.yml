@@ -130,7 +130,7 @@ jobs:
               const { BRIDGE_SECRET, ...gooseEnv } = process.env;
               output = (await runFile('goose', [
                 'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
-                '--model', process.env.GOOSE_MODEL || 'gemini-3.5-flash-lite', '--text', process.env.TASK_TEXT,
+                '--model', process.env.GOOSE_MODEL || 'gemini-3.1-flash-lite', '--text', process.env.TASK_TEXT,
               ], { env: gooseEnv, encoding: 'utf8', timeout: 480_000, maxBuffer: 2 * 1024 * 1024, shell: false })).stdout.trim();
               ok = Boolean(output);
               if (!ok) {
@@ -138,11 +138,47 @@ jobs:
                 error = 'Goose returned empty output';
               }
             } else if (provider === 'chemeng-cloud') {
-              output = (await runFile('python3', ['-c', 'import json, CoolProp.CoolProp as CP; T=CP.PropsSI("T","P",101325.0,"Q",0,"Water"); print(json.dumps({"T_sat_K":round(T,4),"status":"CLOUD_CHEMENG_OK"}))'], { encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
-              ok = true;
+              const chemPy = `
+import json, os, sys
+sys.path.insert(0, 'plugins/chemeng-core-mcp')
+import server as chem
+raw = (os.environ.get('TASK_TEXT') or '').strip()
+req = None
+try:
+    req = json.loads(raw) if raw.startswith('{') else None
+except Exception:
+    req = None
+if isinstance(req, dict) and 'tool' in req:
+    tool = req['tool']
+    args = req.get('args') if isinstance(req.get('args'), dict) else {}
+    fn = getattr(chem, tool, None)
+    if fn is None:
+        raise ValueError(f'Unknown chemeng tool: {tool}')
+    print(json.dumps(fn(**args)))
+else:
+    print(json.dumps({'status': 'CLOUD_CHEMENG_UNSTRUCTURED_TASK', 'task': raw[:400], 'supported_tools': ['thermo_flash', 'reactor_ignition_delay', 'chemical_identifiers', 'verify_mass_energy_balance']}))
+`;
+              if (process.env.GEMINI_API_KEY && !process.env.TASK_TEXT.trim().startsWith('{')) {
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent`, {
+                  method: 'POST',
+                  signal: AbortSignal.timeout(120000), redirect: 'error',
+                  headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+                  body: JSON.stringify({ contents: [{ parts: [{ text: `As a chemical engineering solver, answer concisely in SI units:\n${process.env.TASK_TEXT}` }] }] })
+                });
+                const data = await res.json().catch(() => ({}));
+                output = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+                ok = Boolean(res.ok && output);
+                if (!ok) {
+                  output = (await runFile('python3', ['-c', chemPy], { env: { ...process.env }, encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
+                  ok = Boolean(output);
+                }
+              } else {
+                output = (await runFile('python3', ['-c', chemPy], { env: { ...process.env }, encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
+                ok = Boolean(output);
+              }
             } else if (process.env.GEMINI_API_KEY) {
               provider = 'gemini';
-              const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+              const models = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
               let lastErr = 'Gemini request failed';
               for (const model of models) {
                 const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {

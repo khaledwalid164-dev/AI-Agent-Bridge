@@ -50,6 +50,9 @@ function initOAuthSchema(sql) {
     CREATE TABLE IF NOT EXISTS oauth_pin_attempts (bucket TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, first_failure_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS oauth_register_attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth_used_jtis (jti TEXT PRIMARY KEY, client_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS oauth_audit_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, source TEXT NOT NULL, detail TEXT NOT NULL, recorded_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_oauth_codes_exp ON oauth_codes(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_oauth_tokens_exp ON oauth_tokens(expires_at);
   `);
   const oauthClientCols = sql.exec('PRAGMA table_info(oauth_clients)').toArray();
   const hasClientCol = name => oauthClientCols.some(c => c.name === name);
@@ -65,6 +68,8 @@ function initOAuthSchema(sql) {
   const oauthRefreshColumns = sql.exec('PRAGMA table_info(oauth_refresh_tokens)').toArray();
   if (!oauthRefreshColumns.some(column => column.name === 'family_id')) sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN family_id TEXT');
   if (!oauthRefreshColumns.some(column => column.name === 'revoked')) sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0');
+  sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id)');
+  sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id)');
 }
 
 function pruneOAuthStorage(sql, now, nowIso) {
@@ -85,9 +90,28 @@ export class OAuthState extends DurableObject {
     super(ctx, env);
     this.env = env ?? {};
     initOAuthSchema(this.ctx.storage.sql);
+    this.scheduleOAuthPrune();
   }
 
-  recordHopTelemetry() {}
+  scheduleOAuthPrune(now = Date.now()) {
+    if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
+    this.ctx.waitUntil?.(
+      Promise.resolve(this.ctx.storage.getAlarm())
+        .then(cur => (!cur ? this.ctx.storage.setAlarm(now + MAINTENANCE_ALARM_MS) : null))
+        .catch(() => {}),
+    );
+  }
+
+  recordHopTelemetry(jobId, event, { agent = 'oauth', status = 'ok', latencyMs = null, source = 'oauth', extra = null } = {}, now = Date.now()) {
+    const detail = JSON.stringify({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) });
+    this.ctx.storage.sql.exec(
+      'INSERT INTO oauth_audit_events (event_type, source, detail, recorded_at) VALUES (?, ?, ?, ?)',
+      event, source, detail, now,
+    );
+    this.ctx.storage.sql.exec(
+      'DELETE FROM oauth_audit_events WHERE seq <= (SELECT seq FROM oauth_audit_events ORDER BY seq DESC LIMIT 1 OFFSET 500)',
+    );
+  }
 
   registerOAuthClient({ clientId, clientName, redirectUris, tokenEndpointAuthMethod = 'none', jwks = null, jwksUri = null, rateLimitBucket = 'global' }) {
     const now = Date.now();
@@ -154,7 +178,7 @@ export class OAuthState extends DurableObject {
     if (!row) return { ok: false, reason: 'consent_not_initiated' };
     if (row.consumed !== 0) return { ok: false, reason: 'consent_already_consumed' };
     if (row.expires_at <= nowIso) return { ok: false, reason: 'consent_expired' };
-    if (consentNonce && !timingSafeEqual(String(consentNonce), row.nonce)) {
+    if (!consentNonce || !timingSafeEqual(String(consentNonce), row.nonce)) {
       return { ok: false, reason: 'consent_nonce_mismatch' };
     }
     return { ok: true };
@@ -268,6 +292,18 @@ export class OAuthState extends DurableObject {
       this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)', newRefreshTokenHash, row.client_id, row.scope, row.audience, refreshExpiresAt, fid, createdAt);
       return { ok: true, scope: row.scope, audience: row.audience, family_id: fid };
     });
+  }
+
+  getOAuthTokenClient({ tokenHash, tokenTypeHint = null }) {
+    if (!tokenTypeHint || tokenTypeHint === 'access_token') {
+      const row = this.ctx.storage.sql.exec('SELECT client_id FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+      if (row) return row.client_id;
+    }
+    if (!tokenTypeHint || tokenTypeHint === 'refresh_token') {
+      const row = this.ctx.storage.sql.exec('SELECT client_id FROM oauth_refresh_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+      if (row) return row.client_id;
+    }
+    return null;
   }
 
   revokeOAuthToken({ tokenHash, tokenTypeHint = null }) {
@@ -507,8 +543,10 @@ export class BridgeState extends OAuthState {
     const earliestMuse = this.ctx.storage.sql.exec(
       "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
     ).toArray()[0]?.next_handoff ?? null;
+    const connected = this.activeDaemonSockets(now).length;
+    const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'goose', 'antigravity'] : CLOUD_ONLY_TARGET_AGENTS;
     const earliestCloudRetry = this.controlMode() === 'RUNNING'
-      ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND target_agent IN (${CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',')}) AND attempts<3`).toArray()[0]?.next_retry ?? null
+      ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')}) AND attempts<3`).toArray()[0]?.next_retry ?? null
       : null;
     const candidates = [now + MAINTENANCE_ALARM_MS];
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
@@ -639,7 +677,7 @@ export class BridgeState extends OAuthState {
     const replyTarget = decision?.reply_target ?? payload?.reply_target ?? null;
     const correlationId = decision?.correlation_id ?? payload?.correlation_id ?? key;
     const executionPlane = targetAgent === 'muse' ? 'muse-connector' : (options.executionPlane || 'local-daemon');
-    const maxQueued = Math.max(1, Number(options.maxQueued ?? this.env.MAX_QUEUED_JOBS ?? 50));
+    const maxQueued = clampInt(options.maxQueued ?? this.env.MAX_QUEUED_JOBS, 50, 1, 10_000);
     const handoffExpiresAt = targetAgent === 'muse'
       ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env.MUSE_HANDOFF_TTL_MS ?? MUSE_HANDOFF_TTL_MS))
       : null;
@@ -1007,7 +1045,7 @@ export class BridgeState extends OAuthState {
         status, exit_code, provider, plane, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
       );
       this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure } }, now);
-      return { updated: true, status, next_run_at: status === 'retry_wait' ? now + row.attempts * 60000 : null, is_terminal_failure: terminalFailure, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
+      return { updated: true, status, next_run_at: status === 'retry_wait' ? now + row.attempts * 60000 : null, is_terminal_failure: dead, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
     });
     if (result?.updated && result.status === 'retry_wait') {
       this.ctx.waitUntil?.(this.scheduleMaintenance(now, result.next_run_at).catch(() => {}));
@@ -1193,6 +1231,7 @@ export class BridgeState extends OAuthState {
       const slack = this.ctx.storage.sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
       const jobs = this.ctx.storage.sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
+      this.ctx.storage.sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
       const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq NOT IN (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT ?)', MAX_AUDIT_ROWS).rowsWritten;
       const { oauthCodes, oauthTokens } = pruneOAuthStorage(this.ctx.storage.sql, now, nowIso);
       return { inbound, slack, emailLogs, jobs, audits, oauthCodes, oauthTokens };
