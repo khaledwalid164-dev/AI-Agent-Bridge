@@ -53,16 +53,19 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
   const pool = useStrongest
     ? [
         { provider: 'nvidia-nim', model: 'moonshotai/kimi-k3.1-pro', envKey: 'NVIDIA_NIM_API_KEY', tier: 'strongest' },
+        { provider: 'google', model: 'gemini-3.6-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
       ]
     : [
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'nvidia-nim', model: 'z-ai/glm-5.3-flash', envKey: 'NVIDIA_NIM_API_KEY', tier: 'unlimited' },
         { provider: 'groq', model: 'qwen/qwen3.8-27b', envKey: 'GROQ_API_KEY', tier: 'unlimited' },
       ];

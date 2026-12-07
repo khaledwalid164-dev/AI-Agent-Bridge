@@ -249,7 +249,7 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
     mode: 'review',
     env: { ZAI_API_KEY: 'zai-ok', GEMINI_API_KEY: 'gem-ok', GROQ_API_KEY: 'groq-ok' },
   });
-  assert.deepEqual(strongestWithGem, { provider: 'google', model: 'gemini-3-flash-preview', tier: 'strongest' });
+  assert.deepEqual(strongestWithGem, { provider: 'google', model: 'gemini-3.6-flash', tier: 'strongest' });
 
   const strongestWithNim = selectDshFreeModel({
     task: 'Complex security audit',
