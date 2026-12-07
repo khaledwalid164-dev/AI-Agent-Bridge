@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readdir, rmdir } from 'node:fs/promises';
+import { mkdtemp, readdir } from 'node:fs/promises';
 import { mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,6 +9,7 @@ import os from 'node:os';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
+import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
 import { createDaemonWebSocketClient, drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
 test('Codex nonzero exit preserves sanitized stderr through router and daemon completion', async () => {
@@ -40,13 +41,15 @@ test('chatgpt provider passes prompt to direct Codex runner with read-only sandb
     rmSync(home, { recursive: true, force: true });
   });
   const task = 'اقتباس " \' ` $() && || ;';
-  const readOnlyArgs = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
+  const readOnlyArgs = [...CODEX_CAP_ARGS, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
   for (const withAuthFile of [false, true]) {
     if (withAuthFile) writeFileSync(path.join(home, 'auth.json'), '{}');
     const expectedArgs = withAuthFile ? ['-c', 'cli_auth_credentials_store="file"', ...readOnlyArgs] : readOnlyArgs;
     const result = await runChatgptCodex(task, { runner: async (provider, prompt, options) => {
       assert.equal(provider.name, 'codex');
       assert.deepEqual(provider.args(), expectedArgs);
+      assert.ok(provider.args().includes('model="gpt-6-luna"'));
+      assert.ok(provider.args().includes('model_reasoning_effort="low"'));
       assert.equal(prompt, task);
       assert.equal(options.cwd, undefined);
       return 'OK';
@@ -184,7 +187,7 @@ test('daemon blocks JSON approved:false instead of persisting a false success', 
   assert.equal(completion.output, '');
 });
 
-test('rejected completion removes pending output and reports the conflict', async () => {
+test('rejected completion retains pending output and reports the conflict', async () => {
   const base = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
   const outputDir = await mkdtemp(path.join(base, 'bridge-lease-test-'));
   try {
@@ -195,8 +198,10 @@ test('rejected completion removes pending output and reports the conflict', asyn
       request: async route => { if (route === '/jobs/complete') throw new Error('HTTP 409 stale lease'); throw new Error('Unexpected route'); },
     });
     assert.equal(result.status, 'completion_rejected');
-    assert.deepEqual(await readdir(outputDir), []);
-  } finally { await rmdir(outputDir); }
+    const files = await readdir(outputDir);
+    assert.equal(files.length, 1);
+    assert.match(files[0], /\.pending$/);
+  } finally { rmSync(outputDir, { recursive: true, force: true }); }
 });
 
 test('daemon connects authenticated /ws/daemon and wakes immediate job claim on job_available', async () => {
