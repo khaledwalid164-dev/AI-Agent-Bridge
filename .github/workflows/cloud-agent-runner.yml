@@ -139,25 +139,25 @@ jobs:
               }
             } else if (provider === 'chemeng-cloud') {
               const chemPy = `
-import json, os, sys
-sys.path.insert(0, 'plugins/chemeng-core-mcp')
-import server as chem
-raw = (os.environ.get('TASK_TEXT') or '').strip()
-req = None
-try:
-    req = json.loads(raw) if raw.startswith('{') else None
-except Exception:
-    req = None
-if isinstance(req, dict) and 'tool' in req:
-    tool = req['tool']
-    args = req.get('args') if isinstance(req.get('args'), dict) else {}
-    fn = getattr(chem, tool, None)
-    if fn is None:
-        raise ValueError(f'Unknown chemeng tool: {tool}')
-    print(json.dumps(fn(**args)))
-else:
-    print(json.dumps({'status': 'CLOUD_CHEMENG_UNSTRUCTURED_TASK', 'task': raw[:400], 'supported_tools': ['thermo_flash', 'reactor_ignition_delay', 'chemical_identifiers', 'verify_mass_energy_balance']}))
-`;
+          import json, os, sys
+          sys.path.insert(0, 'plugins/chemeng-core-mcp')
+          import server as chem
+          raw = (os.environ.get('TASK_TEXT') or '').strip()
+          req = None
+          try:
+              req = json.loads(raw) if raw.startswith('{') else None
+          except Exception:
+              req = None
+          if isinstance(req, dict) and 'tool' in req:
+              tool = req['tool']
+              args = req.get('args') if isinstance(req.get('args'), dict) else {}
+              fn = getattr(chem, tool, None)
+              if fn is None:
+                  raise ValueError(f'Unknown chemeng tool: {tool}')
+              print(json.dumps(fn(**args)))
+          else:
+              print(json.dumps({'status': 'CLOUD_CHEMENG_UNSTRUCTURED_TASK', 'task': raw[:400], 'supported_tools': ['thermo_flash', 'reactor_ignition_delay', 'chemical_identifiers', 'verify_mass_energy_balance']}))
+          `;
               if (process.env.GEMINI_API_KEY && !process.env.TASK_TEXT.trim().startsWith('{')) {
                 const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent`, {
                   method: 'POST',
