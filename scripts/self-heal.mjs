@@ -9,8 +9,7 @@ import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WINDOWS_ROOT = 'E:\\AI-Workspace';
-const workspaceRoot = process.env.AI_BRIDGE_WORKSPACE || (process.platform === 'win32' ? WINDOWS_ROOT : path.join(os.tmpdir(), 'ai-agent-bridge'));
+const workspaceRoot = path.resolve(process.env.AI_BRIDGE_WORKSPACE || (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.tmpdir(), 'ai-agent-bridge')));
 const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs'];
 const taskName = 'AI-Agent-Bridge-Daemon';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -24,12 +23,12 @@ function safeChildEnv() {
   env.TMP = path.join(workspaceRoot, 'tmp');
   env.AI_BRIDGE_WORKSPACE = workspaceRoot;
   if (process.platform === 'win32') {
-    env.CODEX_HOME = path.join(WINDOWS_ROOT, 'codex-home');
-    env.RTK_DB_PATH = path.join(WINDOWS_ROOT, 'state', 'rtk.db');
-    env.RTK_CONFIG_DIR = path.join(WINDOWS_ROOT, 'config', 'rtk');
-    env.UV_TOOL_DIR = path.join(WINDOWS_ROOT, 'uv-tools');
-    env.npm_config_prefix = path.join(WINDOWS_ROOT, 'npm-global');
-    env.npm_config_cache = path.join(WINDOWS_ROOT, 'npm-cache');
+    env.CODEX_HOME = path.join(workspaceRoot, 'codex-home');
+    env.RTK_DB_PATH = path.join(workspaceRoot, 'state', 'rtk.db');
+    env.RTK_CONFIG_DIR = path.join(workspaceRoot, 'config', 'rtk');
+    env.UV_TOOL_DIR = path.join(workspaceRoot, 'uv-tools');
+    env.npm_config_prefix = path.join(workspaceRoot, 'npm-global');
+    env.npm_config_cache = path.join(workspaceRoot, 'npm-cache');
   }
   env.CI = 'true';
   return env;
@@ -160,8 +159,16 @@ async function createWorkspaceDirs() {
 
 async function restartDaemonTask() {
   if (process.platform !== 'win32') return { ok: false, reason: 'windows_task_scheduler_only' };
-  const output = powershell(`$t=Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue; if($null -eq $t){exit 3}; if($t.State -eq 'Disabled'){exit 4}; Start-ScheduledTask -TaskName '${taskName}'; for($i=0;$i -lt 10;$i++){ Start-Sleep -Milliseconds 500; $t=Get-ScheduledTask -TaskName '${taskName}'; if($t.State -eq 'Running'){break} }; [string]$t.State`);
-  return output === 'Running' ? { ok: true } : { ok: false, reason: 'task_did_not_start' };
+  const output = powershell(`$t=Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue; if($null -eq $t){exit 3}; if($t.State -eq 'Disabled'){exit 4}; Start-ScheduledTask -TaskName '${taskName}'; for($i=0;$i -lt 12;$i++){ Start-Sleep -Milliseconds 500; $t=Get-ScheduledTask -TaskName '${taskName}'; if($t.State -eq 'Running'){break} }; [string]$t.State`);
+  if (output !== 'Running') return { ok: false, reason: 'task_did_not_start' };
+  const deadline = Date.now() + 6000;
+  let status;
+  do {
+    status = await probeBridgeDaemonStatus();
+    if (status.ok && (status.status?.daemons_connected ?? 0) > 0) return { ok: true };
+    await delay(500);
+  } while (Date.now() < deadline);
+  return { ok: false, reason: 'daemon_reconnect_timeout' };
 }
 
 export async function withReportLock(lockPath, fn, timeoutMs = 15_000) {
@@ -175,7 +182,11 @@ export async function withReportLock(lockPath, fn, timeoutMs = 15_000) {
       if (!['EEXIST', 'EPERM', 'EACCES'].includes(err.code)) throw err;
       const info = await stat(lockPath).catch(() => null);
       if (info && Date.now() - info.mtimeMs > 120_000) {
-        await unlink(lockPath).catch(() => {});
+        const stalePath = `${lockPath}.${process.pid}.${Date.now()}.stale`;
+        try {
+          await rename(lockPath, stalePath);
+          await unlink(stalePath).catch(() => {});
+        } catch {}
         continue;
       }
       if (Date.now() >= deadline) throw new Error('Timed out waiting for self-heal report lock');
@@ -198,7 +209,13 @@ export async function writeAtomicReport(reportPath, report) {
   return withReportLock(lockPath, async () => {
     try {
       await writeFile(tmpPath, `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      await rename(tmpPath, reportPath);
+      for (let attempt = 0; ; attempt += 1) {
+        try { await rename(tmpPath, reportPath); break; }
+        catch (err) {
+          if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || attempt >= 3) throw err;
+          await delay(40 * (attempt + 1));
+        }
+      }
     } catch (err) {
       await unlink(tmpPath).catch(() => {});
       throw err;
@@ -207,8 +224,11 @@ export async function writeAtomicReport(reportPath, report) {
 }
 
 function parseArgs(argv) {
-  const modeArg = argv.find(arg => arg.startsWith('--mode='));
-  const mode = modeArg?.slice('--mode='.length) || (argv.includes('--repair') ? 'repair' : 'check');
+  let mode = argv.includes('--repair') ? 'repair' : 'check';
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--mode' && argv[i + 1]) { mode = argv[i + 1]; i += 1; }
+    else if (argv[i].startsWith('--mode=')) mode = argv[i].slice('--mode='.length);
+  }
   return { mode, json: argv.includes('--json'), help: argv.includes('--help') || argv.includes('-h') };
 }
 

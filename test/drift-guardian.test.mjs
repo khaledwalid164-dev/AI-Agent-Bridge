@@ -50,6 +50,22 @@ test('clean repository passes the brief guardian gate', async t => {
   assert.deepEqual(result, { errors: [], pass: true });
 });
 
+test('CI ignores an all-zero event-before SHA when choosing the diff base', async t => {
+  const repo = fixture();
+  t.after(() => clean(repo));
+  const result = await evaluate({ repo, mode: 'ci', env: { ...process.env, GITHUB_EVENT_BEFORE: '0'.repeat(40) }, fetchImpl: async () => ({ ok: true, body: { cancel: async () => {} } }) });
+  assert.equal(result.pass, true, JSON.stringify(result.errors));
+});
+
+test('space separated CLI flags are consumed and .wrangler is excluded from path walking', async t => {
+  const repo = fixture();
+  t.after(() => clean(repo));
+  mkdirSync(path.join(repo, '.wrangler', 'generated'), { recursive: true });
+  writeFileSync(path.join(repo, '.wrangler', 'generated', 'ignored.txt'), 'ignored');
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/drift-guardian.mjs'), '--mode', 'brief', '--harness', 'cli', '--repo', repo], { encoding: 'utf8', shell: false, windowsHide: true });
+  assert.equal(proc.status, 0, proc.stderr);
+});
+
 test('trace-enabled Wrangler config is detected', async t => {
   const repo = fixture();
   t.after(() => clean(repo));

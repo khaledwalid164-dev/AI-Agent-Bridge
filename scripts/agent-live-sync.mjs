@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -14,7 +14,7 @@ const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose',
 const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'powershell']);
 const LOCK_TTL_MS = 30 * 60 * 1000;
 const STDIN_TIMEOUT_MS = 40;
-const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>)\s*\S+/i;
+const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>|2>&1|\*>)\s*\S+/i;
 
 function parseArgs(argv) {
   const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '', mcp: false };
@@ -23,6 +23,7 @@ function parseArgs(argv) {
     const m = /^--(mode|harness|repo|target|task)(?:=(.*))?$/.exec(argv[i]);
     if (!m) continue;
     out[m[1]] = m[2] !== undefined ? m[2] : (argv[i + 1] ?? '');
+    if (m[2] === undefined) i += 1;
   }
   return out;
 }
@@ -318,6 +319,7 @@ function buildCompactSummary(state) {
     ? state.locks.map(l => `${l.owner}@${path.basename(l.target)}`).join(', ')
     : 'none';
   return [
+    '[LIVE-SYNC team] Antigravity/Codex/DeepSeek/Goose/PowerShell',
     `[LIVE-SYNC ${state.harness}] branch=${state.git.branch || 'detached'}`,
     `partner_latest="${state.partner.latest_commit}"`,
     `dirty=${state.git.status.length}`,
@@ -362,12 +364,16 @@ function detectLockConflict({ harness, locks, primaryRepo, repo, payload }) {
 
 async function writeStateFiles(targets, state, md) {
   const jsonText = `${JSON.stringify(state, null, 2)}\n`;
-  await Promise.all(targets.flatMap(dir => [
-    mkdir(path.join(dir, '.agents'), { recursive: true }).then(() => Promise.all([
-      writeFile(path.join(dir, '.agents', 'LIVE_WORKSPACE_STATE.json'), jsonText, 'utf8'),
-      writeFile(path.join(dir, '.agents', 'LIVE_WORKSPACE_STATE.md'), md, 'utf8'),
-    ])),
-  ]));
+  for (const dir of targets) await withFileMutex(path.join(dir, '.agents', 'LIVE_WORKSPACE_STATE.lock'), async () => {
+    const agentsDir = path.join(dir, '.agents');
+    await mkdir(agentsDir, { recursive: true });
+    for (const [name, content] of [['LIVE_WORKSPACE_STATE.json', jsonText], ['LIVE_WORKSPACE_STATE.md', md]]) {
+      const target = path.join(agentsDir, name);
+      const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+      try { await writeFile(temp, content, 'utf8'); await rename(temp, target); }
+      catch (error) { await unlink(temp).catch(() => {}); throw error; }
+    }
+  });
 }
 
 async function withFileMutex(mutexPath, fn) {
@@ -378,12 +384,13 @@ async function withFileMutex(mutexPath, fn) {
     try {
       handle = await open(mutexPath, 'wx');
     } catch (err) {
+      if (err?.code === 'EPERM' && process.platform === 'win32' && !existsSync(mutexPath)) throw err;
       if (err?.code !== 'EEXIST' && !(process.platform === 'win32' && err?.code === 'EPERM')) throw err;
       try {
         const info = await stat(mutexPath);
         if (Date.now() - info.mtimeMs > 15_000) await unlink(mutexPath).catch(() => {});
       } catch {}
-      if (Date.now() > deadline) throw new Error('Timed out acquiring ACTIVE_LOCKS mutex');
+      if (Date.now() > deadline) throw new Error(`Timed out acquiring mutex: ${path.basename(mutexPath)}`);
       await new Promise(r => setTimeout(r, 15));
     }
   }
@@ -401,7 +408,9 @@ async function updateLockFile(lockPath, updater) {
     const existing = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs).filter(l => l.owner !== 'corrupt-lock-file');
     const next = updater(existing, nowMs);
     await mkdir(path.dirname(lockPath), { recursive: true });
-    await writeFile(lockPath, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`, 'utf8');
+    const temp = `${lockPath}.${process.pid}.${Date.now()}.tmp`;
+    try { await writeFile(temp, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`, 'utf8'); await rename(temp, lockPath); }
+    catch (error) { await unlink(temp).catch(() => {}); throw error; }
     return next;
   });
 }
@@ -411,7 +420,7 @@ export async function runLiveSync({
   mode = 'session-start',
   harness = 'cli',
   input = '',
-  workspaceRoot = process.env.AI_WORKSPACE_ROOT || 'E:\\AI-Workspace',
+  workspaceRoot = process.env.AI_BRIDGE_WORKSPACE || process.env.AI_WORKSPACE_ROOT || 'E:\\AI-Workspace',
   now = () => new Date(),
   target = '',
   task = '',
@@ -449,7 +458,8 @@ export async function runLiveSync({
 
   const worktrees = parseWorktrees(wtRaw);
   const primaryRepo = worktrees[0]?.path ? path.resolve(worktrees[0].path) : activeRepo;
-  const lockDirRepo = existsSync(path.join(primaryRepo, '.agents')) ? primaryRepo : activeRepo;
+  const requestedProfile = String(repo || activeRepo).toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`);
+  const lockDirRepo = !requestedProfile && primaryRepo !== DEFAULT_ROOT && existsSync(path.join(primaryRepo, '.agents')) && isValidWorkspaceDir(primaryRepo) ? primaryRepo : activeRepo;
   const lockPath = path.join(lockDirRepo, '.agents', 'ACTIVE_LOCKS.json');
   const prevStateRaw = await safeReadText(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.json'));
 
@@ -495,7 +505,12 @@ export async function runLiveSync({
       const entry = `- [${nowDate.toISOString()}] (${harness}) branch \`${branchName}\`: ${scope}.`;
       const handoffPath = path.join(activeRepo, '.agents', 'HANDOFF_LOG.md');
       const prefix = handoffRaw && !handoffRaw.endsWith('\n') ? '\n' : '';
-      await appendFile(handoffPath, `${prefix}${entry}\n`, 'utf8');
+      await withFileMutex(`${handoffPath}.lock`, async () => {
+        const current = await safeReadText(handoffPath, '');
+        const temp = `${handoffPath}.${process.pid}.${Date.now()}.tmp`;
+        try { await writeFile(temp, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${entry}\n`, 'utf8'); await rename(temp, handoffPath); }
+        catch (error) { await unlink(temp).catch(() => {}); throw error; }
+      });
       handoffs.push(entry.slice(2));
       handoffAppended = true;
     }
@@ -530,8 +545,10 @@ export async function runLiveSync({
   };
 
   const md = renderMarkdown(state);
+  const isProfileRepo = String(repo || activeRepo).toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`);
+  if (isProfileRepo && activeRepo === DEFAULT_ROOT) return { pass: true, conflict: null, summary: buildCompactSummary(state), state };
   const targets = mode === 'session-start' || mode === 'stop' || mode === 'brief'
-    ? (primaryRepo !== activeRepo && existsSync(primaryRepo) ? [activeRepo, primaryRepo] : [activeRepo])
+    ? (!isProfileRepo && primaryRepo !== activeRepo && existsSync(primaryRepo) && isValidWorkspaceDir(primaryRepo) ? [activeRepo, primaryRepo] : [activeRepo])
     : [activeRepo];
   await writeStateFiles(targets, state, md);
 
@@ -588,7 +605,7 @@ async function readConfinedProjectDoc(repoRoot, rawPath, { startLine = 1, maxLin
     path: rel.replace(/\\/g, '/'),
     total_lines: lines.length,
     start_line: start,
-    end_line: Math.min(lines.length, start - 1 + slice.length),
+    end_line: Math.min(lines.length, Math.max(0, start - 1 + slice.length)),
     truncated: charTruncated || (start - 1 + slice.length) < lines.length,
     content: body,
   };
@@ -659,7 +676,7 @@ async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', 
   const cleanTopic = sanitizeChatText(topic, 80);
   const safeStatus = VALID_CHAT_STATUSES.has(status) ? status : 'discuss';
   const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
-  const header = '# AI-Agent-Bridge — Live Real-Time Agent Chat (Antigravity <-> DeepSeek <-> Codex <-> PowerShell)\n\n';
+  const header = '# AI-Agent-Bridge — Live Real-Time Agent Chat (Antigravity <-> DeepSeek <-> Codex <-> Goose <-> PowerShell)\n\n';
   const topicTag = cleanTopic ? ` \`${cleanTopic}\`` : '';
   const entry = `- [${new Date().toISOString()}] [${harness}] (${safeStatus})${topicTag}: ${cleanMsg}`;
   let totalMessages = 0;
@@ -678,10 +695,12 @@ async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', 
     chatLines.push(entry);
     const boundedChat = chatLines.slice(-200);
     totalMessages = boundedChat.length;
-    const prefix = nonChatLines.join('\n').trimEnd();
-    const out = prefix ? `${prefix}\n\n${boundedChat.join('\n')}\n` : `${header}${boundedChat.join('\n')}\n`;
+    const rest = nonChatLines.join('\n').replace(/^#.*(?:\r?\n|$)/, '').trim();
+    const out = `${header}${rest ? `${rest}\n\n` : ''}${boundedChat.join('\n')}\n`;
     await mkdir(path.dirname(chatPath), { recursive: true });
-    await writeFile(chatPath, out, 'utf8');
+    const temp = `${chatPath}.${process.pid}.${Date.now()}.tmp`;
+    try { await writeFile(temp, out, 'utf8'); await rename(temp, chatPath); }
+    catch (error) { await unlink(temp).catch(() => {}); throw error; }
   });
   return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md' };
 }
@@ -769,7 +788,9 @@ async function appendLiveHandoffNote(repoRoot, harness, rawMessage) {
     const existing = await safeReadText(handoffPath, '# Handoff Log\n');
     const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
     await mkdir(path.dirname(handoffPath), { recursive: true });
-    await appendFile(handoffPath, `${prefix}${entry}\n`, 'utf8');
+    const temp = `${handoffPath}.${process.pid}.${Date.now()}.tmp`;
+    try { await writeFile(temp, `${existing}${prefix}${entry}\n`, 'utf8'); await rename(temp, handoffPath); }
+    catch (error) { await unlink(temp).catch(() => {}); throw error; }
   });
   const refreshed = await runLiveSync({ repo: repoRoot, mode: 'brief', harness });
   return { recorded: entry, summary: refreshed.summary };
