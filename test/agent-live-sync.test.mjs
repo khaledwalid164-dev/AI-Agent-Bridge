@@ -240,6 +240,51 @@ test('mcp stdio mode supports live_sync_team_split and multi-harness locks block
   assert.match(cliSplit.stdout, /\[powershell\] \(propose\) `task-split`: TEAM SPLIT by powershell/);
 });
 
+test('team split preserves all five long assignments by posting bounded numbered messages', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const assignments = Array.from({ length: 5 }, (_, index) => ({
+    agent: ['antigravity', 'codex', 'dsh', 'goose', 'powershell'][index],
+    task: `work-unit-${index}: ${'inspect the isolated fixture and report only verified findings '.repeat(3)}`,
+    target: 'src/',
+  }));
+  const requests = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'live_sync_team_split', arguments: { repo, harness: 'codex', goal: 'G'.repeat(240), assignments } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'live_sync_chat_read', arguments: { repo, limit: 10 } } }),
+  ].join('\n') + '\n';
+  const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp', '--harness=codex'], {
+    input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(proc.status, 0, proc.stderr);
+  const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const split = JSON.parse(responses[0].result.content[0].text);
+  const chat = JSON.parse(responses[1].result.content[0].text);
+  assert.equal(split.assignments_posted, assignments.length);
+  assert.ok(split.messages_posted > 1);
+  assert.equal(split.truncated, false);
+  for (let index = 0; index < assignments.length; index += 1) {
+    assert.match(split.posted, new RegExp(`work-unit-${index}:`));
+  }
+  assert.equal(chat.messages.filter(message => /TEAM SPLIT by codex \| Part \d+\//.test(message)).length, split.messages_posted);
+});
+
+test('pre-tool permits a known path disjoint from another harness lock and blocks overlap or unknown scope', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  writeFileSync(path.join(repo, '.agents/ACTIVE_LOCKS.json'), JSON.stringify({ locks: [
+    { owner: 'goose', target: path.join(repo, 'docs'), task: 'edit docs', expires_at: new Date(Date.now() + 60_000).toISOString() },
+  ] }));
+  const options = { repo, mode: 'pre-tool', harness: 'codex', workspaceRoot: tempRoot };
+  const disjoint = await runLiveSync({ ...options, input: JSON.stringify({ tool_name: 'edit_file', tool_input: { path: 'src/task.mjs' } }) });
+  assert.equal(disjoint.pass, true);
+  const overlap = await runLiveSync({ ...options, input: JSON.stringify({ tool_name: 'edit_file', tool_input: { path: 'docs/guide.md' } }) });
+  assert.equal(overlap.pass, false);
+  assert.equal(overlap.conflict.owner, 'goose');
+  const unknownScope = await runLiveSync({ ...options, input: JSON.stringify({ tool_name: 'exec_command', tool_input: { command: 'git commit -m fixture' } }) });
+  assert.equal(unknownScope.pass, false);
+  assert.equal(unknownScope.conflict.owner, 'goose');
+});
+
 test('resolveDefaultRepo ignores non-git stray .dsh profiles directories', async t => {
   const strayParent = mkdtempSync(path.join(tempRoot, 'fake-home-'));
   t.after(() => rmSync(strayParent, { recursive: true, force: true }));
