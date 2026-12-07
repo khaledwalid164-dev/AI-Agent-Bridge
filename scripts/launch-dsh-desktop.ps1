@@ -58,7 +58,7 @@ public static class DshWin32 {
   $null = Confirm-DshRestartSequence -InitialSnapshot $snapshot -ExpectedExecutable $exe `
     -StopOwned {
       param($ownedTree)
-      foreach ($entry in $ownedTree) {
+      foreach ($entry in ($ownedTree | Sort-Object -Property @{ Expression = 'Depth'; Ascending = $true })) {
         $process = $entry.Process
         $fresh = Get-DshCurrentProcessIdentity -ProcessId $process.ProcessId
         if (-not $fresh) { continue }
@@ -67,8 +67,6 @@ public static class DshWin32 {
         }
         if ($entry.Depth -eq 0 -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
           try { $windowProcess = Get-Process -Id $process.ProcessId -ErrorAction Stop; $null = $windowProcess.CloseMainWindow() } catch {}
-        } else {
-          Stop-Process -Id $process.ProcessId -ErrorAction Stop
         }
       }
       $graceDeadline = [DateTime]::UtcNow.AddSeconds(3)
@@ -103,7 +101,10 @@ if (Test-Path -LiteralPath $vaultPath) {
   )
   try {
     $parsed = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
-    foreach ($key in @('ZAI_API_KEY', 'NVIDIA_NIM_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY')) {
+    $nimAllowed = ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1')
+    $loadedKeys = @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'GROQ_API_KEY')
+    if ($nimAllowed) { $loadedKeys += 'NVIDIA_NIM_API_KEY' }
+    foreach ($key in $loadedKeys) {
       $prop = $parsed.PSObject.Properties[$key]
       if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
         [Environment]::SetEnvironmentVariable($key, [string]$prop.Value, 'Process')

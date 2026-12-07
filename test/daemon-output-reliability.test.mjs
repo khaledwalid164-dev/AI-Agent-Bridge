@@ -93,3 +93,47 @@ test('documented fenced ERROR_CODE example is not a live provider failure marker
   assert.equal(completion.ok, true);
   assert.match(completion.output, /ERROR_CODE: EXAMPLE_ONLY/);
 });
+
+test('quoted approved:false, VERDICT: REJECTED inside JSON, autonomous-pipeline mode, and cloud-only lease release behave reliably', async t => {
+  const outputDir = await fixture(t);
+  for (const output of [
+    'Result payload: "approved":"false" with details',
+    JSON.stringify({ ok: true, note: 'VERDICT: REJECTED because checks failed' }),
+    JSON.stringify({ verdict: 'approved', note: 'STATUS: REJECTED inside approved JSON' }),
+  ]) {
+    let bodySeen;
+    const expected = output.includes('"approved":"false"') ? 'blocked' : 'retry_wait';
+    const result = await processClaimedJob({
+      secret: 'fixture',
+      job: { idempotency_key: `rej-${Math.random().toString(36).slice(2, 8)}`, lease_token: 3, payload: { task: 'audit' }, decision: { mode: 'ask' } },
+      route: route(output),
+      outputDir,
+      request: async (_endpoint, _secret, body) => { bodySeen = body; return { updated: true, status: body.blocked ? 'blocked' : 'retry_wait' }; },
+    });
+    assert.equal(result.status, expected);
+    assert.equal(bodySeen.ok, false);
+    assert.equal(bodySeen.output, '');
+  }
+
+  let seenMode;
+  await processClaimedJob({
+    secret: 'fixture',
+    job: { idempotency_key: 'auto-pipe-mode', lease_token: 4, payload: { task: 'ship' }, decision: { mode: 'autonomous-pipeline' } },
+    outputDir,
+    route: async (_task, opts) => { seenMode = opts.mode; return { status: 'succeeded', provider: 'codex', output: 'done' }; },
+    request: accepted,
+  });
+  assert.equal(seenMode, 'autonomous-pipeline');
+
+  let cloudRelease;
+  const skipped = await processClaimedJob({
+    secret: 'fixture',
+    job: { idempotency_key: 'skip-gemini-api', target_agent: 'gemini-api', lease_token: 9, payload: { task: 'ping' } },
+    outputDir,
+    request: async (endpoint, _secret, body) => { if (endpoint === '/jobs/complete') cloudRelease = body; return { updated: true }; },
+    route: async () => assert.fail('must not route cloud-only target'),
+  });
+  assert.equal(skipped.status, 'skipped_cloud_only');
+  assert.equal(cloudRelease.ok, false);
+  assert.equal(cloudRelease.lease_token, 9);
+});
