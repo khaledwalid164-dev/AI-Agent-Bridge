@@ -52,6 +52,51 @@ test('Telegram completion target sends a bounded status summary to the exact cha
   }
 });
 
+test('Slack failure completion honors the authorized reply target and thread', async () => {
+  const originalFetch = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json({ ok: true, ts: '1710000000.000002' });
+  };
+  try {
+    const result = await deliverReplyTarget({
+      env: { SLACK_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'slack:C123:1710000000.000001',
+      idempotencyKey: 'slack-failure-fixture',
+      taskSummary: 'run report',
+      resultSummary: 'execution failed',
+      ok: false,
+      provider: 'fixture',
+    });
+    assert.deepEqual(result, { delivered: true, channel: 'slack' });
+    assert.equal(sent.channel, 'C123');
+    assert.equal(sent.thread_ts, '1710000000.000001');
+    assert.match(sent.text, /^\[Bridge failed\] run report/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Slack HTTP 200 without explicit API success is not recorded as delivered', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ ts: '1710000000.000002' });
+  try {
+    const result = await deliverReplyTarget({
+      env: { SLACK_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'slack:C123:1710000000.000001',
+      idempotencyKey: 'slack-unconfirmed-fixture',
+      taskSummary: 'run report',
+      resultSummary: 'done',
+      ok: true,
+      provider: 'fixture',
+    });
+    assert.deepEqual(result, { delivered: false, channel: 'slack' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('job completion records Telegram reply delivery without persisting chat identifiers', async () => {
   const originalFetch = globalThis.fetch;
   const events = [];

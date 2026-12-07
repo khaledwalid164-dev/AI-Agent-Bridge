@@ -207,7 +207,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'telegram' };
     }
   }
-  if (env.SLACK_BOT_TOKEN && ok) {
+  if (env.SLACK_BOT_TOKEN && (ok || replyTarget?.startsWith('slack:') || /^\d+\.\d+$/.test(replyTarget ?? ''))) {
     let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
     let threadTs;
     if (replyTarget?.startsWith('slack:')) {
@@ -221,10 +221,12 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
         method: 'POST',
         headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: `Bridge task: ${taskSummary}\nResult: ${resultSummary}` }),
+      body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: ok
+        ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
+        : `[Bridge failed] ${taskSummary}\n${resultSummary}` }),
       });
       const slackJson = await slackRes.json().catch(() => ({}));
-      return { delivered: Boolean(slackRes.ok && slackJson?.ok !== false), channel: 'slack' };
+      return { delivered: Boolean(slackRes.ok && slackJson?.ok === true), channel: 'slack' };
     } catch {
       return { delivered: false, channel: 'slack' };
     }
