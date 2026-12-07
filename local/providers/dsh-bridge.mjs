@@ -191,7 +191,8 @@ export async function runDshHarness(task, {
         lastError = err;
         const msg = `${err?.message || ''}\n${err?.stderr || ''}\n${err?.stdout || ''}`;
         const retryable = /RATE_LIMIT|QUOTA|\b429\b|\b503\b|timeout|timed out|overloaded|unavailable/i.test(msg);
-        if (!retryable || i + 1 >= attempts.length) break;
+        // A timeout in workspace-write mode may hide an already-applied edit; never replay it.
+        if (!readOnly || !retryable || i + 1 >= attempts.length) break;
       }
     }
     throw lastError;
