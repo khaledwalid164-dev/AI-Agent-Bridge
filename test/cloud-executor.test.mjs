@@ -10,6 +10,8 @@ test('cloud rejects a fenced error envelope without rejecting ordinary explanato
   assert.deepEqual(detectFalseSuccessOutput('```json\n{"result":"OK"}\n```'), { invalid: false });
   assert.deepEqual(detectFalseSuccessOutput('CRITICAL_FAILURE: provider refused task'), { invalid: true, reason: 'explicit_error_indicator' });
   assert.deepEqual(detectFalseSuccessOutput('ERROR_CODE: E_REFUSED'), { invalid: true, reason: 'explicit_error_indicator' });
+  assert.deepEqual(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'), { invalid: false });
+  assert.deepEqual(detectFalseSuccessOutput('ERROR_CODE: E_REAL\nDetails follow.\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'), { invalid: true, reason: 'explicit_error_indicator' });
   assert.deepEqual(detectFalseSuccessOutput('Review passed cleanly with no errors found.'), { invalid: false });
 });
 

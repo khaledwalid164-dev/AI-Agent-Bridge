@@ -15,12 +15,22 @@ export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = 
 const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'plan', 'review']);
 
+function explicitErrorIndicatorInProse(text) {
+  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
+  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
+}
+
 function stripCloudFallbackPrefix(output) {
   return String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
 }
 
 function isFalseLikeFlag(val) {
   return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
+}
+
+function explicitErrorIndicatorInProse(text) {
+  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
+  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
 }
 
 function parseProviderOutputEnvelope(output) {
@@ -210,7 +220,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       if (isFalseLikeFlag(verdict?.approved) || isFalseLikeFlag(verdict?.ok) || /"(?:approved|ok)"\s*:\s*(?:false|"false")\b/i.test(strippedOutput)) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       } else {
-        const indicatorMatch = !verdict && EXPLICIT_ERROR_INDICATOR_RE.exec(strippedOutput);
+        const indicatorMatch = !verdict && explicitErrorIndicatorInProse(strippedOutput);
         const refusalMatch = !verdict && strippedOutput.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(strippedOutput);
         const verdictRejected = !verdict && /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(strippedOutput);
         const inlineExit = !verdict && /"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(strippedOutput);
