@@ -30,7 +30,7 @@ The A2A Agent Card is served at `/.well-known/agent-card.json`; when the ES256 s
 
 ## F. Execution planes and offline behavior
 
-`src/cloud-executor.mjs` handles edge/cloud targets and fallback. The project includes Workers AI and configured Gemini/Antigravity cloud paths, plus GitHub runner targets for supported workflows. The local daemon and `local/bridge-router.mjs`/`scripts/bridge-router.mjs` handle local provider routing, semaphores/circuit breakers, and provider cooldowns (the bridge router uses a 16-minute quota cooldown). Cloud fallback must be explicit in job provider/execution-plane fields; a local Codex target must not hang indefinitely when the daemon is disconnected. Some providers need credentials, are quota-limited, or are not presently live-verified.
+`src/cloud-executor.mjs` handles edge/cloud targets and fallback. The project includes Workers AI and configured Gemini/Antigravity cloud paths, plus GitHub runner targets for supported workflows. The local daemon and `local/bridge-router.mjs`/`scripts/bridge-router.mjs` handle local provider routing, semaphores/circuit breakers, and provider cooldowns (the bridge router uses a 16-minute quota cooldown). Cloud fallback must be explicit in job provider/execution-plane fields; a local Codex target must not hang indefinitely when the daemon is disconnected. Some providers need credentials, are quota-limited, or are not presently live-verified. Coordination occurs via 5-way live sync in `.agents/LIVE_CHAT.md` across `antigravity`, `codex`, `dsh`, `goose`, and `powershell`. DSH uses two-tier routing (`strongest`/`unlimited` with opt-in NIM & SambaNova exclusion). Codex is pinned to `gpt-6-luna` with `low` reasoning effort.
 
 ## G. Job reliability, failure semantics, and limits
 

@@ -38,8 +38,9 @@ No paid API, Zapier, or Container service is required. Provider availability and
 |---|---|
 | Cloudflare | Signed event ingress, dedupe, durable task state |
 | Goose | Local recipes and scheduled jobs |
-| Codex | Primary implementation agent |
+| Codex | Primary implementation agent (gpt-6-luna, low effort) |
 | Antigravity | Optional quota fallback (`agy -p`) |
+| DeepSeek dsh | Optional two-tier routing ($0 strongest/unlimited, opt-in NIM) |
 | Gemini | Optional fallback and clean-context CI reviewer |
 | Instinct | Email-trigger source; credentials remain local |
 | Local skills | Optional Graphify, Obsidian, and council workflows |
