@@ -5,6 +5,7 @@ import test from 'node:test';
 import { createStandaloneMcpA2aHandler } from '../src/antigravity-adapter.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, isTerminalFailure } from '../src/cloud-executor.mjs';
 import { handleIngress } from '../src/ingress.mjs';
+import { runCloudExecutionForJob } from '../src/mcp.mjs';
 
 const BRIDGE_SECRET = 'omega-test-secret';
 const HMAC_SECRET = 'omega-independent-hmac-secret';
@@ -215,6 +216,47 @@ test('1. offline-PC 24/7 cloud execution routes workers-ai, gemini, auto, and an
     }
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('Workers AI inline completion delivers once to the authorized reply target and ignores a later callback', async () => {
+  const originalFetch = globalThis.fetch;
+  const deliveries = [];
+  globalThis.fetch = async (url, init) => {
+    deliveries.push({ url: String(url), body: JSON.parse(init.body) });
+    return Response.json({ ok: true, result: { message_id: deliveries.length } });
+  };
+  const job = { status: 'running', attempts: 1, payload: { task: 'run report' }, decision: { mode: 'solo', task: 'run report' }, reply_target: 'telegram:1234567', target_agent: 'workers-ai', lease_token: 1 };
+  let completionCount = 0;
+  const stateObj = {
+    status: async () => ({ control_mode: 'RUNNING', daemons_connected: 0 }),
+    claimJobForCloud: async () => ({ lease_token: 1, payload: { task: 'run report' } }),
+    completeJob: async (_key, completion) => {
+      completionCount += 1;
+      if (completionCount > 1) return { updated: false };
+      job.status = 'succeeded';
+      job.output = completion.output;
+      return { updated: true, status: 'succeeded', task: 'run report', reply_target: job.reply_target };
+    },
+    jobStatus: async () => job,
+    recordHopTelemetry: async () => {},
+  };
+  const env = { AI: { run: async () => ({ response: 'inline report complete' }) }, BRIDGE_STATE: { getByName: () => stateObj }, TELEGRAM_BOT_TOKEN: 'fixture-token' };
+  try {
+    await runCloudExecutionForJob({ env, state: () => stateObj, key: 'inline-worker-fixture', decision: { mode: 'solo', task: 'run report', target_agent: 'workers-ai' }, daemonsConnected: 0 });
+    assert.equal(job.status, 'succeeded');
+    const completionResponse = await handleIngress(new Request('https://bridge.test/jobs/cloud-callback', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture-callback', 'content-type': 'application/json' },
+      body: JSON.stringify({ idempotency_key: 'inline-worker-fixture', ok: true, output: 'inline report complete', provider: 'workers-ai', lease_token: 1 }),
+    }), { CLOUD_CALLBACK_SECRET: 'fixture-callback', BRIDGE_STATE: { getByName: () => stateObj } });
+    assert.equal(completionResponse.status, 409);
+    assert.equal(deliveries.length, 1);
+    assert.match(deliveries[0].url, /api\.telegram\.org\/botfixture-token\/sendMessage$/);
+    assert.equal(deliveries[0].body.chat_id, '1234567');
+    assert.match(deliveries[0].body.text, /inline report complete/);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
