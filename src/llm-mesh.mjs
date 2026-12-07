@@ -43,9 +43,9 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     endpoint: 'https://api.sambanova.ai/v1/chat/completions',
     modelsUrl: 'https://api.sambanova.ai/v1/models',
     defaultModels: Object.freeze({
-      text: Object.freeze(['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1-Distill-Llama-70B', 'Qwen3-32B']),
-      coding: Object.freeze(['Qwen3-32B', 'Meta-Llama-3.3-70B-Instruct']),
-      reasoning: Object.freeze(['DeepSeek-R1-Distill-Llama-70B', 'Meta-Llama-3.3-70B-Instruct']),
+      text: Object.freeze(['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1-Distill-Llama-70B', 'GLM-5.3', 'MiniMax-M3.1-Flash']),
+      coding: Object.freeze(['GLM-5.3', 'MiniMax-M3.1-Flash', 'Meta-Llama-3.3-70B-Instruct']),
+      reasoning: Object.freeze(['DeepSeek-R1-Distill-Llama-70B', 'Meta-Llama-3.3-70B-Instruct', 'GLM-5.3']),
     }),
     timeoutMs: 45_000,
   }),
@@ -219,6 +219,7 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
 
 export async function invokeOpenAiMeshProvider(providerId, {
   task,
+  mode = 'router',
   messages = null,
   env = {},
   model = null,
@@ -255,7 +256,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   const chatMessages = Array.isArray(messages) && messages.length > 0
     ? messages
     : [
-        { role: 'system', content: 'Follow instructions accurately and concisely. Never invent unverified tool results.' },
+        { role: 'system', content: `Follow instructions accurately and concisely (mode=${mode}). Never invent unverified tool results.` },
         { role: 'user', content: String(task ?? '') },
       ];
 
@@ -380,6 +381,7 @@ export async function executeLlmMeshCascade({
     try {
       const result = await invokeOpenAiMeshProvider(providerId, {
         task,
+        mode,
         env,
         model,
         taskClass,

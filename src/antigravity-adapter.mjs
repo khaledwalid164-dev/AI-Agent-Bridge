@@ -1,6 +1,6 @@
 import { redactSensitiveText } from './security.mjs';
 
-const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.0-flash'];
+const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
 
 export async function executeAntigravityCloud({ prompt, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
   if (!env.GEMINI_API_KEY) {

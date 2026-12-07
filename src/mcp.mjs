@@ -1,5 +1,7 @@
 import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
+import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery } from './ingress.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+import { redactSensitiveText } from './security.mjs';
 
 const MCP_CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -108,7 +110,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         });
         return execResult;
       }
-      const completeResult = await doState.completeJob(key, {
+      let deliveryPayload = {
         ok: true,
         output: execResult.output,
         exit_code: execResult.exitCode ?? 0,
@@ -116,9 +118,10 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         lease_token: claimed.lease_token,
         latency_ms: execResult.latencyMs,
         execution_plane: execResult.executionPlane || 'cloudflare-edge',
-      });
+      };
+      let completeResult = await doState.completeJob(key, deliveryPayload);
       if (completeResult?.invalid_success) {
-        await doState.completeJob(key, {
+        deliveryPayload = {
           ok: false,
           blocked: decision?.mode === 'builder-reviewer',
           exit_code: 1,
@@ -132,11 +135,31 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           lease_token: claimed.lease_token,
           latency_ms: execResult.latencyMs,
           execution_plane: execResult.executionPlane || 'cloudflare-edge',
-        });
+        };
+        completeResult = await doState.completeJob(key, deliveryPayload);
+      }
+      if (completeResult?.updated && (completeResult.status === 'succeeded' || completeResult.status === 'blocked' || completeResult.status === 'dead_letter')) {
+        const replyTarget = completeResult.reply_target ?? decision?.reply_target ?? null;
+        if (replyTarget) {
+          const secrets = envSecrets(env);
+          const rawTask = completeResult.task ?? decision?.task ?? key;
+          const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
+          const resultSummary = completionReplySummary(deliveryPayload, replyTarget, secrets);
+          const replyStatus = await deliverReplyTarget({
+            env,
+            replyTarget,
+            idempotencyKey: key,
+            taskSummary,
+            resultSummary,
+            ok: deliveryPayload.ok,
+            provider: deliveryPayload.provider,
+          });
+          await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider);
+        }
       }
       return execResult;
     } catch (err) {
-      await doState.completeJob(key, {
+      const failPayload = {
         ok: false,
         error: err?.message ?? String(err),
         error_details: {
@@ -147,7 +170,27 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         provider: targetAgent,
         lease_token: claimed.lease_token,
         execution_plane: 'cloudflare-edge',
-      });
+      };
+      const completeResult = await doState.completeJob(key, failPayload);
+      if (completeResult?.updated && (completeResult.status === 'dead_letter' || completeResult.status === 'blocked')) {
+        const replyTarget = completeResult.reply_target ?? decision?.reply_target ?? null;
+        if (replyTarget) {
+          const secrets = envSecrets(env);
+          const rawTask = completeResult.task ?? decision?.task ?? key;
+          const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
+          const resultSummary = completionReplySummary(failPayload, replyTarget, secrets);
+          const replyStatus = await deliverReplyTarget({
+            env,
+            replyTarget,
+            idempotencyKey: key,
+            taskSummary,
+            resultSummary,
+            ok: false,
+            provider: failPayload.provider,
+          });
+          await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);
+        }
+      }
       return null;
     }
   } catch {
@@ -213,7 +256,8 @@ export async function handleMcpRequest({
       headers: { ...MCP_CORS_HEADERS, allow: 'POST, OPTIONS' },
     });
   }
-  if (request.headers.get('accept') && !request.headers.get('accept').includes('application/json') && !request.headers.get('accept').includes('text/event-stream')) {
+  const accept = request.headers.get('accept') || '';
+  if (accept && !accept.includes('application/json') && !accept.includes('text/event-stream') && !accept.includes('*/*')) {
     return new Response('Unsupported Accept header', { status: 406, headers: MCP_CORS_HEADERS });
   }
   const parsed = await readJsonBounded(request);
@@ -338,6 +382,9 @@ export async function handleMcpRequest({
     };
   } else if (body.method === 'tools/call') {
     const name = body.params?.name;
+    if (typeof name !== 'string' || !name.trim()) {
+      return mcpJson({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'Tool name must be a non-empty string' } }, { status: 200 });
+    }
     const args = body.params?.arguments ?? {};
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       return mcpJson({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'Tool arguments must be a JSON object' } }, { status: 200 });
@@ -362,7 +409,8 @@ export async function handleMcpRequest({
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {
         if (typeof args.lease_id !== 'string' || !args.lease_id) throw new Error('lease_id is required');
-        value = await doState.releaseEmail(args.lease_id, { ok: args.ok !== false, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
+        const releaseOk = args.ok === undefined ? true : (args.ok === true || (args.ok !== false && String(args.ok).trim().toLowerCase() !== 'false'));
+        value = await doState.releaseEmail(args.lease_id, { ok: releaseOk, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
         if (!value.released) value = { error: 'Lease not found or already released' };
       } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
         const lookupKey = args.idempotency_key ?? args.job_id ?? args.id;
@@ -393,19 +441,26 @@ export async function handleMcpRequest({
         }
       } else if (name === 'bridge_control') {
         if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
-        value = args.mode ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };
+        value = args.mode !== undefined ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };
       } else if (name === 'search') {
         const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
-        const listed = await doState.listJobs({ limit: 50, offset: 0 });
-        const jobs = (Array.isArray(listed) ? listed : (listed?.jobs ?? [])).map(sanitizePublicJob);
-        const matches = jobs
-          .filter(j => !q || `${j.idempotency_key} ${j.status} ${j.provider ?? ''} ${j.target_agent ?? ''} ${j.error ?? ''}`.toLowerCase().includes(q))
-          .slice(0, 20)
-          .map(j => ({
-            id: j.idempotency_key,
-            title: `${j.idempotency_key} [${j.status}] (${j.provider || j.target_agent || 'auto'})`,
-            url: `${url.origin}/mcp?job=${encodeURIComponent(j.idempotency_key)}`,
-          }));
+        const matches = [];
+        for (let page = 0; page < 4 && matches.length < 20; page += 1) {
+          const listed = await doState.listJobs({ limit: 50, offset: page * 50 });
+          const rawJobs = Array.isArray(listed) ? listed : (listed?.jobs ?? []);
+          const jobs = rawJobs.map(sanitizePublicJob);
+          for (const j of jobs) {
+            if (!q || `${j.idempotency_key} ${j.status} ${j.provider ?? ''} ${j.target_agent ?? ''} ${j.error ?? ''}`.toLowerCase().includes(q)) {
+              matches.push({
+                id: j.idempotency_key,
+                title: `${j.idempotency_key} [${j.status}] (${j.provider || j.target_agent || 'auto'})`,
+                url: `${url.origin}/mcp?job=${encodeURIComponent(j.idempotency_key)}`,
+              });
+              if (matches.length >= 20) break;
+            }
+          }
+          if (Array.isArray(listed) || !listed?.has_more || rawJobs.length === 0) break;
+        }
         value = { results: matches };
       } else if (name === 'fetch') {
         if (typeof args.id !== 'string' || !args.id) throw new Error('id is required');

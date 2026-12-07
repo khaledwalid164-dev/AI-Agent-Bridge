@@ -19,9 +19,9 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bsecret_[A-Za-z0-9_-]{6,}/g, '[TOKEN_REDACTED]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[AWS_KEY_REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
-    .replace(/(?:\bBot\s+)?\b\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
+    .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
-    .replace(/\b(password|passwd|passphrase|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|passphrase|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
 }
 
@@ -61,7 +61,7 @@ export async function verifyBridgeHmac({ rawBody, timestamp, signature, secret, 
 
 export function canonicalJsonStringify(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(item => canonicalJsonStringify(item)).join(',')}]`;
+  if (Array.isArray(value)) return `[${value.map(item => (item === undefined || typeof item === 'function' || typeof item === 'symbol' ? 'null' : canonicalJsonStringify(item))).join(',')}]`;
   const entries = Object.keys(value)
     .sort()
     .filter(key => value[key] !== undefined)
@@ -134,12 +134,13 @@ function parseIpv4(host) {
   return values.every(value => value >= 0 && value <= 255) ? values : null;
 }
 
-function isBlockedIpv4([a, b]) {
+function isBlockedIpv4([a, b, c = 0]) {
   return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
     (a === 100 && b >= 64 && b <= 127) || a >= 224 ||
-    (a === 192 && (b === 0 || b === 88)) || (a === 198 && (b === 18 || b === 19 || b === 51)) ||
-    (a === 203 && b === 0);
+    (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113);
 }
 
 function parseIpv6(host) {
@@ -168,15 +169,18 @@ function parseIpv6(host) {
 function isBlockedIpv6(groups) {
   const zeroPrefix = groups.slice(0, 5).every(group => group === 0);
   if (zeroPrefix && groups[5] === 0 && groups[6] === 0 && groups[7] <= 1) return true;
-  const embeddedV4Blocked = (high, low) => isBlockedIpv4([high >> 8, high & 255]) || isBlockedIpv4([low >> 8, low & 255]);
+  const embeddedV4Blocked = (high, low) => isBlockedIpv4([high >> 8, high & 255, low >> 8, low & 255]);
   if (zeroPrefix && groups[5] === 0xffff) return embeddedV4Blocked(groups[6], groups[7]);
   if (zeroPrefix && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
   if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
-  if (groups[0] === 0x2002 && isBlockedIpv4([groups[1] >> 8, groups[1] & 255])) return true;
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1) return true;
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true;
+  if (groups[0] === 0x2002 && isBlockedIpv4([groups[1] >> 8, groups[1] & 255, groups[2] >> 8, groups[2] & 255])) return true;
   if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
   return (groups[0] & 0xfe00) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 ||
     (groups[0] & 0xffc0) === 0xfec0 || (groups[0] & 0xff00) === 0xff00 ||
-    (groups[0] === 0x2001 && (groups[1] === 0 || groups[1] === 0x0db8));
+    (groups[0] === 0x2001 && (groups[1] === 0 || groups[1] === 0x0db8 || (groups[1] === 2 && groups[2] === 0))) ||
+    (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0);
 }
 
 export function assertPublicUrl(rawUrl) {

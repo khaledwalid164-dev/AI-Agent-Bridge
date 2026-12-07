@@ -8,6 +8,7 @@ export const MUSE_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
 export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'workers-ai',
   'gemini',
+  'gemini-api',
   'antigravity-cloud',
   'github-runner',
   'antigravity-runner',
@@ -173,8 +174,9 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   if (target === 'llm-mesh') {
     return Boolean(hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
   }
+  const hasOfflineFallback = Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
   if (target === 'goose') {
-    return daemonsConnected === 0;
+    return daemonsConnected === 0 && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
   if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
     return Boolean(env.GEMINI_API_KEY || env.AI);
@@ -185,11 +187,11 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
     return Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO);
   }
-  if (target === 'auto' || target === 'codex') {
-    return daemonsConnected === 0;
+  if (target === 'auto' || target === 'codex' || target === 'dsh') {
+    return daemonsConnected === 0 && Boolean(hasOfflineFallback || (target === 'auto' && env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
   if (target === 'chatgpt') {
-    return daemonsConnected === 0 && Boolean(fallback) && Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
+    return daemonsConnected === 0 && Boolean(fallback) && hasOfflineFallback;
   }
   return false;
 }
@@ -207,13 +209,52 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       return await invokeOpenAiMeshProvider(target, { task: job.task, mode: job.mode || 'router', env, fetchImpl });
     } catch (meshErr) {
       if (job.fallback && hasAnyMeshKey(env)) {
-        try {
-          return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
-        } catch {}
+        const remaining = Object.keys(MESH_PROVIDER_CONFIGS).filter(id => id !== target && env[MESH_PROVIDER_CONFIGS[id].envKey]);
+        if (remaining.length > 0) {
+          try {
+            return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: remaining, fetchImpl });
+          } catch {}
+        }
       }
       if (env.AI && job.fallback) return runWorkersAiDirect({ env, task: job.task, startedAt });
       throw meshErr;
     }
+  }
+
+  if (target === 'dsh' && daemonsConnected === 0) {
+    let meshErr = null;
+    if (hasAnyMeshKey(env)) {
+      try {
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+        return {
+          ...res,
+          output: `[Cloud fallback: local DSH runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
+        };
+      } catch (err) {
+        meshErr = err;
+      }
+    }
+    if (env.GEMINI_API_KEY) {
+      try {
+        const geminiRes = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl });
+        return {
+          ...geminiRes,
+          provider: 'gemini',
+          output: `[Cloud fallback: local DSH runtime was offline; Gemini handled this task.]\n\n${geminiRes.output}`,
+        };
+      } catch (err) {
+        if (!env.AI) throw err;
+      }
+    }
+    if (env.AI) {
+      const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt });
+      return {
+        ...workersResult,
+        output: `[Cloud fallback: local DSH runtime was offline; Workers AI handled this task.]\n\n${workersResult.output}`,
+      };
+    }
+    if (meshErr) throw meshErr;
+    throw new Error('Local dsh runtime was offline and no $0 Mesh, Gemini, or Workers AI fallback is configured.');
   }
 
   if (target === 'llm-mesh') {
@@ -284,13 +325,13 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     return null;
   }
 
-  const offlineLocalTarget = target === 'codex' || target === 'auto';
+  const offlineLocalTarget = target === 'codex' || target === 'auto' || target === 'chatgpt';
   if (env.GEMINI_API_KEY && offlineLocalTarget) {
     try {
       const agyRes = await executeAntigravityCloud({
         prompt: job.task,
         mode: job.mode || 'router',
-        models: [env.ANTIGRAVITY_MODEL || 'gemini-2.5-flash'],
+        models: [env.ANTIGRAVITY_MODEL || 'gemini-3-flash-preview'],
         env,
         fetchImpl,
       });
@@ -346,6 +387,15 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   }
 
   if (offlineLocalTarget) {
+    if (hasAnyMeshKey(env)) {
+      try {
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+        return {
+          ...res,
+          output: `[Cloud fallback: local ${target} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
+        };
+      } catch {}
+    }
     throw new Error(`Local ${target === 'codex' ? 'Codex' : 'agent'} was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured.`);
   }
 

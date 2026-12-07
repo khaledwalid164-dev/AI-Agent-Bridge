@@ -109,7 +109,8 @@ async function readJsonBounded(request, limit = maxBytes) {
   let raw;
   try {
     raw = await readBoundedBody(request, limit);
-  } catch {
+  } catch (err) {
+    if (err instanceof TypeError) return { status: 400, error: 'Invalid UTF-8 body' };
     return { status: 413, error: 'Payload too large' };
   }
   try {
@@ -119,7 +120,7 @@ async function readJsonBounded(request, limit = maxBytes) {
   }
 }
 
-function envSecrets(env) {
+export function envSecrets(env) {
   return Object.entries(env ?? {})
     .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
     .map(([, value]) => value);
@@ -150,7 +151,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'webhook' };
     }
   }
-  if (replyTarget?.startsWith('notion:') && env.NOTION_TOKEN) {
+  if (replyTarget?.startsWith('notion:')) {
+    if (!env.NOTION_TOKEN) return { delivered: false, channel: 'notion', error: 'missing_token' };
     const pageId = replyTarget.slice('notion:'.length);
     try {
       const res = await fetch('https://api.notion.com/v1/comments', {
@@ -164,7 +166,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'notion' };
     }
   }
-  if (replyTarget?.startsWith('linear:') && env.LINEAR_API_KEY) {
+  if (replyTarget?.startsWith('linear:')) {
+    if (!env.LINEAR_API_KEY) return { delivered: false, channel: 'linear', error: 'missing_token' };
     const issueId = replyTarget.slice('linear:'.length);
     try {
       const res = await fetch('https://api.linear.app/graphql', {
@@ -179,7 +182,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'linear' };
     }
   }
-  if (replyTarget?.startsWith('telegram:') && env.TELEGRAM_BOT_TOKEN) {
+  if (replyTarget?.startsWith('telegram:')) {
+    if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
     const chatId = replyTarget.slice('telegram:'.length);
     if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
@@ -244,13 +248,14 @@ function splitTelegramReply(text, maxChars = 3500) {
   return chunks;
 }
 
-function completionReplySummary(body, replyTarget, secrets) {
-  const answer = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')), secrets);
+export function completionReplySummary(body, replyTarget, secrets) {
+  const isTelegram = replyTarget?.startsWith('telegram:');
+  const answer = redactSensitiveText(String(body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
   // Preserve the answer's formatting for Telegram and do not include its echoed prompt header.
-  return replyTarget?.startsWith('telegram:') ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
+  return isTelegram ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
 
-async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
+export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
   if (!replyTarget?.startsWith('telegram:')) return;
   await doState.recordHopTelemetry?.(jobKey, 'telegram_reply_delivery', {
     agent: 'telegram',
@@ -268,25 +273,39 @@ async function processTelegramUpdate(update, env, ctx, state) {
   }
   let text = typeof message.text === 'string' ? message.text.trim() : '';
   if (!text && message.voice?.file_id && env.TELEGRAM_BOT_TOKEN && env.GROQ_API_KEY) {
-    const fileMetaRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(message.voice.file_id)}`);
-    const fileMeta = await fileMetaRes.json().catch(() => null);
-    const filePath = fileMeta?.result?.file_path;
-    if (typeof filePath === 'string' && /^[A-Za-z0-9_./-]{1,256}$/.test(filePath) && !filePath.includes('..')) {
-      const audioRes = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${filePath}`);
-      if (audioRes.ok) {
-        const audioBlob = await audioRes.blob();
-        const form = new FormData();
-        form.append('file', audioBlob, 'voice.ogg');
-        form.append('model', 'whisper-large-v3-turbo');
-        const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-          method: 'POST',
-          headers: { authorization: `Bearer ${env.GROQ_API_KEY}` },
-          body: form,
-        });
-        const groqJson = await groqRes.json().catch(() => null);
-        text = String(groqJson?.text ?? '').trim();
+    try {
+      const fileMetaRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(message.voice.file_id)}`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (fileMetaRes.ok) {
+        const fileMeta = await fileMetaRes.json().catch(() => null);
+        const filePath = fileMeta?.result?.file_path;
+        const fileSize = Number(fileMeta?.result?.file_size ?? message.voice.file_size ?? 0);
+        if (typeof filePath === 'string' && /^[A-Za-z0-9_./-]{1,256}$/.test(filePath) && !filePath.includes('..') && fileSize <= 20 * 1024 * 1024) {
+          const audioRes = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${filePath}`, {
+            signal: AbortSignal.timeout(8000),
+          });
+          if (audioRes.ok) {
+            const audioBlob = await audioRes.blob();
+            if (audioBlob.size <= 20 * 1024 * 1024) {
+              const form = new FormData();
+              form.append('file', audioBlob, 'voice.ogg');
+              form.append('model', 'whisper-large-v3-turbo');
+              const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${env.GROQ_API_KEY}` },
+                body: form,
+                signal: AbortSignal.timeout(15000),
+              });
+              if (groqRes.ok) {
+                const groqJson = await groqRes.json().catch(() => null);
+                text = String(groqJson?.text ?? '').trim();
+              }
+            }
+          }
+        }
       }
-    }
+    } catch {}
   }
   if (!text) return;
   const eventId = `tg-${update.update_id ?? message.message_id}`;
@@ -648,6 +667,9 @@ export async function handleIngress(request, env, ctx = null) {
     if (!env.SLACK_BOT_TOKEN) return Response.json({ error: 'SLACK_BOT_TOKEN is required for HITL approvals' }, { status: 503 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+    if (!parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
+      return Response.json({ error: 'Expected JSON object' }, { status: 400 });
+    }
     const { job_key, action, summary = '', expected_actor = null, ttl_seconds = 900, task = null } = parsed.data;
     if (typeof job_key !== 'string' || !job_key || typeof action !== 'string' || !action) {
       return Response.json({ error: 'job_key and action are required' }, { status: 400 });
@@ -712,7 +734,7 @@ export async function handleIngress(request, env, ctx = null) {
     } catch {
       return new Response('Invalid Slack action payload', { status: 400 });
     }
-    if (env.SLACK_TEAM_ID && actionPayload?.team?.id && actionPayload.team.id !== env.SLACK_TEAM_ID) {
+    if (env.SLACK_TEAM_ID && actionPayload?.team?.id !== env.SLACK_TEAM_ID) {
       return new Response('Forbidden team', { status: 403 });
     }
     const act = actionPayload?.actions?.[0];
@@ -782,6 +804,9 @@ export async function handleIngress(request, env, ctx = null) {
     }
     let payload;
     try { payload = JSON.parse(rawBody); } catch { return new Response('Invalid JSON', { status: 400 }); }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return Response.json({ error: 'Expected JSON object' }, { status: 400 });
+    }
     if (path === '/email/route') {
       const lease = await state().routeEmail();
       return lease ? Response.json(lease) : Response.json({ error: 'providers unavailable' }, { status: 429 });
@@ -846,7 +871,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/webhooks/linear') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
-    if (!env.LINEAR_WEBHOOK_SECRET) return new Response('Linear webhook is not configured', { status: 401 });
+    if (!env.LINEAR_WEBHOOK_SECRET) return new Response('Linear webhook is not configured', { status: 503 });
     let raw;
     try { raw = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
     let payload;

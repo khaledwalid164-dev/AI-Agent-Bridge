@@ -325,8 +325,11 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
     return { ok: false, reason: 'client_assertion aud mismatch' };
   }
   const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof claims?.exp !== 'number' || claims.exp <= nowSec - 30) {
+  if (typeof claims?.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp <= nowSec - 30) {
     return { ok: false, reason: 'client_assertion expired' };
+  }
+  if (claims.exp > nowSec + 600) {
+    return { ok: false, reason: 'client_assertion exp lifetime exceeds 600s limit' };
   }
   if (typeof claims?.nbf === 'number' && claims.nbf > nowSec + 30) {
     return { ok: false, reason: 'client_assertion not yet valid' };
@@ -489,7 +492,7 @@ export async function handleOAuthRequest(request, env, getState) {
   const path = url.pathname;
   const issuer = env.OAUTH_ISSUER || url.origin;
 
-  if (request.method === 'OPTIONS' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/a2a' || path === '/.well-known/oauth-authorization-server' || path === '/oauth/register' || path === '/oauth/token' || path === '/oauth/revoke')) {
+  if (request.method === 'OPTIONS' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource/a2a' || path === '/.well-known/oauth-authorization-server' || path === '/oauth/register' || path === '/oauth/token' || path === '/oauth/revoke')) {
     return new Response(null, {
       status: 204,
       headers: {
@@ -502,7 +505,7 @@ export async function handleOAuthRequest(request, env, getState) {
     });
   }
 
-  if (request.method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/a2a')) {
+  if (request.method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource/a2a')) {
     return oauthJson({
       resource: `${issuer}${path.endsWith('/a2a') ? '/a2a' : '/mcp'}`,
       authorization_servers: [issuer],
@@ -531,34 +534,34 @@ export async function handleOAuthRequest(request, env, getState) {
   if (request.method === 'POST' && path === '/oauth/register') {
     let body;
     try { body = await parseOAuthBody(request); } catch (err) {
-      return Response.json({ error: 'invalid_client_metadata', error_description: err.message }, { status: 400 });
+      return oauthJson({ error: 'invalid_client_metadata', error_description: err.message }, 400);
     }
     const rawUris = body?.redirect_uris;
     if (!Array.isArray(rawUris) || rawUris.length === 0 || rawUris.length > 20 || rawUris.some(u => typeof u !== 'string' || u.length > 2048)) {
-      return Response.json({ error: 'invalid_redirect_uri', error_description: 'redirect_uris must be a non-empty array of at most 20 valid URIs' }, { status: 400 });
+      return oauthJson({ error: 'invalid_redirect_uri', error_description: 'redirect_uris must be a non-empty array of at most 20 valid URIs' }, 400);
     }
     let redirectUris;
     try {
       redirectUris = rawUris.map(validateRedirectUri);
     } catch (err) {
-      return Response.json({ error: 'invalid_redirect_uri', error_description: err.message }, { status: 400 });
+      return oauthJson({ error: 'invalid_redirect_uri', error_description: err.message }, 400);
     }
     const authMethod = body.token_endpoint_auth_method ?? 'none';
     if (typeof authMethod !== 'string' || !ALLOWED_DCR_AUTH_METHODS.has(authMethod)) {
-      return Response.json({ error: 'invalid_client_metadata', error_description: 'Public DCR supports token_endpoint_auth_method none or private_key_jwt only' }, { status: 400 });
+      return oauthJson({ error: 'invalid_client_metadata', error_description: 'Public DCR supports token_endpoint_auth_method none or private_key_jwt only' }, 400);
     }
     let jwks = null;
     let jwksUri = null;
     if (body.jwks_uri !== undefined && body.jwks_uri !== null) {
       try { jwksUri = assertPublicUrl(String(body.jwks_uri)); } catch (err) {
-        return Response.json({ error: 'invalid_client_metadata', error_description: err.message }, { status: 400 });
+        return oauthJson({ error: 'invalid_client_metadata', error_description: err.message }, 400);
       }
     }
     if (body.jwks && typeof body.jwks === 'object' && Array.isArray(body.jwks.keys)) {
       jwks = { keys: body.jwks.keys.slice(0, 8) };
     }
     if (authMethod === 'private_key_jwt' && !jwks && !jwksUri) {
-      return Response.json({ error: 'invalid_client_metadata', error_description: 'private_key_jwt requires jwks or jwks_uri' }, { status: 400 });
+      return oauthJson({ error: 'invalid_client_metadata', error_description: 'private_key_jwt requires jwks or jwks_uri' }, 400);
     }
     const clientId = `cgpt_${crypto.randomUUID()}`;
     const clientName = typeof body.client_name === 'string' && body.client_name.trim() ? body.client_name.trim().slice(0, 120) : 'ChatGPT MCP Client';
@@ -572,17 +575,18 @@ export async function handleOAuthRequest(request, env, getState) {
       rateLimitBucket: getClientRateBucket(request),
     });
     if (regResult?.ok === false) {
-      return Response.json(
+      return oauthJson(
         { error: regResult.error || 'too_many_requests', error_description: regResult.error_description || 'Client registration limit reached' },
-        { status: 429, headers: { 'retry-after': String(regResult.retryAfterSec || 60), 'access-control-expose-headers': EXPOSE_HEADERS } },
+        429,
+        { 'retry-after': String(regResult.retryAfterSec || 60) },
       );
     }
-    return Response.json({
+    return oauthJson({
       client_id: clientId,
       client_name: clientName,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: authMethod,
-    }, { status: 201 });
+    }, 201);
   }
 
   if ((request.method === 'GET' || request.method === 'POST') && path === '/oauth/authorize') {
@@ -771,19 +775,24 @@ export async function handleOAuthRequest(request, env, getState) {
   if (request.method === 'POST' && path === '/oauth/revoke') {
     let body;
     try { body = await parseOAuthBody(request); } catch {
-      return Response.json({ error: 'invalid_request' }, { status: 400 });
+      return oauthJson({ error: 'invalid_request' }, 400);
     }
     const token = typeof body?.token === 'string' ? body.token.trim() : '';
     if (!token) {
-      return Response.json({ error: 'invalid_request', error_description: 'token is required' }, { status: 400 });
+      return oauthJson({ error: 'invalid_request', error_description: 'token is required' }, 400);
     }
     const doState = getState();
-    const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, doState, env);
-    if (!assertionCheck.ok) {
-      return Response.json({ error: 'invalid_client', error_description: assertionCheck.reason }, { status: 401 });
-    }
     const tokenHash = await sha256Hex(token);
     const hint = typeof body.token_type_hint === 'string' ? body.token_type_hint : null;
+    const tokenOwnerClientId = typeof doState.getOAuthTokenClient === 'function' ? await doState.getOAuthTokenClient({ tokenHash, tokenTypeHint: hint }) : null;
+    const effectiveAuthBody = (!body.client_id && tokenOwnerClientId) ? { ...body, client_id: tokenOwnerClientId } : body;
+    const assertionCheck = await verifyClientAssertionIfPresent(effectiveAuthBody, issuer, doState, env);
+    if (!assertionCheck.ok) {
+      return oauthJson({ error: 'invalid_client', error_description: assertionCheck.reason }, 401);
+    }
+    if (tokenOwnerClientId && body.client_id && String(body.client_id) !== tokenOwnerClientId) {
+      return oauthJson({ error: 'invalid_client', error_description: 'Token does not belong to specified client_id' }, 401);
+    }
     await doState.revokeOAuthToken?.({ tokenHash, tokenTypeHint: hint });
     return oauthJson({ revoked: true }, 200, { 'cache-control': 'no-store' });
   }
@@ -791,20 +800,23 @@ export async function handleOAuthRequest(request, env, getState) {
   if (request.method === 'POST' && path === '/oauth/token') {
     let body;
     try { body = await parseOAuthBody(request); } catch {
-      return Response.json({ error: 'invalid_request' }, { status: 400 });
+      return oauthJson({ error: 'invalid_request' }, 400);
     }
     const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, getState(), env);
     if (!assertionCheck.ok) {
-      return Response.json({ error: 'invalid_client', error_description: assertionCheck.reason }, { status: 401 });
+      return oauthJson({ error: 'invalid_client', error_description: assertionCheck.reason }, 401);
     }
     if (body.grant_type === 'refresh_token') {
       if (typeof body.refresh_token !== 'string' || !body.refresh_token || typeof body.client_id !== 'string' || !body.client_id) {
-        return Response.json({ error: 'invalid_request' }, { status: 400 });
+        return oauthJson({ error: 'invalid_request' }, 400);
+      }
+      if (body.resource !== undefined && typeof body.resource !== 'string') {
+        return oauthJson({ error: 'invalid_request', error_description: 'resource must be a string' }, 400);
       }
       const refreshHash = await sha256Hex(body.refresh_token);
       const accessToken = `ab_oauth_${randomTokenHex(32)}`;
       const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
-      const audience = typeof body.resource === 'string' ? normalizeResourceUrl(body.resource) : null;
+      const audience = typeof body.resource === 'string' && body.resource.trim() ? normalizeResourceUrl(body.resource) : null;
       const rotated = await getState().rotateOAuthRefreshToken({
         refreshTokenHash: refreshHash,
         newAccessTokenHash: await sha256Hex(accessToken),
@@ -814,7 +826,7 @@ export async function handleOAuthRequest(request, env, getState) {
         accessExpiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
         refreshExpiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
       });
-      if (!rotated?.ok) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      if (!rotated?.ok) return oauthJson({ error: 'invalid_grant' }, 400);
       return oauthJson({ access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: TOKEN_TTL_SECONDS, scope: rotated.scope, resource: rotated.audience }, 200, { 'cache-control': 'no-store' });
     }
     if (body.grant_type !== 'authorization_code' || typeof body.code !== 'string' || !body.code || typeof body.client_id !== 'string' || !body.client_id || typeof body.redirect_uri !== 'string' || !body.redirect_uri || typeof body.code_verifier !== 'string' || !body.code_verifier) {

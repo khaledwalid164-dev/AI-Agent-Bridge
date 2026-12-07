@@ -37,11 +37,13 @@ registerHooks({
   },
 });
 
-const [{ BridgeState, OAuthState }, { handleIngress }, { sha256Base64Url, sha256Hex }, { detectFalseSuccessOutput }] = await Promise.all([
+const [{ BridgeState, OAuthState }, { completionReplySummary, deliverReplyTarget, handleIngress }, { sha256Base64Url, sha256Hex }, { CLOUD_ONLY_TARGET_AGENTS, detectFalseSuccessOutput, executeOnCloud, isCloudEligible }, { runCloudExecutionForJob }, { assertPublicUrl, canonicalJsonStringify, redactSensitiveText }] = await Promise.all([
   import('../src/worker.mjs'),
   import('../src/ingress.mjs'),
   import('../src/oauth-mcp.mjs'),
   import('../src/cloud-executor.mjs'),
+  import('../src/mcp.mjs'),
+  import('../src/security.mjs'),
 ]);
 
 const ORIGIN = 'https://bridge.test';
@@ -986,13 +988,21 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
     assert.equal((await badScope.json()).error, 'invalid_scope');
 
     // Issue token cleanly via isolated OAuthState, invoke /mcp, and verify /status minimization
-    await callIsolated(`/oauth/authorize?${new URLSearchParams({
+    const consentHtml = await (await callIsolated(`/oauth/authorize?${new URLSearchParams({
       response_type: 'code', client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read', state: 'ok',
-    })}`);
-    const consent = await callIsolated('/oauth/authorize', {
+    })}`)).text();
+    const consentNonce = consentHtml.match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1];
+    assert.ok(consentNonce);
+    const missingNonce = await callIsolated('/oauth/authorize', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read', state: 'ok', pin: OWNER_PIN }),
+    });
+    assert.equal(missingNonce.status, 403);
+    const consent = await callIsolated('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read', state: 'ok', consent_nonce: consentNonce, pin: OWNER_PIN }),
     });
     assert.equal(consent.status, 302);
     const code = new URL(consent.headers.get('location')).searchParams.get('code');
@@ -1089,6 +1099,117 @@ test('Notion verification handshake stores single-use token only during active s
     });
     assert.equal(replay.status, 404);
   } finally {
+    rig.close();
+  }
+});
+
+test('Edge audit hardening: SSRF/redaction, OAuthState telemetry+alarm+revoke, cloud Telegram reply, dead_letter parity, and offline dsh', async () => {
+  assert.equal(assertPublicUrl('https://[::ffff:8.8.10.1]/mcp'), 'https://[::ffff:808:a01]/mcp');
+  assert.equal(assertPublicUrl('https://192.0.1.1/hook'), 'https://192.0.1.1/hook');
+  assert.throws(() => assertPublicUrl('https://192.0.0.1/hook'), /SSRF_BLOCKED/);
+  assert.throws(() => assertPublicUrl('https://[3fff::1]/hook'), /SSRF_BLOCKED/);
+  assert.equal(canonicalJsonStringify([undefined, 'a']), '[null,"a"]');
+  const scrubbed = redactSensitiveText(
+    'https://api.telegram.org/bot12345678:AAH_abcdefghijklmnopqrstuvwxyz1234/sendMessage webhook_secret=abc12345',
+  );
+  assert.doesNotMatch(scrubbed, /AAH_abcdefghijklmnopqrstuvwxyz/);
+  assert.doesNotMatch(scrubbed, /abc12345/);
+
+  const oauthRig = createRealDurableObjectEnv();
+  const rig = createRealDurableObjectEnv();
+  const origFetch = globalThis.fetch;
+  try {
+    const oauthDo = new OAuthState(oauthRig.doInstance.ctx, oauthRig.env);
+    oauthDo.recordHopTelemetry('job-1', 'oauth_test', { agent: 'oauth', status: 'ok', source: 'oauth' });
+    assert.equal(oauthRig.db.prepare('SELECT event_type FROM oauth_audit_events').get().event_type, 'oauth_test');
+    oauthRig.db.prepare("INSERT INTO oauth_codes VALUES ('expired-1','c1','https://chatgpt.com/cb','ch','S256','mcp:read','','2000-01-01T00:00:00.000Z',0)").run();
+    await oauthDo.alarm();
+    assert.equal(oauthRig.db.prepare('SELECT COUNT(*) AS c FROM oauth_codes').get().c, 0);
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+    jwk.kid = 'k1';
+    oauthDo.registerOAuthClient({
+      clientId: 'conf_client_1',
+      clientName: 'Confidential',
+      redirectUris: [REDIRECT_URI],
+      tokenEndpointAuthMethod: 'private_key_jwt',
+      jwks: { keys: [jwk] },
+    });
+    const tokenHash = await sha256Hex('ab_oauth_secret_123');
+    oauthDo.storeOAuthToken({
+      tokenHash,
+      clientId: 'conf_client_1',
+      scope: 'mcp:read',
+      audience: `${ORIGIN}/mcp`,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const revRes = await handleIngress(new Request(`${ORIGIN}/oauth/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'ab_oauth_secret_123' }),
+    }), { ...oauthRig.env, OAUTH_STATE: { getByName: () => oauthDo }, BRIDGE_STATE: { getByName: () => oauthRig.doInstance } });
+    assert.equal(revRes.status, 401);
+
+    assert.ok(completionReplySummary({ ok: true, output: 'LINE '.repeat(200) }, 'telegram:99', []).length > 900);
+    const missed = await deliverReplyTarget({
+      env: { SLACK_BOT_TOKEN: 'xoxb-test' },
+      replyTarget: 'telegram:99',
+      idempotencyKey: 'tg-miss',
+      taskSummary: 'task',
+      resultSummary: 'done',
+      ok: true,
+      provider: 'zai',
+    });
+    assert.equal(missed.error, 'missing_token');
+
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+      sent.push({ url: String(url), body: JSON.parse(init.body) });
+      return Response.json({ ok: true, result: { message_id: 1 } });
+    };
+    rig.doInstance.setControlMode('RUNNING');
+    await rig.doInstance.dispatchEvent('cloud-tg-1', 'telegram', { task: 'Reply hi', reply_target: 'telegram:555' }, { mode: 'router', task: 'Reply hi', target_agent: 'workers-ai', reply_target: 'telegram:555' });
+    const execOut = await runCloudExecutionForJob({
+      env: { ...rig.env, TELEGRAM_BOT_TOKEN: '123456:ABCdefghijklmnopqrstuvwxyz12345', AI: { run: async () => ({ response: 'CLOUD-REPLY-OK' }) } },
+      state: () => rig.doInstance,
+      key: 'cloud-tg-1',
+      decision: { mode: 'router', target_agent: 'workers-ai', task: 'Reply hi', reply_target: 'telegram:555', control_mode: 'RUNNING' },
+      daemonsConnected: 1,
+    });
+    assert.equal(sent.length, 1, JSON.stringify({ execOut, job: rig.doInstance.jobStatus('cloud-tg-1') }));
+    assert.match(sent[0].body.text, /CLOUD-REPLY-OK/);
+
+    await rig.doInstance.dispatchEvent('dead-3', 'inbox', { task: 'x' }, { mode: 'router', task: 'x' });
+    for (let i = 0; i < 3; i += 1) {
+      rig.db.prepare("UPDATE jobs SET next_run_at=0 WHERE idempotency_key='dead-3' AND status='retry_wait'").run();
+      const c = rig.doInstance.claimJobForCloud('dead-3');
+      const res = rig.doInstance.completeJob('dead-3', { ok: false, error: 'transient', provider: 'codex', lease_token: c.lease_token });
+      if (i === 2) assert.equal(res.is_terminal_failure, true);
+    }
+    assert.equal(rig.doInstance.jobStatus('dead-3').is_terminal_failure, true);
+
+    assert.ok(CLOUD_ONLY_TARGET_AGENTS.includes('gemini-api'));
+    assert.equal(isCloudEligible({ targetAgent: 'codex', daemonsConnected: 0, env: {} }), false);
+    assert.equal(isCloudEligible({ targetAgent: 'dsh', daemonsConnected: 0, env: { ZAI_API_KEY: 'zai-key' } }), true);
+    const dshOffline = await executeOnCloud({
+      env: { ZAI_API_KEY: 'zai-key' },
+      job: { idempotency_key: 'dsh-off', target_agent: 'dsh', task: 'Say hi' },
+      daemonsConnected: 0,
+      fetchImpl: async () => Response.json({ choices: [{ message: { content: 'MESH-OFFLINE-DSH' } }] }),
+    });
+    assert.equal(dshOffline.provider, 'zai');
+    assert.match(dshOffline.output, /local DSH runtime was offline/);
+
+    assert.equal((await handleIngress(new Request(`${ORIGIN}/webhooks/linear`, { method: 'POST', body: '{}' }), {})).status, 503);
+    assert.equal((await handleIngress(new Request(`${ORIGIN}/hitl/request`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' },
+      body: 'null',
+    }), { ...rig.env, SLACK_BOT_TOKEN: 'xoxb-1' })).status, 400);
+  } finally {
+    globalThis.fetch = origFetch;
+    oauthRig.close();
     rig.close();
   }
 });
