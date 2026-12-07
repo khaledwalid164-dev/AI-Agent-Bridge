@@ -201,7 +201,10 @@ function Resolve-DshAttempts {
   if ($Provider -or $Model) { return @([pscustomobject]@{ provider = $Provider; model = $Model }) }
   $raw = & $PlanRunner $Task $TaskTier
   if (-not $raw) { return @() }
-  try { return @($raw | ConvertFrom-Json -ErrorAction Stop) }
+  try {
+    $parsed = ConvertFrom-Json -InputObject ([string]$raw) -ErrorAction Stop
+    return @($parsed | ForEach-Object { $_ })
+  }
   catch { throw 'DSH task plan was invalid JSON; refusing to guess a provider or model.' }
 }
 
