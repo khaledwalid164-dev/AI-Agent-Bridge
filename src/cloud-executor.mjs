@@ -26,7 +26,7 @@ export const HELPER_FAILURE_RE = /The local execution helper exited with status|
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 
-export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b)/i;
+export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b|\bPI_AI_ERROR\b|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured)/i;
 
 function isFalseLikeFlag(val) {
   return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');

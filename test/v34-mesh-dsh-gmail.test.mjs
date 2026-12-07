@@ -194,6 +194,7 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
     mode: 'ask',
     useVault: false,
     syncLive: false,
+    env: { ZAI_API_KEY: 'fixture-zai-key' },
     runner: async (spec, prompt, opts) => {
       seenProvider = { spec, prompt, opts, args: spec.args() };
       return 'DSH_MOCK_OK';
@@ -207,6 +208,7 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
   const direct = await runDshHarness('Hello DSH', {
     useVault: false,
     syncLive: false,
+    env: { ZAI_API_KEY: 'fixture-zai-key' },
     runner: async () => 'DSH_DIRECT_OK',
   });
   assert.equal(direct.status, 'succeeded');
@@ -249,7 +251,7 @@ test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off,
     mode: 'review',
     env: { ZAI_API_KEY: 'zai-ok', GEMINI_API_KEY: 'gem-ok', GROQ_API_KEY: 'groq-ok' },
   });
-  assert.deepEqual(strongestWithGem, { provider: 'google', model: 'gemini-3-flash-preview', tier: 'strongest' });
+  assert.deepEqual(strongestWithGem, { provider: 'google', model: 'gemini-3.6-flash', tier: 'strongest' });
 
   const strongestWithNim = selectDshFreeModel({
     task: 'Complex security audit',
