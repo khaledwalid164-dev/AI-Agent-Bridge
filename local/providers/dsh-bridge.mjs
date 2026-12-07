@@ -43,7 +43,7 @@ const DEFAULT_DSH_DIRECT_ENTRY = process.platform === 'win32'
 
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 const STRONGEST_MODES = new Set(['council', 'review', 'plan', 'builder-reviewer']);
-const STRONGEST_TASK_RE = /\b(?:architect|architecture|audit|security|root\s*cause|complex|hardest|prove|theorem|deep|refactor|analyze)\b/i;
+const STRONGEST_TASK_RE = /\b(?:architect|architecture|audit|security|root\s*cause|complex|hardest|prove|theorem|deep(?:ly)?|refactor|analyze)\b|(?:بشكل\s+عميق|تحليل\s+عميق|افحص.{0,24}عميق|تحقيق\s+جذري|سبب\s+جذري|إثبات|مبرهنة|أعد\s+هيكلة)/i;
 
 /** Pick ordered $0 DSH candidates: strongest free model for hard tasks vs unlimited efficient flash otherwise. */
 export function buildDshFailoverSequence({ task = '', mode = 'ask', env = process.env, strength = 'auto' } = {}) {

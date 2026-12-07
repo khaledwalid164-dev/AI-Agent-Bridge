@@ -352,3 +352,18 @@ test('v34 Gmail Apps Script signs identically to verifyBridgeHmac and /inbox blo
   assert.equal(storedDecision.privilege_downgraded, true);
   assert.equal(storedDecision.untrusted_source, true);
 });
+
+test('DSH automatic task tier recognizes deep Arabic requests and honors explicit tier', () => {
+  const credentials = { ZAI_API_KEY: 'fixture-zai', GEMINI_API_KEY: 'fixture-gemini' };
+  const arabicDeep = buildDshFailoverSequence({ task: 'افحص بشكل عميق كل شي عن المشروع', mode: 'ask', env: credentials });
+  const arabicSummary = buildDshFailoverSequence({ task: 'لخص المشروع باختصار', mode: 'ask', env: credentials });
+  const englishDeep = buildDshFailoverSequence({ task: 'Deeply inspect everything about the project', mode: 'ask', env: credentials });
+  assert.equal(arabicDeep[0].provider, 'google');
+  assert.equal(arabicDeep[0].tier, 'strongest');
+  assert.equal(arabicSummary[0].provider, 'zai');
+  assert.equal(arabicSummary[0].tier, 'unlimited');
+  assert.equal(englishDeep[0].provider, 'google');
+  assert.equal(englishDeep[0].tier, 'strongest');
+  assert.equal(buildDshFailoverSequence({ task: 'افحص بشكل عميق كل شي عن المشروع', env: credentials, strength: 'unlimited' })[0].tier, 'unlimited');
+  assert.equal(buildDshFailoverSequence({ task: 'لخص المشروع باختصار', env: credentials, strength: 'strongest' })[0].tier, 'strongest');
+});
