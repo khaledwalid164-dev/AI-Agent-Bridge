@@ -55,6 +55,18 @@ test('repair mode applies an allowlisted action then reruns checks to green', as
   assert.equal(repairs, 1);
 });
 
+test('repair mode waits for the daemon reconnect probe before reporting disconnection', async () => {
+  let probes = 0;
+  const result = await runSelfHeal({ mode: 'repair', maxAttempts: 1,
+    probe: async () => (++probes < 2
+      ? { ok: false, failures: [{ id: 'daemon_stopped', repairable: true }] }
+      : { ok: true, failures: [] }),
+    repairs: { daemon_stopped: async () => ({ ok: true }) },
+  });
+  assert.equal(result.status, 'repaired');
+  assert.equal(probes, 2);
+});
+
 test('unknown or unapproved failures never trigger repair and remain explicit', async () => {
   let repairs = 0;
   const result = await runSelfHeal({
