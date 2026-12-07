@@ -36,6 +36,27 @@ test('rejects oversized input and missing configuration before touching storage'
   assert.equal((await handleIngress(request(), {})).status, 503);
 });
 
+test('job completion accepts a bounded large Unicode result with JSON escaping without widening task ingress', async () => {
+  const output = `${'تقرير عربي '.repeat(2200)}${'"\\'.repeat(9000)}`;
+  assert.ok(Buffer.byteLength(JSON.stringify({ output }), 'utf8') > 32768);
+  let received;
+  const response = await handleIngress(new Request('https://bridge.test/jobs/complete', {
+    method: 'POST',
+    headers: { authorization: 'Bearer daemon-fixture', 'content-type': 'application/json' },
+    body: JSON.stringify({ idempotency_key: 'large-arabic-result', ok: true, output, provider: 'fixture' }),
+  }), {
+    CF_WEBHOOK_SHARED_SECRET: 'daemon-fixture',
+    BRIDGE_STATE: { getByName: () => ({
+      completeJob: async (_key, completion) => {
+        received = completion.output;
+        return { updated: true, status: 'succeeded', reply_target: null };
+      },
+    }) },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(received, output);
+});
+
 test('serves health modes and an A2A v1.0 Agent Card contract', async () => {
   const health = await handleIngress(new Request('https://example.test/health'), {});
   assert.equal(health.status, 200);
