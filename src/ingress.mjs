@@ -58,8 +58,9 @@ function isEmailSenderAuthorized(payload, env) {
     return { configured: false, authorized: false, sender: null };
   }
   const rawSender = String(payload?.original_sender || payload?.from || '').trim().toLowerCase();
-  if (!rawSender || !rawSender.includes('@')) return { configured: true, authorized: false, sender: rawSender || null };
-  const domain = rawSender.split('@').pop();
+  const atParts = rawSender.split('@');
+  if (!rawSender || atParts.length !== 2 || !atParts[0] || !atParts[1]) return { configured: true, authorized: false, sender: rawSender || null };
+  const domain = atParts[1];
   const ok = allowedSenders.includes(rawSender) || allowedDomains.includes(domain);
   return { configured: true, authorized: ok, sender: rawSender };
 }
@@ -223,9 +224,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
         method: 'POST',
         headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: ok
-        ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
-        : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}` }),
+        body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: ok
+          ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
+          : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}` }),
+        signal: AbortSignal.timeout(8000),
       });
       const slackJson = await slackRes.json().catch(() => ({}));
       return { delivered: Boolean(slackRes.ok && slackJson?.ok === true), channel: 'slack' };
@@ -332,7 +334,8 @@ async function processTelegramUpdate(update, env, ctx, state) {
     { task: text, chat_id: message.chat.id, message_id: message.message_id, reply_target: `telegram:${message.chat.id}` },
     decision,
   );
-  await scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
+  const pendingTelegram = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
+  if (!ctx?.waitUntil) await pendingTelegram;
 }
 
 export function workerVersionMetadata(env = {}) {
@@ -507,7 +510,8 @@ export async function handleIngress(request, env, ctx = null) {
         });
       }
       if (result?.conflict) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Idempotency conflict' } }, { status: 409 });
-      await scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
+      const pendingA2a = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
+      if (!ctx?.waitUntil) await pendingA2a;
       return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: { id: key, status: { state: result.status }, deduplicated: result.deduplicated } });
     }
     if (body.method === 'tasks/get') {
@@ -618,7 +622,7 @@ export async function handleIngress(request, env, ctx = null) {
     const hmacSecret = getWebhookHmacSecret(env);
     const daemonBearer = Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
     const configuredCallbackBearer = Boolean(env.CLOUD_CALLBACK_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CLOUD_CALLBACK_SECRET}`));
-    if (!hmacSecret && !daemonBearer && !configuredCallbackBearer) return authMisconfiguredResponse();
+    if (!hmacSecret && !env.CLOUD_CALLBACK_SECRET && !daemonBearer && !configuredCallbackBearer) return authMisconfiguredResponse();
     let rawBody;
     try { rawBody = await readBoundedBody(request, completionMaxBytes); } catch { return new Response('Payload too large', { status: 413 }); }
     const hmacValid = await verifyBridgeHmac({
@@ -762,13 +766,16 @@ export async function handleIngress(request, env, ctx = null) {
     if (!approvalId || !['bridge_hitl_approve', 'bridge_hitl_reject'].includes(act?.action_id)) {
       return new Response(null, { status: 200 });
     }
-    const decidedBy = actionPayload.user?.username || actionPayload.user?.id || 'slack-user';
+    const decidedBy = actionPayload.user?.id || actionPayload.user?.username || 'slack-user';
     const allowedApprovers = String(env.SLACK_HITL_ALLOWED_USERS || '').split(',').map(s => s.trim()).filter(Boolean);
     if (allowedApprovers.length > 0 && !allowedApprovers.includes(actionPayload.user?.username) && !allowedApprovers.includes(actionPayload.user?.id)) {
       return new Response('Approver not allowlisted', { status: 403 });
     }
     const nextStatus = act.action_id === 'bridge_hitl_approve' ? 'APPROVED' : 'REJECTED';
     const resolved = await state().resolveApproval(approvalId, { status: nextStatus, decidedBy });
+    if (!resolved) {
+      return Response.json({ error: 'HITL approval not found' }, { status: 404 });
+    }
     if (resolved?.expired) {
       return Response.json({ error: 'HITL approval expired' }, { status: 410 });
     }
@@ -785,6 +792,7 @@ export async function handleIngress(request, env, ctx = null) {
           text: `HITL ${nextStatus} by ${decidedBy} for job ${resolved.job_key}`,
           blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `*HITL ${nextStatus}* by \`${decidedBy}\` for job \`${resolved.job_key}\` (${resolved.action})` } }],
         }),
+        signal: AbortSignal.timeout(8000),
       }).catch(() => {});
     }
     return new Response(null, { status: 200 });
@@ -832,8 +840,9 @@ export async function handleIngress(request, env, ctx = null) {
       return lease ? Response.json(lease) : Response.json({ error: 'providers unavailable' }, { status: 429 });
     }
     const key = payload.idempotency_key || payload.message_id;
-    if (!key) return new Response('Missing idempotency key', { status: 400 });
-    const text = String(payload.task || payload.text || '');
+    if (typeof key !== 'string' || !key.trim()) return new Response('Missing idempotency key', { status: 400 });
+    const rawText = payload.task !== undefined ? payload.task : payload.text;
+    const text = typeof rawText === 'string' ? rawText : '';
     const prefix = extractCommandPrefix(text);
     const isForwardedEmail = payload.sender === 'instinct' || Boolean(payload.source_authorization) || Boolean(payload.original_sender);
     if (isForwardedEmail) {
@@ -876,18 +885,23 @@ export async function handleIngress(request, env, ctx = null) {
       ...(replyTarget ? { reply_target: replyTarget } : {}),
       ...(typeof payload.approval_id === 'string' && payload.approval_id ? { approval_id: payload.approval_id } : {}),
     };
-    const result = await doState.dispatchEvent(key, 'inbox', { ...payload, correlation_id: correlationId }, decision);
-    if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ error: 'approval_invalid_or_expired', reason: result.reason }, { status: 403 });
-    if (result.blocked) return Response.json({ error: 'Bridge control mode is STOPPED' }, { status: 503 });
-    if (result.queue_full) {
-      return Response.json({ error: 'QUEUE_FULL', queue_depth: result.queue_depth, max_queued: result.max_queued, retry_after_sec: 30 }, {
-        status: 429,
-        headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued), 'access-control-expose-headers': EXPOSE_HEADERS },
-      });
+    try {
+      const result = await doState.dispatchEvent(key, 'inbox', { ...payload, correlation_id: correlationId }, decision);
+      if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ error: 'approval_invalid_or_expired', reason: result.reason }, { status: 403 });
+      if (result.blocked) return Response.json({ error: 'Bridge control mode is STOPPED' }, { status: 503 });
+      if (result.queue_full) {
+        return Response.json({ error: 'QUEUE_FULL', queue_depth: result.queue_depth, max_queued: result.max_queued, retry_after_sec: 30 }, {
+          status: 429,
+          headers: { 'retry-after': '30', 'x-queue-depth': String(result.queue_depth), 'x-queue-max': String(result.max_queued), 'access-control-expose-headers': EXPOSE_HEADERS },
+        });
+      }
+      if (result.conflict) return Response.json({ error: 'Idempotency key was already used for a different task' }, { status: 409 });
+      const pendingInbox = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
+      if (!ctx?.waitUntil) await pendingInbox;
+      return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision });
+    } catch {
+      return Response.json({ error: 'State unavailable' }, { status: 503 });
     }
-    if (result.conflict) return Response.json({ error: 'Idempotency key was already used for a different task' }, { status: 409 });
-    await scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
-    return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision });
   }
   if (path === '/webhooks/linear') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
@@ -912,7 +926,9 @@ export async function handleIngress(request, env, ctx = null) {
         .find(value => typeof value === 'string' && value.trim()) ?? 'Linear webhook event';
       const prefix = extractCommandPrefix(task);
       const modeRes = resolveUntrustedMode(prefix);
-      const issueId = payload.type === 'Issue' && payload.action !== 'remove' ? payload.data?.id : null;
+      const issueId = payload.type === 'Issue' && payload.action !== 'remove'
+        ? payload.data?.id
+        : (payload.type === 'Comment' && payload.action !== 'remove' ? payload.data?.issueId : null);
       const replyTarget = typeof issueId === 'string' && /^[A-Za-z0-9-]+$/.test(issueId) ? `linear:${issueId}` : null;
       const decision = {
         mode: modeRes.mode,
@@ -953,9 +969,10 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/webhooks/email' || path === '/webhooks/notion') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    const isEmail = path.endsWith('/email');
+    if (isEmail && !getWebhookHmacSecret(env)) return authMisconfiguredResponse();
     let rawBody;
     try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
-    const isEmail = path.endsWith('/email');
     if (!isEmail && !env.NOTION_WEBHOOK_SECRET) {
       if (env.NOTION_ALLOW_VERIFICATION === 'true') {
         try {
@@ -982,17 +999,19 @@ export async function handleIngress(request, env, ctx = null) {
     if (!isEmail) {
       if (!/^[A-Za-z0-9-]{1,128}$/.test(eventId)) return new Response('Invalid event ID', { status: 400 });
       const key = `notion:${eventId}`;
-      const task = [payload.task, payload.text, payload.type]
+      const notionEntityId = payload.entity?.id;
+      const notionSummary = [payload.task, payload.text, payload.type && notionEntityId ? `${payload.type} (${notionEntityId})` : payload.type]
         .find(value => typeof value === 'string' && value.trim()) ?? `Notion webhook ${eventId}`;
+      const task = notionSummary;
       const modeRes = resolveUntrustedMode(extractCommandPrefix(task));
-      const pageId = payload.entity?.type === 'page' && payload.type !== 'page.deleted' ? payload.entity.id : null;
+      const replyEntityId = ['page', 'database', 'comment'].includes(payload.entity?.type) && payload.type !== 'page.deleted' ? notionEntityId : null;
       const decision = {
         mode: modeRes.mode, source: 'notion-webhook', correlation_id: eventId, task, untrusted_source: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
-        ...(typeof pageId === 'string' && /^[A-Za-z0-9-]+$/.test(pageId) ? { reply_target: `notion:${pageId}` } : {}),
+        ...(typeof replyEntityId === 'string' && /^[A-Za-z0-9-]+$/.test(replyEntityId) ? { reply_target: `notion:${replyEntityId}` } : {}),
       };
       try {
-        const dispatched = await state().dispatchEvent(key, 'notion', { correlation_id: eventId, task }, decision, {
+        const dispatched = await state().dispatchEvent(key, 'notion', { correlation_id: eventId, task, ...(payload.entity ? { entity: payload.entity } : {}) }, decision, {
           replay: { source: 'notion', id: eventId },
         });
         if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
@@ -1083,7 +1102,8 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
       if (dispatched.queue_full) return Response.json({ error: 'queue_full', retry_after_sec: 30 }, { status: 429, headers: { 'retry-after': '30' } });
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
-      await scheduleCloudExecutionIfEligible({ env, ctx, state, key: event.eventId, decision, dispatchResult: dispatched });
+      const pendingSlack = scheduleCloudExecutionIfEligible({ env, ctx, state, key: event.eventId, decision, dispatchResult: dispatched });
+      if (!ctx?.waitUntil) await pendingSlack;
     } else {
       await doState.recordSlackEvent(event);
     }
