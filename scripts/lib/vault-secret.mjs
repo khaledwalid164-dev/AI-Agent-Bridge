@@ -23,6 +23,7 @@ export function readVaultSecret(name, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024,
+      timeout: 15_000,
     });
     if (!result.error && result.status === 0 && typeof result.stdout === 'string' && result.stdout.trim()) {
       return result.stdout.trim();

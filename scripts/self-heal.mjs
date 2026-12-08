@@ -74,6 +74,7 @@ async function probeBridgeDaemonStatus() {
   try {
     const response = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {
       ...buildBridgeStatusRequest(secret),
+      signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) return { ok: false, reason: `mcp_http_${response.status}` };
     const rpc = await response.json();

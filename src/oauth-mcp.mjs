@@ -437,7 +437,8 @@ async function parseOAuthBody(request) {
   const auth = request.headers.get('authorization') || '';
   if (!parsed.client_id && auth.toLowerCase().startsWith('basic ')) {
     try {
-      const decoded = atob(auth.slice(6).trim());
+      const decodedBytes = Uint8Array.from(atob(auth.slice(6).trim()), c => c.charCodeAt(0));
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes);
       const colonIdx = decoded.indexOf(':');
       if (colonIdx > 0) {
         parsed.client_id = decodeURIComponent(decoded.slice(0, colonIdx));

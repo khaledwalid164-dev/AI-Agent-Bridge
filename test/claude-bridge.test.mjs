@@ -156,4 +156,17 @@ test('bridge-router and agent-live-sync wire claude-code safely with secret isol
   });
   assert.match(offlineRes.output, /local Claude Code runtime was offline/i);
   assert.match(offlineRes.output, /CLAUDE_CLOUD_FALLBACK_OK/);
+
+  const { handleOAuthRequest } = await import('../src/oauth-mcp.mjs');
+  const badBasic = Buffer.from([0xff, 0xfe, 0x3a, 0x73, 0x65, 0x63]).toString('base64');
+  const badAuthRes = await handleOAuthRequest(
+    new Request('https://bridge.example/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Basic ${badBasic}` },
+      body: 'grant_type=authorization_code&code=abc',
+    }),
+    {},
+    () => null,
+  );
+  assert.equal(badAuthRes.status, 400);
 });
