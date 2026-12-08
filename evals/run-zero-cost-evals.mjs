@@ -90,4 +90,37 @@ const slackRes = await handleIngress(new Request('https://eval.test/webhooks/sla
 assert.equal(slackRes.status, 400);
 assert.equal(await slackRes.text(), '', 'rejected Slack replay/authentication response has no body');
 
+// Verify Telegram onboarding, contact share, and captionless multimodal updates (zero-cost)
+const tgSecret = 'eval-telegram-secret';
+const tgEnv = {
+  ...env,
+  TELEGRAM_WEBHOOK_SECRET: tgSecret,
+  TELEGRAM_ALLOW_PUBLIC_USERS: '1',
+};
+const tgUnauthorized = await handleIngress(new Request('https://eval.test/webhooks/telegram', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ update_id: 200, message: { message_id: 9, chat: { id: 777111 }, from: { id: 777111 }, text: '/start' } }),
+}), tgEnv);
+assert.equal(tgUnauthorized.status, 401, 'Telegram webhook without secret token should return 401');
+
+const tgTraces = [
+  { id: 'tg-201', body: { update_id: 201, message: { message_id: 10, chat: { id: 777111 }, from: { id: 777111, first_name: 'أحمد', language_code: 'ar' }, text: '/start' } } },
+  { id: 'tg-202', body: { update_id: 202, message: { message_id: 11, chat: { id: 777111 }, from: { id: 777111, first_name: 'أحمد' }, contact: { phone_number: '+201000000000', first_name: 'أحمد', user_id: 777111 } } } },
+  { id: 'tg-203', body: { update_id: 203, message: { message_id: 12, chat: { id: 777222 }, from: { id: 777222, first_name: 'Sara' }, voice: { file_id: 'v-ar', duration: 4 } } }, mediaType: 'voice' },
+  { id: 'tg-204', body: { update_id: 204, message: { message_id: 13, chat: { id: 777222 }, from: { id: 777222, first_name: 'Sara' }, photo: [{ file_id: 'p-ar' }] } }, mediaType: 'photo' },
+];
+for (const trace of tgTraces) {
+  const tgRes = await handleIngress(new Request('https://eval.test/webhooks/telegram', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': tgSecret },
+    body: JSON.stringify(trace.body),
+  }), tgEnv);
+  assert.equal(tgRes.status, 200, `${trace.id} status`);
+  assert.deepEqual(await tgRes.json(), { ok: true }, `${trace.id} body`);
+  if (trace.mediaType) {
+    assert.equal(dispatched.get(trace.id)?.payload?.media?.media?.type, trace.mediaType, `${trace.id} media type`);
+  }
+}
+
 console.log(JSON.stringify({ ok: true, eval_cases_passed: passed, fullCatalogBytes, gatewayBytes }));
