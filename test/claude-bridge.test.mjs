@@ -144,4 +144,16 @@ test('bridge-router and agent-live-sync wire claude-code safely with secret isol
   });
   assert.equal(rpcOut.result?.isError, true);
   assert.match(rpcOut.result?.content?.[0]?.text || '', /allowlist/);
+
+  const { isCloudEligible, executeOnCloud } = await import('../src/cloud-executor.mjs');
+  assert.equal(isCloudEligible({ targetAgent: 'claude-code', daemonsConnected: 0, env: { ZAI_API_KEY: 'z' } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'claude-code', daemonsConnected: 1, env: { ZAI_API_KEY: 'z' } }), false);
+  const offlineRes = await executeOnCloud({
+    env: { ZAI_API_KEY: 'z-test' },
+    job: { task: 'Reply CLAUDE_CLOUD_FALLBACK_OK', mode: 'ask', target_agent: 'claude-code' },
+    daemonsConnected: 0,
+    fetchImpl: async () => Response.json({ choices: [{ message: { content: 'CLAUDE_CLOUD_FALLBACK_OK' } }] }),
+  });
+  assert.match(offlineRes.output, /local Claude Code runtime was offline/i);
+  assert.match(offlineRes.output, /CLAUDE_CLOUD_FALLBACK_OK/);
 });
