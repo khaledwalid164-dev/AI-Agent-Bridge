@@ -3,6 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { deliverReplyTarget, handleIngress } from '../src/ingress.mjs';
+import { completionReplySummary } from '../src/reply-delivery.mjs';
 
 test('allowlisted Telegram update persists telegram reply target for eventual completion delivery', async () => {
   const body = JSON.stringify({ update_id: 77, message: { message_id: 8, chat: { id: 1234567 }, text: 'Check bridge health' } });
@@ -35,6 +36,27 @@ test('Telegram analytics migration is valid SQLite and enforces composite user/c
   db.prepare(`INSERT INTO telegram_user_events(id,user_id,chat_id,media_type,created_at) VALUES(?,?,?,?,?)`).run('e1', 'u1', 'c1', 'voice', 2);
   assert.throws(() => db.prepare(`INSERT INTO telegram_user_events(id,user_id,chat_id,media_type,created_at) VALUES(?,?,?,?,?)`).run('e2', 'u1', 'c2', 'voice', 2));
   db.close();
+});
+
+test('Telegram identity migration is SQLite-valid and constructor-style column guards are idempotent', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(await readFile(new URL('../migrations/0003-telegram-user-analytics.sql', import.meta.url), 'utf8'));
+    const migration = await readFile(new URL('../migrations/0004-telegram-seamless-identity.sql', import.meta.url), 'utf8');
+    const apply = () => {
+      db.exec(migration);
+      const columns = new Set(db.prepare('PRAGMA table_info(telegram_users)').all().map(column => column.name));
+      for (const name of ['display_name', 'telegram_number', 'phone_number']) if (!columns.has(name)) db.exec(`ALTER TABLE telegram_users ADD COLUMN ${name} TEXT`);
+    };
+    apply(); apply();
+    assert.deepEqual(db.prepare('PRAGMA table_info(telegram_users)').all().filter(column => ['display_name', 'telegram_number', 'phone_number'].includes(column.name)).map(column => column.name), ['display_name', 'telegram_number', 'phone_number']);
+    db.prepare('INSERT INTO telegram_users(user_id,chat_id,first_seen_at,last_seen_at,updated_at,display_name,telegram_number,phone_number) VALUES(?,?,?,?,?,?,?,?)').run('123', '123', 1, 1, 1, 'A Name', '123', '+123456789');
+    assert.equal(db.prepare('SELECT phone_number FROM telegram_users WHERE user_id=?').get('123').phone_number, '+123456789');
+  } finally { db.close(); }
+});
+
+test('Telegram completion strips internal cloud fallback banners', () => {
+  assert.equal(completionReplySummary({ ok: true, output: '[Cloud fallback: workers-ai]\nHere is your answer.' }, 'telegram:123', [], 'succeeded'), 'Here is your answer.');
 });
 
 test('Telegram completion target sends a bounded status summary to the exact chat', async () => {

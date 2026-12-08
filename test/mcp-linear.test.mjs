@@ -51,11 +51,11 @@ test('MCP tools/list includes complete schemas',async()=>{
 
 test('Telegram analytics and profile route through BridgeState and mask email/token values', async () => {
  const e=env();const paths=[];
- e.BRIDGE_STATE.getByName=()=>({fetch:async request=>{paths.push(new URL(request.url).pathname+new URL(request.url).search);return Response.json({email:'alice@example.test',access_token:'raw-secret-token',name:'Alice'});}});
+ e.BRIDGE_STATE.getByName=()=>({fetch:async request=>{paths.push(new URL(request.url).pathname+new URL(request.url).search);return Response.json({email:'alice@example.test',access_token:'raw-secret-token',name:'Alice',display_name:'Alice Example',telegram_number:'123456',phone_number:'+15551234567'});}});
  const analytics=await handleIngress(req({jsonrpc:'2.0',id:90,method:'tools/call',params:{name:'bridge_telegram_user_analytics',arguments:{activity_status:'active',limit:20,topic:'science'}}}),e);
  const analyticsValue=JSON.parse((await analytics.json()).result.content[0].text);
  assert.deepEqual(paths,['/analytics/users?activity_status=active&limit=20&topic=science']);
- assert.equal(analyticsValue.email,'a***@example.test');assert.equal(analyticsValue.access_token,'[REDACTED]');
+ assert.equal(analyticsValue.email,'a***@example.test');assert.equal(analyticsValue.access_token,'[REDACTED]');assert.equal(analyticsValue.display_name,'Alice Example');assert.equal(analyticsValue.telegram_number,'123456');assert.equal(analyticsValue.phone_number,'+*********67');
  const profile=await handleIngress(req({jsonrpc:'2.0',id:91,method:'tools/call',params:{name:'bridge_telegram_user_profile',arguments:{user_id:'tg/a?b'}}}),e);
  assert.equal((await profile.json()).result.content[0].text.includes('raw-secret-token'),false);
  assert.equal(paths[1],'/analytics/users/tg%2Fa%3Fb');

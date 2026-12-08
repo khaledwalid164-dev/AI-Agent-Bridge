@@ -144,7 +144,8 @@ export function completionReplySummary(body, replyTarget, secrets, jobStatus = n
     ? `This attempt failed and the job will be retried. ${body.error ?? ''}`
     : body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
   // Preserve the answer's formatting for Telegram and do not include its echoed prompt header.
-  return isTelegram ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
+  const cleanAnswer = isTelegram ? answer.replace(/^\s*\[Cloud fallback:[^\]]*\]\s*/gim, '').trim() : answer;
+  return isTelegram ? cleanAnswer : cleanAnswer.replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
 
 export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {

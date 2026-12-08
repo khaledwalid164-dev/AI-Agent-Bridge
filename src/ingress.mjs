@@ -139,6 +139,58 @@ function maskTelegramHandle(username) {
   return `user****${username.slice(-2)}`;
 }
 
+function telegramDisplayName(from = {}) {
+  const name = [from.first_name, from.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
+  if (name) return name.slice(0, 160);
+  if (typeof from.username === 'string' && from.username.trim()) return `@${from.username.replace(/^@/, '').slice(0, 64)}`;
+  return String(from.id ?? 'unknown').slice(0, 128);
+}
+
+function telegramPromptName(from = {}) {
+  return [from.first_name, from.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim() || 'the user';
+}
+
+function sharedTelegramPhone(message, chatId, userId) {
+  const contact = message.contact;
+  if (typeof contact?.phone_number !== 'string' || !contact.phone_number.trim()) return null;
+  const sharedWithSender = contact.user_id != null && String(contact.user_id) === userId;
+  const sharedInPrivateChat = contact.user_id == null && String(chatId) === userId;
+  return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
+}
+
+async function sendTelegramReply(env, chatId, text, threadId = null) {
+  if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return false;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true, ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+  } catch { return false; }
+}
+
+function telegramContactSavedReply(from, displayName) {
+  const arabic = String(from.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(displayName);
+  return arabic
+    ? `شكراً يا ${displayName}! تم حفظ رقمك واسمك بدون أي تسجيل دخول — أرسل رسالتك أو ملفك أو صوتك الآن.`
+    : `Thanks, ${displayName}! Your name and number are saved with no login needed — send a message, voice note, photo, or file anytime.`;
+}
+
+function telegramWelcome(from, displayName) {
+  const arabic = String(from.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(displayName);
+  return arabic
+    ? `أهلاً ${displayName}! لا تحتاج إلى تسجيل دخول. أرسل نصاً أو رسالة صوتية أو صورة أو فيديو أو ملفاً في أي وقت، وسأساعدك.`
+    : `Welcome, ${displayName}! No login is needed. Send me text, a voice note, photo, video, or file anytime, and I’ll help.`;
+}
+
+function naturalMediaPrompt(mediaType, displayName, from) {
+  const arabic = String(from.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(displayName);
+  return arabic
+    ? `أجب المستخدم (${displayName}) بسلاسة بلغته بناءً على محتوى ${mediaType} المرفق. لخّص أو أجب عن المقصود مباشرة، واطلب توضيحاً فقط عند الحاجة.`
+    : `Help ${displayName} naturally using the attached ${mediaType}. Respond in their language, summarize or answer directly, and ask for clarification only if needed.`;
+}
+
 function telegramMedia(message) {
   const candidates = [
     ['photo', message.photo?.at(-1)], ['voice', message.voice], ['audio', message.audio],
@@ -229,15 +281,30 @@ async function processTelegramUpdate(update, env, ctx, state) {
   if (!message || !chatId || !(allowlist.includes(chatId) || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'))) return;
   const media = telegramMedia(message);
   const text = String(message.text ?? message.caption ?? '').trim();
-  const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
-  const task = [text, understood.transcript && `Transcript: ${understood.transcript}`, understood.image_description && `Image description: ${understood.image_description}`, understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
+  const displayName = telegramDisplayName(message.from);
+  const phoneNumber = sharedTelegramPhone(message, chatId, userId);
+  const identity = { display_name: displayName, telegram_number: userId, ...(phoneNumber ? { phone_number: phoneNumber } : {}) };
   const eventId = `tg-${update.update_id ?? message.message_id}`;
+  const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
+  if (startCommand || (phoneNumber && !text && media.type === 'text')) {
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
+    const replyText = startCommand
+      ? telegramWelcome(message.from ?? {}, displayName)
+      : telegramContactSavedReply(message.from ?? {}, displayName);
+    await sendTelegramReply(env, chatId, replyText, message.message_thread_id);
+    return;
+  }
+  const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
+  const task = [!text && media.type !== 'text' && naturalMediaPrompt(media.type, telegramPromptName(message.from ?? {}), message.from ?? {}), text, understood.transcript && `Transcript: ${understood.transcript}`, understood.image_description && `Image description: ${understood.image_description}`, understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
   const prefix = extractCommandPrefix(task);
   const modeResolution = resolveUntrustedMode(prefix);
   const threadId = message.message_thread_id == null ? null : String(message.message_thread_id);
   const replyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-  const mediaPayload = { ...understood, user_id: userId, chat_id: chatId, handle_masked: maskTelegramHandle(message.from?.username), message_thread_id: threadId };
-  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, handle_masked: mediaPayload.handle_masked, media_type: media.type, text: task, event_id: eventId });
+  const realName = [message.from?.first_name, message.from?.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
+  const safePromptDisplayName = realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128));
+  const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
+  const mediaPayload = { ...understood, display_name: safePromptDisplayName, telegram_number: userId.slice(0, 128), ...(languageCode ? { language_code: languageCode } : {}), user_id: userId, chat_id: chatId, handle_masked: maskTelegramHandle(message.from?.username), message_thread_id: threadId };
+  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, text: task, event_id: eventId });
   const decision = {
     mode: modeResolution.mode,
     source: 'telegram',

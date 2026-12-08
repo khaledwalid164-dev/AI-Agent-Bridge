@@ -26,6 +26,7 @@ function sanitizeTelegramData(value, key = '') {
   }
   if (typeof value !== 'string') return value;
   if (/(?:token|secret|authorization|credential)/i.test(key)) return '[REDACTED]';
+  if (/phone_number/i.test(key)) return value.replace(/\d(?=\d{2})/g, '*');
   return redactSensitiveText(value)
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => {
       const [local, domain] = email.split('@');

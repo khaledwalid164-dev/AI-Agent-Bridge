@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import telegramUserAnalytics from '../migrations/0003-telegram-user-analytics.sql';
+import telegramSeamlessIdentity from '../migrations/0004-telegram-seamless-identity.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
@@ -444,6 +445,14 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.sql.exec(migrations);
     this.ctx.storage.sql.exec(slackInbox);
     this.ctx.storage.sql.exec(telegramUserAnalytics);
+    // SQLite lacks ADD COLUMN IF NOT EXISTS. Guard each additive migration
+    // against the live schema so DO reconstruction is safe.
+    this.ctx.storage.sql.exec(telegramSeamlessIdentity);
+    const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
+    const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
+    if (!hasTelegramColumn('display_name')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN display_name TEXT');
+    if (!hasTelegramColumn('telegram_number')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN telegram_number TEXT');
+    if (!hasTelegramColumn('phone_number')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN phone_number TEXT');
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS jobs (idempotency_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, decision_json TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS email_providers (provider TEXT PRIMARY KEY, daily_cap INTEGER NOT NULL, max_inflight INTEGER NOT NULL, inflight INTEGER NOT NULL DEFAULT 0, cooldown_until INTEGER NOT NULL DEFAULT 0);
@@ -551,6 +560,9 @@ export class BridgeState extends OAuthState {
     const day = new Date(now).toISOString().slice(0, 10);
     const mediaType = ['text', 'photo', 'voice', 'audio', 'video', 'video_note', 'document', 'sticker'].includes(activity.media_type) ? activity.media_type : 'text';
     const handleMasked = typeof activity.handle_masked === 'string' ? activity.handle_masked.slice(0, 64) : 'unknown';
+    const telegramNumber = String(activity.telegram_number ?? userId).slice(0, 128);
+    const displayName = String(activity.display_name ?? '').trim().slice(0, 160) || (activity.username ? `@${String(activity.username).replace(/^@/, '').slice(0, 64)}` : telegramNumber);
+    const phoneNumber = typeof activity.phone_number === 'string' && activity.phone_number.trim() ? activity.phone_number.trim().slice(0, 64) : null;
     const text = String(activity.text ?? '').slice(0, 12000);
     const topics = extractUserInterests(text);
     const eventId = String(activity.event_id ?? `tg-${userId}-${chatId}-${now}`).slice(0, 160);
@@ -567,9 +579,9 @@ export class BridgeState extends OAuthState {
       const user = { last_seen_at: now, active_days_count: activeDays, streak_days: streak, message_count: messageCount };
       const activityStatus = classifyUserActivityCadence(user);
       this.ctx.storage.sql.exec(
-        `INSERT INTO telegram_users(user_id,chat_id,handle_masked,first_seen_at,last_seen_at,message_count,active_days_count,last_active_day,streak_days,activity_status,preferred_formats_json,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET handle_masked=excluded.handle_masked,last_seen_at=excluded.last_seen_at,message_count=excluded.message_count,active_days_count=excluded.active_days_count,last_active_day=excluded.last_active_day,streak_days=excluded.streak_days,activity_status=excluded.activity_status,preferred_formats_json=excluded.preferred_formats_json,updated_at=excluded.updated_at`,
-        userId, chatId, handleMasked, existing?.first_seen_at ?? now, now, messageCount, activeDays, day, streak, activityStatus, JSON.stringify(formats), now,
+        `INSERT INTO telegram_users(user_id,chat_id,handle_masked,first_seen_at,last_seen_at,message_count,active_days_count,last_active_day,streak_days,activity_status,preferred_formats_json,updated_at,display_name,telegram_number,phone_number)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET handle_masked=excluded.handle_masked,last_seen_at=excluded.last_seen_at,message_count=excluded.message_count,active_days_count=excluded.active_days_count,last_active_day=excluded.last_active_day,streak_days=excluded.streak_days,activity_status=excluded.activity_status,preferred_formats_json=excluded.preferred_formats_json,updated_at=excluded.updated_at,display_name=excluded.display_name,telegram_number=excluded.telegram_number,phone_number=COALESCE(excluded.phone_number,telegram_users.phone_number)`,
+        userId, chatId, handleMasked, existing?.first_seen_at ?? now, now, messageCount, activeDays, day, streak, activityStatus, JSON.stringify(formats), now, displayName, telegramNumber, phoneNumber,
       );
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO telegram_user_events(id,user_id,chat_id,media_type,topics_json,created_at) VALUES(?,?,?,?,?,?)', eventId, userId, chatId, mediaType, JSON.stringify(topics.map(topic => topic.topic)), now);
       for (const topic of topics) {
@@ -590,11 +602,11 @@ export class BridgeState extends OAuthState {
     if (activity_status && ['always_active', 'regular', 'occasional', 'dormant'].includes(activity_status)) { clauses.push('u.activity_status=?'); args.push(activity_status); }
     if (topic) { clauses.push('EXISTS (SELECT 1 FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id AND i.topic=?)'); args.push(String(topic).slice(0, 80).toLowerCase()); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return this.ctx.storage.sql.exec(`SELECT u.user_id,u.chat_id,u.handle_masked,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,(SELECT json_group_array(json_object('topic',i.topic,'category',i.category,'score',i.score,'hit_count',i.hit_count)) FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id) AS interests_json FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?`, ...args, safeLimit).toArray().map(row => ({ ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
+    return this.ctx.storage.sql.exec(`SELECT u.user_id,u.chat_id,u.handle_masked,u.display_name,u.telegram_number,u.phone_number,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,(SELECT json_group_array(json_object('topic',i.topic,'category',i.category,'score',i.score,'hit_count',i.hit_count)) FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id) AS interests_json FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?`, ...args, safeLimit).toArray().map(row => ({ ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
   }
 
   getTelegramUserProfile(userId) {
-    const row = this.ctx.storage.sql.exec(`SELECT user_id,chat_id,handle_masked,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status,preferred_formats_json FROM telegram_users WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 1`, String(userId).slice(0, 128)).toArray()[0];
+    const row = this.ctx.storage.sql.exec(`SELECT user_id,chat_id,handle_masked,display_name,telegram_number,phone_number,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status,preferred_formats_json FROM telegram_users WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 1`, String(userId).slice(0, 128)).toArray()[0];
     if (!row) return null;
     const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC LIMIT 100', row.user_id, row.chat_id).toArray();
     return { ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests };
