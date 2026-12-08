@@ -62,10 +62,14 @@ $syncRunner = {
 $syncStart = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'session-start' -Repo $repoRoot -Runner $syncRunner
 if ($syncStart.Succeeded) { Write-Output $syncStart.Message } else { Write-Warning $syncStart.Message }
 
-$taskText = Get-DshTaskInput -Prompt $Prompt -ReadInput { [Console]::In.ReadToEnd() }
+$interactiveLaunch = (-not $Prompt) -and (-not [Console]::IsInputRedirected)
 $selectedModel = if ($Model -eq 'auto') { $(if ($PermissionMode -eq 'read-only') { 'claude-haiku-4-5' } else { 'claude-sonnet-4-5' }) } else { $Model }
 $permFlag = if ($PermissionMode -eq 'read-only') { 'plan' } else { 'acceptEdits' }
-$cliArgs = @('-p', '--output-format', 'text', '--permission-mode', $permFlag, '--model', $selectedModel)
+$cliArgs = if ($interactiveLaunch) {
+  @('--permission-mode', $permFlag, '--model', $selectedModel)
+} else {
+  @('-p', '--output-format', 'text', '--permission-mode', $permFlag, '--model', $selectedModel)
+}
 if ($PermissionMode -eq 'read-only') {
   $cliArgs += @('--disallowedTools', 'Edit,Write,NotebookEdit,Bash')
 }
@@ -79,9 +83,15 @@ $prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 $code = 1
 try {
-  $out = ($taskText | & $claudeExe @cliArgs 2>&1 | ForEach-Object { "$_" } | Out-String)
-  $code = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
-  if ($out) { [Console]::Out.Write($out) }
+  if ($interactiveLaunch) {
+    & $claudeExe @cliArgs
+    $code = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
+  } else {
+    $taskText = Get-DshTaskInput -Prompt $Prompt -ReadInput { [Console]::In.ReadToEnd() }
+    $out = ($taskText | & $claudeExe @cliArgs 2>&1 | ForEach-Object { "$_" } | Out-String)
+    $code = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
+    if ($out) { [Console]::Out.Write($out) }
+  }
 } finally {
   $ErrorActionPreference = $prevEap
   Remove-Item Env:ANTHROPIC_AUTH_TOKEN, Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue

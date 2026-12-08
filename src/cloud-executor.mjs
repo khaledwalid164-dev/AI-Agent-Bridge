@@ -191,7 +191,7 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
     return Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO);
   }
-  if (target === 'auto' || target === 'codex' || target === 'dsh') {
+  if (target === 'auto' || target === 'codex' || target === 'dsh' || target === 'claude' || target === 'claude-code') {
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (target === 'auto' && env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
   if (target === 'chatgpt') {
@@ -225,14 +225,15 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     }
   }
 
-  if (target === 'dsh' && daemonsConnected === 0) {
+  if ((target === 'dsh' || target === 'claude' || target === 'claude-code') && daemonsConnected === 0) {
+    const label = target === 'dsh' ? 'DSH' : 'Claude Code';
     let meshErr = null;
     if (hasAnyMeshKey(env)) {
       try {
         const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
         return {
           ...res,
-          output: `[Cloud fallback: local DSH runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
+          output: `[Cloud fallback: local ${label} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
         };
       } catch (err) {
         meshErr = err;
@@ -244,7 +245,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
         return {
           ...geminiRes,
           provider: 'gemini',
-          output: `[Cloud fallback: local DSH runtime was offline; Gemini handled this task.]\n\n${geminiRes.output}`,
+          output: `[Cloud fallback: local ${label} runtime was offline; Gemini handled this task.]\n\n${geminiRes.output}`,
         };
       } catch (err) {
         if (!env.AI) throw err;
@@ -254,11 +255,11 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt });
       return {
         ...workersResult,
-        output: `[Cloud fallback: local DSH runtime was offline; Workers AI handled this task.]\n\n${workersResult.output}`,
+        output: `[Cloud fallback: local ${label} runtime was offline; Workers AI handled this task.]\n\n${workersResult.output}`,
       };
     }
     if (meshErr) throw meshErr;
-    throw new Error('Local dsh runtime was offline and no $0 Mesh, Gemini, or Workers AI fallback is configured.');
+    throw new Error(`Local ${target} runtime was offline and no $0 Mesh, Gemini, or Workers AI fallback is configured.`);
   }
 
   if (target === 'llm-mesh') {
