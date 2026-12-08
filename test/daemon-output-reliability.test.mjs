@@ -188,3 +188,28 @@ test('quoted approved:false, VERDICT: REJECTED inside JSON, autonomous-pipeline 
   assert.equal(cloudRelease.ok, false);
   assert.equal(cloudRelease.lease_token, 9);
 });
+
+test('daemon formats bounded multimodal Telegram context without fetching URLs or opening paths', async t => {
+  const outputDir = await fixture(t);
+  let seenTask = '';
+  const job = {
+    idempotency_key: 'tg-media-1', lease_token: 4,
+    reply_target: 'telegram:1001',
+    payload: { task: 'What is in this clip?', media: [{ type: 'video', transcript: 'a person walks in', image_description: 'street scene', url: 'https://169.254.169.254/latest/meta-data', path: 'C:\\private\\clip.mp4', file_id: 'fixture-media-token', data: 'fixture-encoded-image' }], attachments: [{ type: 'document', document_snippet: 'invoice total 42', api_key: 'fixture-media-token' }] },
+  };
+  const result = await processClaimedJob({
+    secret: 'fixture', job, outputDir,
+    route: async task => { seenTask = task; return { status: 'succeeded', output: 'summary', provider: 'codex' }; },
+    request: accepted,
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.match(seenTask, /a person walks in/);
+  assert.match(seenTask, /street scene/);
+  assert.match(seenTask, /invoice total 42/);
+  assert.match(seenTask, /telegram:1001/);
+  assert.match(seenTask, /not fetched/);
+  assert.match(seenTask, /not opened/);
+  assert.doesNotMatch(seenTask, /169\.254\.169\.254|C:\\private/);
+  assert.doesNotMatch(seenTask, /fixture-media-token|fixture-encoded-image/);
+  assert.ok(seenTask.length <= 20_000);
+});
