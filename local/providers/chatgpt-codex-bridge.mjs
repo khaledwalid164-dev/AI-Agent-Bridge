@@ -12,29 +12,59 @@ function authArgs() {
   return home && existsSync(path.join(home, 'auth.json')) ? ['-c', 'cli_auth_credentials_store="file"'] : [];
 }
 
-async function executeBuilderCommand(command, args, cwd) {
-  if (command === 'codex') {
-    return runProvider({ name: 'codex', command: 'codex', args: () => [...authArgs(), ...CODEX_CAP_ARGS, 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'] }, args[1], { cwd });
+function terminateTimedOutChild(child) {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }).unref();
+    return;
   }
+  child.kill('SIGTERM');
+}
+
+function runCommandWithTimeout(command, args, { cwd, timeoutMs = 120_000, collectStdout = false, label = command } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    let error = '';
-    child.stderr.on('data', chunk => { error += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve() : reject(new Error(error || `${command} exited ${code}`)));
+    const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let out = '';
+    let err = '';
+    let timedOut = false;
+    let settled = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminateTimedOutChild(child);
+      if (!settled) {
+        settled = true;
+        reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }
+    }, Math.max(10, Number(timeoutMs) || 120_000));
+    if (collectStdout) child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('error', error => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      if (timedOut) return reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      if (code !== 0) return reject(new Error(err || `${label} exited ${code}`));
+      resolve(collectStdout ? out : undefined);
+    });
   });
 }
 
-async function collectDiff(worktree) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('git', ['diff', 'HEAD'], { cwd: worktree, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    let err = '';
-    child.stdout.on('data', chunk => { out += chunk; });
-    child.stderr.on('data', chunk => { err += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(err || `git diff exited ${code}`)));
-  });
+export async function executeBuilderCommand(command, args, cwd, timeoutMs = 120_000) {
+  if (command === 'codex') {
+    return runProvider({ name: 'codex', command: 'codex', args: () => [...authArgs(), ...CODEX_CAP_ARGS, 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'] }, args[1], { cwd });
+  }
+  return runCommandWithTimeout(command, args, { cwd, timeoutMs, collectStdout: false, label: command });
+}
+
+async function collectDiff(worktree, timeoutMs = 120_000) {
+  return runCommandWithTimeout('git', ['diff', 'HEAD'], { cwd: worktree, timeoutMs, collectStdout: true, label: 'git diff' });
 }
 
 async function reviewDiff(diff) {
