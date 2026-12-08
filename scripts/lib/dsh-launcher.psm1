@@ -173,6 +173,82 @@ function Invoke-DshAgentSync {
   return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Message = "agent-live-sync $Mode failed (exit code $exitCode)" }
 }
 
+function Get-DshProviderEnvKeys {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Provider)
+  $providerMap = @{
+    'zai' = @('ZAI_API_KEY')
+    'google' = @('GEMINI_API_KEY')
+    'openrouter' = @('OPENROUTER_API_KEY')
+    'cohere' = @('COHERE_API_KEY')
+    'cloudflare' = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
+    'groq' = @('GROQ_API_KEY')
+    'openai' = @('OPENAI_API_KEY')
+    'nvidia-nim' = if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1') { @('NVIDIA_NIM_API_KEY') } else { @() }
+  }
+  return $providerMap[$Provider]
+}
+
+function Get-DshCrossProviderSecrets {
+  [CmdletBinding()]
+  param()
+  return @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'NVIDIA_NIM_API_KEY')
+}
+
+function Invoke-WithScopedProviderEnv {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Provider,
+    [Parameter()][hashtable]$VaultSecrets = @{},
+    [Parameter(Mandatory)][scriptblock]$ScriptBlock
+  )
+  $crossProviderSecrets = Get-DshCrossProviderSecrets
+  $providerKeys = Get-DshProviderEnvKeys -Provider $Provider
+  $savedValues = @{}
+  
+  try {
+    # Save current values of all cross-provider secrets
+    foreach ($key in $crossProviderSecrets) {
+      $savedValues[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+    }
+    
+    # Clear all cross-provider secrets from environment
+    foreach ($key in $crossProviderSecrets) {
+      [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+    }
+    
+    # Set only the active provider's allowlisted keys from VaultSecrets
+    foreach ($key in $providerKeys) {
+      if ($VaultSecrets.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$VaultSecrets[$key])) {
+        [Environment]::SetEnvironmentVariable($key, [string]$VaultSecrets[$key], 'Process')
+      }
+      elseif ($savedValues.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$savedValues[$key])) {
+        # Fallback to saved environment value if not in VaultSecrets
+        [Environment]::SetEnvironmentVariable($key, [string]$savedValues[$key], 'Process')
+      }
+    }
+    
+    # Special handling for nvidia-nim - require DSH_NVIDIA_NIM_FREE_ENDPOINT=1
+    if ($Provider -eq 'nvidia-nim' -and [Environment]::GetEnvironmentVariable('DSH_NVIDIA_NIM_FREE_ENDPOINT', 'Process') -ne '1') {
+      throw 'DSH_NVIDIA_NIM_FREE_ENDPOINT=1 is required to use NVIDIA NIM provider'
+    }
+    
+    # Execute the scriptblock
+    return & $ScriptBlock
+  }
+  finally {
+    # Restore all saved environment variables
+    foreach ($key in $crossProviderSecrets) {
+      if ($savedValues.ContainsKey($key) -and -not [string]::IsNullOrWhiteSpace([string]$savedValues[$key])) {
+        [Environment]::SetEnvironmentVariable($key, [string]$savedValues[$key], 'Process')
+      }
+      else {
+        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+      }
+    }
+  }
+}
+
 function Get-DshTaskInput {
   [CmdletBinding()]
   param([AllowNull()][string]$Prompt, [Parameter(Mandatory)][scriptblock]$ReadInput)
@@ -214,16 +290,36 @@ function Invoke-DshAttempts {
     [Parameter(Mandatory)][string]$Task,
     [Parameter(Mandatory)][ValidateSet('read-only', 'workspace-write')][string]$PermissionMode,
     [Parameter(Mandatory)][object[]]$Attempts,
-    [Parameter(Mandatory)][scriptblock]$Runner
+    [Parameter(Mandatory)][scriptblock]$Runner,
+    [Parameter()][hashtable]$VaultSecrets = @{}
   )
   $last = $null
+  $executed = 0
+  $blockedNim = $false
   for ($index = 0; $index -lt $Attempts.Count; $index += 1) {
-    $last = & $Runner $Task $Attempts[$index] $index
+    $attempt = $Attempts[$index]
+    $attemptProvider = if ($attempt.PSObject.Properties['Provider']) { $attempt.Provider } else { $null }
+
+    # Skip nvidia-nim candidate if DSH_NVIDIA_NIM_FREE_ENDPOINT is not 1
+    if ($attemptProvider -eq 'nvidia-nim' -and [Environment]::GetEnvironmentVariable('DSH_NVIDIA_NIM_FREE_ENDPOINT', 'Process') -ne '1') {
+      $blockedNim = $true
+      continue
+    }
+
+    $executed += 1
+    if ($attemptProvider -and $attemptProvider -ne '') {
+      $last = Invoke-WithScopedProviderEnv -Provider $attemptProvider -VaultSecrets $VaultSecrets -ScriptBlock {
+        & $Runner $Task $attempt $index
+      }
+    }
+    else {
+      $last = & $Runner $Task $attempt $index
+    }
     $exitCode = if ($null -ne $last.PSObject.Properties['ExitCode']) { [int]$last.ExitCode } else { 1 }
     $outText = [string]$last.Output
     $dshErrorInOutput = $outText -match '(?im)(?:^|\r?\n)dsh:\s*(?:SERVER|QUOTA|RATE_LIMIT|CONTEXT_WINDOW_EXCEEDED|TIMEOUT|TRANSPORT|EMPTY_RESPONSE|MALFORMED_RESPONSE|ERROR)\s*:'
     if ($exitCode -eq 0 -and -not $dshErrorInOutput) {
-      return [pscustomobject]@{ Succeeded = $true; ExitCode = 0; Output = $outText; Attempts = $index + 1 }
+      return [pscustomobject]@{ Succeeded = $true; ExitCode = 0; Output = $outText; Attempts = $executed }
     }
     if ($exitCode -eq 0 -and $dshErrorInOutput) { $exitCode = 1 }
     $isTimeoutOrStream = $outText -match 'timeout|timed out|STREAM_CLOSED'
@@ -238,7 +334,8 @@ function Invoke-DshAttempts {
     $exitCode = 1
   }
   if ($null -eq $last -or $null -eq $last.PSObject.Properties['ExitCode']) { $exitCode = 1 }
-  return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Output = $(if ($null -ne $last) { [string]$last.Output } else { '' }); Attempts = [Math]::Min($Attempts.Count, $index + 1) }
+  $finalOutput = if ($null -ne $last) { [string]$last.Output } elseif ($blockedNim) { 'NVIDIA NIM free endpoint is disabled (set DSH_NVIDIA_NIM_FREE_ENDPOINT=1 to opt in).' } else { '' }
+  return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Output = $finalOutput; Attempts = $executed }
 }
 
-Export-ModuleMember -Function Resolve-DshBridgeRepoRoot, Get-DshCurrentProcessIdentity, Test-DshSameProcessIdentity, Get-DshProcessSnapshot, Get-DshOwnedProcessTree, Get-DshUncertainAppProcess, Test-DshFocusSucceeded, Assert-DshRestartReady, Confirm-DshRestartSequence, Invoke-DshAgentSync, Get-DshTaskInput, Resolve-DshTaskTier, Resolve-DshAttempts, Invoke-DshAttempts
+Export-ModuleMember -Function Resolve-DshBridgeRepoRoot, Get-DshCurrentProcessIdentity, Test-DshSameProcessIdentity, Get-DshProcessSnapshot, Get-DshOwnedProcessTree, Get-DshUncertainAppProcess, Test-DshFocusSucceeded, Assert-DshRestartReady, Confirm-DshRestartSequence, Invoke-DshAgentSync, Get-DshTaskInput, Resolve-DshTaskTier, Resolve-DshAttempts, Invoke-DshAttempts, Get-DshProviderEnvKeys, Get-DshCrossProviderSecrets, Invoke-WithScopedProviderEnv

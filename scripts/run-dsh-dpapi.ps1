@@ -34,6 +34,7 @@ if (-not (Test-Path -LiteralPath $dshEntry)) {
 }
 
 Add-Type -AssemblyName System.Security
+$vaultSecrets = @{}
 if (Test-Path -LiteralPath $vaultPath) {
   $protectedBytes = [System.IO.File]::ReadAllBytes($vaultPath)
   $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
@@ -49,7 +50,7 @@ if (Test-Path -LiteralPath $vaultPath) {
     foreach ($key in $loadedKeys) {
       $prop = $parsed.PSObject.Properties[$key]
       if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
-        [Environment]::SetEnvironmentVariable($key, [string]$prop.Value, 'Process')
+        $vaultSecrets[$key] = [string]$prop.Value
       }
     }
   } finally {
@@ -134,7 +135,7 @@ if ($interactiveLaunch) {
 
 $argsList = @($dshEntry, '--profile', 'headless', '--permission-mode', $PermissionMode, '--approval-policy', $ApprovalPolicy, '-')
 try {
-  $runResult = Invoke-DshAttempts -Task $taskText -PermissionMode $PermissionMode -Attempts $attempts -Runner {
+  $runResult = Invoke-DshAttempts -Task $taskText -PermissionMode $PermissionMode -Attempts $attempts -VaultSecrets $vaultSecrets -Runner {
     param($promptText, $cand, $index)
     if ($cand.provider) { $env:DSH_DEFAULT_PROVIDER = [string]$cand.provider } else { Remove-Item Env:DSH_DEFAULT_PROVIDER -ErrorAction SilentlyContinue }
     if ($cand.model) { $env:DSH_DEFAULT_MODEL = [string]$cand.model } else { Remove-Item Env:DSH_DEFAULT_MODEL -ErrorAction SilentlyContinue }
