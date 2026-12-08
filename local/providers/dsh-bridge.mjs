@@ -181,9 +181,18 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
       sanitized[key] = baseEnv[key];
     }
   }
+  const explicitFallbackModels = {
+    openrouter: 'openrouter/free',
+    cohere: 'command-a-plus-05-2026',
+    zai: 'glm-4.7-flash',
+    google: 'gemini-3.1-flash-lite',
+    groq: 'openai/gpt-oss-120b',
+    'nvidia-nim': NVIDIA_NIM_PRIMARY_MODEL,
+  };
   const sequence = buildDshFailoverSequence({ task, mode, env: sanitized, strength });
+  const matchedExplicit = explicitProvider ? sequence.find(item => item.provider === explicitProvider) : null;
   const chosen = explicitProvider
-    ? (sequence.find(item => item.provider === explicitProvider) || selectDshFreeModel({ task, mode, env: sanitized, strength }))
+    ? (matchedExplicit || (explicitFallbackModels[explicitProvider] ? { provider: explicitProvider, model: explicitFallbackModels[explicitProvider] } : selectDshFreeModel({ task, mode, env: sanitized, strength })))
     : selectDshFreeModel({ task, mode, env: sanitized, strength });
   if (explicitProvider) {
     sanitized.DSH_DEFAULT_PROVIDER = explicitProvider;
@@ -235,6 +244,8 @@ export async function runDshHarness(task, {
     zai: 'ZAI_API_KEY',
     groq: 'GROQ_API_KEY',
     openai: 'OPENAI_API_KEY',
+    openrouter: 'OPENROUTER_API_KEY',
+    cohere: 'COHERE_API_KEY',
   };
   const explicitProvider = mergedExtraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER || '';
   const explicitModel = mergedExtraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL || '';

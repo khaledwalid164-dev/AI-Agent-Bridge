@@ -338,3 +338,11 @@ test('auto routing in builder-reviewer mode preserves Codex block instead of fal
   assert.equal(result.status, 'blocked');
   assert.equal(result.approved, false);
 });
+
+test('executeBuilderCommand terminates stalled commands on timeout', { timeout: 5000 }, async () => {
+  const { executeBuilderCommand } = await import('../local/providers/chatgpt-codex-bridge.mjs');
+  await assert.rejects(
+    () => executeBuilderCommand(process.execPath, ['-e', 'setTimeout(()=>{}, 10000)'], process.cwd(), 150),
+    /timed out/i,
+  );
+});
