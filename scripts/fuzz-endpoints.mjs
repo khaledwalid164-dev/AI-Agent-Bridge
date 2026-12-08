@@ -7,6 +7,7 @@ const routes = [
   '/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server',
   '/mcp', '/a2a', '/inbox', '/email/route', '/email/release', '/webhooks/slack',
   '/webhooks/email', '/webhooks/notion', '/webhooks/linear', '/webhooks/telegram',
+  '/analytics/users', '/analytics/users/u-1',
   '/jobs/claim-next', '/jobs/complete', '/jobs/cloud-callback', '/oauth/register',
   '/oauth/token', '/oauth/revoke', '/admin/audits', '/admin/purge-jobs',
 ];
@@ -14,6 +15,9 @@ const bodies = [
   '', '{', 'null', '[]', '"unicode-اختبار-🧪"',
   JSON.stringify({ idempotency_key: '', task: 'x', mode: 'invalid_enum_test' }),
   JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'fuzz', task: 'x' } } }),
+  JSON.stringify({ update_id: 101, message: { message_id: 1, chat: { id: 9001 }, from: { id: 9001 }, voice: { file_id: 'v1', duration: 3 } } }),
+  JSON.stringify({ update_id: 102, message: { message_id: 2, chat: { id: 9002 }, from: { id: 9002 }, video: { file_id: 'vid1', duration: 5 }, photo: [{ file_id: 'p1' }], document: { file_id: 'd1', file_name: 'notes.txt' } } }),
+  JSON.stringify({ from: 'instinct@example.test', subject: 'Alert', body: 'Status ok' }),
   'x'.repeat(32_769),
 ];
 const env = {

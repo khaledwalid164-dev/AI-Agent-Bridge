@@ -61,10 +61,25 @@ for (const c of traces.cases) {
 }
 
 // Verify Dynamic MCP Gateway schema compression ratio vs full catalog
-const fullCatalogBytes = Buffer.byteLength(JSON.stringify(await loadCatalog()));
+const catalog = await loadCatalog();
+const fullCatalogBytes = Buffer.byteLength(JSON.stringify(catalog));
 const gatewayTools = await handleGatewayRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
 const gatewayBytes = Buffer.byteLength(JSON.stringify(gatewayTools));
 assert.ok(gatewayBytes < fullCatalogBytes, 'Dynamic gateway schema should be smaller than full catalog');
+assert.ok(catalog.some(t => t.name === 'bridge_muse_handoff'), 'Catalog should include bridge_muse_handoff');
+
+const telegramSearchRes = await handleGatewayRpc({
+  jsonrpc: '2.0',
+  id: 99,
+  method: 'tools/call',
+  params: { name: 'search_tools', arguments: { query: 'telegram' } },
+});
+assert.equal(telegramSearchRes.result?.isError, false, 'search_tools telegram should succeed');
+const telegramSearchData = JSON.parse(telegramSearchRes.result.content[0].text);
+assert.ok(
+  telegramSearchData.matches.some(t => t.name === 'bridge_telegram_user_analytics'),
+  'search_tools telegram should return bridge_telegram_user_analytics',
+);
 
 // Verify Slack signature/replay rejection without external credentials
 const slackRes = await handleIngress(new Request('https://eval.test/webhooks/slack', {
