@@ -105,8 +105,8 @@ function walkFiles(root, relative = '', out = []) {
   try { entries = readdirSync(path.join(root, relative), { withFileTypes: true }); } catch { return out; }
   for (const entry of entries) {
     const rel = path.posix.join(relative.replaceAll('\\', '/'), entry.name);
+    if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.wrangler') continue;
     if (entry.isDirectory()) {
-      if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.wrangler') continue;
       out.push(...walkFiles(root, rel, []));
     } else out.push(rel);
   }
