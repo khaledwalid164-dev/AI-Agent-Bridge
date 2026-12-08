@@ -145,3 +145,20 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-07T22:47:23.978Z] (dsh) branch `fix/dsh-winps51-attempts`: modified scripts/lib/dsh-launcher.psm1, test/powershell/dsh-launcher-mocks.ps1.
 - [2026-12-07T23:32:45.000Z] (antigravity+codex+dsh+goose) branch `fix/ws-docs-ci`: Merged PR #69 (ws-dsh-local), PR #70 (ws-edge-cloud), PR #71 (ws-scripts-ci) and reconciled CI/docs/LIVE_CHAT in ws-docs-ci (PR #72).
 - [2026-12-08T00:39:29.489Z] (codex) branch `fix/ws-codex-fixes`: modified evals/run-zero-cost-evals.mjs, test/chatgpt-oauth-mcp.test.mjs, test/local-daemon.test.mjs, test/omega4-cloud-security.test.mjs, test/omega8-closure.test.mjs (+2 more).
+- [2026-12-08T00:43:19.220Z] (codex) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:45:16.348Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:46:27.409Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:46:27.486Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:46:33.197Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:47:02.971Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:47:07.981Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T00:47:13.896Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T11:38:04.816Z] (dsh) branch `fix/dsh-provider-map-headless-trim`: modified .agents/LIVE_CHAT.md, local/providers/dsh-bridge.mjs.
+- [2026-12-08T11:38:35.553Z] (dsh) branch `fix/dsh-provider-map-headless-trim`: modified .agents/LIVE_CHAT.md, local/providers/dsh-bridge.mjs.
+- [2026-12-08T11:38:50.691Z] (dsh) branch `fix/dsh-provider-map-headless-trim`: modified .agents/LIVE_CHAT.md, local/providers/dsh-bridge.mjs.
+- [2026-12-08T11:39:50.040Z] (codex) branch `fix/dsh-provider-map-headless-trim`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T11:56:52.379Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T11:57:03.493Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T11:57:18.838Z] (codex) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T11:57:29.790Z] (dsh) branch `main`: modified .agents/LIVE_CHAT.md.
+- [2026-12-08T12:00:42.071Z] (antigravity) branch `main`: modified .agents/LIVE_CHAT.md, .agents/PROJECT_MEMORY.md, docs/CLAIMS.md.
