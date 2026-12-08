@@ -111,12 +111,12 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     }
     const hostLower = parsedEndpoint.hostname.toLowerCase();
     const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostLower);
+    if (parsedEndpoint.protocol !== 'https:' && !(parsedEndpoint.protocol === 'http:' && isLoopback)) {
+      throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
+    }
     const defaultHost = new URL(DEFAULT_ENDPOINT).hostname.toLowerCase();
     if (!isLoopback && hostLower !== defaultHost && !ALLOWED_GATEWAY_HOSTS.has(hostLower) && !hostLower.endsWith('.workers.dev')) {
       throw new Error(`Gateway bridge endpoint host is not allowlisted: ${hostLower}`);
-    }
-    if (parsedEndpoint.protocol !== 'https:' && !(parsedEndpoint.protocol === 'http:' && isLoopback)) {
-      throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
     }
     const response = await requestFn(`${endpoint}/mcp`, {
       method: 'POST',
