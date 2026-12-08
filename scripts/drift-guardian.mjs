@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'pre-commit', 'pre-push', 'ci', 'brief']);
-const HARNESSES = new Set(['codex', 'antigravity', 'goose', 'dsh', 'claude-code', 'powershell', 'git', 'ci', 'cli']);
+const HARNESSES = new Set(['codex', 'antigravity', 'goose', 'dsh', 'claude-code', 'muse', 'powershell', 'git', 'ci', 'cli']);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function parseArgs(argv) {

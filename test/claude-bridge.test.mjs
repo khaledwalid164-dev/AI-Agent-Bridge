@@ -169,4 +169,9 @@ test('bridge-router and agent-live-sync wire claude-code safely with secret isol
     () => null,
   );
   assert.equal(badAuthRes.status, 400);
+
+  const museSync = await runLiveSync({ mode: 'session-start', harness: 'muse', repo: tempRepo, workspaceRoot: tempRoot });
+  assert.equal(museSync.pass, true);
+  assert.equal(museSync.state.harness, 'muse');
+  assert.match(museSync.summary, /Muse/);
 });
