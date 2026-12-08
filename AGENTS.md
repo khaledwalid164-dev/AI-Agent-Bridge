@@ -6,7 +6,7 @@
 
 ## Non-Negotiable Invariants
 1. **Strict `$0` Budget:** Cloudflare Workers Free, Workers AI Free, eligible Gemini Free usage, finite GitHub Actions free minutes, existing Codex CLI subscription login, and MIT/Apache-2.0/BSD OSS only. A ChatGPT Plus subscription alone does not establish custom MCP access. Keep `traces.enabled = false`, `traces.persist = false`, and `logs.invocation_logs = false` in `wrangler.jsonc`.
-2. **Strict `E:\AI-Workspace\` Isolation:** Never write caches, logs, venvs, models, temp files, or git worktrees to `C:\`.
+2. **Strict `E:\AI-Workspace\` (`E:`-Only) Isolation Rule:** **NOTHING** belonging to the project may be added, cached, downloaded, or written to `C:\`. ALL project worktrees, caches, logs, venvs, models, temp files, outputs, backups, browser binaries, and helper scripts MUST live strictly on `E:\` (`E:\AI-Workspace\`). Every agent (`Antigravity`, `Codex`, `DeepSeek dsh`, `Goose`, `PowerShell`) must verify target paths resolve on `E:` before writing any artifact outside the tracked git checkout.
 3. **Zero Secrets & Zero Fabrication:** Never print, log, or commit API keys, bearer tokens, or OAuth PINs. Never claim a test or deploy passed without real command output.
 4. **No Test Tampering:** Never pass a verification gate by deleting, skipping, or weakening existing assertions. If `AGENTS.md` conflicts with live source code, trust the code and flag the drift.
 5. **Drift Guardian:** Run `node scripts/drift-guardian.mjs --mode=pre-tool --harness=codex` before risky operations and `node scripts/drift-guardian.mjs --mode=stop` before completion. A failed gate means fix the specific invariant, not suppress the check.
