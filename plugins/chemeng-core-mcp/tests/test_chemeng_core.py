@@ -88,6 +88,15 @@ class ChemEngClosureTests(unittest.TestCase):
         if importlib.util.find_spec("chemicals"):
             chem = SERVER.chemical_identifiers("water")
             self.assertEqual(chem["cas"], "7732-18-5")
+
+    def test_mass_energy_and_chemicals_reject_non_finite_or_blank(self):
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"mass_flow_kg_s": float("nan"), "enthalpy_j_kg": 100.0}],
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0}],
+            )
+        with self.assertRaises(ValueError):
+            SERVER.chemical_identifiers("   ")
             with self.assertRaises(ValueError):
                 SERVER.chemical_identifiers("__nonexistent_chemical_xyz__")
         if importlib.util.find_spec("fastmcp"):

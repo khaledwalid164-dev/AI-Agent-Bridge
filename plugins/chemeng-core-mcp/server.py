@@ -16,12 +16,22 @@ CLOSURE_TOLERANCE = 1e-6
 MAX_REACTOR_STEPS = 100_000
 
 
+def _finite_number(value: Any, name: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"{name} must be a finite number")
+    return parsed
+
+
 def _write_run_artifact(kind: str, payload: dict[str, Any]) -> str:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = RUNS_DIR / f"{kind}-{ts}-{uuid4().hex[:8]}.json"
     tmp = out.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, indent=2))
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp, out)
     return str(out)
 
@@ -36,11 +46,14 @@ def verify_mass_energy_balance(
     if not inlet_streams or not outlet_streams:
         raise ValueError("Both inlet_streams and outlet_streams must be non-empty")
 
+    heat_val = _finite_number(heat_duty_w, "heat_duty_w")
+    work_val = _finite_number(work_power_w, "work_power_w")
+
     m_in = 0.0
     h_in = 0.0
     for s in inlet_streams:
-        m = float(s["mass_flow_kg_s"])
-        h = float(s["enthalpy_j_kg"])
+        m = _finite_number(s["mass_flow_kg_s"], "mass_flow_kg_s")
+        h = _finite_number(s["enthalpy_j_kg"], "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
         m_in += m
@@ -49,8 +62,8 @@ def verify_mass_energy_balance(
     m_out = 0.0
     h_out = 0.0
     for s in outlet_streams:
-        m = float(s["mass_flow_kg_s"])
-        h = float(s["enthalpy_j_kg"])
+        m = _finite_number(s["mass_flow_kg_s"], "mass_flow_kg_s")
+        h = _finite_number(s["enthalpy_j_kg"], "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
         m_out += m
@@ -60,7 +73,7 @@ def verify_mass_energy_balance(
     mass_rel = mass_residual / max(abs(m_in), abs(m_out), 1e-12)
 
     # First Law steady-state open system: sum(m_in * h_in) + Q_in - W_out = sum(m_out * h_out)
-    energy_in_total = h_in + float(heat_duty_w) - float(work_power_w)
+    energy_in_total = h_in + heat_val - work_val
     energy_residual = abs(energy_in_total - h_out)
     energy_rel = energy_residual / max(abs(energy_in_total), abs(h_out), 1e-12)
 
@@ -96,15 +109,17 @@ def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any
         result = {
             "backend": "CoolProp",
             "fluid": fluid,
-            "temp_k": float(temp_k),
-            "pressure_pa": float(pressure_pa),
-            "density_kg_m3": float(PropsSI("D", "T", temp_k, "P", pressure_pa, fluid)),
-            "enthalpy_j_kg": float(PropsSI("H", "T", temp_k, "P", pressure_pa, fluid)),
-            "entropy_j_kg_k": float(PropsSI("S", "T", temp_k, "P", pressure_pa, fluid)),
-            "cp_j_kg_k": float(PropsSI("C", "T", temp_k, "P", pressure_pa, fluid)),
+            "temp_k": _finite_number(temp_k, "temp_k"),
+            "pressure_pa": _finite_number(pressure_pa, "pressure_pa"),
+            "density_kg_m3": _finite_number(PropsSI("D", "T", temp_k, "P", pressure_pa, fluid), "density_kg_m3"),
+            "enthalpy_j_kg": _finite_number(PropsSI("H", "T", temp_k, "P", pressure_pa, fluid), "enthalpy_j_kg"),
+            "entropy_j_kg_k": _finite_number(PropsSI("S", "T", temp_k, "P", pressure_pa, fluid), "entropy_j_kg_k"),
+            "cp_j_kg_k": _finite_number(PropsSI("C", "T", temp_k, "P", pressure_pa, fluid), "cp_j_kg_k"),
         }
     except ImportError as exc:
         raise RuntimeError("CoolProp is required for live thermo_flash calculations; install requirements.txt") from exc
+    except Exception as exc:
+        raise RuntimeError(f"[FLASH_FAILED] {exc}") from exc
     result["artifact_path"] = _write_run_artifact("flash", result)
     return result
 
@@ -130,7 +145,10 @@ def reactor_ignition_delay(
 
     gas = ct.Solution(mechanism)
     gas.TPX = float(temp_k), float(pressure_pa), composition
-    reactor = ct.IdealGasConstPressureReactor(gas, clone=True)
+    try:
+        reactor = ct.IdealGasConstPressureReactor(gas, clone=True)
+    except TypeError:
+        reactor = ct.IdealGasConstPressureReactor(gas)
     sim = ct.ReactorNet([reactor])
     t_peak = 0.0
     max_dtemp_dt = 0.0
@@ -140,8 +158,10 @@ def reactor_ignition_delay(
     while sim.time < end_time_s:
         steps += 1
         if steps > MAX_REACTOR_STEPS:
-            raise RuntimeError(f"Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps")
+            raise RuntimeError(f"[REACTOR_STALLED] Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps")
         t_now = sim.step()
+        if t_now <= prev_time + 1e-18:
+            raise RuntimeError("[REACTOR_STALLED] Reactor integrator failed to advance simulation time")
         dt = max(t_now - prev_time, 1e-12)
         reactor_temp = float(reactor.phase.T)
         d_temp_dt = (reactor_temp - prev_t) / dt
@@ -169,23 +189,33 @@ def reactor_ignition_delay(
 
 def chemical_identifiers(query: str) -> dict[str, Any]:
     """Lookup CAS, MW (kg/mol), boiling point (K), and critical constants via chemicals/thermo."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
     try:
         from chemicals import CAS_from_any, MW, Tb, Tc, Pc  # type: ignore
     except ImportError as exc:
         raise RuntimeError("chemicals package is required; install requirements.txt") from exc
 
-    cas = CAS_from_any(query)
+    clean_query = query.strip()
+    cas = CAS_from_any(clean_query)
     if not cas:
         raise ValueError(f"Unknown chemical identifier: {query}")
-    mw_g_mol = MW(cas)
+
+    def _opt_finite(val: Any) -> float | None:
+        if val is None:
+            return None
+        num = float(val)
+        return num if math.isfinite(num) else None
+
+    mw_g_mol = _opt_finite(MW(cas))
     result = {
         "backend": "chemicals",
-        "query": query,
+        "query": clean_query,
         "cas": cas,
         "molar_mass_kg_mol": (mw_g_mol / 1000.0) if mw_g_mol is not None else None,
-        "normal_boiling_point_k": Tb(cas),
-        "critical_temp_k": Tc(cas),
-        "critical_pressure_pa": Pc(cas),
+        "normal_boiling_point_k": _opt_finite(Tb(cas)),
+        "critical_temp_k": _opt_finite(Tc(cas)),
+        "critical_pressure_pa": _opt_finite(Pc(cas)),
     }
     result["artifact_path"] = _write_run_artifact("chemical", result)
     return result
