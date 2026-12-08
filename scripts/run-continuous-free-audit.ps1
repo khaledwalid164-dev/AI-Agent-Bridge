@@ -7,6 +7,7 @@ to .agents\LIVE_CHAT.md without consuming Antigravity credits.
 [CmdletBinding()]
 param(
   [switch]$SelfCheckOnly,
+  [switch]$IncludeMuse,
   [string]$BridgeRepo,
   [ValidateSet('security', 'resilience', 'integrations', 'docs')][string]$Slice = 'security'
 )
@@ -61,6 +62,20 @@ $claudeOut = (Receive-Job -Job $claudeJob -ErrorAction SilentlyContinue | Out-St
 $dshOut = (Receive-Job -Job $dshJob -ErrorAction SilentlyContinue | Out-String).Trim()
 Remove-Job -Job @($claudeJob, $dshJob) -Force -ErrorAction SilentlyContinue
 
+$museOut = ''
+$museScript = Join-Path $repoRoot 'scripts\run-muse-dpapi.ps1'
+if ($IncludeMuse -and (Test-Path -LiteralPath $museScript)) {
+  Write-Output 'Triggering Muse synthesis pass...'
+  $musePrompt = "Read-only continuous `$0 audit ($Slice): synthesize key gaps in $targetScope."
+  $museJob = Start-Job -ScriptBlock {
+    param($s, $p, $sl, $r)
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1 | Out-String
+  } -ArgumentList $museScript, $musePrompt, $Slice, $repoRoot
+  $null = Wait-Job -Job $museJob -Timeout 120
+  $museOut = (Receive-Job -Job $museJob -ErrorAction SilentlyContinue | Out-String).Trim()
+  Remove-Job -Job $museJob -Force -ErrorAction SilentlyContinue
+}
+
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $reportPath = Join-Path $logDir "audit-$stamp-$Slice.md"
 $latestPath = Join-Path $logDir 'latest.md'
@@ -75,6 +90,9 @@ $claudeOut
 ## DSH (FreeLLMAPI auto)
 $dshOut
 "@
+if ($museOut) {
+  $report += "`n`n## Muse Synthesis (FreeLLMAPI)`n$museOut`n"
+}
 [System.IO.File]::WriteAllText($reportPath, $report, [System.Text.UTF8Encoding]::new($false))
 [System.IO.File]::WriteAllText($latestPath, $report, [System.Text.UTF8Encoding]::new($false))
 
