@@ -658,3 +658,21 @@ test('buildSanitizedChildEnv strips OPENROUTER_API_KEY/COHERE_API_KEY/CLOUDFLARE
   assert.equal(dshEnv.GEMINI_API_KEY, 'gemini-key');
   assert.equal(dshEnv.BRIDGE_SECRET, undefined);
 });
+
+test('DSH failover pool wires FreeLLMAPI and Cloudflare Workers AI when configured', () => {
+  const strongest = buildDshFailoverSequence({
+    task: 'Deep security audit',
+    mode: 'review',
+    env: { ZAI_API_KEY: 'z', FREELLMAPI_UNIFIED_KEY: 'f', CLOUDFLARE_AI_API_TOKEN: 'c' },
+  });
+  assert.ok(strongest.some(entry => entry.provider === 'freellmapi' && entry.model === 'auto'));
+  assert.ok(strongest.some(entry => entry.provider === 'cloudflare-ai' && entry.model === '@cf/openai/gpt-oss-120b'));
+
+  const unlimited = buildDshFailoverSequence({
+    task: 'Summarize status',
+    mode: 'ask',
+    env: { ZAI_API_KEY: 'z', FREELLMAPI_UNIFIED_KEY: 'f', CLOUDFLARE_AI_API_TOKEN: 'c' },
+  });
+  assert.ok(unlimited.some(entry => entry.provider === 'freellmapi' && entry.model === 'claude-haiku-4-5'));
+  assert.ok(unlimited.some(entry => entry.provider === 'cloudflare-ai' && entry.model === '@cf/qwen/qwen2.5-coder-32b-instruct'));
+});

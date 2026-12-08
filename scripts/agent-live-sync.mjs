@@ -247,6 +247,7 @@ function normalizeLocks(rawJson, nowMs) {
 function partnerOf(harness) {
   if (harness === 'antigravity') return 'codex';
   if (harness === 'codex') return 'antigravity';
+  if (TEAM_HARNESSES.has(harness)) return 'antigravity';
   return null;
 }
 
@@ -295,7 +296,7 @@ function renderMarkdown(state) {
   const worktreeLines = state.git.worktrees.length
     ? state.git.worktrees.map(w => `- \`${w.branch || 'detached'}\` (${w.head || '?'}) -> \`${w.path}\``).join('\n')
     : '- none';
-  const statusLines = state.git.status.length ? state.git.status.slice(0, 12).map(s => `- \`${s}\``).join('\n') : '- clean';
+  const statusLines = state.git.status.length ? state.git.status.slice(0, 6).map(s => `- \`${s}\``).join('\n') : '- clean';
   const lockLines = state.locks.length
     ? state.locks.map(l => {
         const cleanTask = String(l.task || 'active work').replace(/[\r\n]+/g, ' ').replace(/#+/g, '').trim().slice(0, 140);
@@ -328,6 +329,9 @@ function renderMarkdown(state) {
     `- E:\\ binaries: ${state.workspace.binaries.join(', ') || 'none'}`,
     `- Antigravity skills: ${state.workspace.antigravity_skills.join(', ') || 'none'}`,
     `- Codex skills: ${state.workspace.codex_skills.join(', ') || 'none'}`,
+    `- Claude skills: ${(state.workspace.claude_skills || []).join(', ') || 'none'}`,
+    `- DSH skills: ${(state.workspace.dsh_skills || []).join(', ') || 'none'}`,
+    `- Goose skills: ${(state.workspace.goose_skills || []).join(', ') || 'none'}`,
     '',
   ].join('\n');
 }
@@ -337,7 +341,7 @@ function buildCompactSummary(state) {
     ? state.locks.map(l => `${l.owner}@${path.basename(l.target)}`).join(', ')
     : 'none';
   return [
-    '[LIVE-SYNC team] Antigravity/Codex/DeepSeek/Goose/PowerShell',
+    '[LIVE-SYNC team] Antigravity/Codex/Claude/DeepSeek/Goose/PowerShell',
     `[LIVE-SYNC ${state.harness}] branch=${state.git.branch || 'detached'}`,
     `partner_latest="${state.partner.latest_commit}"`,
     `dirty=${state.git.status.length}`,
@@ -451,7 +455,7 @@ export async function runLiveSync({
 
   const nowDate = now();
   const nowMs = nowDate.getTime();
-  const [statusRaw, wtRaw, logRaw, handoffRaw, vaultRaw, wranglerRaw, projMemRaw, binList, agySkills, codexSkills] = await Promise.all([
+  const [statusRaw, wtRaw, logRaw, handoffRaw, vaultRaw, wranglerRaw, projMemRaw, binList, agySkills, codexSkills, claudeSkills, dshSkills, gooseSkills] = await Promise.all([
     safeGit(activeRepo, ['status', '--short', '--branch']),
     safeGit(activeRepo, ['worktree', 'list', '--porcelain']),
     safeGit(activeRepo, ['log', '-n', '8', '--oneline']),
@@ -462,6 +466,9 @@ export async function runLiveSync({
     listDirNames(path.join(workspaceRoot, 'bin'), e => e.isFile() && /\.(?:exe|cmd|ps1|bat)$/i.test(e.name)),
     listDirNames(path.join(activeRepo, '.agents', 'skills'), e => e.isDirectory()),
     listDirNames(path.join(workspaceRoot, 'codex-home', 'skills'), e => e.isDirectory()),
+    listDirNames(path.join(workspaceRoot, 'claude-home', 'skills'), e => e.isDirectory()),
+    listDirNames(path.join(workspaceRoot, 'dsh', '.dsh', 'skills'), e => e.isDirectory()),
+    listDirNames(path.join(workspaceRoot, 'goose-home', 'skills'), e => e.isDirectory()),
   ]);
 
   const rawStatusLines = statusRaw.split(/\r?\n/).map(s => s.trimEnd()).filter(Boolean);
@@ -559,6 +566,9 @@ export async function runLiveSync({
       binaries: binList,
       antigravity_skills: agySkills,
       codex_skills: codexSkills,
+      claude_skills: claudeSkills,
+      dsh_skills: dshSkills,
+      goose_skills: gooseSkills,
     },
     wrangler: checkWranglerGuardrails(wranglerRaw),
     handoff_appended: handoffAppended,
@@ -662,7 +672,7 @@ async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
       vault_keys: syncRes.state.vault_keys,
       guardrails_zero_cost: syncRes.state.wrangler.zero_cost_ok,
     },
-    project_memory: memoryRaw.slice(0, 12_000),
+    project_memory: memoryRaw.slice(0, 8_192),
     recent_handoffs: parseHandoffLines(handoffRaw, limit),
     target_invariants: invariantsRaw.slice(0, 4_000),
     repo_map: {

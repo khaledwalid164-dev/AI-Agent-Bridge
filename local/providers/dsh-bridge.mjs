@@ -91,10 +91,13 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
         { provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
         { provider: 'cohere', model: 'command-a-plus-05-2026', envKey: 'COHERE_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'freellmapi', model: 'auto', envKey: 'FREELLMAPI_UNIFIED_KEY', tier: 'strongest' },
+        { provider: 'cloudflare-ai', model: '@cf/openai/gpt-oss-120b', envKey: 'CLOUDFLARE_AI_API_TOKEN', tier: 'strongest' },
         { provider: 'openrouter', model: 'nvidia/nemotron-3.5-super-vl:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
         { provider: 'cohere', model: 'command-a-reasoning-08-2025', envKey: 'COHERE_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemini-3.5-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'cloudflare-ai', model: '@cf/qwen/qwen2.5-coder-32b-instruct', envKey: 'CLOUDFLARE_AI_API_TOKEN', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-31b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'cohere', model: 'command-a-03-2025', envKey: 'COHERE_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
@@ -104,6 +107,8 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
     : [
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'freellmapi', model: 'claude-haiku-4-5', envKey: 'FREELLMAPI_UNIFIED_KEY', tier: 'unlimited' },
+        { provider: 'cloudflare-ai', model: '@cf/qwen/qwen2.5-coder-32b-instruct', envKey: 'CLOUDFLARE_AI_API_TOKEN', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-31b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'openrouter', model: 'openrouter/free', envKey: 'OPENROUTER_API_KEY', tier: 'unlimited' },
@@ -193,6 +198,8 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
     zai: 'glm-4.7-flash',
     google: 'gemini-3.1-flash-lite',
     groq: 'openai/gpt-oss-120b',
+    freellmapi: 'auto',
+    'cloudflare-ai': '@cf/openai/gpt-oss-120b',
     'nvidia-nim': NVIDIA_NIM_PRIMARY_MODEL,
   };
   const sequence = buildDshFailoverSequence({ task, mode, env: sanitized, strength });

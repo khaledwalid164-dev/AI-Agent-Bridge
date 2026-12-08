@@ -182,6 +182,8 @@ function Get-DshProviderEnvKeys {
     'openrouter' = @('OPENROUTER_API_KEY')
     'cohere' = @('COHERE_API_KEY')
     'cloudflare' = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
+    'cloudflare-ai' = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
+    'freellmapi' = @('FREELLMAPI_UNIFIED_KEY')
     'groq' = @('GROQ_API_KEY')
     'openai' = @('OPENAI_API_KEY')
     'nvidia-nim' = if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1') { @('NVIDIA_NIM_API_KEY') } else { @() }
@@ -192,7 +194,7 @@ function Get-DshProviderEnvKeys {
 function Get-DshCrossProviderSecrets {
   [CmdletBinding()]
   param()
-  return @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'NVIDIA_NIM_API_KEY')
+  return @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FREELLMAPI_UNIFIED_KEY', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'NVIDIA_NIM_API_KEY')
 }
 
 function Invoke-WithScopedProviderEnv {
