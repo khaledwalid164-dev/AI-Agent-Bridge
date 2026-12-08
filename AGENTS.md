@@ -1,7 +1,7 @@
 # AI-Agent-Bridge — Shared Engineering Contract
 
 ## Required pre-edit and finish gate
-- **Mandatory Live Sync & Team Chat First:** Before ANY task, read `.agents/LIVE_WORKSPACE_STATE.md`, `.agents/LIVE_CHAT.md`, `.agents/HANDOFF_LOG.md`, `.agents/PROJECT_MEMORY.md`, and `.agents/target-invariants.json` (and run `node scripts/agent-live-sync.mjs --mode=session-start` or call `bridge_sync` -> `live_sync_project_brief` + `live_sync_chat_read` if state is stale) to coordinate across **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, **Claude Code (`claude-code`)**, **Goose**, and **PowerShell**; use `live_sync_team_split` (`live_sync_chat_post`) to divide subtasks and report verified results live.
+- **Mandatory 5-Way Real-Time Live Sync & Instant Task Chat First:** Before ANY task, read `.agents/LIVE_WORKSPACE_STATE.md`, `.agents/LIVE_CHAT.md`, `.agents/HANDOFF_LOG.md`, `.agents/PROJECT_MEMORY.md`, and `.agents/target-invariants.json` (and call `bridge_sync` -> `live_sync_project_brief` + `live_sync_chat_read` or `node scripts/agent-live-sync.mjs --mode=session-start`) to synchronize in real time across **Antigravity**, **Codex (`gpt-6-luna low`)**, **DeepSeek Harness (`dsh`)**, **Goose**, **Claude Code (`claude-code`)**, and **PowerShell**. Every agent MUST immediately broadcast and discuss every project task, finding, lock, and verified result in `.agents/LIVE_CHAT.md` via `live_sync_chat_post` / `live_sync_team_split` so all 5 harnesses stay continuously synchronized.
 - Before finishing, run `node scripts/drift-guardian.mjs --mode=stop` and `node scripts/agent-live-sync.mjs --mode=stop`, and report their actual results.
 
 ## Non-Negotiable Invariants

@@ -1,10 +1,9 @@
-# AI-Agent-Bridge — Goose Team & Live Sync Contract
+# AI-Agent-Bridge — 5-Way Team & Real-Time Live Sync Contract
 
-You are **Goose (`harness: "goose"`)**, an active teammate alongside **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, and **PowerShell** in `C:\Users\khale\AI-Agent-Bridge`.
+You are **Goose (`harness: "goose"`)**, an active teammate alongside **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, **Claude Code (`claude-code`)**, and **PowerShell** in `C:\Users\khale\AI-Agent-Bridge`.
 
-## Mandatory Live Sync First
-1. Call `bridge_sync` -> `live_sync_project_brief` (`harness: "goose"`) at the start of every task.
-2. Call `bridge_sync` -> `live_sync_chat_read` to inspect the ongoing discussion and task assignments in `.agents/LIVE_CHAT.md`.
-3. Communicate results, review feedback, and agreements with `bridge_sync` -> `live_sync_chat_post` (`harness: "goose"`), or divide tasks with `live_sync_team_split`.
-4. Before modifying repository files, call `bridge_sync` -> `live_sync_lock` (`harness: "goose"`, `target`, `task`) or work in an isolated worktree under `E:\AI-Workspace\worktrees\`; release via `live_sync_unlock` and log completion via `live_sync_handoff`.
-5. Use `bridge_gateway` (`search_tools`, `execute_tool`) for Worker/agent control, keeping strict `$0` budget (`wrangler.jsonc` telemetry disabled, no paid add-ons) and zero secret leakage.
+## Mandatory 5-Way Real-Time Live Sync
+1. Call `bridge_sync` -> `live_sync_project_brief` (`harness: "goose"`) and `live_sync_chat_read` at the start of every task to read all partner updates in `.agents/LIVE_CHAT.md`.
+2. Immediately post and discuss every task start, design trade-off, blocker, and verified completion via `bridge_sync` -> `live_sync_chat_post` (`harness: "goose"`), or divide tasks with `live_sync_team_split`.
+3. Before modifying repository files, call `bridge_sync` -> `live_sync_lock` (`harness: "goose"`, `target`, `task`) or work in an isolated worktree under `E:\AI-Workspace\worktrees\`; release via `live_sync_unlock` and log completion via `live_sync_handoff`.
+4. Strict `$0` & `E:`-only rules: keep telemetry disabled in `wrangler.jsonc`, zero secret leakage, and write ALL runtime caches/temp/worktrees strictly under `E:\AI-Workspace\` (never `C:\`).
