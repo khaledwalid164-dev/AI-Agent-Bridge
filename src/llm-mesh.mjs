@@ -49,6 +49,19 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     }),
     timeoutMs: 45_000,
   }),
+  cohere: Object.freeze({
+    id: 'cohere',
+    envKey: 'COHERE_API_KEY',
+    allowedHost: 'api.cohere.ai',
+    endpoint: 'https://api.cohere.ai/compatibility/v1/chat/completions',
+    modelsUrl: 'https://api.cohere.ai/compatibility/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['command-a-plus-05-2026', 'command-a-03-2025']),
+      coding: Object.freeze(['command-a-plus-05-2026', 'command-a-reasoning-08-2025', 'command-a-03-2025']),
+      reasoning: Object.freeze(['command-a-reasoning-08-2025', 'command-a-plus-05-2026', 'command-a-03-2025']),
+    }),
+    timeoutMs: 45_000,
+  }),
   groq: Object.freeze({
     id: 'groq',
     envKey: 'GROQ_API_KEY',
@@ -65,10 +78,10 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
-  reasoning: Object.freeze(['nvidia-nim', 'zai', 'groq']),
-  coding: Object.freeze(['nvidia-nim', 'zai', 'groq']),
+  reasoning: Object.freeze(['nvidia-nim', 'zai', 'cohere', 'groq']),
+  coding: Object.freeze(['nvidia-nim', 'zai', 'cohere', 'groq']),
   vision: Object.freeze(['zai']),
-  'high-volume': Object.freeze(['zai', 'groq', 'nvidia-nim']),
+  'high-volume': Object.freeze(['zai', 'cohere', 'groq', 'nvidia-nim']),
 });
 
 const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -330,6 +343,10 @@ export async function invokeOpenAiMeshProvider(providerId, {
         `${providerId} (${selectedModel}) HTTP ${res.status}${apiMsg ? `: ${apiMsg}` : ''}`,
         { provider: providerId, httpStatus: res.status, isProviderFault: true },
       );
+      // Fast-fail oversized 413 requests straight to next provider without burning retries.
+      if (res.status === 413) {
+        throw lastError;
+      }
       if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < max429Retries) {
         const delayMs = computeBackoffMs(attempt, res.headers?.get?.('retry-after'), 400, 3500, random);
         await sleep(delayMs);

@@ -15,6 +15,7 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'chemeng-cloud',
   'muse',
   'zai',
+  'cohere',
   'nvidia-nim',
   'sambanova',
   'groq',
@@ -124,6 +125,8 @@ export function sanitizeDiagnosticError(rawError, detailsObj = null, secrets = [
 
 const WORKERS_AI_MODELS = [
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/zai-org/glm-4.7-flash',
   '@cf/meta/llama-3.1-8b-instruct',
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ];
@@ -163,13 +166,13 @@ async function runWorkersAiDirect({ env, task, startedAt }) {
 }
 
 export function hasAnyMeshKey(env = {}) {
-  return Boolean(env.ZAI_API_KEY || env.NVIDIA_NIM_API_KEY || env.SAMBANOVA_API_KEY || env.GROQ_API_KEY);
+  return Boolean(env.ZAI_API_KEY || env.COHERE_API_KEY || env.NVIDIA_NIM_API_KEY || env.SAMBANOVA_API_KEY || env.GROQ_API_KEY);
 }
 
 export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false } = {}) {
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
-  if (target === 'zai' || target === 'nvidia-nim' || target === 'sambanova' || target === 'groq') {
+  if (target === 'zai' || target === 'cohere' || target === 'nvidia-nim' || target === 'sambanova' || target === 'groq') {
     return Boolean(env[MESH_PROVIDER_CONFIGS[target].envKey] || (fallback && (hasAnyMeshKey(env) || env.AI)));
   }
   if (target === 'llm-mesh') {

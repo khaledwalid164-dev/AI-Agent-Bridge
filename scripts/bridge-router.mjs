@@ -261,7 +261,7 @@ export async function runProvider(provider, task, options = {}) {
     if (shim?.toLowerCase().match(/\.(cmd|ps1)$/)) {
       try {
         const shimContent = (options.readShim ?? readFileSync)(shim, 'utf8');
-        const match = shimContent.match(/(?:%dp0%\\|\$basedir\/)(node_modules[\\/][^"']+\.(?:js|mjs|cjs))/i);
+        const match = shimContent.match(/(?:%dp0%\\|\$basedir\/)([^"'\r\n]+?\.(?:js|mjs|cjs))/i);
         if (match) {
           const resolved = path.win32.resolve(path.win32.dirname(shim), match[1]);
           if (fileExists(resolved)) directNodeScript = resolved;
@@ -288,7 +288,10 @@ export async function runProvider(provider, task, options = {}) {
   try {
     return await new Promise((resolve, reject) => {
       const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
-      if (useStdinPipe) child.stdin?.end(task);
+      if (useStdinPipe) {
+        if (typeof child.stdin?.on === 'function') child.stdin.on('error', () => {});
+        child.stdin?.end(task);
+      }
       let stdout = '';
       let stderr = '';
       let timedOut = false;

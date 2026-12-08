@@ -115,7 +115,7 @@ export async function atomicWriteAndRename(target, content, { renameFile = renam
     for (let attempt = 0; ; attempt += 1) {
       try { await renameFile(temp, target); return; }
       catch (error) {
-        if (platform !== 'win32' || !RENAME_RETRY_CODES.has(error?.code) || attempt >= 3) throw error;
+        if (platform !== 'win32' || !RENAME_RETRY_CODES.has(error?.code) || attempt >= 8) throw error;
         await wait(40 * (attempt + 1));
       }
     }
@@ -396,20 +396,21 @@ async function withFileMutex(mutexPath, fn) {
   await mkdir(path.dirname(mutexPath), { recursive: true });
   const deadline = Date.now() + 8000;
   let handle = null;
-  let winEpermRetries = 0;
   while (!handle) {
     try {
       handle = await open(mutexPath, 'wx');
     } catch (err) {
       if (err?.code === 'EPERM' && process.platform === 'win32') {
-        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING before open('wx') succeeds.
-        if (!existsSync(mutexPath) && ++winEpermRetries > 12) throw err;
+        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING; retry cleanly up to deadline.
       } else if (err?.code !== 'EEXIST') {
         throw err;
       }
       try {
         const info = await stat(mutexPath);
-        if (Date.now() - info.mtimeMs > 15_000) await unlink(mutexPath).catch(() => {});
+        if (Date.now() - info.mtimeMs > 15_000) {
+          const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.stale`;
+          await rename(mutexPath, stalePath).then(() => unlink(stalePath).catch(() => {})).catch(() => {});
+        }
       } catch {}
       if (Date.now() > deadline) throw new Error(`Timed out acquiring mutex: ${path.basename(mutexPath)}`);
       await new Promise(r => setTimeout(r, 15));
@@ -480,7 +481,9 @@ export async function runLiveSync({
   const requestedProfile = String(repo || activeRepo).toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`);
   const lockDirRepo = !requestedProfile && primaryRepo !== DEFAULT_ROOT && existsSync(path.join(primaryRepo, '.agents')) && isValidWorkspaceDir(primaryRepo) ? primaryRepo : activeRepo;
   const lockPath = path.join(lockDirRepo, '.agents', 'ACTIVE_LOCKS.json');
-  const prevStateRaw = await safeReadText(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.json'));
+  const prevStateRaw = mode === 'stop'
+    ? await withFileMutex(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.lock'), () => safeReadText(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.json')))
+    : '';
 
   let vaultData = vaultRaw;
   if (!vaultData && primaryRepo !== activeRepo) {
@@ -500,7 +503,7 @@ export async function runLiveSync({
       cur.filter(l => !(l.owner === harness && path.resolve(l.target).toLowerCase() === lockTarget.toLowerCase()))
     );
   } else {
-    locks = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs);
+    locks = await withFileMutex(`${lockPath}.lock`, async () => normalizeLocks(await safeReadText(lockPath, '[]'), nowMs));
   }
 
   const commits = logRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
