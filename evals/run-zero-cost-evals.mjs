@@ -66,12 +66,13 @@ const gatewayTools = await handleGatewayRpc({ jsonrpc: '2.0', id: 1, method: 'to
 const gatewayBytes = Buffer.byteLength(JSON.stringify(gatewayTools));
 assert.ok(gatewayBytes < fullCatalogBytes, 'Dynamic gateway schema should be smaller than full catalog');
 
-// Verify Slack signature replay rejection without credentials
+// Verify Slack signature/replay rejection without external credentials
 const slackRes = await handleIngress(new Request('https://eval.test/webhooks/slack', {
   method: 'POST',
   headers: { 'x-slack-request-timestamp': '1000000000', 'x-slack-signature': `v0=${createHmac('sha256', 'x').update('y').digest('hex')}` },
   body: '{}',
 }), { SLACK_SIGNING_SECRET: 'x', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1', BRIDGE_STATE: { getByName: () => ({}) } });
 assert.equal(slackRes.status, 400);
+assert.equal(await slackRes.text(), '', 'rejected Slack replay/authentication response has no body');
 
 console.log(JSON.stringify({ ok: true, eval_cases_passed: passed, fullCatalogBytes, gatewayBytes }));

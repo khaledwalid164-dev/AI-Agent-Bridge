@@ -16,6 +16,7 @@ test('OMEGA-8 F23: version metadata is exposed as worker_version, never mislabel
     id: 'version-123', tag: 'release-tag', timestamp: '2026-12-07T00:00:00.000Z',
   });
   assert.equal(workerVersionMetadata({ CF_VERSION_METADATA: { id: 'x'.repeat(161) } }), null);
+  assert.deepEqual(workerVersionMetadata({ CF_VERSION_METADATA: { id: 'v'.repeat(160), tag: 't'.repeat(161) } }), { id: 'v'.repeat(160) });
   const response = await handleIngress(new Request('https://bridge.test/status'), env);
   assert.equal(response.status, 200);
   const body = await response.json();

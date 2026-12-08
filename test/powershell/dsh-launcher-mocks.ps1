@@ -44,6 +44,9 @@ try {
   Assert-Equal $task $arabicFixture 'stdin task text is preserved'
   Assert-Equal (Resolve-DshTaskTier -ExplicitTier 'auto' -WasExplicit $false -ProcessTier 'strongest') 'strongest' 'process tier applies when no CLI override was supplied'
   Assert-Equal (Resolve-DshTaskTier -ExplicitTier 'unlimited' -WasExplicit $true -ProcessTier 'strongest') 'unlimited' 'explicit CLI tier wins'
+  Assert-Equal (Resolve-DshTaskTier -ExplicitTier 'invalid' -WasExplicit $true -ProcessTier 'strongest') 'invalid' 'tier resolver preserves explicit tier for downstream fallback'
+  Assert-Equal (Get-DshTaskInput -Prompt '   ' -ReadInput { 'must not replace explicit whitespace' }) '   ' 'explicit whitespace prompt is preserved verbatim'
+  Assert-Equal (Get-DshTaskInput -ReadInput { 'fallback prompt' }) 'fallback prompt' 'missing prompt is read from stdin'
 
   $planTask = [ref]$null
   $planTier = [ref]$null

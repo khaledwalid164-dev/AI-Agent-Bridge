@@ -4,6 +4,35 @@ import path from 'node:path';
 import test from 'node:test';
 import { processOne } from '../scripts/local-daemon.mjs';
 
+test('daemon claims, executes, and acknowledges a successful job', async () => {
+  const calls = [];
+  const request = async (route, _secret, body) => {
+    calls.push({ route, body });
+    if (route === '/jobs/claim-next') return { job: { idempotency_key: 'success-flow', lease_token: 9, payload: { task: 'complete task' }, decision: { mode: 'router' }, attempts: 1 } };
+    if (route === '/jobs/complete') return { updated: true, status: 'succeeded' };
+    assert.fail(`unexpected daemon request ${route}`);
+  };
+  const logged = [];
+  const processed = await processOne('fixture', {
+    request,
+    routeTask: async task => ({ provider: 'codex', output: `finished: ${task}` }),
+    log: async message => logged.push(message),
+    outputDir: 'E:\\AI-Workspace\\connect\\test-output',
+    mkdir: async () => {},
+    writeFile: async () => {},
+  });
+  assert.equal(processed, true);
+  assert.deepEqual(calls.map(call => call.route), ['/jobs/claim-next', '/jobs/complete']);
+  assert.deepEqual(calls[0].body, {});
+  assert.equal(calls[1].body.ok, true);
+  assert.equal(calls[1].body.status, undefined);
+  assert.equal(calls[1].body.idempotency_key, 'success-flow');
+  assert.equal(calls[1].body.lease_token, 9);
+  assert.equal(calls[1].body.provider, 'codex');
+  assert.equal(calls[1].body.output, 'finished: complete task');
+  assert.match(logged[0], /job=success-flow result=succeeded/);
+});
+
 test('daemon reports failure if durable output cannot be written', async () => {
   const calls = [];
   const request = async (route, _secret, body) => {
