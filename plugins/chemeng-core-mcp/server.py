@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,7 +81,9 @@ def verify_mass_energy_balance(
 
 def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any]:
     """Compute SI thermodynamic state via CoolProp (requires CoolProp installed)."""
-    if temp_k <= 0 or pressure_pa <= 0:
+    if not isinstance(fluid, str) or not fluid.strip():
+        raise ValueError("fluid must be a non-empty string")
+    if not math.isfinite(temp_k) or not math.isfinite(pressure_pa) or temp_k <= 0 or pressure_pa <= 0:
         raise ValueError("SI temperature (K) and pressure (Pa) must be strictly positive")
     try:
         from CoolProp.CoolProp import PropsSI  # type: ignore
@@ -109,7 +112,11 @@ def reactor_ignition_delay(
     end_time_s: float = 0.05,
 ) -> dict[str, Any]:
     """Simulate a 0D adiabatic ideal-gas constant-pressure reactor via Cantera."""
-    if temp_k <= 0 or pressure_pa <= 0 or end_time_s <= 0:
+    if not isinstance(mechanism, str) or not mechanism.strip():
+        raise ValueError("mechanism must be a non-empty string")
+    if not isinstance(composition, str) or not composition.strip():
+        raise ValueError("composition must be a non-empty string")
+    if not all(math.isfinite(value) for value in (temp_k, pressure_pa, end_time_s)) or temp_k <= 0 or pressure_pa <= 0 or end_time_s <= 0:
         raise ValueError("temp_k, pressure_pa, and end_time_s must be positive SI values")
     try:
         import cantera as ct  # type: ignore
