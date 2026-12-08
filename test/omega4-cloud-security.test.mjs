@@ -992,6 +992,23 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
   }
 });
 
+test('Telegram analytics activity cadence and topic scores are updated transactionally', () => {
+  const rig = createRealDurableObjectEnv();
+  try {
+    const state = rig.doInstance;
+    const base = Date.UTC(2026, 0, 1);
+    const record = (user_id, day, text = 'programming analysis') => state.recordTelegramUserActivity({ user_id, chat_id: 'chat-1', handle_masked: 'user****xy', text, timestamp: base + day * 86400000, event_id: `${user_id}-${day}-${Math.random()}` });
+    assert.equal(record('always', 0).activity_status, 'dormant');
+    record('always', 1); assert.equal(record('always', 2).activity_status, 'always_active');
+    record('regular', 0); record('regular', 0); assert.equal(record('regular', 0).activity_status, 'regular');
+    record('occasional', 0, 'diagram'); assert.equal(record('occasional', 0, 'diagram').activity_status, 'occasional');
+    assert.equal(record('dormant', 0, '').activity_status, 'dormant');
+    const profile = state.getTelegramUserProfile('always');
+    assert.ok(profile.interests.find(item => item.topic === 'programming').score >= 4.5);
+    assert.equal(state.getTelegramUserAnalytics({ topic: 'programming' }).length >= 2, true);
+  } finally { rig.close(); }
+});
+
 test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts public counts, unknown scopes fail, and exit_code/MCP guards hold', async () => {
   const oauthRig = createRealDurableObjectEnv();
   const bridgeRig = createRealDurableObjectEnv();

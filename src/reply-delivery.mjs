@@ -11,7 +11,7 @@ export function validateReplyTarget(replyTarget) {
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
   if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+|\d+\.\d+)$/.test(trimmed)) {
+  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|\d+\.\d+)$/.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
@@ -64,7 +64,9 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   }
   if (replyTarget?.startsWith('telegram:')) {
     if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
-    const chatId = replyTarget.slice('telegram:'.length);
+    const [, chatId, messagePart, threadPart] = replyTarget.match(/^telegram:(-?\d+)(?::(\d+))?(?::(\d+))?$/) ?? [];
+    const messageId = messagePart && threadPart ? messagePart : null;
+    const threadId = threadPart || (messagePart && !messageId ? messagePart : null);
     if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
       // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
@@ -74,7 +76,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         const telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+          body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true, ...(messageId ? { reply_to_message_id: Number(messageId) } : {}), ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
           signal: AbortSignal.timeout(8000),
         });
         const telegramJson = await telegramRes.json().catch(() => ({}));
