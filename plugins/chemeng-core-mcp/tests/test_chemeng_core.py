@@ -44,6 +44,22 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.thermo_flash("Water", -10.0, 101325.0)
 
+    def test_thermo_flash_rejects_non_finite_values_and_empty_fluid(self):
+        for value in (float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                SERVER.thermo_flash("Water", value, 101325.0)
+        for fluid in ("", "   "):
+            with self.subTest(fluid=fluid), self.assertRaises(ValueError):
+                SERVER.thermo_flash(fluid, 300.0, 101325.0)
+
+    def test_reactor_rejects_non_finite_values_and_empty_strings(self):
+        for value in (float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", value, 101325.0)
+        for mechanism, composition in (("", "H2:2"), ("   ", "H2:2"), ("h2o2.yaml", ""), ("h2o2.yaml", "   ")):
+            with self.subTest(mechanism=mechanism, composition=composition), self.assertRaises(ValueError):
+                SERVER.reactor_ignition_delay(mechanism, composition, 1200.0, 101325.0)
+
     def test_reactor_ignition_delay_samples_reactor_state(self):
         import importlib.util
         if not importlib.util.find_spec("cantera"):

@@ -34,6 +34,7 @@ foreach ($dir in $workspaceDirs) {
 $secretsDir = Join-Path $WorkspaceRoot 'secrets'
 if ($env:USERNAME) {
   & icacls $secretsDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F" 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Failed to harden ACLs on secrets directory $secretsDir (exit code $LASTEXITCODE)" }
 }
 
 $workspaceEnvironment = @{

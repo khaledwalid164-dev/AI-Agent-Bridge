@@ -77,7 +77,7 @@ jobs:
 
       - name: Install CoolProp for ChemEng cloud jobs
         if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' || inputs.target_agent == 'chemeng-cloud' }}
-        run: pip install --no-cache-dir CoolProp thermo chemicals
+        run: pip install --no-cache-dir CoolProp==8.1.0 thermo==0.6.1 chemicals==1.5.2
 
       - name: Execute cloud task & report back to Bridge Worker
         env:
