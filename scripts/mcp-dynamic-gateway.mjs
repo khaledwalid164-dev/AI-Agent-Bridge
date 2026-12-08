@@ -30,6 +30,9 @@ const BUILTIN_CATALOG = [
   { name: 'reactor_ignition_delay', server: 'chemeng-core-mcp', description: 'Compute 0D constant-pressure reactor simulation via Cantera.', parameters: { mechanism: 'string', composition: 'string', temp_k: 'number', pressure_pa: 'number', end_time_s: 'number?' } },
   { name: 'chemical_identifiers', server: 'chemeng-core-mcp', description: 'Lookup CAS, molar mass (kg/mol), normal boiling point, and critical constants via chemicals.', parameters: { query: 'string' } },
   { name: 'verify_mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { inlet_streams: 'array', outlet_streams: 'array', heat_duty_w: 'number?', work_power_w: 'number?' } },
+  { name: 'bridge_telegram_user_analytics', server: 'ai-agent-bridge', description: 'Query Telegram user analytics by status or topic.', parameters: { activity_status: 'string?', topic: 'string?', limit: 'number?' } },
+  { name: 'bridge_telegram_user_profile', server: 'ai-agent-bridge', description: 'Fetch Telegram user profile by id.', parameters: { user_id: 'string' } },
+  { name: 'bridge_muse_handoff', server: 'ai-agent-bridge', description: 'Create or inspect a Muse handoff.', parameters: { handoff_id: 'string?', payload: 'object?' } },
 ];
 
 export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
