@@ -130,4 +130,18 @@ test('bridge-router and agent-live-sync wire claude-code safely with secret isol
     { LINEAR_WEBHOOK_SECRET: 'linear-secret', BRIDGE_STATE: { getByName: () => ({}) } },
   );
   assert.equal(badUtf8Res.status, 400);
+
+  const { executeGatewayTool, handleGatewayRpc } = await import('../scripts/mcp-dynamic-gateway.mjs');
+  await assert.rejects(
+    executeGatewayTool('bridge_status', {}, { endpoint: 'http://evil.example.com', secret: 'tok' }),
+    /HTTPS/,
+  );
+  const rpcOut = await handleGatewayRpc({
+    jsonrpc: '2.0',
+    id: 99,
+    method: 'tools/call',
+    params: { name: 'execute_tool', arguments: { name: 'bridge_unlisted', args: { check: true } } },
+  });
+  assert.equal(rpcOut.result?.isError, true);
+  assert.match(rpcOut.result?.content?.[0]?.text || '', /allowlist/);
 });

@@ -77,6 +77,7 @@ class ChemEngClosureTests(unittest.TestCase):
         p2 = SERVER._write_run_artifact("flash", {"i": 2})
         self.assertNotEqual(p1, p2)
         self.assertTrue(Path(p1).exists() and Path(p2).exists())
+        self.assertEqual(list(self.tmp.glob("*.tmp")), [])
 
     def test_live_scientific_packages_and_mcp_server_when_installed(self):
         import importlib.util
@@ -87,6 +88,8 @@ class ChemEngClosureTests(unittest.TestCase):
         if importlib.util.find_spec("chemicals"):
             chem = SERVER.chemical_identifiers("water")
             self.assertEqual(chem["cas"], "7732-18-5")
+            with self.assertRaises(ValueError):
+                SERVER.chemical_identifiers("__nonexistent_chemical_xyz__")
         if importlib.util.find_spec("fastmcp"):
             mcp = SERVER.build_mcp_server()
             self.assertEqual(mcp.name, "chemeng-core-mcp")

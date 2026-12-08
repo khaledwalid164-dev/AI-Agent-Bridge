@@ -13,11 +13,16 @@ RUNS_DIR = Path(os.environ.get("CHEMENG_RUNS_DIR", r"E:\AI-Workspace\chemeng-run
 CLOSURE_TOLERANCE = 1e-6
 
 
+MAX_REACTOR_STEPS = 100_000
+
+
 def _write_run_artifact(kind: str, payload: dict[str, Any]) -> str:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = RUNS_DIR / f"{kind}-{ts}-{uuid4().hex[:8]}.json"
-    out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, out)
     return str(out)
 
 
@@ -131,7 +136,11 @@ def reactor_ignition_delay(
     max_dtemp_dt = 0.0
     prev_t = float(reactor.phase.T)
     prev_time = 0.0
+    steps = 0
     while sim.time < end_time_s:
+        steps += 1
+        if steps > MAX_REACTOR_STEPS:
+            raise RuntimeError(f"Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps")
         t_now = sim.step()
         dt = max(t_now - prev_time, 1e-12)
         reactor_temp = float(reactor.phase.T)
@@ -166,6 +175,8 @@ def chemical_identifiers(query: str) -> dict[str, Any]:
         raise RuntimeError("chemicals package is required; install requirements.txt") from exc
 
     cas = CAS_from_any(query)
+    if not cas:
+        raise ValueError(f"Unknown chemical identifier: {query}")
     mw_g_mol = MW(cas)
     result = {
         "backend": "chemicals",

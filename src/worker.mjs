@@ -1252,17 +1252,21 @@ export class BridgeState extends OAuthState {
   }
 
   failJob(key, error, details = null, terminal = false) {
-    const row = this.ctx.storage.sql.exec('SELECT attempts FROM jobs WHERE idempotency_key=?', key).toArray()[0];
-    if (!row) return null;
-    const attempts = row.attempts + 1;
-    const terminalFailure = isTerminalFailure({ error, error_details: details, terminal });
-    const status = (attempts >= 3 || terminalFailure) ? 'dead_letter' : 'retry_wait';
-    const sanitized = sanitizeDiagnosticError(error, details, this.sensitiveValues);
-    this.ctx.storage.sql.exec(
-      'UPDATE jobs SET attempts=?,status=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
-      attempts, status, sanitized.error, sanitized.error_details, status === 'retry_wait' ? Date.now() + attempts * 60000 : null, Date.now(), key,
-    );
-    return { attempts, status, is_terminal_failure: terminalFailure };
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.sweepExpiredLeases(now);
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      if (!row || row.status === 'succeeded') return null;
+      const attempts = row.attempts + 1;
+      const terminalFailure = isTerminalFailure({ error, error_details: details, terminal });
+      const status = (attempts >= 3 || terminalFailure) ? 'dead_letter' : 'retry_wait';
+      const sanitized = sanitizeDiagnosticError(error, details, this.sensitiveValues);
+      this.ctx.storage.sql.exec(
+        'UPDATE jobs SET attempts=?,status=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
+        attempts, status, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + attempts * 60000 : null, now, key,
+      );
+      return { attempts, status, is_terminal_failure: terminalFailure };
+    });
   }
 
   storeNotionVerification(token, ttlMs = 600_000) {

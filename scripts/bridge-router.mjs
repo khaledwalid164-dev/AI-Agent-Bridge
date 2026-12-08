@@ -214,6 +214,10 @@ function terminateChildTree(child, platform) {
     return;
   }
   child.kill('SIGTERM');
+  const killTimer = setTimeout(() => {
+    try { if (!child.killed) child.kill('SIGKILL'); } catch {}
+  }, 3000);
+  killTimer.unref?.();
 }
 
 const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY)$/i;
