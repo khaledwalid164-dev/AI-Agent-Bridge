@@ -642,11 +642,13 @@ async function readConfinedProjectDoc(repoRoot, rawPath, { startLine = 1, maxLin
 }
 
 async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
-  const [syncRes, memoryRaw, handoffRaw, invariantsRaw, topEntries, srcFiles, localFiles, scriptFiles, docFiles, agentFiles, pluginDirs, workflowFiles] = await Promise.all([
+  const crossFeedPath = process.env.BRIDGE_CROSS_FEED_FILE ?? 'E:\\AI-Workspace\\state\\LIVE_CROSS_SESSION_FEED.json';
+  const [syncRes, memoryRaw, handoffRaw, invariantsRaw, crossFeedRaw, topEntries, srcFiles, localFiles, scriptFiles, docFiles, agentFiles, pluginDirs, workflowFiles] = await Promise.all([
     runLiveSync({ repo: repoRoot, mode: 'brief', harness }),
     safeReadText(path.join(repoRoot, '.agents', 'PROJECT_MEMORY.md')),
     safeReadText(path.join(repoRoot, '.agents', 'HANDOFF_LOG.md')),
     safeReadText(path.join(repoRoot, '.agents', 'target-invariants.json')),
+    safeReadText(crossFeedPath),
     listDirNames(repoRoot),
     listDirNames(path.join(repoRoot, 'src')),
     listDirNames(path.join(repoRoot, 'local')),
@@ -656,6 +658,10 @@ async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
     listDirNames(path.join(repoRoot, 'plugins')),
     listDirNames(path.join(repoRoot, '.github', 'workflows')),
   ]);
+  let crossSessionFeed = null;
+  if (crossFeedRaw) {
+    try { crossSessionFeed = JSON.parse(crossFeedRaw); } catch {}
+  }
   const limit = Math.min(40, Math.max(1, Math.trunc(Number(recentHandoffCount) || 15)));
   return {
     summary: syncRes.summary,
@@ -672,6 +678,7 @@ async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
       vault_keys: syncRes.state.vault_keys,
       guardrails_zero_cost: syncRes.state.wrangler.zero_cost_ok,
     },
+    cross_session_feed: crossSessionFeed,
     project_memory: memoryRaw.slice(0, 8_192),
     recent_handoffs: parseHandoffLines(handoffRaw, limit),
     target_invariants: invariantsRaw.slice(0, 4_000),

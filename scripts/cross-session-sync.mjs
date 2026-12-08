@@ -1,0 +1,342 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_BRAIN_DIR = process.env.ANTIGRAVITY_BRAIN_DIR ?? path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+const DEFAULT_CODEX_SESSIONS_DIR = process.env.CODEX_SESSIONS_DIR ?? 'E:\\AI-Workspace\\codex-home\\sessions';
+const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
+const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+export function sanitizeRedacted(raw, maxLen = 240) {
+  return String(raw ?? '')
+    .replace(/[\x00-\x1F\x7F]+/g, ' ')
+    .replace(/`/g, "'")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|cpat_[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gi, '[REDACTED]')
+    .replace(/("(?:api[_-]?key|token|secret|password|pin)"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function atomicWriteAndRename(targetPath, content) {
+  await mkdir(path.dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tempPath, content, 'utf8');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await rename(tempPath, targetPath);
+      return;
+    } catch (err) {
+      if (!RENAME_RETRY_CODES.has(err?.code) || attempt === 4) {
+        await unlink(tempPath).catch(() => {});
+        throw err;
+      }
+      await new Promise(r => setTimeout(r, 40 * (attempt + 1)));
+    }
+  }
+}
+
+async function safeReadTailLines(filePath, maxBytes = 65_536, maxLines = 80) {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile() || info.size === 0) return [];
+    const readSize = Math.min(info.size, maxBytes);
+    const fh = await open(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(readSize);
+      await fh.read(buf, 0, readSize, Math.max(0, info.size - readSize));
+      const text = buf.toString('utf8');
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      return info.size > readSize ? lines.slice(1).slice(-maxLines) : lines.slice(-maxLines);
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+async function safeGit(cwd, args) {
+  try {
+    const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true, timeout: 6000 });
+    return String(stdout ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function collectAntigravityChats({ brainDir = DEFAULT_BRAIN_DIR, nowMs = Date.now(), maxChats = 8 } = {}) {
+  if (!brainDir || !existsSync(brainDir)) return [];
+  let entries = [];
+  try {
+    entries = await readdir(brainDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const candidates = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === 'tempmediaStorage' || entry.name.startsWith('.')) continue;
+    const transcriptPath = path.join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!existsSync(transcriptPath)) continue;
+    try {
+      const st = await stat(transcriptPath);
+      if (nowMs - st.mtimeMs <= TWELVE_HOURS_MS) {
+        candidates.push({ id: entry.name, transcriptPath, mtimeMs: st.mtimeMs, mtimeIso: st.mtime.toISOString() });
+      }
+    } catch {}
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const results = [];
+  for (const item of candidates.slice(0, maxChats)) {
+    const lines = await safeReadTailLines(item.transcriptPath, 96_000, 60);
+    let lastStep = 0;
+    let updatedAt = item.mtimeIso;
+    let lastUserText = '';
+    let lastModelText = '';
+    for (const line of lines) {
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if (typeof obj.step_index === 'number' && obj.step_index > lastStep) lastStep = obj.step_index;
+      if (obj.created_at) updatedAt = String(obj.created_at);
+      if (obj.source === 'USER' && typeof obj.content === 'string' && obj.content.trim()) {
+        lastUserText = sanitizeRedacted(obj.content, 240);
+      } else if (obj.source === 'MODEL' && obj.type === 'PLANNER_RESPONSE' && typeof obj.content === 'string' && obj.content.trim()) {
+        lastModelText = sanitizeRedacted(obj.content, 240);
+      }
+    }
+    results.push({
+      id: item.id,
+      updated_at: updatedAt,
+      step_count: lastStep,
+      last_user_text: lastUserText,
+      last_model_text: lastModelText,
+    });
+  }
+  return results;
+}
+
+async function collectJsonlFiles(dir, maxDepth = 4, depth = 0, out = []) {
+  if (depth > maxDepth || !existsSync(dir)) return out;
+  let entries = [];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectJsonlFiles(full, maxDepth, depth + 1, out);
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      try {
+        const st = await stat(full);
+        out.push({ full, name: entry.name, mtimeMs: st.mtimeMs, mtimeIso: st.mtime.toISOString() });
+      } catch {}
+    }
+  }
+  return out;
+}
+
+export async function collectCodexSessions({ codexSessionsDir = DEFAULT_CODEX_SESSIONS_DIR, nowMs = Date.now(), maxSessions = 6 } = {}) {
+  if (!codexSessionsDir || !existsSync(codexSessionsDir)) return [];
+  const all = await collectJsonlFiles(codexSessionsDir);
+  const recent = all
+    .filter(item => nowMs - item.mtimeMs <= TWELVE_HOURS_MS)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, maxSessions);
+
+  const sessions = [];
+  for (const item of recent) {
+    const headRaw = await readFile(item.full, 'utf8').catch(() => '');
+    const lines = headRaw.split(/\r?\n/).filter(Boolean);
+    let sessionId = item.name.replace(/\.jsonl$/, '');
+    let cwd = '';
+    let updatedAt = item.mtimeIso;
+    let lastUserInstruction = '';
+    let lastAgentMessage = '';
+    for (const line of lines) {
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if (obj.timestamp) updatedAt = String(obj.timestamp);
+      if (obj.type === 'session_meta' && obj.payload) {
+        if (obj.payload.session_id || obj.payload.id) sessionId = String(obj.payload.session_id || obj.payload.id);
+        if (obj.payload.cwd) cwd = String(obj.payload.cwd);
+      }
+      if (obj.type === 'response_item' && obj.payload?.role === 'user' && Array.isArray(obj.payload.content)) {
+        const texts = obj.payload.content.map(c => c?.text ?? '').filter(Boolean).join(' ');
+        if (texts && !texts.startsWith('# AGENTS.md instructions')) {
+          lastUserInstruction = sanitizeRedacted(texts, 240);
+        }
+      }
+      if (obj.type === 'event_msg' && obj.payload?.type === 'user_message' && typeof obj.payload.message === 'string') {
+        lastUserInstruction = sanitizeRedacted(obj.payload.message, 240);
+      }
+      if (obj.type === 'event_msg' && obj.payload?.type === 'task_complete' && typeof obj.payload.last_agent_message === 'string') {
+        lastAgentMessage = sanitizeRedacted(obj.payload.last_agent_message, 240);
+      }
+    }
+    sessions.push({
+      session_id: sessionId,
+      file: item.name,
+      updated_at: updatedAt,
+      cwd,
+      last_user_instruction: lastUserInstruction,
+      last_agent_message: lastAgentMessage,
+    });
+  }
+  return sessions;
+}
+
+export async function collectWorktreeOwnership(repoRoot = DEFAULT_REPO) {
+  const porcelain = await safeGit(repoRoot, ['worktree', 'list', '--porcelain']);
+  if (!porcelain) return [];
+  const entries = [];
+  let current = {};
+  for (const line of porcelain.split(/\r?\n/)) {
+    if (!line.trim()) {
+      if (current.path) entries.push(current);
+      current = {};
+      continue;
+    }
+    if (line.startsWith('worktree ')) current.path = line.slice(9).trim();
+    else if (line.startsWith('HEAD ')) current.head = line.slice(5).trim().slice(0, 7);
+    else if (line.startsWith('branch ')) current.branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
+  }
+  if (current.path) entries.push(current);
+
+  for (const wt of entries) {
+    if (!existsSync(wt.path)) {
+      wt.dirty_files = [];
+      continue;
+    }
+    const status = await safeGit(wt.path, ['status', '--short']);
+    wt.dirty_files = status
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(Boolean)
+      .slice(0, 25)
+      .map(s => sanitizeRedacted(s, 120));
+  }
+  return entries;
+}
+
+function renderMarkdownFeed(snapshot) {
+  const lines = [
+    '# AI-Agent-Bridge — Live Cross-Session & Codex Feed',
+    `- **Updated:** ${snapshot.updated_at}`,
+    `- **Self Conversation:** ${snapshot.self_conversation_id || 'cli'}`,
+    '',
+    '## Antigravity Peer Conversations',
+  ];
+  for (const c of snapshot.antigravity_chats) {
+    lines.push(`- \`${c.id}\` (step ${c.step_count}, ${c.updated_at}): user="${c.last_user_text || 'none'}" | model="${c.last_model_text || 'none'}"`);
+  }
+  if (snapshot.antigravity_chats.length === 0) lines.push('- (none active in last 12h)');
+
+  lines.push('', '## Codex Live Sessions (including Dot instructions)');
+  for (const s of snapshot.codex_sessions) {
+    lines.push(`- \`${s.session_id.slice(0, 12)}\` (${s.updated_at}, cwd=\`${s.cwd || '?'}\`): user="${s.last_user_instruction || 'none'}" | codex="${s.last_agent_message || 'running/idle'}"`);
+  }
+  if (snapshot.codex_sessions.length === 0) lines.push('- (none active in last 12h)');
+
+  lines.push('', '## Active Worktrees & File Ownership (Do Not Collide)');
+  for (const wt of snapshot.worktrees) {
+    const dirty = wt.dirty_files?.length ? wt.dirty_files.join(', ') : 'clean';
+    lines.push(`- \`${path.basename(wt.path)}\` [\`${wt.branch || 'detached'}\` @ \`${wt.head || '?'}\`]: ${dirty}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export async function collectCrossSessionSnapshot(options = {}) {
+  const repoRoot = options.repoRoot ?? DEFAULT_REPO;
+  const nowMs = options.nowMs ?? Date.now();
+  const [antigravity_chats, codex_sessions, worktrees] = await Promise.all([
+    collectAntigravityChats({ brainDir: options.brainDir, nowMs }),
+    collectCodexSessions({ codexSessionsDir: options.codexSessionsDir, nowMs }),
+    options.skipWorktrees ? Promise.resolve([]) : collectWorktreeOwnership(repoRoot),
+  ]);
+  return {
+    schema_version: '1.0',
+    updated_at: new Date(nowMs).toISOString(),
+    self_conversation_id: options.selfConversationId ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? '',
+    antigravity_chats,
+    codex_sessions,
+    worktrees,
+  };
+}
+
+export async function runCrossSessionSync(options = {}) {
+  const repoRoot = options.repoRoot ?? DEFAULT_REPO;
+  const stateDir = options.stateDir ?? DEFAULT_STATE_DIR;
+  const snapshot = await collectCrossSessionSnapshot(options);
+  const feedJsonPath = path.join(stateDir, 'LIVE_CROSS_SESSION_FEED.json');
+  const feedMdPath = path.join(stateDir, 'LIVE_CROSS_SESSION_FEED.md');
+  const cursorPath = path.join(stateDir, 'LIVE_CROSS_SESSION_CURSOR.json');
+
+  await Promise.all([
+    atomicWriteAndRename(feedJsonPath, `${JSON.stringify(snapshot, null, 2)}\n`),
+    atomicWriteAndRename(feedMdPath, renderMarkdownFeed(snapshot)),
+  ]);
+
+  let mirrored = false;
+  if (options.mirrorChat) {
+    const digestInput = JSON.stringify({
+      chats: snapshot.antigravity_chats.map(c => ({ id: c.id, u: c.last_user_text, m: c.last_model_text, s: c.step_count })),
+      codex: snapshot.codex_sessions.map(s => ({ id: s.session_id, u: s.last_user_instruction, a: s.last_agent_message })),
+      wt: snapshot.worktrees.map(w => ({ b: w.branch, h: w.head, d: w.dirty_files })),
+    });
+    const digest = createHash('sha256').update(digestInput).digest('hex').slice(0, 16);
+    let prevDigest = '';
+    try {
+      prevDigest = JSON.parse(await readFile(cursorPath, 'utf8'))?.digest ?? '';
+    } catch {}
+    if (digest !== prevDigest) {
+      await atomicWriteAndRename(cursorPath, `${JSON.stringify({ digest, updated_at: snapshot.updated_at }, null, 2)}\n`);
+      const peerChats = snapshot.antigravity_chats.filter(c => !snapshot.self_conversation_id || c.id !== snapshot.self_conversation_id).slice(0, 2);
+      const topCodex = snapshot.codex_sessions[0];
+      const activeDirtyWts = snapshot.worktrees.filter(w => w.dirty_files?.length > 0).map(w => `${path.basename(w.path)}(${w.dirty_files.length})`);
+      const summaryParts = [
+        `peers=[${peerChats.map(c => `${c.id.slice(0, 8)}@step${c.step_count}`).join(', ') || 'none'}]`,
+        topCodex ? `codex=${topCodex.session_id.slice(0, 8)}:${sanitizeRedacted(topCodex.last_user_instruction || topCodex.last_agent_message, 120)}` : 'codex=none',
+        `dirty_wt=[${activeDirtyWts.join(', ') || 'clean'}]`,
+      ];
+      const msg = sanitizeRedacted(`Cross-session sync (${digest}): ${summaryParts.join(' | ')}`, 750);
+      if (typeof options.postChat === 'function') {
+        await options.postChat(msg);
+      } else {
+        await execFileAsync(process.execPath, [
+          path.join(repoRoot, 'scripts', 'agent-live-sync.mjs'),
+          '--mode=chat-post',
+          '--harness=antigravity',
+          '--repo', repoRoot,
+          '--target=cross-chat-sync',
+          `--task=${msg}`,
+        ], { windowsHide: true, timeout: 10_000 });
+      }
+      mirrored = true;
+    }
+  }
+
+  return { snapshot, feedJsonPath, feedMdPath, mirrored };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const args = process.argv.slice(2);
+  if (args.includes('--self-check')) {
+    console.log(JSON.stringify({ ok: true, stateDir: DEFAULT_STATE_DIR }));
+    process.exit(0);
+  }
+  const repoIdx = args.indexOf('--repo');
+  const repoRoot = repoIdx >= 0 && args[repoIdx + 1] ? path.resolve(args[repoIdx + 1]) : DEFAULT_REPO;
+  const mirrorChat = args.includes('--mirror-chat');
+  const res = await runCrossSessionSync({ repoRoot, mirrorChat });
+  console.log(`CROSS_SESSION_SYNC chats=${res.snapshot.antigravity_chats.length} codex=${res.snapshot.codex_sessions.length} worktrees=${res.snapshot.worktrees.length} mirrored=${res.mirrored}`);
+}
