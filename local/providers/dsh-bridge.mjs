@@ -234,6 +234,9 @@ export async function runDshHarness(task, {
     google: 'GEMINI_API_KEY',
     zai: 'ZAI_API_KEY',
     groq: 'GROQ_API_KEY',
+    openrouter: 'OPENROUTER_API_KEY',
+    cohere: 'COHERE_API_KEY',
+    'cloudflare-ai': 'CLOUDFLARE_AI_API_TOKEN',
     openai: 'OPENAI_API_KEY',
   };
   const explicitProvider = mergedExtraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER || '';
