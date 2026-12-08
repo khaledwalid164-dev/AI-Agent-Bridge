@@ -76,6 +76,8 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
     && env[NVIDIA_NIM_FREE_FALLBACK] === 'google'
     && typeof env.GEMINI_API_KEY === 'string'
     && env.GEMINI_API_KEY.trim().length > 0;
+  const estTurn1Tokens = 4800 + Math.ceil(String(task || '').length / 3.5);
+  const groqFitsBudget = estTurn1Tokens < 6500;
   const pool = useStrongest && nvidiaNimEnabled
     ? [
         ...nvidiaNimPool,
@@ -86,24 +88,27 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
         { provider: 'google', model: 'gemini-3.6-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
-        { provider: 'openrouter', model: 'nvidia/nemotron-3.5-super-vl:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
         { provider: 'cohere', model: 'command-a-plus-05-2026', envKey: 'COHERE_API_KEY', tier: 'strongest' },
-        { provider: 'cohere', model: 'command-a-03-2025', envKey: 'COHERE_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'openrouter', model: 'nvidia/nemotron-3.5-super-vl:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
+        { provider: 'cohere', model: 'command-a-reasoning-08-2025', envKey: 'COHERE_API_KEY', tier: 'strongest' },
+        { provider: 'google', model: 'gemini-3.5-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-31b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+        { provider: 'cohere', model: 'command-a-03-2025', envKey: 'COHERE_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
-        { provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' },
+        ...(groqFitsBudget ? [{ provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' }] : []),
       ]
     : [
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-31b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
-        { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'openrouter', model: 'openrouter/free', envKey: 'OPENROUTER_API_KEY', tier: 'unlimited' },
-        { provider: 'groq', model: 'qwen/qwen3.8-27b', envKey: 'GROQ_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+        { provider: 'cohere', model: 'command-a-03-2025', envKey: 'COHERE_API_KEY', tier: 'unlimited' },
+        ...(groqFitsBudget ? [{ provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'unlimited' }] : []),
       ];
   return pool
     .filter(item => typeof env[item.envKey] === 'string' && env[item.envKey].trim().length > 0)
@@ -302,7 +307,7 @@ export async function runDshHarness(task, {
           i = approvedFallback - 1;
           continue;
         }
-        const retryable = /RATE_LIMIT|QUOTA|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|\b413\b|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
+        const retryable = /RATE_LIMIT|QUOTA|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|empty or helper-failure output|\b401\b|\b403\b|\b413\b|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
         const preTurnQuotaOrOverload = /(?:QUOTA|RATE_LIMIT|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|\b429\b|\b413\b|\b503\b|"code"\s*:\s*"1305"|overloaded)/i.test(msg)
           && !/timeout|timed out|STREAM_CLOSED/i.test(msg)
           && !/^\s*dsh:\s*tool\s*:/im.test(msg);

@@ -17,7 +17,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function safeChildEnv() {
   const env = {};
-  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC']) {
+  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC', 'GITHUB_BASE_REF', 'GITHUB_BASE_SHA', 'GITHUB_EVENT_BEFORE', 'GITHUB_SHA', 'GITHUB_REF']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   env.TEMP = path.join(workspaceRoot, 'tmp');
@@ -251,6 +251,7 @@ export async function runSelfHealCommand({ mode = 'check', json = false, ci = pr
     }
   }
   await mkdir(path.join(workspaceRoot, 'logs', 'self-heal'), { recursive: true });
+  await mkdir(path.join(workspaceRoot, 'tmp'), { recursive: true });
   const result = await runSelfHeal({
     mode,
     maxAttempts: 2,

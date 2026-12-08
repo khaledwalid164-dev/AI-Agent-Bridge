@@ -1,10 +1,15 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_CHEMENG_PYTHON = process.platform === 'win32' ? 'E:\\AI-Workspace\\venvs\\chemeng\\Scripts\\python.exe' : 'python3';
+const DEFAULT_CHEMENG_SERVER = path.join(REPO_ROOT, 'plugins', 'chemeng-core-mcp', 'server.py');
 
 const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? 'E:\\AI-Workspace\\state\\mcp-registry.json';
@@ -92,6 +97,52 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       throw new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text);
     }
     return parsed;
+  }
+  const CHEMENG_TOOLS = new Set(['thermo_flash', 'reactor_ignition_delay', 'chemical_identifiers', 'verify_mass_energy_balance']);
+  if (CHEMENG_TOOLS.has(toolName)) {
+    const pyExe = options.chemengCommand ?? (existsSync(DEFAULT_CHEMENG_PYTHON) ? DEFAULT_CHEMENG_PYTHON : 'python');
+    const serverPath = options.chemengServer ?? DEFAULT_CHEMENG_SERVER;
+    if (!existsSync(serverPath)) throw new Error('chemeng-core-mcp server script not found');
+    const runSpawn = options.spawn ?? spawn;
+    return await new Promise((resolve, reject) => {
+      const child = runSpawn(pyExe, [serverPath], {
+        shell: false,
+        windowsHide: true,
+        env: { ...process.env, FASTMCP_CHECK_FOR_UPDATES: 'off', PYTHONUNBUFFERED: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('chemeng-core-mcp call timed out')); }, 25_000);
+      let buffer = '';
+      let stderr = '';
+      child.stderr?.on('data', chunk => { stderr += String(chunk); });
+      child.on('error', err => { clearTimeout(timer); reject(err); });
+      child.stdout?.on('data', chunk => {
+        buffer += String(chunk);
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim().startsWith('{')) continue;
+          let msg;
+          try { msg = JSON.parse(line); } catch { continue; }
+          if (msg.id === 1) {
+            child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+            child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: args } })}\n`);
+          } else if (msg.id === 2) {
+            clearTimeout(timer);
+            try { child.kill(); } catch {}
+            if (msg.error) return reject(new Error(msg.error.message || 'chemeng-core-mcp error'));
+            const text = msg?.result?.content?.[0]?.text ?? '{}';
+            let parsed;
+            try { parsed = JSON.parse(text); } catch { parsed = { text }; }
+            if (msg?.result?.isError) return reject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text));
+            return resolve(parsed);
+          }
+        }
+      });
+      child.on('exit', code => { clearTimeout(timer); if (code) reject(new Error(`chemeng-core-mcp exited ${code}: ${stderr.slice(0, 160)}`)); });
+      child.stdin?.on('error', () => {});
+      child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'mcp-dynamic-gateway', version: '1.0.0' } } })}\n`);
+    });
   }
   throw new Error(`Upstream tool "${toolName}" requires launching its local MCP server directly`);
 }

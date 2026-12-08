@@ -206,7 +206,7 @@ function terminateChildTree(child, platform) {
 }
 
 const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY)$/i;
-const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY)$/i;
+const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|OPENROUTER_API_KEY|COHERE_API_KEY|CLOUDFLARE_AI_API_TOKEN|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY)$/i;
 
 export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
   const env = {};
@@ -261,7 +261,7 @@ export async function runProvider(provider, task, options = {}) {
     if (shim?.toLowerCase().match(/\.(cmd|ps1)$/)) {
       try {
         const shimContent = (options.readShim ?? readFileSync)(shim, 'utf8');
-        const match = shimContent.match(/(?:%dp0%\\|\$basedir\/)(node_modules[\\/][^"']+\.(?:js|mjs|cjs))/i);
+        const match = shimContent.match(/(?:%dp0%\\|\$basedir\/)([^"'\r\n]+?\.(?:js|mjs|cjs))/i);
         if (match) {
           const resolved = path.win32.resolve(path.win32.dirname(shim), match[1]);
           if (fileExists(resolved)) directNodeScript = resolved;
@@ -288,7 +288,10 @@ export async function runProvider(provider, task, options = {}) {
   try {
     return await new Promise((resolve, reject) => {
       const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
-      if (useStdinPipe) child.stdin?.end(task);
+      if (useStdinPipe) {
+        if (typeof child.stdin?.on === 'function') child.stdin.on('error', () => {});
+        child.stdin?.end(task);
+      }
       let stdout = '';
       let stderr = '';
       let timedOut = false;
