@@ -17,9 +17,11 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function safeChildEnv() {
   const env = {};
-  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC', 'GITHUB_BASE_REF', 'GITHUB_BASE_SHA', 'GITHUB_EVENT_BEFORE', 'GITHUB_SHA', 'GITHUB_REF']) {
+  for (const key of ['PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC', 'GITHUB_BASE_REF', 'GITHUB_BASE_SHA', 'GITHUB_EVENT_BEFORE', 'GITHUB_SHA', 'GITHUB_REF']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  const pathVal = process.env.PATH ?? process.env.Path;
+  if (pathVal) env.PATH = pathVal;
   env.TEMP = path.join(workspaceRoot, 'tmp');
   env.TMP = path.join(workspaceRoot, 'tmp');
   env.AI_BRIDGE_WORKSPACE = workspaceRoot;
