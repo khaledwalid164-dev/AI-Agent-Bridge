@@ -8,6 +8,18 @@ import { RUNTIME_FAILURE_RE } from '../scripts/bridge-router.mjs';
 import { handleGatewayRpc, loadCatalog } from '../scripts/mcp-dynamic-gateway.mjs';
 
 const traces = JSON.parse(await readFile(new URL('./cassettes/golden_traces.json', import.meta.url), 'utf8'));
+assert.equal(traces.version, '1.0', 'golden trace version');
+assert.ok(Array.isArray(traces.cases) && traces.cases.length > 0, 'golden traces must contain cases');
+const traceIds = new Set();
+for (const c of traces.cases) {
+  assert.equal(typeof c.id, 'string', 'each golden trace needs an id');
+  assert.ok(!traceIds.has(c.id), `duplicate golden trace id: ${c.id}`);
+  traceIds.add(c.id);
+  assert.equal(typeof c.expected, 'object', `${c.id} expected result`);
+  assert.ok(c.provider_output !== undefined || c.input !== undefined, `${c.id} needs provider_output or input`);
+  if (c.provider_output !== undefined) assert.equal(typeof c.provider_output, 'string', `${c.id} provider_output`);
+  if (c.input !== undefined) assert.equal(typeof c.input, 'object', `${c.id} input`);
+}
 const secret = 'eval-zero-cost-secret';
 const hmacSecret = 'eval-independent-hmac-secret';
 const dispatched = new Map();
@@ -27,7 +39,8 @@ const env = {
 let passed = 0;
 for (const c of traces.cases) {
   if (c.provider_output) {
-    assert.equal(RUNTIME_FAILURE_RE.test(c.provider_output), c.expected.rejected_false_success, c.id);
+    const runtimeFailure = new RegExp(RUNTIME_FAILURE_RE.source, RUNTIME_FAILURE_RE.flags.replace(/[gy]/g, ''));
+    assert.equal(runtimeFailure.test(c.provider_output), c.expected.rejected_false_success, c.id);
     passed += 1;
     continue;
   }

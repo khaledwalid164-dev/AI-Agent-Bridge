@@ -1,11 +1,12 @@
 ﻿import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runLiveSync } from '../scripts/agent-live-sync.mjs';
+import { atomicWriteAndRename, runLiveSync } from '../scripts/agent-live-sync.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
@@ -34,6 +35,26 @@ function createFixtureRepo() {
   execFileSync('git', ['commit', '-q', '-m', 'init fixture'], { cwd: repo, stdio: 'ignore', windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } });
   return repo;
 }
+
+test('atomicWriteAndRename retries transient Windows rename failures and cleans its temporary file', async t => {
+  const dir = mkdtempSync(path.join(tempRoot, 'live-sync-atomic-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'state.json');
+  let attempts = 0;
+  const waits = [];
+  await atomicWriteAndRename(target, 'complete state', {
+    platform: 'win32',
+    wait: async ms => waits.push(ms),
+    renameFile: async (from, to) => {
+      attempts += 1;
+      if (attempts < 3) throw Object.assign(new Error('transient'), { code: attempts === 1 ? 'EPERM' : 'EBUSY' });
+      return (await import('node:fs/promises')).rename(from, to);
+    },
+  });
+  assert.equal(await readFile(target, 'utf8'), 'complete state');
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, [40, 80]);
+});
 
 test('session-start writes LIVE_WORKSPACE_STATE json/md with key names only and no secrets', async t => {
   const repo = createFixtureRepo();

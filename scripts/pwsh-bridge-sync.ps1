@@ -4,7 +4,7 @@ Real-time PowerShell integration helpers for AI-Agent-Bridge cross-harness sync
 across Antigravity, Codex, DeepSeek Harness (dsh), and PowerShell.
 #>
 
-$script:BridgeRepoRoot = 'C:\Users\khale\AI-Agent-Bridge'
+$script:BridgeRepoRoot = Split-Path -Parent $PSScriptRoot
 $script:LiveSyncScript = Join-Path $script:BridgeRepoRoot 'scripts\agent-live-sync.mjs'
 $script:DshRunnerScript = Join-Path $script:BridgeRepoRoot 'scripts\run-dsh-dpapi.ps1'
 

@@ -13,6 +13,7 @@ const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'b
 const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'cli', 'ci']);
 const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'powershell']);
 const LOCK_TTL_MS = 30 * 60 * 1000;
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const STDIN_TIMEOUT_MS = 40;
 const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>|2>&1|\*>)\s*\S+/i;
 
@@ -104,6 +105,23 @@ async function safeReadText(filePath, fallback = '') {
     return await readFile(filePath, 'utf8');
   } catch {
     return fallback;
+  }
+}
+
+export async function atomicWriteAndRename(target, content, { renameFile = rename, platform = process.platform, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const temp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    await writeFile(temp, content, 'utf8');
+    for (let attempt = 0; ; attempt += 1) {
+      try { await renameFile(temp, target); return; }
+      catch (error) {
+        if (platform !== 'win32' || !RENAME_RETRY_CODES.has(error?.code) || attempt >= 3) throw error;
+        await wait(40 * (attempt + 1));
+      }
+    }
+  } catch (error) {
+    await unlink(temp).catch(() => {});
+    throw error;
   }
 }
 
@@ -369,9 +387,7 @@ async function writeStateFiles(targets, state, md) {
     await mkdir(agentsDir, { recursive: true });
     for (const [name, content] of [['LIVE_WORKSPACE_STATE.json', jsonText], ['LIVE_WORKSPACE_STATE.md', md]]) {
       const target = path.join(agentsDir, name);
-      const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
-      try { await writeFile(temp, content, 'utf8'); await rename(temp, target); }
-      catch (error) { await unlink(temp).catch(() => {}); throw error; }
+      await atomicWriteAndRename(target, content);
     }
   });
 }
@@ -380,12 +396,17 @@ async function withFileMutex(mutexPath, fn) {
   await mkdir(path.dirname(mutexPath), { recursive: true });
   const deadline = Date.now() + 8000;
   let handle = null;
+  let winEpermRetries = 0;
   while (!handle) {
     try {
       handle = await open(mutexPath, 'wx');
     } catch (err) {
-      if (err?.code === 'EPERM' && process.platform === 'win32' && !existsSync(mutexPath)) throw err;
-      if (err?.code !== 'EEXIST' && !(process.platform === 'win32' && err?.code === 'EPERM')) throw err;
+      if (err?.code === 'EPERM' && process.platform === 'win32') {
+        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING before open('wx') succeeds.
+        if (!existsSync(mutexPath) && ++winEpermRetries > 12) throw err;
+      } else if (err?.code !== 'EEXIST') {
+        throw err;
+      }
       try {
         const info = await stat(mutexPath);
         if (Date.now() - info.mtimeMs > 15_000) await unlink(mutexPath).catch(() => {});
@@ -408,9 +429,7 @@ async function updateLockFile(lockPath, updater) {
     const existing = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs).filter(l => l.owner !== 'corrupt-lock-file');
     const next = updater(existing, nowMs);
     await mkdir(path.dirname(lockPath), { recursive: true });
-    const temp = `${lockPath}.${process.pid}.${Date.now()}.tmp`;
-    try { await writeFile(temp, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`, 'utf8'); await rename(temp, lockPath); }
-    catch (error) { await unlink(temp).catch(() => {}); throw error; }
+    await atomicWriteAndRename(lockPath, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`);
     return next;
   });
 }
@@ -507,9 +526,7 @@ export async function runLiveSync({
       const prefix = handoffRaw && !handoffRaw.endsWith('\n') ? '\n' : '';
       await withFileMutex(`${handoffPath}.lock`, async () => {
         const current = await safeReadText(handoffPath, '');
-        const temp = `${handoffPath}.${process.pid}.${Date.now()}.tmp`;
-        try { await writeFile(temp, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${entry}\n`, 'utf8'); await rename(temp, handoffPath); }
-        catch (error) { await unlink(temp).catch(() => {}); throw error; }
+        await atomicWriteAndRename(handoffPath, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${entry}\n`);
       });
       handoffs.push(entry.slice(2));
       handoffAppended = true;
@@ -698,9 +715,7 @@ async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', 
     const rest = nonChatLines.join('\n').replace(/^#.*(?:\r?\n|$)/, '').trim();
     const out = `${header}${rest ? `${rest}\n\n` : ''}${boundedChat.join('\n')}\n`;
     await mkdir(path.dirname(chatPath), { recursive: true });
-    const temp = `${chatPath}.${process.pid}.${Date.now()}.tmp`;
-    try { await writeFile(temp, out, 'utf8'); await rename(temp, chatPath); }
-    catch (error) { await unlink(temp).catch(() => {}); throw error; }
+    await atomicWriteAndRename(chatPath, out);
   });
   return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md' };
 }
@@ -788,9 +803,7 @@ async function appendLiveHandoffNote(repoRoot, harness, rawMessage) {
     const existing = await safeReadText(handoffPath, '# Handoff Log\n');
     const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
     await mkdir(path.dirname(handoffPath), { recursive: true });
-    const temp = `${handoffPath}.${process.pid}.${Date.now()}.tmp`;
-    try { await writeFile(temp, `${existing}${prefix}${entry}\n`, 'utf8'); await rename(temp, handoffPath); }
-    catch (error) { await unlink(temp).catch(() => {}); throw error; }
+    await atomicWriteAndRename(handoffPath, `${existing}${prefix}${entry}\n`);
   });
   const refreshed = await runLiveSync({ repo: repoRoot, mode: 'brief', harness });
   return { recorded: entry, summary: refreshed.summary };

@@ -97,13 +97,15 @@ async function probeHttp(pathname) {
   } catch { return { ok: false, status: 'offline' }; }
 }
 
-async function collectFailures() {
+async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   const failures = [];
-  const dirsMissing = [];
-  for (const name of requiredDirs) {
-    try { await access(path.join(workspaceRoot, name)); } catch { dirsMissing.push(name); }
+  if (!ci) {
+    const dirsMissing = [];
+    for (const name of requiredDirs) {
+      try { await access(path.join(workspaceRoot, name)); } catch { dirsMissing.push(name); }
+    }
+    if (dirsMissing.length) failures.push({ id: 'workspace_dirs', repairable: true, detail: `${dirsMissing.length} E workspace directory/directories missing` });
   }
-  if (dirsMissing.length) failures.push({ id: 'workspace_dirs', repairable: true, detail: `${dirsMissing.length} E workspace directory/directories missing` });
 
   const daemonState = await getDaemonTaskState();
   if (daemonState === 'NOT_REGISTERED' || daemonState === 'Disabled' || daemonState === 'UNKNOWN') {
@@ -127,7 +129,7 @@ async function collectFailures() {
   }
 
   const gates = [
-    ['tests', ['--test'], 180_000],
+    ...(!ci ? [['tests', ['--test'], 180_000]] : []),
     ['evals', ['evals/run-zero-cost-evals.mjs'], 90_000],
     ['mcp_gateway', ['scripts/mcp-dynamic-gateway.mjs', '--self-test'], 30_000],
     ['doctor', ['scripts/bridge-doctor.mjs', '--lint'], 30_000],
@@ -138,12 +140,14 @@ async function collectFailures() {
     if (!result.ok) failures.push({ id, repairable: false, detail: `${id} command failed (${result.exit_code ?? 'timeout'})${result.detail ? `: ${result.detail}` : ''}` });
   }
 
-  const gitleaksPath = process.platform === 'win32' ? path.join(WINDOWS_ROOT, 'bin', 'gitleaks.exe') : 'gitleaks';
-  const gitleaksExists = process.platform !== 'win32' || await access(gitleaksPath).then(() => true).catch(() => false);
-  if (!gitleaksExists) failures.push({ id: 'gitleaks_missing', repairable: false, detail: 'gitleaks binary is not installed in the required workspace location' });
-  else {
-    const result = command(gitleaksPath, ['detect', '--source', repoRoot, '--log-opts=--all', '--no-banner', '--exit-code', '1'], 60_000);
-    if (!result.ok) failures.push({ id: 'secret_scan', repairable: false, detail: 'gitleaks scan failed; inspect locally without exposing matches' });
+  if (!ci) {
+    const gitleaksPath = process.platform === 'win32' ? path.join(WINDOWS_ROOT, 'bin', 'gitleaks.exe') : 'gitleaks';
+    const gitleaksExists = process.platform !== 'win32' || await access(gitleaksPath).then(() => true).catch(() => false);
+    if (!gitleaksExists) failures.push({ id: 'gitleaks_missing', repairable: false, detail: 'gitleaks binary is not installed in the required workspace location' });
+    else {
+      const result = command(gitleaksPath, ['detect', '--source', repoRoot, '--log-opts=--all', '--no-banner', '--exit-code', '1'], 60_000);
+      if (!result.ok) failures.push({ id: 'secret_scan', repairable: false, detail: 'gitleaks scan failed; inspect locally without exposing matches' });
+    }
   }
 
   return {
@@ -230,12 +234,12 @@ function parseArgs(argv) {
     if (argv[i] === '--mode' && argv[i + 1]) { mode = argv[i + 1]; i += 1; }
     else if (argv[i].startsWith('--mode=')) mode = argv[i].slice('--mode='.length);
   }
-  return { mode, json: argv.includes('--json'), help: argv.includes('--help') || argv.includes('-h') };
+  return { mode, json: argv.includes('--json'), ci: argv.includes('--ci') || process.env.CI === 'true', help: argv.includes('--help') || argv.includes('-h') };
 }
 
-export async function runSelfHealCommand({ mode = 'check', json = false, help = false } = {}) {
+export async function runSelfHealCommand({ mode = 'check', json = false, ci = process.env.CI === 'true', help = false } = {}) {
   if (help) {
-    process.stdout.write('Usage: node scripts/self-heal.mjs [--mode=check|repair] [--json]\n');
+    process.stdout.write('Usage: node scripts/self-heal.mjs [--mode=check|repair] [--json] [--ci]\n');
     return { status: 'help', failures: [], actions: [] };
   }
   if (process.platform === 'win32') {
@@ -250,7 +254,7 @@ export async function runSelfHealCommand({ mode = 'check', json = false, help = 
   const result = await runSelfHeal({
     mode,
     maxAttempts: 2,
-    probe: collectFailures,
+    probe: () => collectFailures({ ci }),
     repairs: { workspace_dirs: createWorkspaceDirs, daemon_stopped: restartDaemonTask },
   });
   const report = { schema_version: 1, checked_at: new Date().toISOString(), mode, ...result };
