@@ -1,7 +1,7 @@
 # AI-Agent-Bridge — Shared Engineering Contract
 
 ## Required pre-edit and finish gate
-- **Mandatory Live Sync & Team Chat First:** Before ANY task, read `.agents/LIVE_WORKSPACE_STATE.md`, `.agents/LIVE_CHAT.md`, `.agents/HANDOFF_LOG.md`, `.agents/PROJECT_MEMORY.md`, and `.agents/target-invariants.json` (and run `node scripts/agent-live-sync.mjs --mode=session-start` or call `bridge_sync` -> `live_sync_project_brief` + `live_sync_chat_read` if state is stale) to coordinate across **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, **Goose**, and **PowerShell**; use `live_sync_team_split` (`live_sync_chat_post`) to divide subtasks and report verified results live.
+- **Mandatory Live Sync & Team Chat First:** Before ANY task, read `.agents/LIVE_WORKSPACE_STATE.md`, `.agents/LIVE_CHAT.md`, `.agents/HANDOFF_LOG.md`, `.agents/PROJECT_MEMORY.md`, and `.agents/target-invariants.json` (and run `node scripts/agent-live-sync.mjs --mode=session-start` or call `bridge_sync` -> `live_sync_project_brief` + `live_sync_chat_read` if state is stale) to coordinate across **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, **Claude Code (`claude-code`)**, **Goose**, and **PowerShell**; use `live_sync_team_split` (`live_sync_chat_post`) to divide subtasks and report verified results live.
 - Before finishing, run `node scripts/drift-guardian.mjs --mode=stop` and `node scripts/agent-live-sync.mjs --mode=stop`, and report their actual results.
 
 ## Non-Negotiable Invariants
@@ -25,7 +25,7 @@
 - **Local & CI (`local/`, `.github/`, `deploy/`):** Local daemons, routers, CI workflows, and docs.
 
 ## Persistent agent context
-- Codex home is `E:\AI-Workspace\codex-home`; keep user hooks/config there. Do not copy authentication files into this repository.
+- Codex home is `E:\AI-Workspace\codex-home` and Claude Code home is `E:\AI-Workspace\claude-home` (`scripts/run-claude-dpapi.ps1` -> FreeLLMAPI `http://127.0.0.1:3131` only, fail-closed without DPAPI `FREELLMAPI_UNIFIED_KEY`); keep user hooks/config there. Do not copy authentication files into this repository.
 - Store all new caches, temp files, worktrees, logs, and artifacts under `E:\AI-Workspace\`.
 - Activate repository Git hooks with `git config core.hooksPath .githooks`.
 

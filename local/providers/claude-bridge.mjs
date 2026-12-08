@@ -1,0 +1,171 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildSanitizedChildEnv, runProvider } from '../../scripts/bridge-router.mjs';
+import { readVaultSecrets } from '../../scripts/lib/vault-secret.mjs';
+import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
+
+export const CLAUDE_BYOK_KEYS = Object.freeze(['FREELLMAPI_UNIFIED_KEY']);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const LIVE_SYNC_SCRIPT = path.join(REPO_ROOT, 'scripts', 'agent-live-sync.mjs');
+
+const DEFAULT_CLAUDE_HOME = process.platform === 'win32'
+  ? 'E:\\AI-Workspace\\claude-home'
+  : path.join(process.env.HOME || '/tmp', '.claude');
+
+const DEFAULT_CLAUDE_EXE = process.platform === 'win32'
+  ? 'E:\\AI-Workspace\\npm-global\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe'
+  : 'claude';
+
+const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
+const DEFAULT_BASE_URL = 'http://127.0.0.1:3131';
+
+function syncClaudeWorkspace(mode, repo = REPO_ROOT) {
+  if (!existsSync(LIVE_SYNC_SCRIPT)) return;
+  try {
+    spawnSync(process.execPath, [LIVE_SYNC_SCRIPT, '--harness=claude-code', `--mode=${mode}`, '--repo', repo], {
+      shell: false,
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 8000,
+    });
+  } catch {}
+}
+
+/** Resolve isolated Claude Code executable preferring native binary on E:\AI-Workspace. */
+export function resolveClaudeInvocation(env = process.env, exists = existsSync) {
+  const configured = env.CLAUDE_BIN;
+  if (configured && exists(configured)) return { command: configured, prefixArgs: [] };
+  if (process.platform === 'win32' && exists(DEFAULT_CLAUDE_EXE)) {
+    return { command: DEFAULT_CLAUDE_EXE, prefixArgs: [] };
+  }
+  return { command: 'claude', prefixArgs: [] };
+}
+
+/** Build non-interactive CLI flags for Claude Code via FreeLLMAPI ($0 Free). */
+export function buildClaudeArgs({ readOnly = true, model = 'claude-haiku-4-5', mcpConfigPath = '' } = {}) {
+  const args = ['-p', '--output-format', 'text', '--permission-mode', readOnly ? 'plan' : 'acceptEdits', '--model', model];
+  if (readOnly) {
+    args.push('--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
+  }
+  if (mcpConfigPath) {
+    args.push('--mcp-config', mcpConfigPath);
+  }
+  return args;
+}
+
+/** Confine Claude Code home, FreeLLMAPI loopback URL, telemetry-off, and in-memory DPAPI token. */
+export function buildClaudeChildEnv({ baseEnv = process.env, extraEnv = {}, readOnly = true, platform = process.platform } = {}) {
+  const childEnv = buildSanitizedChildEnv('claude-code', { ...baseEnv, ...extraEnv }, readOnly);
+  const winPaths = platform === 'win32' ? path.win32 : path;
+  const defaultHome = platform === 'win32' ? 'E:\\AI-Workspace\\claude-home' : DEFAULT_CLAUDE_HOME;
+  const resolvedHome = extraEnv.CLAUDE_CONFIG_DIR || baseEnv.CLAUDE_CONFIG_DIR || defaultHome;
+  if (platform === 'win32') {
+    const normalized = winPaths.resolve(resolvedHome);
+    const workspaceRoot = winPaths.resolve('E:\\AI-Workspace');
+    const rel = winPaths.relative(workspaceRoot, normalized);
+    const insideWorkspace = Boolean(rel && rel !== '..' && !rel.startsWith(`..${winPaths.sep}`) && !winPaths.isAbsolute(rel));
+    childEnv.CLAUDE_CONFIG_DIR = insideWorkspace ? normalized : 'E:\\AI-Workspace\\claude-home';
+  } else {
+    childEnv.CLAUDE_CONFIG_DIR = resolvedHome;
+  }
+  const token = String(extraEnv.ANTHROPIC_AUTH_TOKEN || extraEnv.FREELLMAPI_UNIFIED_KEY || baseEnv.ANTHROPIC_AUTH_TOKEN || baseEnv.FREELLMAPI_UNIFIED_KEY || '').trim();
+  childEnv.ANTHROPIC_BASE_URL = String(extraEnv.ANTHROPIC_BASE_URL || baseEnv.ANTHROPIC_BASE_URL || DEFAULT_BASE_URL).trim();
+  if (token) {
+    childEnv.ANTHROPIC_AUTH_TOKEN = token;
+    childEnv.ANTHROPIC_API_KEY = token;
+  } else {
+    delete childEnv.ANTHROPIC_AUTH_TOKEN;
+    delete childEnv.ANTHROPIC_API_KEY;
+  }
+  childEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+  childEnv.DISABLE_TELEMETRY = '1';
+  childEnv.DISABLE_ERROR_REPORTING = '1';
+  return childEnv;
+}
+
+/** Execute Claude Code non-interactively via the $0 FreeLLMAPI router; fails closed without a key. */
+export async function runClaudeCode(task, {
+  mode = 'ask',
+  cwd = REPO_ROOT,
+  timeoutMs = 180_000,
+  signal,
+  runner = runProvider,
+  exists = existsSync,
+  spawn,
+  platform = process.platform,
+  env: extraEnv = {},
+  baseEnv = process.env,
+  useVault = platform === 'win32',
+  syncLive = true,
+  model = '',
+} = {}) {
+  if (typeof task !== 'string' || !task.trim()) throw new Error('task is required');
+  const readOnly = READ_ONLY_MODES.has(String(mode || '').toLowerCase()) || baseEnv.BRIDGE_ALLOW_WRITE !== '1';
+  const { command, prefixArgs } = resolveClaudeInvocation(baseEnv, exists);
+  const vaultKeys = useVault ? readVaultSecrets(CLAUDE_BYOK_KEYS, { env: { ...baseEnv, ...extraEnv }, platform }) : {};
+  const mergedExtra = { ...vaultKeys, ...extraEnv };
+  const childEnv = buildClaudeChildEnv({ baseEnv, extraEnv: mergedExtra, readOnly, platform });
+
+  if (!childEnv.ANTHROPIC_AUTH_TOKEN) {
+    const error = 'No FreeLLMAPI key configured for Claude Code; refusing paid Anthropic fallback';
+    return {
+      status: 'failed',
+      provider: 'claude-code',
+      error,
+      error_details: buildDiagnosticErrorDetails({ provider: 'claude-code', stage: 'provider-selection', mode, rootCause: error }),
+    };
+  }
+
+  const chosenModel = String(model || mergedExtra.CLAUDE_MODEL || baseEnv.CLAUDE_MODEL || (readOnly ? 'claude-haiku-4-5' : 'claude-sonnet-4-5')).trim();
+  const mcpCandidate = path.join(childEnv.CLAUDE_CONFIG_DIR, 'mcp.json');
+  const mcpConfigPath = exists(mcpCandidate) ? mcpCandidate : '';
+  const syncRepo = cwd && exists(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
+  if (syncLive) syncClaudeWorkspace('session-start', syncRepo);
+
+  const providerSpec = {
+    name: 'claude-code',
+    command,
+    args: () => [...prefixArgs, ...buildClaudeArgs({ readOnly, model: chosenModel, mcpConfigPath })],
+    stdinMode: 'pipe',
+  };
+
+  try {
+    const output = await runner(providerSpec, task, {
+      cwd,
+      mode,
+      readOnly,
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+      platform,
+      env: childEnv,
+      ...(exists ? { exists } : {}),
+      ...(spawn ? { spawn } : {}),
+    });
+    if (isHelperFailureOutput(output)) {
+      throw new Error(String(output ?? '').trim() || 'claude-code returned empty or helper-failure output');
+    }
+    return { status: 'succeeded', provider: 'claude-code', output: String(output) };
+  } catch (error) {
+    const secrets = [baseEnv.BRIDGE_SECRET, baseEnv.BRIDGE_MASTER_TOKEN, childEnv.FREELLMAPI_UNIFIED_KEY, childEnv.ANTHROPIC_AUTH_TOKEN];
+    const rawMsg = error?.message ?? error;
+    return {
+      status: 'failed',
+      provider: 'claude-code',
+      error: sanitizeProviderError(rawMsg, secrets),
+      error_details: buildDiagnosticErrorDetails({
+        provider: 'claude-code',
+        stage: 'claude-exec',
+        mode,
+        exitCode: error?.exitCode ?? null,
+        rootCause: rawMsg,
+        stderr: error?.stderr ?? '',
+        stdout: error?.stdout ?? '',
+        secrets,
+      }),
+    };
+  } finally {
+    if (syncLive) syncClaudeWorkspace('stop', syncRepo);
+  }
+}

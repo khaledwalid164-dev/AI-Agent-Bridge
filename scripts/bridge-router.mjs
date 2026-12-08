@@ -171,9 +171,20 @@ const DSH_PROVIDER = {
   },
 };
 
+const CLAUDE_PROVIDER = {
+  name: 'claude-code',
+  run: async (task, opts = {}) => {
+    const { runClaudeCode } = await import('../local/providers/claude-bridge.mjs');
+    const res = await runClaudeCode(task, opts);
+    if (res.status !== 'succeeded') throw new Error(res.error || 'claude-code failed');
+    return res.output;
+  },
+};
+
 export function selectProvidersForTarget(targetAgent = 'auto', providers = PROVIDERS) {
   if (!targetAgent || targetAgent === 'auto') return providers;
   if (targetAgent === 'dsh' || targetAgent === 'deepseek-harness') return [DSH_PROVIDER];
+  if (targetAgent === 'claude' || targetAgent === 'claude-code') return [CLAUDE_PROVIDER];
   if (targetAgent === 'llm-mesh') return [LLM_MESH_PROVIDER];
   if (MESH_TARGETS.has(targetAgent)) return [MESH_TARGETS.get(targetAgent)];
   const exact = providers.filter(p => p.name === targetAgent);
@@ -206,7 +217,8 @@ function terminateChildTree(child, platform) {
 }
 
 const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECRET_FILE|CF_WEBHOOK_SHARED_SECRET|CF_OAUTH_OWNER_PIN|A2A_JWS_PRIVATE_JWK|TELEGRAM_.*|SLACK_.*|NOTION_.*|LINEAR_.*|GITHUB_DISPATCH_TOKEN|OPENALEX_API_KEY)$/i;
-const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY|OPENROUTER_API_KEY|COHERE_API_KEY|CLOUDFLARE_AI_API_TOKEN|FREELLMAPI_UNIFIED_KEY)$/i;
+const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY|OPENROUTER_API_KEY|COHERE_API_KEY|CLOUDFLARE_AI_API_TOKEN)$/i;
+const CLAUDE_ONLY_ENV_RE = /^(?:ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY)$/i;
 
 export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
   const env = {};
@@ -214,6 +226,8 @@ export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = f
     if (v === undefined) continue;
     if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
     if (DSH_ONLY_LLM_ENV_RE.test(k) && providerName !== 'dsh') continue;
+    if (k === 'FREELLMAPI_UNIFIED_KEY' && !['dsh', 'claude-code'].includes(providerName)) continue;
+    if (CLAUDE_ONLY_ENV_RE.test(k) && providerName !== 'claude-code') continue;
     if (k === 'GEMINI_API_KEY' && !['gemini', 'gemini-api', 'dsh'].includes(providerName)) continue;
     env[k] = v;
   }
@@ -284,7 +298,7 @@ export async function runProvider(provider, task, options = {}) {
     }
   }
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
-  const useStdinPipe = ['codex', 'dsh', 'goose', 'gemini', 'ollama'].includes(provider.name);
+  const useStdinPipe = ['codex', 'dsh', 'goose', 'gemini', 'ollama', 'claude-code'].includes(provider.name);
   try {
     return await new Promise((resolve, reject) => {
       const child = run(command, args, { shell, env, cwd: options.cwd, windowsHide: true, stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
