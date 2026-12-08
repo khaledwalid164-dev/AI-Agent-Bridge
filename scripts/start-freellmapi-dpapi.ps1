@@ -104,10 +104,10 @@ try {
     TAVILY_API_KEY = 'tavily'; EXA_API_KEY = 'exa'; FIRECRAWL_API_KEY = 'firecrawl'
     PARALLEL_API_KEY = 'parallel'; BRAVE_API_KEY = 'brave'
   }
-  foreach ($entry in $providerMappings.GetEnumerator()) {
-    $value = $vault.PSObject.Properties[$entry.Key]
+  foreach ($mapping in $providerMappings.GetEnumerator()) {
+    $value = $vault.PSObject.Properties[$mapping.Key]
     if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value.Value)) {
-      $keysArr += @{ platform = $entry.Value; key = [string]$value.Value; label = "dpapi-$($entry.Value)"; enabled = $true }
+      $keysArr += @{ platform = $mapping.Value; key = [string]$value.Value; label = "dpapi-$($mapping.Value)"; enabled = $true }
     }
   }
   if ($vault.OLLAMA_API_KEY)      { $keysArr += @{ platform = 'ollama';      key = [string]$vault.OLLAMA_API_KEY;      label = 'dpapi-ollama';      enabled = $true } }
