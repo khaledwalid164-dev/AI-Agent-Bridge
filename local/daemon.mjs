@@ -24,8 +24,23 @@ export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = 
 const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'plan', 'review']);
 
-function stripCloudFallbackPrefix(output) {
-  return String(output ?? '').trim().replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '');
+const INTERNAL_BANNER_PREFIX_RE = /^(?:\s*\[(?:Cloud fallback|Local fallback|Bridge fallback|Fallback|Bridge|Router|Provider|Route|System|Internal|Debug)\s*:[^\]]*\]\s*)+/i;
+
+export function stripCloudFallbackPrefix(output) {
+  return String(output ?? '')
+    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .trim()
+    .replace(INTERNAL_BANNER_PREFIX_RE, '')
+    .trim();
+}
+
+export function formatTelegramReplyText(output, isTelegram = false) {
+  let text = stripCloudFallbackPrefix(output);
+  if (!isTelegram) return text;
+  text = text.replace(/^#\s*Bridge task result\s*\r?\n+/i, '');
+  return text.replace(/(?:\r?\n){3,}/g, '\n\n').trim();
 }
 
 function isFalseLikeFlag(val) {
@@ -216,12 +231,15 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   };
   const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
   const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY, process.env.OPENROUTER_API_KEY, process.env.COHERE_API_KEY, process.env.CLOUDFLARE_AI_API_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.ANTHROPIC_AUTH_TOKEN, process.env.ANTHROPIC_API_KEY, process.env.OPENAI_API_KEY];
+  const source = job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null);
+  const replyTarget = job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null;
+  const isTelegramReply = Boolean((typeof replyTarget === 'string' && replyTarget.startsWith('telegram:')) || String(source ?? '').toLowerCase() === 'telegram');
   let result;
   try {
     result = await route(task, {
       provider, mode, signal: abortController.signal,
-      source: job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null),
-      replyTarget: job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null,
+      source,
+      replyTarget,
       correlationId: job.decision?.correlation_id ?? job.payload?.correlation_id ?? null,
     });
     const exitCode = result.exit_code ?? result.exitCode;
@@ -263,6 +281,11 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
               stdout: result.output ?? '',
               secrets,
             }),
+          };
+        } else {
+          result = {
+            ...result,
+            output: formatTelegramReplyText(strippedOutput, isTelegramReply),
           };
         }
       }

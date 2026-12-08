@@ -242,3 +242,73 @@ test('script daemon forwards Instinct and Muse context to the local router', asy
   assert.equal(seen[1].context.replyTarget, 'telegram:222');
   assert.equal(seen[1].context.correlationId, 'muse-9');
 });
+
+test('formatBridgeJobTask frames Telegram user context safely without leaking phone numbers or secrets', async () => {
+  const { formatBridgeJobTask } = await import('../local/lib/resilience.mjs');
+  const task = formatBridgeJobTask({
+    source: 'telegram',
+    reply_target: 'telegram:9001:42',
+    payload: {
+      task: 'Summarize my schedule',
+      display_name: 'Nora Ali',
+      telegram_number: '887766',
+      phone_number: '+15550001111',
+      from: { id: '887766', language_code: 'ar', phone_number: '+15550002222' },
+      user: { phone_number: '+15550003333', api_key: 'sk-secret-value-123456' },
+      context: { token: 'bot-secret-token', note: 'Bearer supersecretjwt12345' },
+    },
+  });
+  assert.match(task, /user_name: Nora Ali/);
+  assert.match(task, /user_id: 887766/);
+  assert.match(task, /language: ar/);
+  assert.match(task, /natural, helpful tone/i);
+  assert.doesNotMatch(task, /5550001111|5550002222|5550003333|sk-secret-value|bot-secret-token/);
+
+  const contactTask = formatBridgeJobTask({
+    source: 'telegram',
+    reply_target: 'telegram:9001:43',
+    payload: {
+      task: 'Save this shared contact',
+      from: { first_name: 'Omar', id: '4455', language_code: 'en', phone_number: '+15559990000' },
+      contact: { first_name: 'Bob', phone_number: '+15550199' },
+      context: { blob: 'x'.repeat(25_000) },
+    },
+  });
+  assert.match(contactTask, /user_name: Omar/);
+  assert.match(contactTask, /shared_contact_phone: \+15550199 \(Bob\)/);
+  assert.doesNotMatch(contactTask, /5559990000/);
+  assert.ok(contactTask.length <= 20_000);
+});
+
+test('local daemon strips noisy fallback banners from Telegram replies before completion', async t => {
+  const { processClaimedJob, stripCloudFallbackPrefix } = await import('../local/daemon.mjs');
+  const outputDir = await mkdtemp(path.join(process.cwd(), '.test-local-daemon-'));
+  t.after(() => rm(outputDir, { recursive: true, force: true }));
+
+  assert.equal(stripCloudFallbackPrefix('[Cloud fallback: gemini] [Local fallback: dsh] Hello!'), 'Hello!');
+
+  let completion;
+  const result = await processClaimedJob({
+    secret: 'fixture',
+    outputDir,
+    job: {
+      idempotency_key: 'tg-clean-reply',
+      lease_token: 11,
+      source: 'telegram',
+      reply_target: 'telegram:777:12',
+      payload: { task: 'Say hi', display_name: 'Lina', user_id: '777', language_code: 'en' },
+    },
+    route: async () => ({
+      status: 'succeeded',
+      provider: 'dsh',
+      output: '[Cloud fallback: local codex runtime was offline; dsh handled this task.]\n# Bridge task result\n\nHi Lina!\n\n\n\nHow can I help today?',
+    }),
+    request: async (_route, _secret, body) => {
+      completion = body;
+      return { updated: true, status: 'succeeded' };
+    },
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(completion.ok, true);
+  assert.equal(completion.output, 'Hi Lina!\n\nHow can I help today?');
+});

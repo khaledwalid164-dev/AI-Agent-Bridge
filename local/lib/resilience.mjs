@@ -26,6 +26,88 @@ const SAFE_CONTEXT_FIELDS = [
   'original_sender', 'sender', 'thread_id', 'threadId', 'handoff_context',
   'handoff', 'context', 'media', 'attachments', 'documents', 'instinct', 'muse',
 ];
+const SECRET_OR_SENSITIVE_KEY_RE = /(?:token|secret|authorization|api[_-]?key|password|credential|bearer|base64|file_id|^data$|^phone[_-]?number$|^phoneNumber$)/i;
+
+function safeScalarText(value, maxLength = 512) {
+  if (value == null || typeof value === 'object') return '';
+  const cleaned = String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').trim();
+  if (!cleaned) return '';
+  return sanitizeProviderError(cleaned, [], maxLength).trim();
+}
+
+function formatTelegramUserContext(job, payload, decision) {
+  const from = payload?.from && typeof payload.from === 'object' ? payload.from : null;
+  const user = payload?.user && typeof payload.user === 'object' ? payload.user : null;
+  const telegram = payload?.telegram && typeof payload.telegram === 'object' ? payload.telegram : null;
+  const media = payload?.media && typeof payload.media === 'object' && !Array.isArray(payload.media) ? payload.media : null;
+  const contact = payload?.contact && typeof payload.contact === 'object' ? payload.contact : null;
+
+  const firstNonEmpty = (...values) => values.map(v => safeScalarText(v)).find(Boolean) || '';
+  const fullName = obj => [safeScalarText(obj?.first_name), safeScalarText(obj?.last_name)].filter(Boolean).join(' ');
+
+  const replyTarget = safeScalarText(job?.reply_target ?? decision?.reply_target ?? payload?.reply_target);
+  const source = safeScalarText(job?.source ?? decision?.source ?? payload?.source);
+  const rawUsername = firstNonEmpty(payload?.username, from?.username, user?.username, telegram?.username);
+  const username = rawUsername ? (rawUsername.startsWith('@') ? rawUsername : `@${rawUsername}`) : '';
+  const userName = firstNonEmpty(
+    payload?.display_name,
+    payload?.user_name,
+    media?.display_name,
+    user?.display_name,
+    user?.user_name,
+    telegram?.display_name,
+    fullName(from),
+    fullName(user),
+    fullName(telegram),
+    username,
+  );
+  const userId = firstNonEmpty(
+    payload?.user_id,
+    from?.id,
+    user?.user_id,
+    user?.id,
+    telegram?.user_id,
+    telegram?.id,
+    media?.user_id,
+  );
+  const telegramNumber = firstNonEmpty(
+    payload?.telegram_number,
+    media?.telegram_number,
+    user?.telegram_number,
+    telegram?.telegram_number,
+    from?.telegram_number,
+  );
+  const effectiveUserId = userId || telegramNumber;
+  const language = firstNonEmpty(
+    payload?.language_code,
+    payload?.language,
+    media?.language_code,
+    from?.language_code,
+    from?.language,
+    user?.language_code,
+    user?.language,
+    telegram?.language_code,
+    telegram?.language,
+    decision?.language_code,
+    decision?.language,
+  );
+  const contactPhone = safeScalarText(contact?.phone_number);
+  const contactName = firstNonEmpty(contact?.display_name, fullName(contact));
+
+  const hasUserHints = Boolean(userName || effectiveUserId || language || contactPhone);
+  const isTelegramSource = source.toLowerCase() === 'telegram';
+  const isTelegramTarget = replyTarget.startsWith('telegram:');
+  if (!isTelegramSource && !telegram && !hasUserHints && !(isTelegramTarget && !source)) return '';
+
+  const lines = [];
+  if (userName) lines.push(`user_name: ${userName}`);
+  if (effectiveUserId) lines.push(`user_id: ${effectiveUserId}`);
+  if (telegramNumber && telegramNumber !== effectiveUserId) lines.push(`telegram_number: ${telegramNumber}`);
+  if (language) lines.push(`language: ${language} (respond in this language unless the user writes in another)`);
+  if (contactPhone) lines.push(`shared_contact_phone: ${contactPhone}${contactName ? ` (${contactName})` : ''}`);
+  lines.push('tone: Reply directly in a natural, helpful tone without login/auth jargon or echoing internal technical notes.');
+  return `Telegram user context:\n${lines.join('\n')}`;
+}
 
 /** Format bridge context as bounded plain text; never dereference URLs or filesystem paths. */
 export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = {}) {
@@ -35,6 +117,7 @@ export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = 
   const sections = [];
   const seen = new WeakSet();
   let items = 0;
+
   const safeValue = (value, depth = 0) => {
     if (value == null || typeof value === 'boolean' || typeof value === 'number') return String(value ?? '');
     if (typeof value === 'string') {
@@ -57,7 +140,7 @@ export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = 
           else if (/path/i.test(key)) out.push(`${key}: [not opened]`);
           continue;
         }
-        if (/(?:token|secret|authorization|api[_-]?key|password|credential|bearer|base64|file_id|^data$)/i.test(key)) continue;
+        if (SECRET_OR_SENSITIVE_KEY_RE.test(key)) continue;
         const text = safeValue(child, depth + 1);
         if (text) out.push(`${key}: ${text}`);
       }
@@ -71,7 +154,11 @@ export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = 
   };
   const primaryTask = safeValue(payload.task ?? payload.text ?? decision.task ?? '');
   if (primaryTask) sections.push(primaryTask);
+
   const extrasStart = sections.length;
+  const telegramUserContext = formatTelegramUserContext(job, payload, decision);
+  if (telegramUserContext) sections.push(telegramUserContext);
+
   for (const field of SAFE_CONTEXT_FIELDS) {
     if (field === 'task') continue;
     if (field === 'text' && (!payload.text || payload.text === primaryTask)) continue;
