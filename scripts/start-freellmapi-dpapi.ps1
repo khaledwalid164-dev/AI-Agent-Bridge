@@ -84,6 +84,13 @@ try {
   if ($vault.CLOUDFLARE_AI_API_TOKEN -and $vault.CLOUDFLARE_ACCOUNT_ID) {
     $keysArr += @{ platform = 'cloudflare'; key = "$($vault.CLOUDFLARE_ACCOUNT_ID):$($vault.CLOUDFLARE_AI_API_TOKEN)"; label = 'dpapi-cloudflare'; enabled = $true }
   }
+  if ($vault.NVIDIA_NIM_API_KEY)  { $keysArr += @{ platform = 'nvidia';      key = [string]$vault.NVIDIA_NIM_API_KEY;  label = 'dpapi-nvidia';      enabled = $true } }
+  if ($vault.SILICONFLOW_API_KEY) { $keysArr += @{ platform = 'siliconflow'; key = [string]$vault.SILICONFLOW_API_KEY; label = 'dpapi-siliconflow'; enabled = $true } }
+  if ($vault.MODELSCOPE_API_KEY)  { $keysArr += @{ platform = 'modelscope';  key = [string]$vault.MODELSCOPE_API_KEY;  label = 'dpapi-modelscope';  enabled = $true } }
+  if ($vault.HF_TOKEN)            { $keysArr += @{ platform = 'huggingface'; key = [string]$vault.HF_TOKEN;            label = 'dpapi-huggingface'; enabled = $true } }
+  if ($vault.OPENCODE_API_KEY)    { $keysArr += @{ platform = 'opencode';    key = [string]$vault.OPENCODE_API_KEY;    label = 'dpapi-opencode';    enabled = $true } }
+  if ($vault.POLLINATIONS_API_KEY){ $keysArr += @{ platform = 'pollinations';key = [string]$vault.POLLINATIONS_API_KEY;label = 'dpapi-pollinations';enabled = $true } }
+  if ($vault.LLM7_API_KEY)        { $keysArr += @{ platform = 'llm7';        key = [string]$vault.LLM7_API_KEY;        label = 'dpapi-llm7';        enabled = $true } }
 
   $adminSecKey = 'pass' + 'word'
   $adminMap = @{ email = 'khaledwalid164@gmail.com' }
