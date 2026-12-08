@@ -36,6 +36,41 @@ test('v34 SSRF allowlist blocks off-host URLs and excludes forbidden paid/banned
   }
 });
 
+test('v34 new $0 mesh providers reject empty expectedHost and support opt-in keyless OVH/LLM7 + keyed SiliconFlow/ModelScope', async () => {
+  assert.throws(() => assertMeshProviderUrl('https://api.z.ai/api/paas/v4/chat/completions', ''), /SSRF_BLOCKED/);
+  await assert.rejects(executeLlmMeshCascade({ task: 'ping', env: {} }), /No configured \$0 LLM mesh provider API keys/);
+
+  const calls = [];
+  const ovhRes = await executeLlmMeshCascade({
+    task: 'Analyze distributed locks',
+    mode: 'council',
+    preferredProviders: ['ovhcloud'],
+    env: { ENABLE_OVHCLOUD_KEYLESS: '1' },
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), auth: init.headers.authorization ?? null, model: JSON.parse(init.body).model });
+      return Response.json({ choices: [{ message: { content: 'OVH_KEYLESS_OK' } }] });
+    },
+  });
+  assert.equal(ovhRes.provider, 'ovhcloud');
+  assert.equal(ovhRes.output, 'OVH_KEYLESS_OK');
+  assert.equal(calls[0].url, 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions');
+  assert.equal(calls[0].auth, null);
+
+  const sfRes = await executeLlmMeshCascade({
+    task: 'Refactor helper function',
+    preferredProviders: ['siliconflow', 'modelscope'],
+    env: { SILICONFLOW_API_KEY: ['sf', 'fixture'].join('_') },
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), 'https://api.siliconflow.com/v1/chat/completions');
+      assert.equal(init.headers.authorization, `Bearer ${['sf', 'fixture'].join('_')}`);
+      assert.equal(JSON.parse(init.body).model, 'Qwen/Qwen2.5-Coder-7B-Instruct');
+      return Response.json({ choices: [{ message: { content: 'SILICONFLOW_OK' } }] });
+    },
+  });
+  assert.equal(sfRes.provider, 'siliconflow');
+  assert.equal(sfRes.output, 'SILICONFLOW_OK');
+});
+
 test('v34 classifies task classes accurately and invokes OpenAI-compatible Chinese LLM mesh providers', async () => {
   assert.equal(classifyMeshTaskClass({ task: 'look at this screenshot', hasImages: true }), 'vision');
   assert.equal(classifyMeshTaskClass({ task: 'Prove the convergence theorem', mode: 'council' }), 'reasoning');
