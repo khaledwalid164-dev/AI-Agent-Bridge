@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
+import telegramUserAnalytics from '../migrations/0003-telegram-user-analytics.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
@@ -38,6 +39,81 @@ function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+// Telegram User Intelligence Functions
+function redactUsername(username) {
+  if (!username || typeof username !== 'string') return 'unknown';
+  const parts = username.split('@');
+  if (parts.length < 2) return 'user****';
+  const name = parts[1];
+  if (name.length <= 2) return 'user****';
+  return `user****${name.slice(-2)}`;
+}
+
+function extractUserInterests(text, { category = 'general' } = {}) {
+  if (!text || typeof text !== 'string') return [];
+
+  // Simple interest extraction - can be enhanced with NLP
+  const interests = [];
+  const words = text.toLowerCase().split(/\s+/);
+  const stopWords = new Set(['the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are', 'was', 'were', 'be', 'been', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'can', 'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them']);
+
+  // Extract meaningful words (longer than 2 chars, not stop words)
+  const meaningfulWords = words.filter(word =>
+    word.length > 2 &&
+    !stopWords.has(word) &&
+    /^[a-z0-9_\-]+$/.test(word)
+  );
+
+  // Add topics based on patterns
+  meaningfulWords.forEach(word => {
+    if (word.length >= 4) {
+      interests.push({
+        topic: word,
+        category: category,
+        score: 1.0
+      });
+    }
+  });
+
+  // Special topic detection
+  if (text.toLowerCase().includes('code') || text.toLowerCase().includes('programming') || text.toLowerCase().includes('bug')) {
+    interests.push({ topic: 'programming', category: 'technical', score: 1.5 });
+  }
+  if (text.toLowerCase().includes('design') || text.toLowerCase().includes('ui') || text.toLowerCase().includes('ux')) {
+    interests.push({ topic: 'design', category: 'creative', score: 1.5 });
+  }
+  if (text.toLowerCase().includes('research') || text.toLowerCase().includes('analysis')) {
+    interests.push({ topic: 'research', category: 'academic', score: 1.5 });
+  }
+
+  return interests;
+}
+
+function classifyUserActivityCadence(user) {
+  const thirtyDayActivity = user.active_days_count >= 3;
+  const highFrequency = user.message_count >= 10;
+  const recentStreak = user.streak_days >= 7;
+
+  if (thirtyDayActivity || (recentStreak && highFrequency)) {
+    return 'always_active';
+  } else if (user.active_days_count >= 1 && user.message_count >= 3) {
+    return 'regular';
+  } else if (user.active_days_count >= 1 && user.message_count >= 2) {
+    return 'occasional';
+  } else {
+    return 'dormant';
+  }
+}
+
+function updatePreferredFormats(user, mediaType) {
+  const formats = user.preferred_formats_json ? JSON.parse(user.preferred_formats_json) : {};
+  if (!formats[mediaType]) {
+    formats[mediaType] = 0;
+  }
+  formats[mediaType]++;
+  return JSON.stringify(formats);
 }
 
 function initOAuthSchema(sql) {
@@ -367,6 +443,7 @@ export class BridgeState extends OAuthState {
     }
     this.ctx.storage.sql.exec(migrations);
     this.ctx.storage.sql.exec(slackInbox);
+    this.ctx.storage.sql.exec(telegramUserAnalytics);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS jobs (idempotency_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, decision_json TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, last_error TEXT, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS email_providers (provider TEXT PRIMARY KEY, daily_cap INTEGER NOT NULL, max_inflight INTEGER NOT NULL, inflight INTEGER NOT NULL DEFAULT 0, cooldown_until INTEGER NOT NULL DEFAULT 0);
@@ -466,8 +543,78 @@ export class BridgeState extends OAuthState {
     if (this.controlMode() === 'RUNNING') this.ctx.waitUntil?.(this.resumeCloudJobs(startupNow).catch(() => {}));
   }
 
+  recordTelegramUserActivity(activity = {}) {
+    const userId = String(activity.user_id ?? '').slice(0, 128);
+    const chatId = String(activity.chat_id ?? '').slice(0, 128);
+    if (!userId || !chatId) throw new Error('telegram user_id and chat_id are required');
+    const now = Number.isFinite(activity.timestamp) ? Math.trunc(activity.timestamp) : Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    const mediaType = ['text', 'photo', 'voice', 'audio', 'video', 'video_note', 'document', 'sticker'].includes(activity.media_type) ? activity.media_type : 'text';
+    const handleMasked = typeof activity.handle_masked === 'string' ? activity.handle_masked.slice(0, 64) : 'unknown';
+    const text = String(activity.text ?? '').slice(0, 12000);
+    const topics = extractUserInterests(text);
+    const eventId = String(activity.event_id ?? `tg-${userId}-${chatId}-${now}`).slice(0, 160);
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql.exec('SELECT * FROM telegram_users WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
+      const newDay = !existing || existing.last_active_day !== day;
+      const activeDays = Number(existing?.active_days_count ?? 0) + (newDay ? 1 : 0);
+      const streak = newDay && existing?.last_active_day === new Date(now - 86400000).toISOString().slice(0, 10)
+        ? Number(existing.streak_days ?? 0) + 1
+        : newDay ? 1 : Number(existing?.streak_days ?? 0);
+      const messageCount = Number(existing?.message_count ?? 0) + 1;
+      const formats = safeJsonParse(existing?.preferred_formats_json, {});
+      formats[mediaType] = Number(formats[mediaType] ?? 0) + 1;
+      const user = { last_seen_at: now, active_days_count: activeDays, streak_days: streak, message_count: messageCount };
+      const activityStatus = classifyUserActivityCadence(user);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO telegram_users(user_id,chat_id,handle_masked,first_seen_at,last_seen_at,message_count,active_days_count,last_active_day,streak_days,activity_status,preferred_formats_json,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET handle_masked=excluded.handle_masked,last_seen_at=excluded.last_seen_at,message_count=excluded.message_count,active_days_count=excluded.active_days_count,last_active_day=excluded.last_active_day,streak_days=excluded.streak_days,activity_status=excluded.activity_status,preferred_formats_json=excluded.preferred_formats_json,updated_at=excluded.updated_at`,
+        userId, chatId, handleMasked, existing?.first_seen_at ?? now, now, messageCount, activeDays, day, streak, activityStatus, JSON.stringify(formats), now,
+      );
+      this.ctx.storage.sql.exec('INSERT OR IGNORE INTO telegram_user_events(id,user_id,chat_id,media_type,topics_json,created_at) VALUES(?,?,?,?,?,?)', eventId, userId, chatId, mediaType, JSON.stringify(topics.map(topic => topic.topic)), now);
+      for (const topic of topics) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO telegram_user_interests(user_id,chat_id,topic,category,score,hit_count,last_seen_at) VALUES(?,?,?,?,?,?,?)
+           ON CONFLICT(user_id,chat_id,topic) DO UPDATE SET score=telegram_user_interests.score+excluded.score,hit_count=telegram_user_interests.hit_count+1,last_seen_at=excluded.last_seen_at,category=excluded.category`,
+          userId, chatId, topic.topic, topic.category, topic.score, 1, now,
+        );
+      }
+      return { activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays };
+    });
+  }
+
+  getTelegramUserAnalytics({ activity_status = null, topic = null, limit = 100 } = {}) {
+    const safeLimit = clampInt(limit, 100, 1, 500);
+    const clauses = [];
+    const args = [];
+    if (activity_status && ['always_active', 'regular', 'occasional', 'dormant'].includes(activity_status)) { clauses.push('u.activity_status=?'); args.push(activity_status); }
+    if (topic) { clauses.push('EXISTS (SELECT 1 FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id AND i.topic=?)'); args.push(String(topic).slice(0, 80).toLowerCase()); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return this.ctx.storage.sql.exec(`SELECT u.user_id,u.chat_id,u.handle_masked,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,(SELECT json_group_array(json_object('topic',i.topic,'category',i.category,'score',i.score,'hit_count',i.hit_count)) FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id) AS interests_json FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?`, ...args, safeLimit).toArray().map(row => ({ ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
+  }
+
+  getTelegramUserProfile(userId) {
+    const row = this.ctx.storage.sql.exec(`SELECT user_id,chat_id,handle_masked,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status,preferred_formats_json FROM telegram_users WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 1`, String(userId).slice(0, 128)).toArray()[0];
+    if (!row) return null;
+    const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC LIMIT 100', row.user_id, row.chat_id).toArray();
+    return { ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests };
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === '/analytics/users' && request.method === 'GET') {
+      if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
+      const activity_status = url.searchParams.get('activity_status');
+      const topic = url.searchParams.get('topic');
+      const limit = url.searchParams.get('limit');
+      return Response.json(this.getTelegramUserAnalytics({ activity_status, topic, limit }));
+    }
+    const profileMatch = url.pathname.match(/^\/analytics\/users\/([^/]+)$/);
+    if (profileMatch && request.method === 'GET') {
+      if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
+      const profile = this.getTelegramUserProfile(decodeURIComponent(profileMatch[1]));
+      return profile ? Response.json(profile) : Response.json({ error: 'not_found' }, { status: 404 });
+    }
     if (url.pathname === '/ws/daemon' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
       const active = this.activeDaemonSockets();
       while (active.length >= MAX_DAEMON_WS) {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { readFile } from 'node:fs/promises';
 import { deliverReplyTarget, handleIngress } from '../src/ingress.mjs';
 
 test('allowlisted Telegram update persists telegram reply target for eventual completion delivery', async () => {
@@ -22,8 +24,17 @@ test('allowlisted Telegram update persists telegram reply target for eventual co
   }, { waitUntil: promise => tasks.push(promise) });
   await Promise.all(tasks);
   assert.equal(response.status, 200);
-  assert.equal(dispatched.payload.reply_target, 'telegram:1234567');
-  assert.equal(dispatched.decision.reply_target, 'telegram:1234567');
+  assert.equal(dispatched.payload.reply_target, 'telegram:1234567:8');
+  assert.equal(dispatched.decision.reply_target, 'telegram:1234567:8');
+});
+
+test('Telegram analytics migration is valid SQLite and enforces composite user/chat ownership', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(await readFile(new URL('../migrations/0003-telegram-user-analytics.sql', import.meta.url), 'utf8'));
+  db.prepare(`INSERT INTO telegram_users(user_id,chat_id,first_seen_at,last_seen_at,updated_at) VALUES(?,?,?,?,?)`).run('u1', 'c1', 1, 1, 1);
+  db.prepare(`INSERT INTO telegram_user_events(id,user_id,chat_id,media_type,created_at) VALUES(?,?,?,?,?)`).run('e1', 'u1', 'c1', 'voice', 2);
+  assert.throws(() => db.prepare(`INSERT INTO telegram_user_events(id,user_id,chat_id,media_type,created_at) VALUES(?,?,?,?,?)`).run('e2', 'u1', 'c2', 'voice', 2));
+  db.close();
 });
 
 test('Telegram completion target sends a bounded status summary to the exact chat', async () => {
@@ -50,6 +61,18 @@ test('Telegram completion target sends a bounded status summary to the exact cha
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Telegram completion target includes reply message and forum thread identifiers', async () => {
+  const originalFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); };
+  try {
+    assert.deepEqual(await deliverReplyTarget({ env: { TELEGRAM_BOT_TOKEN: 'fixture-token' }, replyTarget: 'telegram:-99:12:34', idempotencyKey: 'tg-thread', taskSummary: '', resultSummary: 'done', ok: true }), { delivered: true, channel: 'telegram' });
+    assert.equal(sent[0].chat_id, '-99');
+    assert.equal(sent[0].reply_to_message_id, 12);
+    assert.equal(sent[0].message_thread_id, 34);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test('Slack failure completion honors the authorized reply target and thread', async () => {

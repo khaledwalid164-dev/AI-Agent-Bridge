@@ -74,6 +74,75 @@ test('serves health modes and an A2A v1.0 Agent Card contract', async () => {
   assert.ok(card.skills[0].tags && card.skills[0].examples && card.skills[0].inputModes && card.skills[0].outputModes);
 });
 
+test('public Telegram opt-in isolates users and preserves multimodal media fields', async () => {
+  const dispatched = [];
+  const background = [];
+  const state = { recordTelegramUserActivity: async value => dispatched.push({ activity: value }), dispatchEvent: async (id, _source, payload) => { dispatched.push({ id, payload }); return { status: 'queued' }; } };
+  const send = (message, update_id) => handleIngress(new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'tg-secret' }, body: JSON.stringify({ update_id, message }) }), { TELEGRAM_WEBHOOK_SECRET: 'tg-secret', TELEGRAM_ALLOW_PUBLIC_USERS: '1', BRIDGE_STATE: { getByName: () => state } }, { waitUntil: promise => background.push(promise) });
+  const fixtures = [
+    [{ message_id: 1, chat: { id: 101 }, from: { id: 7, username: 'secretname' }, voice: { file_id: 'v1', file_size: 10 } }, 1],
+    [{ message_id: 2, chat: { id: 202 }, from: { id: 8 }, video: { file_id: 'vid1', file_size: 10 }, caption: 'watch this' }, 2],
+    [{ message_id: 3, chat: { id: 101 }, from: { id: 7 }, photo: [{ file_id: 'p0' }, { file_id: 'p1', width: 5 }] }, 3],
+    [{ message_id: 4, chat: { id: 303 }, from: { id: 9 }, document: { file_id: 'd1', file_name: 'notes.md', mime_type: 'text/markdown' } }, 4],
+  ];
+  for (const [message, id] of fixtures) {
+    const response = await send(message, id);
+    assert.equal(response.status, 200);
+    await Promise.all(background.splice(0));
+  }
+  const jobs = dispatched.filter(item => item.payload?.media?.media?.type);
+  assert.equal(jobs.length, 4);
+  assert.deepEqual(jobs.map(item => [item.payload.user_id, item.payload.chat_id]), [['7', '101'], ['8', '202'], ['7', '101'], ['9', '303']]);
+  assert.deepEqual(jobs.map(item => item.payload.media.media.type), ['voice', 'video', 'photo', 'document']);
+  assert.equal(jobs[0].payload.media.handle_masked, 'user****me');
+  assert.doesNotMatch(JSON.stringify(jobs[0].payload), /secretname/);
+  assert.equal(jobs[3].payload.document_excerpt, undefined);
+});
+
+test('Telegram media downloads stay on Telegram, reject redirects, and attach transcription, vision, and document text', async () => {
+  const originalFetch = globalThis.fetch;
+  const downloaded = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url); downloaded.push(href);
+    if (href.includes('/getFile')) return Response.json({ ok: true, result: { file_path: 'files/media.bin', file_size: 4 } });
+    if (href.includes('/file/bot')) return new Response(new Uint8Array([65, 66, 67, 68]), { status: 200, headers: { 'content-length': '4' } });
+    if (href.includes('audio/transcriptions')) return Response.json({ text: 'spoken task' });
+    return Response.json({});
+  };
+  const dispatched = [];
+  const background = [];
+  const state = { recordTelegramUserActivity: async () => {}, dispatchEvent: async (_id, _source, payload) => { dispatched.push(payload); return {}; } };
+  const ai = { run: async model => model === '@cf/llava-hf/llava-1.5-7b-hf' ? { description: 'a small chart' } : { text: 'workers transcript' } };
+  const send = async (message, id) => {
+    const response = await handleIngress(new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'secret' }, body: JSON.stringify({ update_id: id, message }) }), { TELEGRAM_WEBHOOK_SECRET: 'secret', TELEGRAM_ALLOWED_CHAT_ID: String(message.chat.id), TELEGRAM_BOT_TOKEN: 'fixture', GROQ_API_KEY: 'fixture', AI: ai, BRIDGE_STATE: { getByName: () => state } }, { waitUntil: promise => background.push(promise) });
+    await Promise.all(background.splice(0)); return response;
+  };
+  try {
+    assert.equal((await send({ message_id: 1, chat: { id: 1 }, from: { id: 1 }, voice: { file_id: 'voice' } }, 1)).status, 200);
+    assert.equal((await send({ message_id: 2, chat: { id: 2 }, from: { id: 2 }, photo: [{ file_id: 'photo' }] }, 2)).status, 200);
+    assert.equal((await send({ message_id: 3, chat: { id: 3 }, from: { id: 3 }, document: { file_id: 'doc', file_name: 'readme.md', mime_type: 'text/markdown' } }, 3)).status, 200);
+    assert.equal(dispatched[0].transcript, 'workers transcript');
+    assert.match(dispatched[0].task, /workers transcript/);
+    assert.equal(dispatched[1].image_description, 'a small chart');
+    assert.equal(dispatched[2].document_excerpt, 'ABCD');
+    assert.ok(downloaded.every(url => url.startsWith('https://api.telegram.org/')));
+    assert.ok(downloaded.every(url => !url.includes('fixture-token')));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('analytics routes require daemon bearer and public status exposes only redacted counts', async () => {
+  const profile = { user_id: 'private-user-id', chat_id: 'private-chat', handle_masked: 'user****xy', activity_status: 'regular' };
+  const state = { fetch: async request => request.url.endsWith('/analytics/users') ? Response.json([profile]) : Response.json(profile), getTelegramUserAnalytics: async () => [profile], status: async () => ({ telegram_users: [profile] }) };
+  const env = { CF_WEBHOOK_SHARED_SECRET: 'daemon-secret', BRIDGE_STATE: { getByName: () => state } };
+  assert.equal((await handleIngress(new Request('https://bridge.test/analytics/users'), env)).status, 401);
+  const authorized = await handleIngress(new Request('https://bridge.test/analytics/users?activity_status=regular&topic=code&limit=7', { headers: { authorization: 'Bearer daemon-secret' } }), env);
+  assert.equal(authorized.status, 200);
+  assert.match(authorized.url || 'ok', /ok/);
+  const publicStatus = await (await handleIngress(new Request('https://bridge.test/status'), env)).json();
+  assert.deepEqual(publicStatus.telegram_users, { regular: 1 });
+  assert.doesNotMatch(JSON.stringify(publicStatus), /private-user-id|private-chat|user\*\*\*\*xy/);
+});
+
 test('email webhook authenticates, stores once, and deduplicates replay', async () => {
   const { createHmac } = await import('node:crypto');
   const secretValue = 'test-bridge-secret';

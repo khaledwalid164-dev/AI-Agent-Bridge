@@ -134,64 +134,122 @@ async function readRawBodySafely(request, limit = maxBytes) {
   }
 }
 
+function maskTelegramHandle(username) {
+  if (typeof username !== 'string' || !username) return 'unknown';
+  return `user****${username.slice(-2)}`;
+}
+
+function telegramMedia(message) {
+  const candidates = [
+    ['photo', message.photo?.at(-1)], ['voice', message.voice], ['audio', message.audio],
+    ['video', message.video], ['video_note', message.video_note], ['document', message.document], ['sticker', message.sticker],
+  ];
+  const [type, item] = candidates.find(([, value]) => value?.file_id) ?? ['text', null];
+  return { type, ...(item ? { file_id: item.file_id, file_unique_id: item.file_unique_id ?? null, file_size: item.file_size ?? null, mime_type: item.mime_type ?? null, file_name: item.file_name ?? null, width: item.width ?? null, height: item.height ?? null, duration: item.duration ?? null } : {}) };
+}
+
+async function readBoundedBytes(response, limit) {
+  if (!response.ok || response.status >= 300) return null;
+  const declared = Number(response.headers.get('content-length') ?? 0);
+  if (declared > limit) return null;
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const parts = []; let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) { await reader.cancel(); return null; }
+      parts.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(size); let offset = 0;
+  for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+  return bytes;
+}
+
+async function getTelegramMediaBytes(fileId, env) {
+  if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return null;
+  const token = String(env.TELEGRAM_BOT_TOKEN);
+  const metaUrl = new URL(`https://api.telegram.org/bot${token}/getFile`);
+  metaUrl.searchParams.set('file_id', fileId);
+  const metaResponse = await fetch(metaUrl, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+  const meta = metaResponse.ok && metaResponse.status < 300 ? await metaResponse.json().catch(() => null) : null;
+  const filePath = meta?.result?.file_path;
+  const size = Number(meta?.result?.file_size ?? 0);
+  if (typeof filePath !== 'string' || !/^[A-Za-z0-9_./-]{1,256}$/.test(filePath) || filePath.includes('..') || size > 2 * 1024 * 1024) return null;
+  const fileUrl = new URL(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  if (fileUrl.origin !== 'https://api.telegram.org') return null;
+  return readBoundedBytes(await fetch(fileUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }), 2 * 1024 * 1024);
+}
+
+async function processTelegramMedia(media, env) {
+  const result = { media };
+  const bytes = await getTelegramMediaBytes(media.file_id, env).catch(() => null);
+  if (!bytes) return result;
+  const isAudio = ['voice', 'audio', 'video_note'].includes(media.type);
+  if (isAudio) {
+    try {
+      if (env.AI?.run) {
+        const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: [...bytes] });
+        if (typeof transcription?.text === 'string') result.transcript = transcription.text.slice(0, 12000);
+      } else if (env.GROQ_API_KEY) {
+        const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
+        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(15000) });
+        if (res.ok && res.status < 300) result.transcript = String((await res.json().catch(() => ({}))).text ?? '').slice(0, 12000);
+      }
+    } catch {}
+  } else if (media.type === 'photo' || media.type === 'video') {
+    try {
+      if (env.AI?.run) {
+        const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...bytes], prompt: 'Describe this image briefly.' });
+        result.image_description = String(vision?.description ?? vision?.response ?? '').slice(0, 4000);
+      }
+    } catch {}
+  } else if (media.type === 'document') {
+    const type = String(media.mime_type ?? '').toLowerCase();
+    if (/^(text\/|application\/(json|csv|xml))/.test(type) || /\.(txt|json|csv|md|markdown)$/i.test(media.file_name ?? '')) {
+      result.document_excerpt = new TextDecoder().decode(bytes).slice(0, 12000);
+    } else if (type === 'application/pdf' || /\.pdf$/i.test(media.file_name ?? '')) {
+      const raw = new TextDecoder('latin1').decode(bytes);
+      const strings = [...raw.matchAll(/\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
+      if (strings.length) result.document_excerpt = strings.join(' ').slice(0, 12000);
+    }
+  }
+  return result;
+}
+
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   const message = update?.message;
-  if (!message || !env.TELEGRAM_ALLOWED_CHAT_ID || String(message.chat?.id ?? '') !== String(env.TELEGRAM_ALLOWED_CHAT_ID)) {
-    return;
-  }
-  let text = typeof message.text === 'string' ? message.text.trim() : '';
-  if (!text && message.voice?.file_id && env.TELEGRAM_BOT_TOKEN && env.GROQ_API_KEY) {
-    try {
-      const fileMetaRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(message.voice.file_id)}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (fileMetaRes.ok) {
-        const fileMeta = await fileMetaRes.json().catch(() => null);
-        const filePath = fileMeta?.result?.file_path;
-        const fileSize = Number(fileMeta?.result?.file_size ?? message.voice.file_size ?? 0);
-        if (typeof filePath === 'string' && /^[A-Za-z0-9_./-]{1,256}$/.test(filePath) && !filePath.includes('..') && fileSize <= 20 * 1024 * 1024) {
-          const audioRes = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${filePath}`, {
-            signal: AbortSignal.timeout(8000),
-          });
-          if (audioRes.ok) {
-            const audioBlob = await audioRes.blob();
-            if (audioBlob.size <= 20 * 1024 * 1024) {
-              const form = new FormData();
-              form.append('file', audioBlob, 'voice.ogg');
-              form.append('model', 'whisper-large-v3-turbo');
-              const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-                method: 'POST',
-                headers: { authorization: `Bearer ${env.GROQ_API_KEY}` },
-                body: form,
-                signal: AbortSignal.timeout(15000),
-              });
-              if (groqRes.ok) {
-                const groqJson = await groqRes.json().catch(() => null);
-                text = String(groqJson?.text ?? '').trim();
-              }
-            }
-          }
-        }
-      }
-    } catch {}
-  }
-  if (!text) return;
+  const chatId = String(message?.chat?.id ?? '');
+  const userId = String(message?.from?.id ?? 'unknown');
+  const allowlist = String(env.TELEGRAM_ALLOWED_CHAT_ID ?? '').split(',').map(v => v.trim()).filter(Boolean);
+  if (!message || !chatId || !(allowlist.includes(chatId) || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'))) return;
+  const media = telegramMedia(message);
+  const text = String(message.text ?? message.caption ?? '').trim();
+  const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
+  const task = [text, understood.transcript && `Transcript: ${understood.transcript}`, understood.image_description && `Image description: ${understood.image_description}`, understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
   const eventId = `tg-${update.update_id ?? message.message_id}`;
-  const prefix = extractCommandPrefix(text);
+  const prefix = extractCommandPrefix(task);
   const modeResolution = resolveUntrustedMode(prefix);
+  const threadId = message.message_thread_id == null ? null : String(message.message_thread_id);
+  const replyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
+  const mediaPayload = { ...understood, user_id: userId, chat_id: chatId, handle_masked: maskTelegramHandle(message.from?.username), message_thread_id: threadId };
+  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, handle_masked: mediaPayload.handle_masked, media_type: media.type, text: task, event_id: eventId });
   const decision = {
     mode: modeResolution.mode,
-    source: 'telegram-voice',
-    task: text,
+    source: 'telegram',
+    task,
     untrusted_source: true,
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
-    reply_target: `telegram:${message.chat.id}`,
+    reply_target: replyTarget,
   };
   const dispatched = await doState.dispatchEvent(
     eventId,
     'telegram',
-    { task: text, chat_id: message.chat.id, message_id: message.message_id, reply_target: `telegram:${message.chat.id}` },
+    { task, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, media: mediaPayload, ...(understood.transcript ? { transcript: understood.transcript } : {}), ...(understood.image_description ? { image_description: understood.image_description } : {}), ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}), reply_target: replyTarget },
     decision,
   );
   const pendingTelegram = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
@@ -204,6 +262,12 @@ export async function handleIngress(request, env, ctx = null) {
   const state = () => env.BRIDGE_STATE.getByName('project');
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
+
+  if (path === '/analytics/users' || path.startsWith('/analytics/users/')) {
+    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    return state().fetch(new Request(request.url, { method: 'GET', headers: { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}` } }));
+  }
 
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
   if (oauthResponse) return oauthResponse;
@@ -247,7 +311,9 @@ export async function handleIngress(request, env, ctx = null) {
       const full = await state().status();
       return Response.json({ ...full, ...(workerVersion ? { worker_version: workerVersion } : {}) });
     }
-    return Response.json({ ok: true, budget: '$0', ...(workerVersion ? { worker_version: workerVersion } : {}) });
+    const users = await state().getTelegramUserAnalytics?.({ limit: 500 }) ?? [];
+    const telegramUsers = users.reduce((counts, user) => { counts[user.activity_status] = (counts[user.activity_status] ?? 0) + 1; return counts; }, {});
+    return Response.json({ ok: true, budget: '$0', ...(Object.keys(telegramUsers).length ? { telegram_users: telegramUsers } : {}), ...(workerVersion ? { worker_version: workerVersion } : {}) });
   }
   if (request.method === 'GET' && path === '/admin/audits') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
