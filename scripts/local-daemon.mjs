@@ -254,7 +254,19 @@ export async function processOne(secret, options = {}) {
       throw new Error(`Bridge rejected job completion (${completion?.status ?? 'unacknowledged'})`);
     }
   } catch (completeErr) {
-    if (useAtomicPending) await removeFile(pendingFile, { force: true }).catch(() => {});
+    const message = String(completeErr?.message ?? completeErr);
+    const status = Number(completeErr?.status ?? /HTTP\s+(\d{3})\b/i.exec(message)?.[1]);
+    const rejected = (status >= 400 && status < 500) || /Bridge rejected job completion|Bridge did not acknowledge the expected job completion/.test(message);
+    if (rejected && useAtomicPending) await removeFile(pendingFile, { force: true }).catch(() => {});
+    if (useAtomicPending) {
+      if (rejected) {
+        completeErr.status = 'completion_rejected';
+        throw completeErr;
+      }
+      const result = { idempotency_key: job.idempotency_key, status: 'completion_unconfirmed', error: safeDiagnostic(message) };
+      await writeLog(`job=${String(job.idempotency_key).replace(/[\r\n]+/g, ' ')} result=${result.status} diagnostic=${result.error.replace(/[\r\n]+/g, ' ')}`);
+      return result;
+    }
     throw completeErr;
   }
   if (useAtomicPending && ok) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { processOne } from '../scripts/local-daemon.mjs';
@@ -137,4 +137,44 @@ test('daemon treats an unacknowledged completion as a failure', async () => {
     routeTask: async () => '',
     log: async () => assert.fail('A rejected completion cannot be logged as accepted'),
   }), /rejected job completion/);
+});
+
+test('script daemon retains pending output on uncertain completion outcomes', async t => {
+  const outputDir = await mkdtemp(path.join(process.cwd(), '.test-local-daemon-'));
+  t.after(() => rm(outputDir, { recursive: true, force: true }));
+  for (const [label, failure] of [
+    ['transport', Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })],
+    ['timeout', Object.assign(new Error('request timed out'), { name: 'TimeoutError' })],
+    ['http-5xx', Object.assign(new Error('HTTP 503'), { status: 503 })],
+  ]) {
+    const result = await processOne('fixture', {
+      request: async route => route === '/jobs/claim-next'
+        ? { job: { idempotency_key: `uncertain-${label}`, lease_token: 5, payload: { task: 'run' }, attempts: 1 } }
+        : Promise.reject(failure),
+      routeTask: async () => 'valid result', log: async () => {}, outputDir,
+    });
+    assert.equal(result.status, 'completion_unconfirmed');
+    const names = await readdir(outputDir);
+    assert.equal(names.length, 1);
+    assert.match(names[0], /\.pending$/);
+    await rm(path.join(outputDir, names[0]), { force: true });
+  }
+});
+
+test('script daemon deletes pending output on HTTP and acknowledgement rejection', async t => {
+  const outputDir = await mkdtemp(path.join(process.cwd(), '.test-local-daemon-'));
+  t.after(() => rm(outputDir, { recursive: true, force: true }));
+  for (const [label, rejectCompletion] of [
+    ['http-400', async () => { throw Object.assign(new Error('HTTP 400'), { status: 400 }); }],
+    ['http-409', async () => { throw Object.assign(new Error('HTTP 409'), { status: 409 }); }],
+    ['negative-ack', async () => ({ updated: false })],
+  ]) {
+    await assert.rejects(processOne('fixture', {
+      request: async route => route === '/jobs/claim-next'
+        ? { job: { idempotency_key: `rejected-${label}`, lease_token: 6, payload: { task: 'run' }, attempts: 1 } }
+        : rejectCompletion(),
+      routeTask: async () => 'valid result', log: async () => {}, outputDir,
+    }));
+    assert.deepEqual(await readdir(outputDir), []);
+  }
 });

@@ -326,8 +326,11 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       throw new Error('Bridge did not acknowledge the expected job completion');
     }
   } catch (error) {
-    if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
-    return { idempotency_key: key, status: 'completion_rejected', error: sanitizeProviderError(error?.message ?? error, [secret]) };
+    const message = String(error?.message ?? error);
+    const status = Number(error?.status ?? /HTTP\s+(\d{3})\b/i.exec(message)?.[1]);
+    const rejected = (status >= 400 && status < 500) || message.includes('Bridge did not acknowledge the expected job completion');
+    if (rejected && pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
+    return { idempotency_key: key, status: rejected ? 'completion_rejected' : 'completion_unconfirmed', error: sanitizeProviderError(message, [secret]) };
   }
   if (pendingFile) {
     try { await rename(pendingFile, finalFile); }

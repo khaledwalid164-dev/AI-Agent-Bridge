@@ -46,6 +46,36 @@ test('a missing or negative acknowledgement never promotes pending output', asyn
   }
 });
 
+test('uncertain completion retains pending output without promoting it', async t => {
+  for (const [label, failure] of [
+    ['transport', Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })],
+    ['timeout', Object.assign(new Error('request timed out'), { name: 'TimeoutError' })],
+    ['http-5xx', Object.assign(new Error('Bridge request failed: HTTP 503'), { status: 503 })],
+  ]) {
+    const outputDir = await fixture(t);
+    const result = await processClaimedJob({
+      secret: 'fixture', job: job('uncertain-' + label), route: route('valid result'), outputDir,
+      request: async () => { throw failure; },
+    });
+    assert.equal(result.status, 'completion_unconfirmed');
+    const names = await readdir(outputDir);
+    assert.equal(names.length, 1);
+    assert.match(names[0], /\.pending$/);
+  }
+});
+
+test('authoritative HTTP completion rejections delete pending output', async t => {
+  for (const status of [400, 409]) {
+    const outputDir = await fixture(t);
+    const result = await processClaimedJob({
+      secret: 'fixture', job: job('rejected-' + status), route: route('valid result'), outputDir,
+      request: async () => { throw Object.assign(new Error(`Bridge request failed: HTTP ${status}`), { status }); },
+    });
+    assert.equal(result.status, 'completion_rejected');
+    assert.deepEqual(await readdir(outputDir), []);
+  }
+});
+
 test('simultaneous outputs with equivalent sanitized names keep separate backups', async t => {
   const outputDir = await fixture(t);
   const results = await Promise.all(['key:one', 'key/one'].map((id, i) => processClaimedJob({
