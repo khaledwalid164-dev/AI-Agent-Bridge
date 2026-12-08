@@ -161,6 +161,9 @@ test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc
   t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 3 }));
   writeFileSync(path.join(repo, '.agents/SYSTEM_BLUEPRINT_A_TO_Z.md'), '# A-to-Z Blueprint\nLine two\nLine three\n');
   writeFileSync(path.join(repo, '.agents/SHORT.md'), 'only one line\n');
+  for (const name of ['id_dsa', 'id_ecdsa', 'id_ed25519_sk', 'secret.ppk']) {
+    writeFileSync(path.join(repo, name), 'private key material must not be readable\n');
+  }
   writeFileSync(path.join(repo, '.env'), 'SECRET=never-expose\n');
   const requests = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
@@ -170,13 +173,14 @@ test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc
     JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '../outside.txt' } } }),
     JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'live_sync_handoff', arguments: { repo, message: 'DSH synced full project context' } } }),
     JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: '.agents/SHORT.md', start_line: 50, max_lines: 2 } } }),
+    ...['id_dsa', 'id_ecdsa', 'id_ed25519_sk', 'secret.ppk'].map((keyPath, index) => JSON.stringify({ jsonrpc: '2.0', id: 8 + index, method: 'tools/call', params: { name: 'live_sync_read_doc', arguments: { repo, path: keyPath } } })),
   ].join('\n') + '\n';
   const proc = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/agent-live-sync.mjs'), '--mcp', '--harness=dsh'], {
     input: requests, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000,
   });
   assert.equal(proc.status, 0, proc.stderr);
   const responses = proc.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
-  assert.equal(responses.length, 7);
+  assert.equal(responses.length, 11);
   const toolNames = responses[0].result.tools.map(tool => tool.name);
   assert.ok(toolNames.includes('live_sync_project_brief'));
   assert.ok(toolNames.includes('live_sync_read_doc'));
@@ -196,6 +200,7 @@ test('mcp stdio mode serves live_sync_project_brief, confined live_sync_read_doc
   const logText = readFileSync(path.join(repo, '.agents/HANDOFF_LOG.md'), 'utf8');
   assert.match(logText, /DSH synced full project context/);
   assert.equal(JSON.parse(responses[6].result.content[0].text).end_line, 2);
+  for (const response of responses.slice(7)) assert.ok(response.error, 'must block SSH and PuTTY private key files');
 });
 
 test('mcp stdio mode supports live_sync_chat_post and live_sync_chat_read with secret redaction', async t => {

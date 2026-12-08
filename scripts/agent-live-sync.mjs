@@ -585,7 +585,7 @@ export async function runLiveSync({
   };
 }
 
-const BLOCKED_READ_DOC_RE = /(?:^|[\\/])(?:\.git|secrets|node_modules)(?:[\\/]|$)|\.(?:dpapi|key|pem|p12|pfx|jwk)$|(?:^|[\\/])\.env(?:\.|$)|credentials\.(?:ya?ml|json)$|id_(?:rsa|ed25519)/i;
+const BLOCKED_READ_DOC_RE = /(?:^|[\\/])(?:\.git|secrets|node_modules)(?:[\\/]|$)|\.(?:dpapi|key|pem|p12|pfx|jwk)$|(?:^|[\\/])\.env(?:\.|$)|credentials\.(?:ya?ml|json)$|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.(?:ppk)/i;
 
 function sanitizeSingleLineNote(raw) {
   return String(raw ?? '')

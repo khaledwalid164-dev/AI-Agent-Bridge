@@ -195,7 +195,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     finally { heartbeatInFlight = false; }
   };
   const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
-  const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY];
+  const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY, process.env.OPENROUTER_API_KEY, process.env.COHERE_API_KEY, process.env.CLOUDFLARE_AI_API_TOKEN, process.env.OPENAI_API_KEY];
   let result;
   try {
     result = await route(task, { provider, mode, signal: abortController.signal });

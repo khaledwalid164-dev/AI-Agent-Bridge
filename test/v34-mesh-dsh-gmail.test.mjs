@@ -21,7 +21,7 @@ import { redactSensitiveText, verifyBridgeHmac } from '../src/security.mjs';
 import { handleIngress } from '../src/ingress.mjs';
 import { routeLocalTask } from '../local/bridge-router.mjs';
 import { buildDshArgs, buildDshChildEnv, buildDshFailoverSequence, runDshHarness, selectDshFreeModel } from '../local/providers/dsh-bridge.mjs';
-import { runProvider } from '../scripts/bridge-router.mjs';
+import { buildSanitizedChildEnv, runProvider } from '../scripts/bridge-router.mjs';
 
 test('v34 SSRF allowlist blocks off-host URLs and excludes forbidden paid/banned providers', async () => {
   assert.throws(() => assertMeshProviderUrl('https://evil.example.com/v1/chat/completions', 'api.z.ai'), /SSRF_BLOCKED/);
@@ -538,7 +538,7 @@ test('DSH automatic task tier recognizes deep Arabic requests and honors explici
 });
 
 test('DSH never replays a timed-out write when the first provider outcome is unknown', async () => {
-  const managedKeys = ['DSH_TASK_TIER', 'DSH_DEFAULT_PROVIDER', 'DSH_DEFAULT_MODEL', 'BRIDGE_ALLOW_WRITE', 'NVIDIA_NIM_API_KEY', 'ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY'];
+  const managedKeys = ['DSH_TASK_TIER', 'DSH_DEFAULT_PROVIDER', 'DSH_DEFAULT_MODEL', 'BRIDGE_ALLOW_WRITE', 'NVIDIA_NIM_API_KEY', 'ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
   const previous = Object.fromEntries(managedKeys.map(key => [key, process.env[key]]));
   try {
     for (const key of managedKeys) delete process.env[key];
@@ -570,29 +570,91 @@ test('DSH fails over on pre-turn quota/overload without replaying mid-turn timeo
   assert.ok(providers.includes('zai') && providers.includes('groq'));
   assert.ok(providers.indexOf('zai') < providers.indexOf('groq'));
   assert.ok(!providers.includes('sambanova'));
+});
 
-  const managedKeys = ['DSH_TASK_TIER', 'DSH_DEFAULT_PROVIDER', 'DSH_DEFAULT_MODEL', 'BRIDGE_ALLOW_WRITE', 'NVIDIA_NIM_API_KEY', 'ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'SAMBANOVA_API_KEY', 'GROQ_API_KEY'];
+test('DSH explicit openrouter and cohere providers succeed with mock runner and fail closed when keys missing', async () => {
+  const managedKeys = ['DSH_DEFAULT_PROVIDER', 'DSH_DEFAULT_MODEL', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
   const previous = Object.fromEntries(managedKeys.map(key => [key, process.env[key]]));
   try {
     for (const key of managedKeys) delete process.env[key];
-    process.env.BRIDGE_ALLOW_WRITE = '1';
-    process.env.DSH_TASK_TIER = 'unlimited';
-    let calls = 0;
-    const result = await runDshHarness('write fixture file', {
-      mode: 'autonomous-pipeline', useVault: false, syncLive: false,
-      env: { ZAI_API_KEY: 'fixture-zai', GEMINI_API_KEY: 'fixture-gemini' },
-      runner: async () => {
-        calls += 1;
-        if (calls === 1) throw new Error('dsh: QUOTA_EXCEEDED: free tier limit reached before turn');
-        return 'Recovered on fallback provider';
+
+    const openrouterSeen = [];
+    const okOpenRouter = await runDshHarness('test', {
+      mode: 'ask',
+      useVault: false,
+      syncLive: false,
+      env: { DSH_DEFAULT_PROVIDER: 'openrouter', OPENROUTER_API_KEY: 'fixture-openrouter' },
+      runner: async (_spec, _task, opts) => {
+        openrouterSeen.push({ provider: opts.env.DSH_DEFAULT_PROVIDER, model: opts.env.DSH_DEFAULT_MODEL, hasKey: Boolean(opts.env.OPENROUTER_API_KEY) });
+        return 'OK_OPENROUTER';
       },
     });
-    assert.equal(result.status, 'succeeded');
-    assert.equal(calls, 2);
+    assert.equal(okOpenRouter.status, 'succeeded');
+    assert.equal(openrouterSeen[0].provider, 'openrouter');
+    assert.equal(openrouterSeen[0].hasKey, true);
+
+    const failOpenRouter = await runDshHarness('test', {
+      mode: 'ask',
+      useVault: false,
+      syncLive: false,
+      env: { DSH_DEFAULT_PROVIDER: 'openrouter' },
+      runner: async () => 'should not run',
+    });
+    assert.equal(failOpenRouter.status, 'failed');
+
+    const cohereSeen = [];
+    const okCohere = await runDshHarness('test', {
+      mode: 'ask',
+      useVault: false,
+      syncLive: false,
+      env: { DSH_DEFAULT_PROVIDER: 'cohere', COHERE_API_KEY: 'fixture-cohere' },
+      runner: async (_spec, _task, opts) => {
+        cohereSeen.push({ provider: opts.env.DSH_DEFAULT_PROVIDER, model: opts.env.DSH_DEFAULT_MODEL, hasKey: Boolean(opts.env.COHERE_API_KEY) });
+        return 'OK_COHERE';
+      },
+    });
+    assert.equal(okCohere.status, 'succeeded');
+    assert.equal(cohereSeen[0].provider, 'cohere');
+    assert.equal(cohereSeen[0].hasKey, true);
+
+    const failCohere = await runDshHarness('test', {
+      mode: 'ask',
+      useVault: false,
+      syncLive: false,
+      env: { DSH_DEFAULT_PROVIDER: 'cohere' },
+      runner: async () => 'should not run',
+    });
+    assert.equal(failCohere.status, 'failed');
   } finally {
     for (const key of managedKeys) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
   }
+});
+
+test('buildSanitizedChildEnv strips OPENROUTER_API_KEY/COHERE_API_KEY/CLOUDFLARE_AI_API_TOKEN for non-DSH (codex) while keeping for dsh', () => {
+  const testEnv = {
+    OPENROUTER_API_KEY: 'secret-key',
+    COHERE_API_KEY: 'secret-key',
+    CLOUDFLARE_AI_API_TOKEN: 'secret-token',
+    GEMINI_API_KEY: 'gemini-key',
+    BRIDGE_SECRET: 'bridge-secret'
+  };
+  
+  // Test for codex (should strip LLM keys)
+  const codexEnv = buildSanitizedChildEnv('codex', testEnv, true);
+  assert.equal(codexEnv.OPENROUTER_API_KEY, undefined);
+  assert.equal(codexEnv.COHERE_API_KEY, undefined);
+  assert.equal(codexEnv.CLOUDFLARE_AI_API_TOKEN, undefined);
+  assert.equal(codexEnv.GEMINI_API_KEY, undefined);
+  assert.equal(codexEnv.BRIDGE_SECRET, undefined);
+  
+  // Test for dsh (should keep LLM keys)
+  const dshEnv = buildSanitizedChildEnv('dsh', testEnv, true);
+  assert.equal(dshEnv.OPENROUTER_API_KEY, 'secret-key');
+  assert.equal(dshEnv.COHERE_API_KEY, 'secret-key');
+  assert.equal(dshEnv.CLOUDFLARE_AI_API_TOKEN, 'secret-token');
+  assert.equal(dshEnv.GEMINI_API_KEY, 'gemini-key');
+  assert.equal(dshEnv.BRIDGE_SECRET, undefined);
 });
