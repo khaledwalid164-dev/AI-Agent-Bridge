@@ -48,7 +48,7 @@ test('Kilo keyless access requires explicit opt-in', async () => {
   assert.equal(calls, 1);
 });
 
-test('add-vault-secret PowerShell self-check succeeds without touching the vault', () => {
+test('add-vault-secret PowerShell self-check succeeds without touching the vault', { skip: process.platform !== 'win32' }, () => {
   const result = spawnSync('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/add-vault-secret.ps1', '-SelfCheckOnly',
   ], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
