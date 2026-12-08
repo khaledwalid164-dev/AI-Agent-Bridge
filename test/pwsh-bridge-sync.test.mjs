@@ -14,6 +14,17 @@ test('PowerShell bridge helpers derive their default repository from the script 
     assert.doesNotMatch(scriptContent, /C:\\Users\\khale\\AI-Agent-Bridge/);
 });
 
+function buildMockNodeEnv(tempDir) {
+    const basePath = process.env.PATH || process.env.Path || '';
+    const pathext = process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD';
+    return {
+        ...process.env,
+        PATH: `${tempDir};${basePath}`,
+        Path: `${tempDir};${basePath}`,
+        PATHEXT: pathext,
+    };
+}
+
 test('WinPS 5.1 failing-node test', { skip: process.platform !== 'win32' }, () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'pwsh-bridge-sync-fail-'));
     const nodeCmdPath = join(tempDir, 'node.cmd');
@@ -31,7 +42,7 @@ test('WinPS 5.1 failing-node test', { skip: process.platform !== 'win32' }, () =
     `;
 
     try {
-        const stdout = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', env: { ...process.env, PATH: `${tempDir};${process.env.PATH}` } });
+        const stdout = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', env: buildMockNodeEnv(tempDir) });
         assert.match(stdout, /SEND:.*exited with code 1/);
         assert.match(stdout, /LOCK:.*exited with code 1/);
         assert.match(stdout, /SYNC:.*exited with code 1/);
@@ -57,7 +68,7 @@ test('WinPS 5.1 success-node test', { skip: process.platform !== 'win32' }, () =
     `;
 
     try {
-        const stdout = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', env: { ...process.env, PATH: `${tempDir};${process.env.PATH}` } });
+        const stdout = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', env: buildMockNodeEnv(tempDir) });
         assert.match(stdout, /MOCK_OK:/);
         assert.ok(stdout.split('MOCK_OK:').length >= 4, 'Expected at least 3 lines matching MOCK_OK:');
     } finally {
