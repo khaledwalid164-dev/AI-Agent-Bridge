@@ -151,4 +151,11 @@ test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate run
 
   const reviewYml = readFileSync(new URL('../.github/workflows/gemini-review.yml', import.meta.url), 'utf8');
   assert.match(reviewYml, /gemini_model:\s*'gemini-3\.5-flash-lite'/);
+  assert.match(reviewYml, /^\s*workflow_dispatch:/m);
+  assert.doesNotMatch(reviewYml, /^\s*(pull_request|repository_dispatch):/m);
+  assert.match(reviewYml, /confirm_external_diff_review == 'YES'/);
+
+  const mcpSrc = readFileSync(new URL('../src/mcp.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(mcpSrc, /from\s+['"]\.\/ingress\.mjs['"]/);
+  assert.match(mcpSrc, /from\s+['"]\.\/reply-delivery\.mjs['"]/);
 });

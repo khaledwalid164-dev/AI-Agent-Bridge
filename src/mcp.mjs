@@ -1,5 +1,5 @@
 import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
-import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './ingress.mjs';
+import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { redactSensitiveText } from './security.mjs';
 

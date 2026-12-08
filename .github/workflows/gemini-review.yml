@@ -1,13 +1,20 @@
 name: Free Gemini Diff Reviewer
 
 on:
-  pull_request:
-    types: [opened, synchronize]
-  repository_dispatch:
-    types: [bridge-review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to review manually'
+        required: true
+        type: string
+      confirm_external_diff_review:
+        description: 'Type YES to confirm sending this PR diff to Gemini API'
+        required: true
+        type: string
+        default: 'NO'
 
 concurrency:
-  group: gemini-review-${{ github.event.pull_request.number || github.event.client_payload.id || github.run_id }}
+  group: gemini-review-${{ inputs.pr_number || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -16,45 +23,63 @@ permissions:
 
 jobs:
   review:
-    if: github.actor != 'github-actions[bot]' && github.run_attempt <= 2 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.actor != 'github-actions[bot]' && github.run_attempt <= 2 && inputs.confirm_external_diff_review == 'YES' && inputs.pr_number != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GEMINI_CLI_TRUST_WORKSPACE: 'true'
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ inputs.pr_number }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Identify documentation-only pull requests
+      - name: Resolve same-repo PR metadata and diff scope
         id: review-scope
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Invalid pr_number: $PR_NUMBER" >&2
+            exit 1
+          fi
+          pr_json=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,baseRefOid,headRefOid,headRepository)
+          state=$(printf '%s' "$pr_json" | jq -r '.state')
+          base_sha=$(printf '%s' "$pr_json" | jq -r '.baseRefOid')
+          head_sha=$(printf '%s' "$pr_json" | jq -r '.headRefOid')
+          head_owner=$(printf '%s' "$pr_json" | jq -r '.headRepository.owner.login // ""')
+          head_name=$(printf '%s' "$pr_json" | jq -r '.headRepository.name // ""')
+          if [[ "$state" != "OPEN" || "${head_owner}/${head_name}" != "$GITHUB_REPOSITORY" ]]; then
+            echo 'Gemini review skipped: PR must be OPEN in the same repository.' >> "$GITHUB_STEP_SUMMARY"
+            echo "skip_review=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$base_sha" "$head_sha" || git fetch --no-tags origin "$base_sha" "$head_sha"
           paths=$(mktemp)
           trap 'rm -f "$paths"' EXIT
-          git diff --no-renames --name-only -z "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- > "$paths"
-          docs_only=false
+          git diff --no-renames --name-only -z "${base_sha}...${head_sha}" -- > "$paths"
+          docs_only=true
+          count=0
           while IFS= read -r -d '' path; do
+            count=$((count + 1))
             case "$path" in
-              docs/*.md|README.md|CHANGELOG.md|.agents/HANDOFF_LOG.md) docs_only=true ;;
+              docs/*.md|README.md|CHANGELOG.md|.agents/HANDOFF_LOG.md) ;;
               *) docs_only=false; break ;;
             esac
           done < "$paths"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          if [[ "$docs_only" == true ]]; then
-            echo 'Gemini review not run: documentation-only changes.' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$count" -eq 0 || "$docs_only" == true ]]; then
+            echo 'Gemini review not run: empty or documentation-only changes.' >> "$GITHUB_STEP_SUMMARY"
+            echo "skip_review=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_review=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Run clean-context Gemini CLI diff review
-        if: steps.review-scope.outputs.docs_only != 'true'
+        if: steps.review-scope.outputs.skip_review != 'true'
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           gemini_model: 'gemini-3.5-flash-lite'
           prompt: |
-            Review only the git diff for this PR or dispatch.
+            Review only the git diff for manually dispatched PR #${{ inputs.pr_number }}.
             Check SSRF, HMAC and replay flaws, bot loops, exposed secrets, and free-tier violations.
             Return concise severity-tagged findings with exact file and line references.
