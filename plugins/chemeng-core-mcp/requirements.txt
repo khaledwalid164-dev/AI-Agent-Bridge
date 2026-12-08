@@ -1,5 +1,5 @@
 fastmcp>=2.0.0
 CoolProp>=6.6.0
-cantera>=3.0.0
+cantera>=3.2.0
 thermo>=0.2.27
 chemicals>=1.1.5
