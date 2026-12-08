@@ -118,29 +118,31 @@ def reactor_ignition_delay(
 
     gas = ct.Solution(mechanism)
     gas.TPX = float(temp_k), float(pressure_pa), composition
-    reactor = ct.IdealGasConstPressureReactor(gas)
+    reactor = ct.IdealGasConstPressureReactor(gas, clone=True)
     sim = ct.ReactorNet([reactor])
     t_peak = 0.0
     max_dtemp_dt = 0.0
-    prev_t = float(gas.T)
+    prev_t = float(reactor.phase.T)
     prev_time = 0.0
     while sim.time < end_time_s:
         t_now = sim.step()
         dt = max(t_now - prev_time, 1e-12)
-        d_temp_dt = (gas.T - prev_t) / dt
+        reactor_temp = float(reactor.phase.T)
+        d_temp_dt = (reactor_temp - prev_t) / dt
         if d_temp_dt > max_dtemp_dt:
             max_dtemp_dt = d_temp_dt
             t_peak = t_now
-        prev_t = float(gas.T)
+        prev_t = reactor_temp
         prev_time = t_now
 
-    ignited = bool(max_dtemp_dt > 100.0 or (float(gas.T) - float(temp_k)) >= 200.0)
+    final_temp = float(reactor.phase.T)
+    ignited = bool(max_dtemp_dt > 100.0 or (final_temp - float(temp_k)) >= 200.0)
     result = {
         "backend": "Cantera",
         "mechanism": mechanism,
         "initial_temp_k": float(temp_k),
         "pressure_pa": float(pressure_pa),
-        "final_temp_k": float(gas.T),
+        "final_temp_k": final_temp,
         "ignition_delay_s": float(t_peak) if ignited else None,
         "ignited": ignited,
         "max_dtemp_dt_k_s": float(max_dtemp_dt),

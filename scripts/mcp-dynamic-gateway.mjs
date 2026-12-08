@@ -21,7 +21,7 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_control', server: 'ai-agent-bridge', description: 'Read or change emergency control mode (RUNNING|PAUSED|STOPPED).', parameters: { mode: 'string?' } },
   { name: 'search', server: 'ai-agent-bridge', description: 'Search Worker jobs and audit events by query.', parameters: { query: 'string' } },
   { name: 'fetch', server: 'ai-agent-bridge', description: 'Fetch full Worker job details by id.', parameters: { id: 'string' } },
-  { name: 'thermo_flash', server: 'chemeng-core-mcp', description: 'Compute SI thermodynamic state & enthalpy/entropy closure via CoolProp/thermo.', parameters: { fluid: 'string', temp_k: 'number', pressure_pa: 'number' } },
+  { name: 'thermo_flash', server: 'chemeng-core-mcp', description: 'Compute SI thermodynamic state via CoolProp.', parameters: { fluid: 'string', temp_k: 'number', pressure_pa: 'number' } },
   { name: 'reactor_ignition_delay', server: 'chemeng-core-mcp', description: 'Compute 0D constant-pressure reactor simulation via Cantera.', parameters: { mechanism: 'string', composition: 'string', temp_k: 'number', pressure_pa: 'number', end_time_s: 'number?' } },
   { name: 'chemical_identifiers', server: 'chemeng-core-mcp', description: 'Lookup CAS, molar mass (kg/mol), normal boiling point, and critical constants via chemicals.', parameters: { query: 'string' } },
   { name: 'verify_mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { inlet_streams: 'array', outlet_streams: 'array', heat_duty_w: 'number?', work_power_w: 'number?' } },

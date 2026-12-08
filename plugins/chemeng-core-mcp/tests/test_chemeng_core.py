@@ -44,6 +44,18 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.thermo_flash("Water", -10.0, 101325.0)
 
+    def test_reactor_ignition_delay_samples_reactor_state(self):
+        import importlib.util
+        if not importlib.util.find_spec("cantera"):
+            self.skipTest("Cantera is not installed")
+
+        result = SERVER.reactor_ignition_delay(
+            "h2o2.yaml", "H2:2, O2:1, N2:3.76", 1200.0, 101325.0, 0.005
+        )
+        self.assertEqual(result["backend"], "Cantera")
+        self.assertGreater(result["final_temp_k"], result["initial_temp_k"] + 200.0)
+        self.assertTrue(result["ignited"])
+
     def test_concurrent_artifacts_have_unique_paths(self):
         p1 = SERVER._write_run_artifact("flash", {"i": 1})
         p2 = SERVER._write_run_artifact("flash", {"i": 2})

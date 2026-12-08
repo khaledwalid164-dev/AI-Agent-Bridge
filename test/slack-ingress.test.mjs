@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { verifySlackEvent } from '../src/slack-ingress.mjs';
 
 const settings = { signingSecret: 'fixture', teamId: 'T1', appId: 'A1', channelId: 'C1' };
 const now = 1795828791000;
+test('Slack app manifest is valid JSON', async () => {
+  const source = await readFile(new URL('../local/slack/manifest.json', import.meta.url), 'utf8');
+  assert.doesNotThrow(() => JSON.parse(source));
+});
+
 const callback = {
   type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev1',
   event: { channel: 'C1', type: 'message', user: 'U1', ts: '1795828791.001', text: 'SENDER: INSTINCT' },
