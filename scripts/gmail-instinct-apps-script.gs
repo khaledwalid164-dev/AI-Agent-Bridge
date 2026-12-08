@@ -107,6 +107,11 @@ function pollInstinctBridge() {
   if (!webhookSecret) {
     throw new Error('Missing Script Property: CF_HMAC_SECRET');
   }
+  var parsedBridgeUrl;
+  try { parsedBridgeUrl = new URL(bridgeUrl); } catch (e) { throw new Error('Invalid BRIDGE_URL'); }
+  if (parsedBridgeUrl.protocol !== 'https:' || !/^(?:[a-z0-9-]+\.)*workers\.dev$/i.test(parsedBridgeUrl.hostname) || parsedBridgeUrl.username || parsedBridgeUrl.password || parsedBridgeUrl.pathname !== '/inbox' || parsedBridgeUrl.search || parsedBridgeUrl.hash) {
+    throw new Error('BRIDGE_URL must be an HTTPS Cloudflare Workers /inbox endpoint');
+  }
 
   var label = getOrCreateProcessedLabel();
   var threads = GmailApp.search(INSTINCT_QUERY, 0, 20);
@@ -136,6 +141,7 @@ function pollInstinctBridge() {
 
       var response = UrlFetchApp.fetch(bridgeUrl, {
         method: 'post',
+        followRedirects: false,
         contentType: 'application/json',
         headers: {
           'X-Bridge-Timestamp': ts,

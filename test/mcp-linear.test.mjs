@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import { handleIngress } from '../src/ingress.mjs';
+import { sha256Hex } from '../src/oauth-mcp.mjs';
 
 const bridgeSecret='bridge-test-secret';
 function req(body,headers={}){return new Request('https://bridge.test/mcp',{method:'POST',headers:{authorization:`Bearer ${bridgeSecret}`,accept:'application/json, text/event-stream','content-type':'application/json',...headers},body:JSON.stringify(body)});}
@@ -42,8 +43,31 @@ test('MCP initialize negotiates a supported protocol version',async()=>{
  assert.equal(res.status,200);const json=await res.json();assert.equal(json.result.protocolVersion,'2025-03-26');assert.deepEqual(json.result.capabilities,{tools:{}});assert.equal(json.result.serverInfo.version,'3.3.0');
 });
 test('MCP tools/list includes complete schemas',async()=>{
- const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_audit_list','bridge_control','search','fetch']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
+ const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_audit_list','bridge_telegram_user_analytics','bridge_telegram_user_profile','bridge_control','search','fetch']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
  assert.deepEqual(tools[1].inputSchema.required,['idempotency_key','task']);
+ assert.deepEqual(tools.find(t=>t.name==='bridge_telegram_user_analytics').inputSchema.properties,{activity_status:{type:'string',description:'Optional user activity status filter.'},limit:{type:'integer',minimum:1,maximum:50},topic:{type:'string',description:'Optional topic filter.'}});
+ assert.deepEqual(tools.find(t=>t.name==='bridge_telegram_user_profile').inputSchema.required,['user_id']);
+});
+
+test('Telegram analytics and profile route through BridgeState and mask email/token values', async () => {
+ const e=env();const paths=[];
+ e.BRIDGE_STATE.getByName=()=>({fetch:async request=>{paths.push(new URL(request.url).pathname+new URL(request.url).search);return Response.json({email:'alice@example.test',access_token:'raw-secret-token',name:'Alice'});}});
+ const analytics=await handleIngress(req({jsonrpc:'2.0',id:90,method:'tools/call',params:{name:'bridge_telegram_user_analytics',arguments:{activity_status:'active',limit:20,topic:'science'}}}),e);
+ const analyticsValue=JSON.parse((await analytics.json()).result.content[0].text);
+ assert.deepEqual(paths,['/analytics/users?activity_status=active&limit=20&topic=science']);
+ assert.equal(analyticsValue.email,'a***@example.test');assert.equal(analyticsValue.access_token,'[REDACTED]');
+ const profile=await handleIngress(req({jsonrpc:'2.0',id:91,method:'tools/call',params:{name:'bridge_telegram_user_profile',arguments:{user_id:'tg/a?b'}}}),e);
+ assert.equal((await profile.json()).result.content[0].text.includes('raw-secret-token'),false);
+ assert.equal(paths[1],'/analytics/users/tg%2Fa%3Fb');
+ const invalid=await handleIngress(req({jsonrpc:'2.0',id:92,method:'tools/call',params:{name:'bridge_telegram_user_analytics',arguments:{limit:51}}}),e);
+ assert.equal(JSON.parse((await invalid.json()).result.content[0].text).error,'limit must be an integer from 1 to 50');
+});
+
+test('Telegram profile enforces mcp:read scope', async () => {
+ const e=env();const oauthToken='ab_oauth_read-denied';
+ const state=e.BRIDGE_STATE.getByName();state.verifyOAuthToken=async hash=>hash===await sha256Hex(oauthToken)?{valid:true,scope:'mcp:write',audience:'https://bridge.test/mcp'}:{valid:false};
+ const response=await handleIngress(new Request('https://bridge.test/mcp',{method:'POST',headers:{authorization:`Bearer ${oauthToken}`,'content-type':'application/json',accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:93,method:'tools/call',params:{name:'bridge_telegram_user_profile',arguments:{user_id:'42'}}})}),e);
+ assert.equal(response.status,403);assert.match(response.headers.get('www-authenticate'),/scope="mcp:read"/);
 });
 test('MCP tools/call executes status, durable dispatch, provenance, release, and control',async()=>{
  const e=env();const status=await handleIngress(req({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'bridge_status'}}),e);assert.deepEqual(JSON.parse((await status.json()).result.content[0].text),{control_mode:'RUNNING',jobs:{queued:0},dead_letter:0,email:[],circuit_breakers:[]});
