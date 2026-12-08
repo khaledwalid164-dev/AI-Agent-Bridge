@@ -45,7 +45,7 @@ if (Test-Path -LiteralPath $vaultPath) {
   try {
     $parsed = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
     $nimAllowed = ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1')
-    $loadedKeys = @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FREELLMAPI_UNIFIED_KEY', 'OPENAI_API_KEY', 'GROQ_API_KEY')
+    $loadedKeys = @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FREELLMAPI_UNIFIED_KEY', 'OPENAI_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY', 'HF_TOKEN', 'OLLAMA_API_KEY', 'ROUTEWAY_API_KEY', 'BAZAARLINK_API_KEY', 'ORCAROUTER_API_KEY', 'UNOROUTER_API_KEY', 'AGNES_API_KEY', 'LONGCAT_API_KEY', 'CHEAPLLM_API_KEY', 'OVHCLOUD_API_KEY', 'LLM7_API_KEY')
     if ($nimAllowed) { $loadedKeys += 'NVIDIA_NIM_API_KEY' }
     foreach ($key in $loadedKeys) {
       $prop = $parsed.PSObject.Properties[$key]

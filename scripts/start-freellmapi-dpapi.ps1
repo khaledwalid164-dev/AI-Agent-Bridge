@@ -89,8 +89,26 @@ try {
   if ($vault.MODELSCOPE_API_KEY -and ($vault.MODELSCOPE_BOUND -eq '1')) {
     $keysArr += @{ platform = 'modelscope'; key = [string]$vault.MODELSCOPE_API_KEY; label = 'dpapi-modelscope'; enabled = $true }
   }
-  if ($vault.HF_TOKEN -and ($vault.HF_FREE_ENABLED -eq '1')) {
+  if (-not [string]::IsNullOrWhiteSpace([string]$vault.HF_TOKEN) -and ($vault.HF_FREE_ENABLED -ne '0')) {
     $keysArr += @{ platform = 'huggingface'; key = [string]$vault.HF_TOKEN; label = 'dpapi-huggingface'; enabled = $true }
+  }
+  $keysArr += @{ platform = 'kilo'; label = 'dpapi-kilo'; enabled = $true }
+  $keysArr += @{ platform = 'ovh'; label = 'dpapi-ovh'; enabled = $true }
+  if ($vault.AIHORDE_API_KEY) { $keysArr += @{ platform = 'aihorde'; key = [string]$vault.AIHORDE_API_KEY; label = 'dpapi-aihorde'; enabled = $true } }
+  else { $keysArr += @{ platform = 'aihorde'; label = 'dpapi-aihorde'; enabled = $true } }
+  $providerMappings = @{
+    MISTRAL_API_KEY = 'mistral'; ROUTEWAY_API_KEY = 'routeway'; BAZAARLINK_API_KEY = 'bazaarlink'
+    ORCAROUTER_API_KEY = 'orcarouter'; UNOROUTER_API_KEY = 'unorouter'; AGNES_API_KEY = 'agnes'
+    LONGCAT_API_KEY = 'longcat'; CHEAPLLM_API_KEY = 'cheapllm'; XKIRO_API_KEY = 'xkiro'
+    ANYAPI_API_KEY = 'anyapi'; POWERTOKENS_API_KEY = 'powertokens'; REQUESTY_API_KEY = 'requesty'
+    TAVILY_API_KEY = 'tavily'; EXA_API_KEY = 'exa'; FIRECRAWL_API_KEY = 'firecrawl'
+    PARALLEL_API_KEY = 'parallel'; BRAVE_API_KEY = 'brave'
+  }
+  foreach ($entry in $providerMappings.GetEnumerator()) {
+    $value = $vault.PSObject.Properties[$entry.Key]
+    if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value.Value)) {
+      $keysArr += @{ platform = $entry.Value; key = [string]$value.Value; label = "dpapi-$($entry.Value)"; enabled = $true }
+    }
   }
   if ($vault.OLLAMA_API_KEY)      { $keysArr += @{ platform = 'ollama';      key = [string]$vault.OLLAMA_API_KEY;      label = 'dpapi-ollama';      enabled = $true } }
   if ($vault.OPENCODE_API_KEY)    { $keysArr += @{ platform = 'opencode';    key = [string]$vault.OPENCODE_API_KEY;    label = 'dpapi-opencode';    enabled = $true } }

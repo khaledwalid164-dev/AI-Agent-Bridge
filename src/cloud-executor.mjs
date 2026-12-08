@@ -23,6 +23,17 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'llm7',
   'siliconflow',
   'modelscope',
+  'mistral',
+  'huggingface',
+  'ollama',
+  'routeway',
+  'bazaarlink',
+  'orcarouter',
+  'unorouter',
+  'agnes',
+  'longcat',
+  'cheapllm',
+  'kilo',
   'llm-mesh',
 ]);
 
