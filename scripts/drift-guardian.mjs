@@ -157,9 +157,14 @@ function checkAgents(repo, errors) {
 function checkWindowsEnv(invariant, env, errors) {
   if (process.platform !== 'win32') return;
   const prefix = (invariant.windowsWorkspacePrefix ?? 'E:\\AI-Workspace\\').replace(/\//g, '\\').toLowerCase();
+  const rootDir = prefix.replace(/\\+$/, '');
   for (const name of invariant.windowsWorkspaceEnv ?? []) {
     const value = env[name];
-    if (value && !path.win32.resolve(value).replace(/\//g, '\\').toLowerCase().startsWith(prefix)) errors.push(`${name} must point under E:\\AI-Workspace`);
+    if (!value) continue;
+    const resolved = path.win32.resolve(value).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    if (resolved !== rootDir && !resolved.startsWith(`${rootDir}\\`)) {
+      errors.push(`${name} must point under E:\\AI-Workspace`);
+    }
   }
 }
 
