@@ -19,6 +19,10 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'nvidia-nim',
   'sambanova',
   'groq',
+  'ovhcloud',
+  'llm7',
+  'siliconflow',
+  'modelscope',
   'llm-mesh',
 ]);
 
@@ -165,15 +169,21 @@ async function runWorkersAiDirect({ env, task, startedAt }) {
   throw new Error(`Workers AI failed: ${errors.join(' | ')}`);
 }
 
+function isMeshProviderEnabled(cfg, env = {}) {
+  if (!cfg) return false;
+  if (typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim()) return true;
+  return Boolean(cfg.allowKeyless && cfg.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
+}
+
 export function hasAnyMeshKey(env = {}) {
-  return Boolean(env.ZAI_API_KEY || env.COHERE_API_KEY || env.NVIDIA_NIM_API_KEY || env.SAMBANOVA_API_KEY || env.GROQ_API_KEY);
+  return Object.values(MESH_PROVIDER_CONFIGS).some(cfg => isMeshProviderEnabled(cfg, env));
 }
 
 export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false } = {}) {
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
-  if (target === 'zai' || target === 'cohere' || target === 'nvidia-nim' || target === 'sambanova' || target === 'groq') {
-    return Boolean(env[MESH_PROVIDER_CONFIGS[target].envKey] || (fallback && (hasAnyMeshKey(env) || env.AI)));
+  if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
+    return Boolean(isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[target], env) || (fallback && (hasAnyMeshKey(env) || env.AI)));
   }
   if (target === 'llm-mesh') {
     return Boolean(hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
@@ -208,12 +218,12 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     return runWorkersAiDirect({ env, task: job.task, startedAt });
   }
 
-  if (target === 'zai' || target === 'nvidia-nim' || target === 'sambanova' || target === 'groq') {
+  if (target !== 'cohere' && Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
     try {
       return await invokeOpenAiMeshProvider(target, { task: job.task, mode: job.mode || 'router', env, fetchImpl });
     } catch (meshErr) {
       if (job.fallback && hasAnyMeshKey(env)) {
-        const remaining = Object.keys(MESH_PROVIDER_CONFIGS).filter(id => id !== target && env[MESH_PROVIDER_CONFIGS[id].envKey]);
+        const remaining = Object.keys(MESH_PROVIDER_CONFIGS).filter(id => id !== target && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env));
         if (remaining.length > 0) {
           try {
             return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: remaining, fetchImpl });

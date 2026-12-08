@@ -86,8 +86,13 @@ try {
   }
   if ($vault.NVIDIA_NIM_API_KEY)  { $keysArr += @{ platform = 'nvidia';      key = [string]$vault.NVIDIA_NIM_API_KEY;  label = 'dpapi-nvidia';      enabled = $true } }
   if ($vault.SILICONFLOW_API_KEY) { $keysArr += @{ platform = 'siliconflow'; key = [string]$vault.SILICONFLOW_API_KEY; label = 'dpapi-siliconflow'; enabled = $true } }
-  if ($vault.MODELSCOPE_API_KEY)  { $keysArr += @{ platform = 'modelscope';  key = [string]$vault.MODELSCOPE_API_KEY;  label = 'dpapi-modelscope';  enabled = $true } }
-  if ($vault.HF_TOKEN)            { $keysArr += @{ platform = 'huggingface'; key = [string]$vault.HF_TOKEN;            label = 'dpapi-huggingface'; enabled = $true } }
+  if ($vault.MODELSCOPE_API_KEY -and ($vault.MODELSCOPE_BOUND -eq '1')) {
+    $keysArr += @{ platform = 'modelscope'; key = [string]$vault.MODELSCOPE_API_KEY; label = 'dpapi-modelscope'; enabled = $true }
+  }
+  if ($vault.HF_TOKEN -and ($vault.HF_FREE_ENABLED -eq '1')) {
+    $keysArr += @{ platform = 'huggingface'; key = [string]$vault.HF_TOKEN; label = 'dpapi-huggingface'; enabled = $true }
+  }
+  if ($vault.OLLAMA_API_KEY)      { $keysArr += @{ platform = 'ollama';      key = [string]$vault.OLLAMA_API_KEY;      label = 'dpapi-ollama';      enabled = $true } }
   if ($vault.OPENCODE_API_KEY)    { $keysArr += @{ platform = 'opencode';    key = [string]$vault.OPENCODE_API_KEY;    label = 'dpapi-opencode';    enabled = $true } }
   if ($vault.POLLINATIONS_API_KEY){ $keysArr += @{ platform = 'pollinations';key = [string]$vault.POLLINATIONS_API_KEY;label = 'dpapi-pollinations';enabled = $true } }
   if ($vault.LLM7_API_KEY)        { $keysArr += @{ platform = 'llm7';        key = [string]$vault.LLM7_API_KEY;        label = 'dpapi-llm7';        enabled = $true } }
@@ -112,11 +117,20 @@ try {
 }
 
 if ($Detached) {
-  $proc = Start-Process -FilePath 'node' -ArgumentList @($entry) -WorkingDirectory $freellmapiRoot -WindowStyle Hidden -PassThru
+  $childCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
+  $pidOut = $null
+  try {
+    $cim = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $childCmd }
+    if ($cim -and $cim.ReturnValue -eq 0) { $pidOut = $cim.ProcessId }
+  } catch {}
+  if (-not $pidOut) {
+    $proc = Start-Process -FilePath 'node' -ArgumentList @($entry) -WorkingDirectory $freellmapiRoot -WindowStyle Hidden -PassThru
+    $pidOut = $proc.Id
+  }
   $deadline = (Get-Date).AddSeconds(20)
   while ((Get-Date) -lt $deadline) {
     if (Test-FreeLlmApiListening -TargetPort $Port) {
-      Write-Output "FreeLLMAPI ready on 127.0.0.1:$Port (pid=$($proc.Id))"
+      Write-Output "FreeLLMAPI ready on 127.0.0.1:$Port (pid=$pidOut)"
       exit 0
     }
     Start-Sleep -Milliseconds 300

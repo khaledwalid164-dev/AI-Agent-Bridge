@@ -194,6 +194,20 @@ test('v34 cloud-executor exposes $0 Chinese LLM mesh targets and routes llm-mesh
   });
   assert.equal(res.provider, 'nvidia-nim');
   assert.equal(res.output, 'NIM_CLOUD_OK');
+
+  assert.equal(isCloudEligible({ targetAgent: 'ovhcloud', env: { ENABLE_OVHCLOUD_KEYLESS: '1' } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'siliconflow', env: { SILICONFLOW_API_KEY: ['sf', 'key'].join('_') } }), true);
+  const ovhDirect = await executeOnCloud({
+    env: { ENABLE_OVHCLOUD_KEYLESS: '1' },
+    job: { task: 'Reply OVH_CLOUD_DIRECT_OK', mode: 'ask', target_agent: 'ovhcloud', fallback: false },
+    fetchImpl: async (url, init) => {
+      assert.equal(new URL(url).hostname, 'oai.endpoints.kepler.ai.cloud.ovh.net');
+      assert.equal(init.headers.authorization, undefined);
+      return Response.json({ choices: [{ message: { content: 'OVH_CLOUD_DIRECT_OK' } }] });
+    },
+  });
+  assert.equal(ovhDirect.provider, 'ovhcloud');
+  assert.equal(ovhDirect.output, 'OVH_CLOUD_DIRECT_OK');
 });
 
 test('v34 DSH adapter enforces read-only flags, E-drive DSH_HOME, telemetry off, and strips bridge secrets', async () => {
