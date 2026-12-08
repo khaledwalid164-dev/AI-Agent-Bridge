@@ -14,6 +14,7 @@ export const DSH_BYOK_KEYS = Object.freeze([
   'COHERE_API_KEY',
   'CLOUDFLARE_AI_API_TOKEN',
   'CLOUDFLARE_ACCOUNT_ID',
+  'FREELLMAPI_UNIFIED_KEY',
   'OPENAI_API_KEY',
   'SAMBANOVA_API_KEY',
   'GROQ_API_KEY',
@@ -251,9 +252,8 @@ export async function runDshHarness(task, {
     openrouter: 'OPENROUTER_API_KEY',
     cohere: 'COHERE_API_KEY',
     'cloudflare-ai': 'CLOUDFLARE_AI_API_TOKEN',
+    freellmapi: 'FREELLMAPI_UNIFIED_KEY',
     openai: 'OPENAI_API_KEY',
-    openrouter: 'OPENROUTER_API_KEY',
-    cohere: 'COHERE_API_KEY',
   };
   const explicitProvider = mergedExtraEnv.DSH_DEFAULT_PROVIDER || baseEnv.DSH_DEFAULT_PROVIDER || '';
   const explicitModel = mergedExtraEnv.DSH_DEFAULT_MODEL || baseEnv.DSH_DEFAULT_MODEL || '';
