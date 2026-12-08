@@ -907,9 +907,11 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
     const fuzzedJobs = rig.doInstance.listJobs({ limit: 'NaN', offset: 1e308, status: { toString: 1 }, provider: [] });
     assert.equal(fuzzedJobs.limit, 50);
     assert.equal(fuzzedJobs.offset, 1_000_000);
+    assert.equal(rig.doInstance.listJobs({ limit: 1_000_000 }).limit, 100);
     const fuzzedAudits = rig.doInstance.listAudits({ limit: -9, offset: 1.5, eventType: { a: 1 } });
     assert.equal(fuzzedAudits.limit, 1);
     assert.equal(fuzzedAudits.offset, 1);
+    assert.equal(rig.doInstance.listAudits({ limit: 1_000_000 }).limit, 100);
 
     // Extended false-success variants + SQLite trigger enforcement
     await rig.postJson('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'fs-var-1', task: 'test', target_agent: 'codex' } } }, { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json' });

@@ -150,7 +150,11 @@ test('parseArgs normalizes ops/linear aliases and parallel-research/autonomous-p
     },
   });
   assert.equal(calls.length, 3);
+  assert.match(calls[0], /design column/);
+  assert.match(calls[1], /ok:1/);
+  assert.match(calls[2], /ok:2/);
   assert.match(pipeline.output, /### Plan[\s\S]*### Execution[\s\S]*### Verification/);
+  assert.match(pipeline.output, /### Plan[\s\S]*ok:1[\s\S]*### Execution[\s\S]*ok:2[\s\S]*### Verification[\s\S]*ok:3/);
 
   const failoverCooldown = path.join(TEST_TEMP_DIR, `cooldown-failover-${Date.now()}.json`);
   try {

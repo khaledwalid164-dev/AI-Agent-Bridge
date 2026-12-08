@@ -39,6 +39,11 @@ function fixture() {
       const entry = tokens.get(hash);
       return entry && !entry.revoked && entry.expiresAt > new Date().toISOString() ? { valid: true, client_id: entry.clientId, scope: entry.scope, audience: entry.audience } : { valid: false };
     },
+    revokeOAuthToken: async ({ tokenHash }) => {
+      const entry = tokens.get(tokenHash);
+      if (entry) entry.revoked = true;
+      return { ok: true, revoked: Boolean(entry) };
+    },
     status: async () => ({ control_mode: 'RUNNING', jobs: { queued: jobs.size } }),
     recordSecurityEvent: async (event, source, details) => { securityEvents.push({ event, source, details }); return { recorded: true }; },
     listJobs: async () => [...jobs.values()],
@@ -180,7 +185,10 @@ test('issued OAuth token invokes MCP tools and revoked token receives metadata c
   assert.equal((await mcp('bridge_dispatch', { idempotency_key: key, task: 'test task' })).status, 'queued');
   assert.ok((await mcp('search', { query: key })).results.some(result => result.id === key));
   assert.equal((await mcp('fetch', { id: key })).id, key);
-  f.tokens.get(await sha256Hex(issued.access_token)).revoked = true;
+  const revoke = await f.postJson('/oauth/revoke', { token: issued.access_token, token_type_hint: 'access_token' });
+  assert.equal(revoke.status, 200);
+  assert.deepEqual(await revoke.json(), { revoked: true });
+  assert.equal(f.tokens.get(await sha256Hex(issued.access_token)).revoked, true);
   const revoked = await f.call('/mcp', { method: 'POST', headers: { authorization: `Bearer ${issued.access_token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) });
   assert.equal(revoked.status, 401);
   assert.equal(revoked.headers.get('www-authenticate'), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
