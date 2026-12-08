@@ -64,6 +64,27 @@ test('uncertain completion retains pending output without promoting it', async t
   }
 });
 
+test('explicit heartbeat rejection aborts provider work and prevents completion', async () => {
+  const calls = [];
+  let providerAborted = false;
+  const result = await processClaimedJob({
+    secret: 'fixture', job: job('heartbeat-rejected'), heartbeatMs: 1,
+    request: async endpoint => {
+      calls.push(endpoint);
+      if (endpoint === '/jobs/heartbeat') return { ok: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
+      if (endpoint === '/jobs/complete') return accepted();
+      return {};
+    },
+    route: async (_task, { signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => { providerAborted = true; resolve({ status: 'succeeded', provider: 'codex', output: 'late result' }); }, { once: true });
+    }),
+  });
+  assert.equal(providerAborted, true);
+  assert.equal(result.status, 'stale_lease');
+  assert.ok(calls.includes('/jobs/heartbeat'));
+  assert.ok(!calls.includes('/jobs/complete'));
+});
+
 test('authoritative HTTP completion rejections delete pending output', async t => {
   for (const status of [400, 409]) {
     const outputDir = await fixture(t);

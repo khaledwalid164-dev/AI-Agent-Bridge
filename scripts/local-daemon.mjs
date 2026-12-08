@@ -6,15 +6,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readVaultSecret } from './lib/vault-secret.mjs';
+import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const defaultWorkspace = process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.homedir(), 'ai-workspace');
-const root = process.env.BRIDGE_CONNECT_DIR ?? path.join(defaultWorkspace, 'connect');
-const logDir = process.env.BRIDGE_LOG_DIR ?? path.join(defaultWorkspace, 'logs');
-const stateDir = process.env.BRIDGE_STATE_DIR ?? path.join(defaultWorkspace, 'state');
-const tempDir = process.env.BRIDGE_TEMP_DIR ?? path.join(defaultWorkspace, 'tmp');
-const outputDir = process.env.BRIDGE_OUTPUT_DIR ?? path.join(defaultWorkspace, 'outputs');
-const npmCacheDir = process.env.NPM_CONFIG_CACHE ?? path.join(defaultWorkspace, 'npm-cache');
+function configuredWorkspaceDir(variable, leaf) {
+  const fallback = path.join(defaultWorkspace, leaf);
+  const configured = process.env[variable];
+  if (!configured || process.platform !== 'win32') return configured ?? fallback;
+  const resolved = path.win32.resolve(configured);
+  const relative = path.win32.relative(defaultWorkspace, resolved);
+  return relative === '' || (!relative.startsWith('..\\') && relative !== '..' && !path.win32.isAbsolute(relative)) ? resolved : fallback;
+}
+const root = configuredWorkspaceDir('BRIDGE_CONNECT_DIR', 'connect');
+const logDir = configuredWorkspaceDir('BRIDGE_LOG_DIR', 'logs');
+const stateDir = configuredWorkspaceDir('BRIDGE_STATE_DIR', 'state');
+const tempDir = configuredWorkspaceDir('BRIDGE_TEMP_DIR', 'tmp');
+const outputDir = configuredWorkspaceDir('BRIDGE_OUTPUT_DIR', 'outputs');
+const npmCacheDir = configuredWorkspaceDir('NPM_CONFIG_CACHE', 'npm-cache');
 const logPath = path.join(logDir, 'daemon.log');
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_LOG_BACKUPS = 3;
@@ -49,19 +58,20 @@ async function log(message) {
   await appendFile(logPath, `${new Date().toISOString()} ${message}\n`, 'utf8');
 }
 
-function safeDiagnostic(value) {
-  return String(value ?? 'unknown')
-    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
-    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
-    .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
-    .replace(/\b(?:ghp_|github_pat_|ntn_|sk-)[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]')
-    .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
-    .replace(/(api[_-]?key|secret|token)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[REDACTED]')
-    .trim()
-    .slice(-2048);
+function safeDiagnostic(value, secrets = []) {
+  return sanitizeProviderError(value ?? 'unknown', [
+    ...secrets,
+    process.env.BRIDGE_SECRET,
+    process.env.BRIDGE_MASTER_TOKEN,
+    process.env.OPENAI_API_KEY,
+    process.env.GEMINI_API_KEY,
+    process.env.ZAI_API_KEY,
+    process.env.GROQ_API_KEY,
+    process.env.COHERE_API_KEY,
+    process.env.OPENROUTER_API_KEY,
+    process.env.CLOUDFLARE_AI_API_TOKEN,
+    process.env.FREELLMAPI_UNIFIED_KEY,
+  ], 2048).trim();
 }
 
 function parseRouterJson(stdout) {
@@ -103,12 +113,15 @@ async function request(route, secret, body = {}) {
 }
 
 export async function processOne(secret, options = {}) {
+  const diagnostic = value => safeDiagnostic(value, [secret]);
   const call = options.request ?? request;
   const makeDir = options.mkdir ?? mkdirDefault;
   const saveFile = options.writeFile ?? writeFileDefault;
   const renameFile = options.rename ?? renameDefault;
   const removeFile = options.rm ?? rmDefault;
   const writeLog = options.log ?? log;
+  const scheduleInterval = options.setInterval ?? setInterval;
+  const cancelInterval = options.clearInterval ?? clearInterval;
   const targetAgent = options.targetAgent ?? process.env.BRIDGE_AGENT_NAME ?? null;
   const claimBody = targetAgent ? { target_agent: targetAgent } : {};
   const claimed = await call('/jobs/claim-next', secret, claimBody);
@@ -123,7 +136,8 @@ export async function processOne(secret, options = {}) {
     if (heartbeatInFlight || leaseLost || job.lease_token === undefined || job.lease_token === null) return;
     heartbeatInFlight = true;
     try {
-      await call('/jobs/heartbeat', secret, { job_id: job.idempotency_key, lease_token: job.lease_token, extend_seconds: 180 });
+      const renewed = await call('/jobs/heartbeat', secret, { job_id: job.idempotency_key, lease_token: job.lease_token, extend_seconds: 180 });
+      if (renewed?.ok !== true) leaseLost = true;
     } catch {
       leaseLost = true;
     } finally {
@@ -131,7 +145,7 @@ export async function processOne(secret, options = {}) {
     }
   };
   const hbTimer = job.lease_token !== undefined && job.lease_token !== null
-    ? setInterval(() => { void sendHeartbeat(); }, heartbeatMs)
+    ? scheduleInterval(() => { void sendHeartbeat(); }, heartbeatMs)
     : null;
   let ok = false;
   let blocked = false;
@@ -186,8 +200,8 @@ export async function processOne(secret, options = {}) {
       provider = typeof routed.provider === 'string' ? routed.provider : null;
       const exitCode = routed.exit_code ?? routed.exitCode;
       if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) {
-        errorDetails = { provider, stage: 'local-exec', exit_code: Number(exitCode), stderr_tail: safeDiagnostic(routed.stderr ?? output).slice(0, 800) };
-        throw new Error(safeDiagnostic(routed.error || `Provider exited with status ${exitCode}: ${output}`));
+        errorDetails = { provider, stage: 'local-exec', exit_code: Number(exitCode), stderr_tail: diagnostic(routed.stderr ?? output).slice(0, 800) };
+        throw new Error(diagnostic(routed.error || `Provider exited with status ${exitCode}: ${output}`));
       }
       if (routed.ok === false || routed.approved === false || routed.status === 'blocked') {
         throw new Error(String(routed.error ?? routed.feedback ?? 'Provider did not approve the task'));
@@ -198,24 +212,24 @@ export async function processOne(secret, options = {}) {
     if (!output.trim()) throw new Error('Router returned empty output');
     const cleanedOut = output.replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '').trim();
     if (RUNTIME_FAILURE_RE.test(cleanedOut) || /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im.test(cleanedOut) || /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(cleanedOut)) {
-      throw new Error(`Router returned provider runtime error: ${safeDiagnostic(cleanedOut)}`);
+      throw new Error(`Router returned provider runtime error: ${diagnostic(cleanedOut)}`);
     }
     const fencedJson = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(cleanedOut);
     const envelopeText = (fencedJson?.[1] ?? cleanedOut).trim();
     try {
       const parsedOut = JSON.parse(envelopeText);
       if (parsedOut === null || parsedOut === '' || (Array.isArray(parsedOut) && parsedOut.length === 0) || (typeof parsedOut === 'object' && !Array.isArray(parsedOut) && (Object.keys(parsedOut).length === 0 || parsedOut.approved === false || parsedOut.ok === false || (parsedOut.error != null && parsedOut.error !== false && String(parsedOut.error).trim() !== '')))) {
-        throw new Error(`Provider envelope declined or reported failure: ${safeDiagnostic(envelopeText)}`);
+        throw new Error(`Provider envelope declined or reported failure: ${diagnostic(envelopeText)}`);
       }
     } catch (jsonErr) {
       if (jsonErr instanceof Error && jsonErr.message.startsWith('Provider envelope')) throw jsonErr;
     }
     ok = true;
   } catch (cause) {
-    error = safeDiagnostic(cause?.message ?? cause);
+    error = diagnostic(cause?.message ?? cause);
     blocked = /No diff was produced|did not approve|refusing implicit approval|runtime provisioning service/i.test(error);
   } finally {
-    if (hbTimer) clearInterval(hbTimer);
+    if (hbTimer) cancelInterval(hbTimer);
   }
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return false;
@@ -231,7 +245,7 @@ export async function processOne(secret, options = {}) {
       await saveFile(pendingFile, `# Bridge task result\n\nTask: ${task}\n\n${output}\n`, 'utf8');
     } catch (ioErr) {
       ok = false;
-      error = safeDiagnostic(ioErr?.message ?? ioErr);
+      error = diagnostic(ioErr?.message ?? ioErr);
     }
   }
   const latencyMs = Date.now() - startedAt;
@@ -263,7 +277,7 @@ export async function processOne(secret, options = {}) {
         completeErr.status = 'completion_rejected';
         throw completeErr;
       }
-      const result = { idempotency_key: job.idempotency_key, status: 'completion_unconfirmed', error: safeDiagnostic(message) };
+      const result = { idempotency_key: job.idempotency_key, status: 'completion_unconfirmed', error: diagnostic(message) };
       await writeLog(`job=${String(job.idempotency_key).replace(/[\r\n]+/g, ' ')} result=${result.status} diagnostic=${result.error.replace(/[\r\n]+/g, ' ')}`);
       return result;
     }
@@ -274,11 +288,11 @@ export async function processOne(secret, options = {}) {
       await renameFile(pendingFile, finalFile);
     } catch (promotionError) {
       await removeFile(pendingFile, { force: true }).catch(() => {});
-      throw new Error(`Bridge accepted completion but output promotion failed: ${safeDiagnostic(promotionError?.message ?? promotionError)}`);
+      throw new Error(`Bridge accepted completion but output promotion failed: ${diagnostic(promotionError?.message ?? promotionError)}`);
     }
   }
   const safeKey = String(job.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
-  await writeLog(`job=${safeKey} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${safeDiagnostic(error).replace(/[\r\n]+/g, ' ')}`}`);
+  await writeLog(`job=${safeKey} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${diagnostic(error).replace(/[\r\n]+/g, ' ')}`}`);
   return true;
 }
 

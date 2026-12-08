@@ -11,6 +11,45 @@ export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
 export const semaphore = new ProviderSemaphore();
 export const circuitBreaker = new ProviderCircuitBreaker();
 
+const HTTP_FALLBACKS = Object.freeze({
+  freellmapi: { baseUrl: 'http://127.0.0.1:3131/v1', envKey: 'FREELLMAPI_UNIFIED_KEY', model: 'auto' },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', envKey: 'GEMINI_API_KEY', model: 'gemini-3.1-flash-lite' },
+  ovh: { baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', envKey: '', model: 'Meta-Llama-3_3-70B-Instruct' },
+  llm7: { baseUrl: 'https://api.llm7.io/v1', envKey: '', model: 'default' },
+});
+const FALLBACK_OPT_INS = Object.freeze({ ovh: 'BRIDGE_ENABLE_OVH_FALLBACK', llm7: 'BRIDGE_ENABLE_LLM7_FALLBACK' });
+
+export function getHttpFallbackProviders(env = process.env) {
+  const providers = [];
+  if (String(env.FREELLMAPI_UNIFIED_KEY ?? '').trim()) providers.push('freellmapi');
+  if (String(env.GEMINI_API_KEY ?? '').trim()) providers.push('gemini');
+  for (const name of ['ovh', 'llm7']) {
+    if (env[FALLBACK_OPT_INS[name]] === '1') providers.push(name);
+  }
+  return providers;
+}
+
+export async function runHttpFallback(task, { provider, env = process.env, fetch: fetchImpl = fetch, signal, timeoutMs = 60_000, model, baseUrl } = {}) {
+  const config = HTTP_FALLBACKS[provider];
+  if (!config) throw new Error('Unsupported HTTP fallback provider');
+  const apiKey = config.envKey ? String(env[config.envKey] ?? '').trim() : '';
+  if (config.envKey && !apiKey) throw new Error(`${config.envKey} is not configured`);
+  if (!config.envKey && env[FALLBACK_OPT_INS[provider]] !== '1') throw new Error(`${FALLBACK_OPT_INS[provider]}=1 is required`);
+  const endpoint = `${String(baseUrl ?? config.baseUrl).replace(/\/+$/, '')}/chat/completions`;
+  const response = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+    body: JSON.stringify({ model: model ?? config.model, messages: [{ role: 'user', content: task }], stream: false }),
+    signal: signal ?? AbortSignal.timeout(timeoutMs),
+    redirect: 'manual',
+  });
+  if (!response.ok) throw new Error(`${provider} HTTP ${response.status}`);
+  const data = await response.json();
+  const output = data?.choices?.[0]?.message?.content;
+  if (typeof output !== 'string' || !output.trim()) throw new Error(`${provider} returned no text`);
+  return { status: 'succeeded', provider, output };
+}
+
 const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
@@ -30,7 +69,23 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         failures.push(`${candidate}: ${error.message}`);
       }
     }
-    throw new Error(`No local provider completed the task. ${failures.join(' | ')}`);
+    if (mode !== 'builder-reviewer') {
+      for (const fallback of getHttpFallbackProviders(options.env ?? process.env)) {
+        try {
+          const result = options.executeHttpFallback
+            ? await options.executeHttpFallback(fallback, task, options)
+            : await runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: options.timeoutMs });
+          if (result?.status === 'succeeded') return result;
+          failures.push(`${fallback}: ${result?.error ?? result?.reason ?? 'failed'}`);
+        } catch (error) {
+          failures.push(`${fallback}: ${sanitizeProviderError(error?.message ?? error, [
+            options.env?.BRIDGE_SECRET, options.env?.BRIDGE_MASTER_TOKEN, options.env?.FREELLMAPI_UNIFIED_KEY, options.env?.GEMINI_API_KEY,
+            process.env.BRIDGE_SECRET, process.env.BRIDGE_MASTER_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.GEMINI_API_KEY,
+          ])}`);
+        }
+      }
+    }
+    throw new Error(`No local or HTTP provider completed the task. ${failures.join(' | ')}`);
   }
   const canonical = aliases[provider] ?? provider;
   if (mode === 'builder-reviewer' && canonical !== 'chatgpt' && canonical !== 'codex') {

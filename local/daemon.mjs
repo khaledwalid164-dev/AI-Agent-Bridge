@@ -6,7 +6,17 @@ import { readVaultSecret } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 
-const workspace = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(process.env.HOME ?? '/tmp', 'ai-workspace'));
+const windowsWorkspaceRoot = 'E:\\AI-Workspace';
+function resolveWorkspace(configured, platform = process.platform) {
+  const paths = platform === 'win32' ? path.win32 : path;
+  const fallback = platform === 'win32' ? windowsWorkspaceRoot : path.join(process.env.HOME ?? '/tmp', 'ai-workspace');
+  if (!configured) return fallback;
+  const resolved = paths.resolve(configured);
+  if (platform !== 'win32') return resolved;
+  const relative = paths.relative(windowsWorkspaceRoot, resolved);
+  return relative === '' || (!relative.startsWith(`..${paths.sep}`) && relative !== '..' && !paths.isAbsolute(relative)) ? resolved : fallback;
+}
+const workspace = resolveWorkspace(process.env.AI_BRIDGE_WORKSPACE);
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
@@ -110,6 +120,7 @@ export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebS
 
 export function prepareRuntimeEnvironment(env = process.env, platform = process.platform, base = workspace) {
   const paths = platform === 'win32' ? path.win32 : path;
+  base = resolveWorkspace(base, platform);
   const configuredHome = env.CODEX_HOME && paths.resolve(env.CODEX_HOME);
   const relativeHome = configuredHome && paths.relative(paths.resolve(base), configuredHome);
   env.CODEX_HOME = configuredHome && relativeHome !== '..' && !relativeHome.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relativeHome)
@@ -190,7 +201,8 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     if (heartbeatInFlight || leaseLost || lease == null) return;
     heartbeatInFlight = true;
     try {
-      await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 });
+      const renewed = await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 });
+      if (renewed?.ok !== true) throw new Error(`Lease renewal rejected${renewed?.error ? `: ${renewed.error}` : ''}`);
       heartbeatFailures = 0;
     } catch (err) {
       heartbeatFailures += 1;

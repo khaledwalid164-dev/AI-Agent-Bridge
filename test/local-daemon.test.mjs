@@ -33,6 +33,32 @@ test('daemon claims, executes, and acknowledges a successful job', async () => {
   assert.match(logged[0], /job=success-flow result=succeeded/);
 });
 
+test('runtime environment rejects workspace bases outside E on Windows', async () => {
+  const { prepareRuntimeEnvironment } = await import('../local/daemon.mjs');
+  const env = prepareRuntimeEnvironment({}, 'win32', 'C:\\Users\\test\\workspace');
+  for (const name of ['CODEX_HOME', 'TEMP', 'TMP', 'NPM_CONFIG_CACHE', 'BRIDGE_STATE_DIR', 'BRIDGE_TEMP_DIR']) {
+    assert.match(env[name], /^E:\\AI-Workspace\\/i);
+  }
+});
+
+test('daemon stops after heartbeat returns an explicit stale-lease rejection', async () => {
+  const calls = [];
+  const processed = await processOne('fixture', {
+    request: async route => {
+      calls.push(route);
+      if (route === '/jobs/claim-next') return { job: { idempotency_key: 'heartbeat-rejected', lease_token: 10, payload: { task: 'slow' }, attempts: 1 } };
+      if (route === '/jobs/heartbeat') return { ok: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
+      assert.fail(`unexpected daemon request ${route}`);
+    },
+    routeTask: async () => { await new Promise(resolve => setTimeout(resolve, 10)); return { provider: 'codex', output: 'late output' }; },
+    setInterval: callback => { queueMicrotask(callback); return 1; },
+    clearInterval: () => {},
+    log: async () => {}, writeFile: async () => {}, mkdir: async () => {},
+  });
+  assert.equal(processed, false);
+  assert.deepEqual(calls, ['/jobs/claim-next', '/jobs/heartbeat']);
+});
+
 test('daemon reports failure if durable output cannot be written', async () => {
   const calls = [];
   const request = async (route, _secret, body) => {
@@ -88,6 +114,21 @@ test('daemon does not mark empty router output as success', async () => {
   assert.equal(completion.ok, false);
   assert.match(completion.error, /empty output/);
   assert.equal(completion.provider, 'codex');
+});
+
+test('daemon redacts passed bridge secret and JWTs from provider diagnostics', async () => {
+  let completion;
+  await processOne('fixture-secret', {
+    request: async (route, _secret, body) => {
+      if (route === '/jobs/claim-next') return { job: { idempotency_key: 'redact-diagnostic', payload: { task: 'run' }, attempts: 1 } };
+      completion = body;
+      return { updated: true, status: 'retry_wait' };
+    },
+    routeTask: async () => { throw new Error('failure fixture-secret eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepayload'); },
+    log: async () => {}, writeFile: async () => {}, mkdir: async () => {},
+  });
+  assert.equal(completion.ok, false);
+  assert.doesNotMatch(completion.error, /fixture-secret|eyJhbGci|signaturepayload/);
 });
 
 test('daemon rejects a fenced provider error envelope as failed output', async () => {
