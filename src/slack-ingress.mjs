@@ -22,13 +22,17 @@ export async function verifySlackEvent({ raw, timestamp, signature }, settings, 
     throw new Error('Invalid Slack request authentication');
   }
 
-  const payload = JSON.parse(raw);
+  let payload;
+  try { payload = JSON.parse(raw); } catch { throw new Error('Invalid Slack request authentication'); }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid Slack request authentication');
+  }
   if (payload?.type === 'url_verification' && typeof payload.challenge === 'string') {
     return { kind: 'challenge', challenge: payload.challenge };
   }
   if (payload?.type !== 'event_callback' || payload.team_id !== settings.teamId ||
       payload.api_app_id !== settings.appId || payload.event?.channel !== settings.channelId ||
-      typeof payload.event_id !== 'string' || !payload.event_id) {
+      typeof payload.event_id !== 'string' || !payload.event_id.trim() || payload.event_id.length > 256) {
     throw new Error('Slack event is outside the configured scope');
   }
   const event = payload.event;
@@ -37,7 +41,8 @@ export async function verifySlackEvent({ raw, timestamp, signature }, settings, 
   }
   if (event.type !== 'message' || event.subtype || event.app_id ||
       typeof event.user !== 'string' || typeof event.text !== 'string' ||
-      typeof event.ts !== 'string' || !/^\d+\.\d+$/.test(event.ts)) {
+      typeof event.ts !== 'string' || !/^\d{1,16}\.\d{1,9}$/.test(event.ts) ||
+      (event.thread_ts !== undefined && (typeof event.thread_ts !== 'string' || !/^\d{1,16}\.\d{1,9}$/.test(event.thread_ts)))) {
     return { kind: 'ignored', eventId: payload.event_id };
   }
   return {

@@ -32,6 +32,15 @@ test('requires an authenticated grant in addition to the sender label', () => {
   assert.doesNotThrow(() => assertWithinGrant(task, grant));
   assert.throws(() => assertWithinGrant({ ...task, authorizedActions: ['deploy'] }, grant));
   assert.throws(() => assertWithinGrant({ ...task, recipient: 'gemini' }, grant));
+  for (const malformed of [undefined, {}, { ...grant, actions: null }, { ...grant, recipients: 'codex' }]) {
+    assert.throws(() => assertWithinGrant(task, malformed), /authenticated grant/);
+  }
+});
+
+test('rejects byte oversized and malformed envelope inputs without coercion', () => {
+  assert.throws(() => parseEnvelope('x'.repeat(32769)), /size limit/);
+  assert.throws(() => parseEnvelope(Buffer.from(JSON.stringify(task))), /size limit/);
+  assert.throws(() => parseEnvelope('{'), SyntaxError);
 });
 
 test('requires a review before completion and blocks changes after cancellation', () => {
@@ -41,6 +50,8 @@ test('requires a review before completion and blocks changes after cancellation'
 });
 
 test('future providers fail closed without making outbound calls', async () => {
+  assert.deepEqual(Object.keys(futureAdapters).sort(), ['antigravity', 'gemini']);
+  assert.throws(() => { futureAdapters.codex = {}; }, TypeError);
   for (const adapter of Object.values(futureAdapters)) {
     assert.equal((await adapter.status()).available, false);
     await assert.rejects(adapter.start());
