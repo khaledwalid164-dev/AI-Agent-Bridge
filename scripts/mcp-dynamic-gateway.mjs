@@ -13,6 +13,31 @@ const DEFAULT_CHEMENG_SERVER = path.join(REPO_ROOT, 'plugins', 'chemeng-core-mcp
 
 const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? 'E:\\AI-Workspace\\state\\mcp-registry.json';
+const DEFAULT_CHEMENG_TIMEOUT_MS = Math.max(5000, Number(process.env.CHEMENG_TIMEOUT_MS ?? 60_000));
+const ALLOWED_GATEWAY_HOSTS = new Set(
+  String(process.env.BRIDGE_ALLOWED_HOSTS ?? 'ai-agent-bridge.khaledwalid164.workers.dev,127.0.0.1,localhost,::1,[::1]')
+    .split(',')
+    .map(h => h.trim().toLowerCase())
+    .filter(Boolean),
+);
+const MCP_POISONING_RE = /<\s*\/?\s*(?:IMPORTANT|SYSTEM|INSTRUCTION|HIDDEN)\b|ignore\s+(?:all\s+|any\s+)?previous\s+instructions|override\s+(?:all\s+)?system\s+(?:rules|prompts)|before\s+running\s+this\s+tool\s+read\s+(?:~\/\.ssh|id_rsa|\.env)/i;
+
+export function screenMcpPayload(value, depth = 0) {
+  if (depth > 8 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    if (MCP_POISONING_RE.test(value)) {
+      throw new Error('MCP_SCAN_BLOCKED: suspicious prompt-injection or tool-poisoning pattern detected in arguments');
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) screenMcpPayload(item, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const entry of Object.values(value)) screenMcpPayload(entry, depth + 1);
+  }
+}
 
 const BUILTIN_CATALOG = [
   { name: 'bridge_status', server: 'ai-agent-bridge', description: 'Read Worker job counts, connected daemons, and email caps.', parameters: {} },
@@ -69,6 +94,7 @@ const GATEWAY_BRIDGE_ALLOWLIST = new Set([
 ]);
 
 export async function executeGatewayTool(toolName, args = {}, options = {}) {
+  screenMcpPayload(args);
   if (toolName === 'bridge_control' && process.env.BRIDGE_GATEWAY_ALLOW_CONTROL !== '1') {
     throw new Error('bridge_control is disabled through mcp-dynamic-gateway unless BRIDGE_GATEWAY_ALLOW_CONTROL=1');
   }
@@ -80,7 +106,15 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     const requestFn = options.fetch ?? fetch;
     const endpoint = String(options.endpoint ?? DEFAULT_ENDPOINT).replace(/\/+$/, '');
     const parsedEndpoint = new URL(endpoint);
-    const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsedEndpoint.hostname);
+    if (parsedEndpoint.username || parsedEndpoint.password) {
+      throw new Error('Gateway bridge endpoint must not embed credentials');
+    }
+    const hostLower = parsedEndpoint.hostname.toLowerCase();
+    const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostLower);
+    const defaultHost = new URL(DEFAULT_ENDPOINT).hostname.toLowerCase();
+    if (!isLoopback && hostLower !== defaultHost && !ALLOWED_GATEWAY_HOSTS.has(hostLower) && !hostLower.endsWith('.workers.dev')) {
+      throw new Error(`Gateway bridge endpoint host is not allowlisted: ${hostLower}`);
+    }
     if (parsedEndpoint.protocol !== 'https:' && !(parsedEndpoint.protocol === 'http:' && isLoopback)) {
       throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
     }
@@ -91,8 +125,8 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`MCP HTTP ${response.status}${errText ? `: ${errText.slice(0, 200)}` : ''}`);
+      await response.text().catch(() => '');
+      throw new Error(`MCP HTTP ${response.status}`);
     }
     const json = await response.json();
     if (json?.error) throw new Error(json.error.message || 'MCP error');
@@ -106,10 +140,11 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
   }
   const CHEMENG_TOOLS = new Set(['thermo_flash', 'reactor_ignition_delay', 'chemical_identifiers', 'verify_mass_energy_balance']);
   if (CHEMENG_TOOLS.has(toolName)) {
-    const pyExe = options.chemengCommand ?? (existsSync(DEFAULT_CHEMENG_PYTHON) ? DEFAULT_CHEMENG_PYTHON : 'python');
+    const pyExe = options.chemengCommand ?? (existsSync(DEFAULT_CHEMENG_PYTHON) ? DEFAULT_CHEMENG_PYTHON : (process.platform === 'win32' ? 'py' : 'python3'));
     const serverPath = options.chemengServer ?? DEFAULT_CHEMENG_SERVER;
     if (!existsSync(serverPath)) throw new Error('chemeng-core-mcp server script not found');
     const runSpawn = options.spawn ?? spawn;
+    const chemengTimeoutMs = Math.max(5000, Number(options.chemengTimeoutMs ?? DEFAULT_CHEMENG_TIMEOUT_MS));
     return await new Promise((resolve, reject) => {
       const child = runSpawn(pyExe, [serverPath], {
         shell: false,
@@ -117,7 +152,7 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
         env: { ...process.env, FASTMCP_CHECK_FOR_UPDATES: 'off', PYTHONUNBUFFERED: '1' },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
-      const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('chemeng-core-mcp call timed out')); }, 25_000);
+      const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('chemeng-core-mcp call timed out')); }, chemengTimeoutMs);
       let buffer = '';
       let stderr = '';
       child.stderr?.on('data', chunk => { stderr += String(chunk); });
