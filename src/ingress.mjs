@@ -913,8 +913,12 @@ export async function handleIngress(request, env, ctx = null) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
     const timestamp = payload.webhookTimestamp;
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const timestampSeconds = timestamp > 1e12 ? Math.floor(timestamp / 1000) : timestamp;
-    if (!Number.isFinite(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > 60) return new Response('Stale webhook', { status: 401 });
+    if ((typeof timestamp !== 'number' && typeof timestamp !== 'string') ||
+        (typeof timestamp === 'string' && !/^\d{10,13}$/.test(timestamp)) ||
+        (typeof timestamp === 'number' && !Number.isSafeInteger(timestamp))) return new Response('Stale webhook', { status: 401 });
+    const numericTimestamp = Number(timestamp);
+    const timestampSeconds = numericTimestamp > 1e12 ? Math.floor(numericTimestamp / 1000) : numericTimestamp;
+    if (!Number.isSafeInteger(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > 60) return new Response('Stale webhook', { status: 401 });
     const expected = await hmacSha256Hex(env.LINEAR_WEBHOOK_SECRET, raw);
     if (!timingSafeEqual(expected, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const delivery = request.headers.get('linear-delivery');

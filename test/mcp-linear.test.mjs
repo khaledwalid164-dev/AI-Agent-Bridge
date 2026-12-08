@@ -83,3 +83,20 @@ test('Linear verifies raw hex HMAC, 60s timestamp and delivery dedupe',async()=>
  const invalid=await handleIngress(new Request('https://bridge.test/webhooks/linear',{method:'POST',headers:{'linear-signature':'bad','linear-delivery':'d2'},body}),e);assert.equal(invalid.status,401);
  const staleBody=JSON.stringify({webhookTimestamp:timestamp-61});const staleSig=createHmac('sha256','linear-test-secret').update(staleBody).digest('hex');const stale=await handleIngress(new Request('https://bridge.test/webhooks/linear',{method:'POST',headers:{'linear-signature':staleSig,'linear-delivery':'d3'},body:staleBody}),e);assert.equal(stale.status,401);
 });
+
+test('Linear rejects malformed timestamps, missing headers and timestamps outside inclusive boundary', async () => {
+ const e=env();
+ const now=Math.floor(Date.now()/1000);
+ async function send(timestamp, headers={}) {
+  const body=JSON.stringify({webhookTimestamp:timestamp,action:'Issue.create'});
+  const signature=createHmac('sha256','linear-test-secret').update(body).digest('hex');
+  return handleIngress(new Request('https://bridge.test/webhooks/linear',{method:'POST',headers:{'linear-signature':signature,'linear-delivery':'boundary-'+String(timestamp),...headers},body}),e);
+ }
+ assert.equal((await send(now+60)).status,200);
+ assert.equal((await send(now-60)).status,200);
+ assert.equal((await send(now+61)).status,401);
+ assert.equal((await send(String(now)+'x')).status,401);
+ assert.equal((await send(null)).status,401);
+ assert.equal((await send(now,{ 'linear-signature': '' })).status,401);
+ assert.equal((await send(now,{ 'linear-delivery': '' })).status,400);
+});

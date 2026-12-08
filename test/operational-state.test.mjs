@@ -29,6 +29,10 @@ test('retains tasks, event identity and outbox across database restart', () => {
     assert.equal(db.prepare('SELECT mode FROM bridge_control').get().mode, 'PAUSED');
     assert.throws(() => db.exec("INSERT INTO inbound_events VALUES ('slack', 'Ev1', 2)"), /UNIQUE/);
     assert.throws(() => db.exec("UPDATE outbox SET attempts = 4"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO tasks VALUES ('bad', NULL, 'root', 'UNKNOWN', '{}', 1)"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO task_messages VALUES ('orphan-message', 'missing-task', '{}', 1)"), /FOREIGN KEY/);
+    assert.throws(() => db.exec("INSERT INTO outbox (effect_id, task_id, kind, payload, due_at) VALUES ('bad-json', 'task-1', 'x', '{', 1)"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO inbound_events VALUES (NULL, 'null-transport', 1)"), /NOT NULL/);
   } finally {
     db.close();
     rmSync(directory, { recursive: true, force: true });

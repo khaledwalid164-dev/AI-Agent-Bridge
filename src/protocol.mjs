@@ -88,9 +88,11 @@ export function assertTransition(current, next) {
 }
 
 export function assertWithinGrant(envelope, grant) {
-  if (grant?.agent !== envelope.sender || grant.taskId !== envelope.taskId ||
-      grant.correlationId !== envelope.correlationId || !grant.messageTypes.includes(envelope.type) ||
-      !grant.recipients.includes(envelope.recipient) ||
+  if (!envelope || !grant || !Array.isArray(grant.messageTypes) ||
+      !Array.isArray(grant.recipients) || !Array.isArray(grant.actions) ||
+      !Array.isArray(envelope.authorizedActions) || grant.agent !== envelope.sender ||
+      grant.taskId !== envelope.taskId || grant.correlationId !== envelope.correlationId ||
+      !grant.messageTypes.includes(envelope.type) || !grant.recipients.includes(envelope.recipient) ||
       !envelope.authorizedActions.every(action => grant.actions.includes(action))) {
     throw new Error('Task message exceeds the authenticated grant');
   }

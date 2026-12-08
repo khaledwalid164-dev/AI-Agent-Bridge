@@ -36,6 +36,28 @@ test('rejects tampered, stale and cross-channel requests', async () => {
   await assert.rejects(verifySlackEvent(request, settings, now + 301000));
   await assert.rejects(verifySlackEvent(signed({ ...callback, event: { ...callback.event, channel: 'C2' } }), settings, now));
 });
+
+test('enforces inclusive replay-window boundaries and rejects missing or malformed headers', async () => {
+  const request = signed(callback);
+  await assert.doesNotReject(verifySlackEvent(request, settings, now + 300000));
+  await assert.doesNotReject(verifySlackEvent(request, settings, now + 300999));
+  await assert.rejects(verifySlackEvent(request, settings, now + 301000));
+  await assert.rejects(verifySlackEvent(request, settings, now - 301000));
+  for (const patch of [{ timestamp: null }, { signature: null }, { signature: 'v0=xyz' }]) {
+    await assert.rejects(verifySlackEvent({ ...request, ...patch }, settings, now));
+  }
+  await assert.rejects(verifySlackEvent(request, { ...settings, signingSecret: '' }, now), /disabled/);
+});
+
+test('validates signed Slack JSON and bounded event and thread timestamps', async () => {
+  await assert.rejects(verifySlackEvent({ ...signed(callback), raw: 'null' }, settings, now));
+  assert.equal((await verifySlackEvent(signed({ ...callback, event: { ...callback.event, ts: '1795828791.123456' } }), settings, now)).kind, 'message');
+  assert.rejects(verifySlackEvent(signed({ ...callback, event_id: 'x'.repeat(257) }), settings, now), /scope/);
+  for (const event of [
+    { ...callback.event, ts: '1795828791.1234567890' },
+    { ...callback.event, thread_ts: {} },
+  ]) assert.equal((await verifySlackEvent(signed({ ...callback, event }), settings, now)).kind, 'ignored');
+});
 test('answers signed verification and ignores bot echoes', async () => {
   assert.deepEqual(await verifySlackEvent(signed({ type: 'url_verification', challenge: 'fixture' }), settings, now),
     { kind: 'challenge', challenge: 'fixture' });
