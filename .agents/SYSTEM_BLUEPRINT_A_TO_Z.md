@@ -53,7 +53,7 @@ The ChemEng Core MCP is a separate local plugin/runtime under `plugins/chemeng-c
 
 - Notion hub: `4261aa68-f3c5-81ae-baa2-c829bef3eeb3`
 - Notion Apps Map: `4271aa68-f3c5-812a-a4ab-d999782b43e5`
-- Slack channel: `C0CML04BXS6` (`SLACK_BOT_TOKEN` + `SLACK_SIGNING_SECRET` + `SLACK_TEAM_ID` + `SLACK_APP_ID` configured; `socket_mode_enabled: false`)
+- Slack channel: `C0CML04BXS6` (`configured + signature/OAuth unit-verified` with interactive HITL UI proof open; OpenRouter, Cohere, and Cloudflare AI DSH DPAPI parity configured).
 - Linear project: `P-KHA-1`
 - Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev`
 
