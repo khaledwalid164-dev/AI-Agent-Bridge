@@ -11,6 +11,7 @@ esac
 evidence_dir="$(mktemp -d)"
 trap 'rm -rf -- "$evidence_dir"' EXIT
 if ! env -u OPENAI_API_KEY -u CODEX_API_KEY timeout 240s codex --ask-for-approval never exec \
+  -m gpt-6-luna -c model_reasoning_effort="low" \
   --sandbox read-only --ephemeral --json \
   --output-schema fixtures/bridge-005.schema.json \
   --output-last-message "$evidence_dir/result.json" \

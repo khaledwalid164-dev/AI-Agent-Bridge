@@ -24,7 +24,7 @@ jobs:
       - run: python3 scripts/mutation-test.py
       - run: python3 -m unittest discover -s plugins/chemeng-core-mcp/tests
       - run: node scripts/bridge-doctor.mjs --lint
-      - run: npm run self-check
+      - run: npm run self-check -- --ci
   secret-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 5

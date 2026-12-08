@@ -200,10 +200,12 @@ export async function processOne(secret, options = {}) {
     if (RUNTIME_FAILURE_RE.test(cleanedOut) || /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im.test(cleanedOut) || /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(cleanedOut)) {
       throw new Error(`Router returned provider runtime error: ${safeDiagnostic(cleanedOut)}`);
     }
+    const fencedJson = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(cleanedOut);
+    const envelopeText = (fencedJson?.[1] ?? cleanedOut).trim();
     try {
-      const parsedOut = JSON.parse(cleanedOut);
+      const parsedOut = JSON.parse(envelopeText);
       if (parsedOut === null || parsedOut === '' || (Array.isArray(parsedOut) && parsedOut.length === 0) || (typeof parsedOut === 'object' && !Array.isArray(parsedOut) && (Object.keys(parsedOut).length === 0 || parsedOut.approved === false || parsedOut.ok === false || (parsedOut.error != null && parsedOut.error !== false && String(parsedOut.error).trim() !== '')))) {
-        throw new Error(`Provider envelope declined or reported failure: ${safeDiagnostic(cleanedOut)}`);
+        throw new Error(`Provider envelope declined or reported failure: ${safeDiagnostic(envelopeText)}`);
       }
     } catch (jsonErr) {
       if (jsonErr instanceof Error && jsonErr.message.startsWith('Provider envelope')) throw jsonErr;
@@ -256,7 +258,12 @@ export async function processOne(secret, options = {}) {
     throw completeErr;
   }
   if (useAtomicPending && ok) {
-    await renameFile(pendingFile, finalFile).catch(() => {});
+    try {
+      await renameFile(pendingFile, finalFile);
+    } catch (promotionError) {
+      await removeFile(pendingFile, { force: true }).catch(() => {});
+      throw new Error(`Bridge accepted completion but output promotion failed: ${safeDiagnostic(promotionError?.message ?? promotionError)}`);
+    }
   }
   const safeKey = String(job.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
   await writeLog(`job=${safeKey} result=${ok ? 'succeeded' : 'failed'} attempts=${job.attempts} latency_ms=${latencyMs}${ok ? '' : ` diagnostic=${safeDiagnostic(error).replace(/[\r\n]+/g, ' ')}`}`);

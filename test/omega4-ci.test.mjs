@@ -135,6 +135,7 @@ test('bridge completion posts the bounded payload instead of silently dropping t
 test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate runner contracts, and set gemini-3.5-flash-lite review model', () => {
   const testYml = readFileSync(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8');
   assert.match(testYml, /^\s{2}secret-scan:/m);
+  assert.match(testYml, /npm run self-check -- --ci/);
   assert.match(testYml, /gitleaks detect --source \. --log-opts="--all" --no-banner --exit-code 1/);
   assert.match(testYml, /betterleaks dir \. --no-banner --exit-code 1/);
 

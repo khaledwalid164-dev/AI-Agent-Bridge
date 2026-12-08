@@ -137,3 +137,11 @@ test('self-heal CLI entry loads without syntax errors and concurrent report writ
     assert.match(blocked.stderr, /must be under E:\\AI-Workspace/);
   }
 });
+
+test('self-heal CI mode omits host-specific directory and secret-scan gates while keeping strict local mode', async () => {
+  const source = await readFile(new URL('../scripts/self-heal.mjs', import.meta.url), 'utf8');
+  assert.match(source, /--ci/);
+  assert.match(source, /if \(!ci\)[\s\S]*workspace_dirs/);
+  assert.match(source, /if \(!ci\)[\s\S]*gitleaksPath/);
+  assert.match(source, /if \(!ci\)[\s\S]*\['tests', \['--test'\]/);
+});

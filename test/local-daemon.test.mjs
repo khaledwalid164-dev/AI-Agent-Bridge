@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { processOne } from '../scripts/local-daemon.mjs';
 
@@ -57,6 +59,44 @@ test('daemon does not mark empty router output as success', async () => {
   assert.equal(completion.ok, false);
   assert.match(completion.error, /empty output/);
   assert.equal(completion.provider, 'codex');
+});
+
+test('daemon rejects a fenced provider error envelope as failed output', async () => {
+  let completion;
+  await processOne('fixture', {
+    request: async (route, _secret, body) => {
+      if (route === '/jobs/claim-next') return { job: { idempotency_key: 'fenced-error', payload: { task: 'run' }, decision: { mode: 'router' }, attempts: 1 } };
+      completion = body;
+      return { updated: true, status: 'retry_wait' };
+    },
+    routeTask: async () => '```json\n{"error":"provider failed"}\n```',
+    log: async () => {},
+    writeFile: async () => {},
+  });
+  assert.equal(completion.ok, false);
+  assert.match(completion.error, /provider envelope/i);
+});
+
+test('daemon surfaces output promotion failure after completion acknowledgement', async () => {
+  const calls = [];
+  const outputDir = await mkdtemp(path.join(process.cwd(), '.test-local-daemon-'));
+  try {
+    await assert.rejects(processOne('fixture', {
+      request: async (route, _secret, body) => {
+        calls.push(route);
+        return route === '/jobs/claim-next'
+          ? { job: { idempotency_key: 'rename-failure', lease_token: 7, payload: { task: 'run' }, attempts: 1 } }
+          : { updated: true, status: 'succeeded' };
+      },
+      routeTask: async () => 'valid result',
+      log: async () => {},
+      outputDir,
+      rename: async () => { throw new Error('promotion failed'); },
+    }), /promotion failed/);
+    assert.deepEqual(calls, ['/jobs/claim-next', '/jobs/complete']);
+  } finally {
+    await rm(outputDir, { recursive: true, force: true });
+  }
 });
 
 test('daemon treats an unacknowledged completion as a failure', async () => {
