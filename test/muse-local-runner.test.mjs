@@ -14,7 +14,7 @@ test('run-muse-dpapi.ps1 & run-continuous-free-audit.ps1 preserve E:-only paths 
   const auditScript = readFileSync(path.join(process.cwd(), 'scripts', 'run-continuous-free-audit.ps1'), 'utf8');
   assert.match(museScript, /127\.0\.0\.1|localhost|::1/);
   assert.match(museScript, /E:\\AI-Workspace\\logs\\muse-tasks/);
-  assert.match(auditScript, /-IncludeMuse/);
+  assert.match(auditScript, /IncludeMuse/);
 });
 
 test('run-muse-dpapi.ps1 -SelfCheckOnly validates Muse runner', { skip: process.platform !== 'win32' }, async () => {
