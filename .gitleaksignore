@@ -1,3 +1,6 @@
 # Approved false-positive example snippets from upstream vendor docs
 5a8920337ab288cf51678237d6cf89c427c2daa3:.agents/skills/workers-best-practices/references/configuration.md:generic-api-key:82
 669f30a7709401f189c17f5dc3083d5e3df6a8a3:.agents/skills/workers-best-practices/references/configuration.md:generic-api-key:82
+# Synthetic JWT fixture in PR #106 history (redaction unit test only)
+0b4d8fb2521247a0e99f31cc604e77956d4a09e3:test/local-daemon.test.mjs:jwt:127
+9c5ee45aaff11c821f29e5e0928a02f685248b06:test/local-daemon.test.mjs:jwt:127

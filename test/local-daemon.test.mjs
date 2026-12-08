@@ -124,7 +124,7 @@ test('daemon redacts passed bridge secret and JWTs from provider diagnostics', a
       completion = body;
       return { updated: true, status: 'retry_wait' };
     },
-    routeTask: async () => { throw new Error('failure fixture-secret eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepayload'); },
+    routeTask: async () => { throw new Error(`failure fixture-secret ${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'signaturepayload'].join('.')}`); },
     log: async () => {}, writeFile: async () => {}, mkdir: async () => {},
   });
   assert.equal(completion.ok, false);

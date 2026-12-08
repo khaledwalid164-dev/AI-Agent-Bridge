@@ -125,19 +125,19 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
   const relativeHome = configuredHome && paths.relative(paths.resolve(base), configuredHome);
   env.CODEX_HOME = configuredHome && relativeHome !== '..' && !relativeHome.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relativeHome)
     ? configuredHome : paths.join(base, 'codex-home');
-  env.TEMP = path.join(base, 'tmp');
-  env.TMP = path.join(base, 'tmp');
-  env.NPM_CONFIG_CACHE = path.join(base, 'npm-cache');
-  env.BRIDGE_STATE_DIR = path.join(base, 'state');
-  env.BRIDGE_TEMP_DIR = path.join(base, 'tmp');
+  env.TEMP = paths.join(base, 'tmp');
+  env.TMP = paths.join(base, 'tmp');
+  env.NPM_CONFIG_CACHE = paths.join(base, 'npm-cache');
+  env.BRIDGE_STATE_DIR = paths.join(base, 'state');
+  env.BRIDGE_TEMP_DIR = paths.join(base, 'tmp');
   if (platform === 'win32') {
     const cliGooseDir = env.GOOSE_BIN_DIR || 'E:\\Downloads\\Goose\\resources\\bin';
     const additions = [
       cliGooseDir,
-      path.join(base, 'npm-global'),
-      path.join(env.APPDATA ?? '', 'npm'),
+      paths.join(base, 'npm-global'),
+      paths.join(env.APPDATA ?? '', 'npm'),
     ];
-    const trailing = [path.join(env.USERPROFILE ?? '', '.local', 'bin')];
+    const trailing = [paths.join(env.USERPROFILE ?? '', '.local', 'bin')];
     const seen = new Set();
     env.PATH = [...additions, ...(env.PATH ?? '').split(';'), ...trailing].filter(dir => {
       if (!dir || seen.has(dir.toLowerCase())) return false;
