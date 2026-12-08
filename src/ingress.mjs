@@ -1,7 +1,9 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { hmacSha256Hex, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
+import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
+export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
 const completionMaxBytes = 262144;
@@ -123,157 +125,6 @@ async function readJsonBounded(request, limit = maxBytes) {
   }
 }
 
-export function envSecrets(env) {
-  return Object.entries(env ?? {})
-    .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
-    .map(([, value]) => value);
-}
-
-function validateReplyTarget(replyTarget) {
-  if (replyTarget === undefined || replyTarget === null || replyTarget === '') return null;
-  if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
-  const trimmed = replyTarget.trim();
-  if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+|\d+\.\d+)$/.test(trimmed)) {
-    return trimmed;
-  }
-  throw new Error('Invalid reply_target format');
-}
-
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
-  const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
-  if (replyTarget && /^https:/i.test(replyTarget)) {
-    try {
-      const res = await safeFetch(replyTarget, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ idempotency_key: idempotencyKey, status: statusTag, provider, task: taskSummary, summary: resultSummary }),
-      });
-      return { delivered: res.ok, channel: 'webhook', status: res.status };
-    } catch {
-      return { delivered: false, channel: 'webhook' };
-    }
-  }
-  if (replyTarget?.startsWith('notion:')) {
-    if (!env.NOTION_TOKEN) return { delivered: false, channel: 'notion', error: 'missing_token' };
-    const pageId = replyTarget.slice('notion:'.length);
-    try {
-      const res = await fetch('https://api.notion.com/v1/comments', {
-        method: 'POST',
-        redirect: 'manual', signal: AbortSignal.timeout(8000),
-        headers: { authorization: `Bearer ${env.NOTION_TOKEN}`, 'notion-version': '2022-06-28', 'content-type': 'application/json' },
-        body: JSON.stringify({ parent: { page_id: pageId }, rich_text: [{ type: 'text', text: { content: `[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`.slice(0, 1800) } }] }),
-      });
-      return { delivered: res.ok, channel: 'notion' };
-    } catch {
-      return { delivered: false, channel: 'notion' };
-    }
-  }
-  if (replyTarget?.startsWith('linear:')) {
-    if (!env.LINEAR_API_KEY) return { delivered: false, channel: 'linear', error: 'missing_token' };
-    const issueId = replyTarget.slice('linear:'.length);
-    try {
-      const res = await fetch('https://api.linear.app/graphql', {
-        method: 'POST',
-        redirect: 'manual', signal: AbortSignal.timeout(8000),
-        headers: { authorization: env.LINEAR_API_KEY, 'content-type': 'application/json' },
-        body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: `[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}` } }),
-      });
-      const result = res.ok ? await res.json() : null;
-      return { delivered: result?.data?.commentCreate?.success === true && !result.errors?.length, channel: 'linear' };
-    } catch {
-      return { delivered: false, channel: 'linear' };
-    }
-  }
-  if (replyTarget?.startsWith('telegram:')) {
-    if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
-    const chatId = replyTarget.slice('telegram:'.length);
-    if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
-    try {
-      // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
-      const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${resultSummary}`);
-      for (let index = 0; index < chunks.length; index++) {
-        const text = chunks[index];
-        const telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
-          signal: AbortSignal.timeout(8000),
-        });
-        const telegramJson = await telegramRes.json().catch(() => ({}));
-        if (!telegramRes.ok || telegramJson?.ok !== true) {
-          return { delivered: false, channel: 'telegram', chunks_sent: index };
-        }
-      }
-      return { delivered: true, channel: 'telegram' };
-    } catch {
-      return { delivered: false, channel: 'telegram' };
-    }
-  }
-  if (env.SLACK_BOT_TOKEN && (ok || replyTarget?.startsWith('slack:') || /^\d+\.\d+$/.test(replyTarget ?? ''))) {
-    let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
-    let threadTs;
-    if (replyTarget?.startsWith('slack:')) {
-      const [, ch, ts] = replyTarget.split(':');
-      if (ch) channel = ch;
-      if (ts) threadTs = ts;
-    } else if (replyTarget && /^\d+\.\d+$/.test(replyTarget)) {
-      threadTs = replyTarget;
-    }
-    try {
-      const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ channel, ...(threadTs ? { thread_ts: threadTs } : {}), text: ok
-          ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
-          : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}` }),
-        signal: AbortSignal.timeout(8000),
-      });
-      const slackJson = await slackRes.json().catch(() => ({}));
-      return { delivered: Boolean(slackRes.ok && slackJson?.ok === true), channel: 'slack' };
-    } catch {
-      return { delivered: false, channel: 'slack' };
-    }
-  }
-  return { delivered: false, channel: null };
-}
-
-function splitTelegramReply(text, maxChars = 3500) {
-  let remaining = String(text ?? '').replace(/\r\n?/g, '\n');
-  if (remaining.length <= maxChars) return [remaining];
-
-  const chunks = [];
-  while (remaining.length > maxChars) {
-    const newline = remaining.lastIndexOf('\n', maxChars - 1);
-    const space = remaining.lastIndexOf(' ', maxChars - 1);
-    const boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : maxChars);
-    chunks.push(remaining.slice(0, boundary));
-    remaining = remaining.slice(boundary);
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks;
-}
-
-export function completionReplySummary(body, replyTarget, secrets, jobStatus = null) {
-  const retrying = jobStatus === 'retry_wait';
-  const isTelegram = replyTarget?.startsWith('telegram:');
-  const answer = redactSensitiveText(String(retrying
-    ? `This attempt failed and the job will be retried. ${body.error ?? ''}`
-    : body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
-  // Preserve the answer's formatting for Telegram and do not include its echoed prompt header.
-  return isTelegram ? answer : answer.replace(/[\r\n]+/g, ' ').slice(0, 240);
-}
-
-export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
-  if (!replyTarget?.startsWith('telegram:')) return;
-  await doState.recordHopTelemetry?.(jobKey, 'telegram_reply_delivery', {
-    agent: 'telegram',
-    status: replyStatus?.delivered === true ? 'delivered' : 'failed',
-    source: 'telegram',
-    extra: { provider: provider ?? null },
-  });
-}
-
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   const message = update?.message;
@@ -336,16 +187,6 @@ async function processTelegramUpdate(update, env, ctx, state) {
   );
   const pendingTelegram = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
   if (!ctx?.waitUntil) await pendingTelegram;
-}
-
-export function workerVersionMetadata(env = {}) {
-  const value = env.CF_VERSION_METADATA;
-  if (!value || typeof value !== 'object') return null;
-  const metadata = {};
-  for (const key of ['id', 'tag', 'timestamp']) {
-    if (typeof value[key] === 'string' && value[key].length <= 160) metadata[key] = value[key];
-  }
-  return Object.keys(metadata).length ? metadata : null;
 }
 
 export async function handleIngress(request, env, ctx = null) {
