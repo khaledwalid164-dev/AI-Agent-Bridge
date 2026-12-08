@@ -17,6 +17,10 @@ const bodies = [
   JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'fuzz', task: 'x' } } }),
   JSON.stringify({ update_id: 101, message: { message_id: 1, chat: { id: 9001 }, from: { id: 9001 }, voice: { file_id: 'v1', duration: 3 } } }),
   JSON.stringify({ update_id: 102, message: { message_id: 2, chat: { id: 9002 }, from: { id: 9002 }, video: { file_id: 'vid1', duration: 5 }, photo: [{ file_id: 'p1' }], document: { file_id: 'd1', file_name: 'notes.txt' } } }),
+  JSON.stringify({ update_id: 201, message: { message_id: 10, chat: { id: 777111 }, from: { id: 777111, first_name: 'أحمد', language_code: 'ar' }, text: '/start' } }),
+  JSON.stringify({ update_id: 202, message: { message_id: 11, chat: { id: 777111 }, from: { id: 777111, first_name: 'أحمد' }, contact: { phone_number: '+201000000000', first_name: 'أحمد', user_id: 777111 } } }),
+  JSON.stringify({ update_id: 203, message: { message_id: 12, chat: { id: 777222 }, from: { id: 777222, first_name: 'Sara' }, voice: { file_id: 'v-ar', duration: 4 } } }),
+  JSON.stringify({ update_id: 204, message: { message_id: 13, chat: { id: 777222 }, from: { id: 777222, first_name: 'Sara' }, photo: [{ file_id: 'p-ar' }] } }),
   JSON.stringify({ from: 'instinct@example.test', subject: 'Alert', body: 'Status ok' }),
   'x'.repeat(32_769),
 ];
