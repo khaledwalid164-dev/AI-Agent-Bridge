@@ -9,7 +9,15 @@ import path from 'node:path';
 const execFileAsync = promisify(execFile);
 const logDir = 'E:\\AI-Workspace\\logs\\muse-tasks';
 
-test('run-muse-dpapi.ps1 -SelfCheckOnly validates Muse runner', async () => {
+test('run-muse-dpapi.ps1 & run-continuous-free-audit.ps1 preserve E:-only paths and loopback safety invariants', () => {
+  const museScript = readFileSync(path.join(process.cwd(), 'scripts', 'run-muse-dpapi.ps1'), 'utf8');
+  const auditScript = readFileSync(path.join(process.cwd(), 'scripts', 'run-continuous-free-audit.ps1'), 'utf8');
+  assert.match(museScript, /127\.0\.0\.1|localhost|::1/);
+  assert.match(museScript, /E:\\AI-Workspace\\logs\\muse-tasks/);
+  assert.match(auditScript, /-IncludeMuse/);
+});
+
+test('run-muse-dpapi.ps1 -SelfCheckOnly validates Muse runner', { skip: process.platform !== 'win32' }, async () => {
   const { stdout } = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts\\run-muse-dpapi.ps1', '-SelfCheckOnly'],
@@ -21,7 +29,7 @@ test('run-muse-dpapi.ps1 -SelfCheckOnly validates Muse runner', async () => {
   assert.ok(stdout.includes('dirOk=true'), 'Log directory creation failed');
 });
 
-test('run-continuous-free-audit.ps1 -SelfCheckOnly remains green with IncludeMuse support', async () => {
+test('run-continuous-free-audit.ps1 -SelfCheckOnly remains green with IncludeMuse support', { skip: process.platform !== 'win32' }, async () => {
   const { stdout } = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts\\run-continuous-free-audit.ps1', '-SelfCheckOnly'],
@@ -31,7 +39,7 @@ test('run-continuous-free-audit.ps1 -SelfCheckOnly remains green with IncludeMus
   assert.ok(stdout.includes('drift=True'), 'Drift-guardian self-check failed');
 });
 
-test('run-muse-dpapi.ps1 executes loopback completion, rejects non-loopback host, and archives output cleanly', async () => {
+test('run-muse-dpapi.ps1 executes loopback completion, rejects non-loopback host, and archives output cleanly', { skip: process.platform !== 'win32' }, async () => {
   mkdirSync(logDir, { recursive: true });
   const server = http.createServer((req, res) => {
     let body = '';
