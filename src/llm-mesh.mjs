@@ -4,7 +4,6 @@ export const BLOCKED_PAID_OR_EXCLUDED_PROVIDERS = Object.freeze([
   'cerebras',
   'github-models',
   'aihubmix',
-  'modelscope',
   'openrouter',
 ]);
 
@@ -75,13 +74,69 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     }),
     timeoutMs: 30_000,
   }),
+  ovhcloud: Object.freeze({
+    id: 'ovhcloud',
+    envKey: 'OVHCLOUD_API_KEY',
+    allowKeyless: true,
+    keylessFlag: 'ENABLE_OVHCLOUD_KEYLESS',
+    allowedHost: 'oai.endpoints.kepler.ai.cloud.ovh.net',
+    endpoint: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+    modelsUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['Qwen3.8-27B', 'DeepSeek-V4.1-Flash-1017', 'gpt-oss-120b', 'Mistral-Small-3.2-24B-Instruct-2506']),
+      coding: Object.freeze(['Qwen3.5-397B-A17B', 'DeepSeek-V4.1-Flash-1017', 'Qwen3.8-27B', 'gpt-oss-120b']),
+      reasoning: Object.freeze(['DeepSeek-V4.1-Flash-1017', 'Qwen3.5-397B-A17B', 'gpt-oss-120b', 'Qwen3.8-27B']),
+    }),
+    timeoutMs: 45_000,
+  }),
+  llm7: Object.freeze({
+    id: 'llm7',
+    envKey: 'LLM7_API_KEY',
+    allowKeyless: true,
+    keylessFlag: 'ENABLE_LLM7_KEYLESS',
+    allowedHost: 'api.llm7.io',
+    endpoint: 'https://api.llm7.io/v1/chat/completions',
+    modelsUrl: 'https://api.llm7.io/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['default', 'Qwen3.8-Flash', 'XiaomiMiMo/MiMo-V2.6-Flash']),
+      coding: Object.freeze(['XiaomiMiMo/MiMo-V2.6-Flash', 'Qwen3.8-Flash', 'default']),
+      reasoning: Object.freeze(['XiaomiMiMo/MiMo-V2.6-Pro', 'Qwen3.8-Flash', 'default']),
+    }),
+    timeoutMs: 45_000,
+  }),
+  siliconflow: Object.freeze({
+    id: 'siliconflow',
+    envKey: 'SILICONFLOW_API_KEY',
+    allowedHost: 'api.siliconflow.com',
+    endpoint: 'https://api.siliconflow.com/v1/chat/completions',
+    modelsUrl: 'https://api.siliconflow.com/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['Qwen/Qwen2.5-7B-Instruct', 'deepseek-ai/DeepSeek-R1-Distill-Qwen-7B']),
+      coding: Object.freeze(['Qwen/Qwen2.5-Coder-7B-Instruct', 'Qwen/Qwen2.5-7B-Instruct']),
+      reasoning: Object.freeze(['deepseek-ai/DeepSeek-R1-Distill-Qwen-7B', 'Qwen/Qwen2.5-7B-Instruct']),
+    }),
+    timeoutMs: 45_000,
+  }),
+  modelscope: Object.freeze({
+    id: 'modelscope',
+    envKey: 'MODELSCOPE_API_KEY',
+    allowedHost: 'api-inference.modelscope.cn',
+    endpoint: 'https://api-inference.modelscope.cn/v1/chat/completions',
+    modelsUrl: 'https://api-inference.modelscope.cn/v1/models',
+    defaultModels: Object.freeze({
+      text: Object.freeze(['Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V2.5']),
+      coding: Object.freeze(['Qwen/Qwen2.5-Coder-32B-Instruct', 'Qwen/Qwen2.5-72B-Instruct']),
+      reasoning: Object.freeze(['deepseek-ai/DeepSeek-R1', 'Qwen/Qwen2.5-72B-Instruct']),
+    }),
+    timeoutMs: 45_000,
+  }),
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
-  reasoning: Object.freeze(['nvidia-nim', 'zai', 'cohere', 'groq']),
-  coding: Object.freeze(['nvidia-nim', 'zai', 'cohere', 'groq']),
+  reasoning: Object.freeze(['nvidia-nim', 'zai', 'cohere', 'groq', 'ovhcloud', 'llm7', 'siliconflow', 'modelscope']),
+  coding: Object.freeze(['nvidia-nim', 'zai', 'cohere', 'groq', 'ovhcloud', 'llm7', 'siliconflow', 'modelscope']),
   vision: Object.freeze(['zai']),
-  'high-volume': Object.freeze(['zai', 'cohere', 'groq', 'nvidia-nim']),
+  'high-volume': Object.freeze(['zai', 'cohere', 'groq', 'nvidia-nim', 'ovhcloud', 'llm7', 'siliconflow', 'modelscope']),
 });
 
 const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -90,7 +145,10 @@ const sambaNovaCache = new Map();
 export function assertMeshProviderUrl(rawUrl, expectedHost) {
   const normalized = assertPublicUrl(rawUrl);
   const parsed = new URL(normalized);
-  if (parsed.hostname.toLowerCase() !== String(expectedHost || '').toLowerCase()) {
+  if (!expectedHost || !String(expectedHost).trim()) {
+    throw new Error(`SSRF_BLOCKED: expected host is required and must be non-empty`);
+  }
+  if (parsed.hostname.toLowerCase() !== String(expectedHost).toLowerCase()) {
     throw new Error(`SSRF_BLOCKED: host ${parsed.hostname} is not allowed for provider (${expectedHost})`);
   }
   return parsed.toString();
@@ -116,6 +174,10 @@ function getMeshSecrets(env = {}) {
     env.SAMBANOVA_API_KEY,
     env.GROQ_API_KEY,
     env.GEMINI_API_KEY,
+    env.OVHCLOUD_API_KEY,
+    env.LLM7_API_KEY,
+    env.SILICONFLOW_API_KEY,
+    env.MODELSCOPE_API_KEY,
     env.BRIDGE_MASTER_TOKEN,
     env.CF_WEBHOOK_SHARED_SECRET,
   ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 6);
@@ -208,6 +270,10 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
     'nvidia-nim': env.NVIDIA_NIM_MODEL,
     sambanova: env.SAMBANOVA_MODEL,
     groq: env.GROQ_MODEL,
+    ovhcloud: env.OVHCLOUD_MODEL,
+    llm7: env.LLM7_MODEL,
+    siliconflow: env.SILICONFLOW_MODEL,
+    modelscope: env.MODELSCOPE_MODEL,
   };
   const envModel = envOverrideMap[providerId];
   if (typeof envModel === 'string' && envModel.trim()) return [envModel.trim()];
@@ -255,8 +321,9 @@ export async function invokeOpenAiMeshProvider(providerId, {
   if (!cfg) {
     throw createMeshError(`Unsupported mesh provider: ${providerId}`, { provider: providerId, isProviderFault: false });
   }
-  const apiKey = env[cfg.envKey];
-  if (typeof apiKey !== 'string' || !apiKey.trim()) {
+  const rawKey = typeof env[cfg.envKey] === 'string' ? env[cfg.envKey].trim() : '';
+  const keylessEnabled = cfg.allowKeyless === true && cfg.keylessFlag && String(env[cfg.keylessFlag] || '') === '1';
+  if (!rawKey && !keylessEnabled) {
     throw createMeshError(`${cfg.envKey} is not configured`, { provider: providerId, isProviderFault: true });
   }
   const effectiveUrl = assertMeshProviderUrl(cfg.endpoint, cfg.allowedHost);
@@ -285,7 +352,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            authorization: `Bearer ${apiKey.trim()}`,
+            ...(rawKey ? { authorization: `Bearer ${rawKey}` } : {}),
           },
           redirect: 'manual',
           signal: AbortSignal.timeout(resolvedTimeout),
@@ -392,7 +459,9 @@ export async function executeLlmMeshCascade({
       continue;
     }
     const cfg = MESH_PROVIDER_CONFIGS[providerId];
-    if (!cfg || typeof env[cfg.envKey] !== 'string' || !env[cfg.envKey].trim()) {
+    const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
+    const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
+    if (!cfg || (!hasKey && !hasKeyless)) {
       continue;
     }
     try {
