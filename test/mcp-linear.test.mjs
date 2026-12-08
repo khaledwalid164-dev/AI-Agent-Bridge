@@ -109,6 +109,7 @@ test('Linear verifies raw hex HMAC, 60s timestamp and delivery dedupe',async()=>
 });
 
 test('Linear rejects malformed timestamps, missing headers and timestamps outside inclusive boundary', async () => {
+ if (Date.now() % 1000 > 850) await new Promise(resolve => setTimeout(resolve, 175));
  const e=env();
  const now=Math.floor(Date.now()/1000);
  async function send(timestamp, headers={}) {
