@@ -64,6 +64,13 @@ $env:DSH_TELEMETRY_MODE = 'DISABLED'
 $env:FASTMCP_CHECK_FOR_UPDATES = 'off'
 $env:PYTHONUNBUFFERED = '1'
 
+if ($Provider -eq 'freellmapi' -or $vaultSecrets.ContainsKey('FREELLMAPI_UNIFIED_KEY')) {
+  $freeLlmLauncher = Join-Path $PSScriptRoot 'start-freellmapi-dpapi.ps1'
+  if (Test-Path -LiteralPath $freeLlmLauncher) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $freeLlmLauncher -Detached *> $null
+  }
+}
+
 $syncScript = Join-Path $repoRoot 'scripts\agent-live-sync.mjs'
 $bridgeModule = Join-Path $repoRoot 'local\providers\dsh-bridge.mjs'
 $bridgeUrl = ([System.Uri]::new((Resolve-Path -LiteralPath $bridgeModule).Path)).AbsoluteUri

@@ -125,6 +125,15 @@ async function readJsonBounded(request, limit = maxBytes) {
   }
 }
 
+async function readRawBodySafely(request, limit = maxBytes) {
+  try {
+    return { ok: true, raw: await readBoundedBody(request, limit) };
+  } catch (err) {
+    if (err instanceof TypeError) return { ok: false, response: new Response('Invalid UTF-8 body', { status: 400 }) };
+    return { ok: false, response: new Response('Payload too large', { status: 413 }) };
+  }
+}
+
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   const message = update?.message;
@@ -653,8 +662,9 @@ export async function handleIngress(request, env, ctx = null) {
   if (request.method === 'POST' && path === '/email/release') {
     const hmacSecret = getWebhookHmacSecret(env);
     if (!hmacSecret && !daemonAuthorized()) return authMisconfiguredResponse();
-    let rawBody;
-    try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
+    const rawRes = await readRawBodySafely(request);
+    if (!rawRes.ok) return rawRes.response;
+    const rawBody = rawRes.raw;
     const hmacValid = hmacSecret ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret: hmacSecret }) : false;
     if (!daemonAuthorized() && !hmacValid) return new Response('Unauthorized', { status: 401 });
     let body;
@@ -665,8 +675,9 @@ export async function handleIngress(request, env, ctx = null) {
   if (request.method === 'POST' && (path === '/inbox' || path === '/email/route')) {
     const hmacSecret = getWebhookHmacSecret(env);
     if (!hmacSecret) return authMisconfiguredResponse();
-    let rawBody;
-    try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
+    const rawRes = await readRawBodySafely(request);
+    if (!rawRes.ok) return rawRes.response;
+    const rawBody = rawRes.raw;
     const ts = request.headers.get('x-bridge-timestamp');
     if (!await verifyBridgeHmac({ rawBody, timestamp: ts, signature: request.headers.get('x-bridge-signature'), secret: hmacSecret })) {
       return new Response('Invalid signature', { status: 401 });
@@ -747,8 +758,9 @@ export async function handleIngress(request, env, ctx = null) {
   if (path === '/webhooks/linear') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
     if (!env.LINEAR_WEBHOOK_SECRET) return new Response('Linear webhook is not configured', { status: 503 });
-    let raw;
-    try { raw = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
+    const rawRes = await readRawBodySafely(request);
+    if (!rawRes.ok) return rawRes.response;
+    const raw = rawRes.raw;
     let payload;
     try { payload = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
@@ -816,8 +828,9 @@ export async function handleIngress(request, env, ctx = null) {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
     const isEmail = path.endsWith('/email');
     if (isEmail && !getWebhookHmacSecret(env)) return authMisconfiguredResponse();
-    let rawBody;
-    try { rawBody = await readBoundedBody(request); } catch { return new Response('Payload too large', { status: 413 }); }
+    const rawRes = await readRawBodySafely(request);
+    if (!rawRes.ok) return rawRes.response;
+    const rawBody = rawRes.raw;
     if (!isEmail && !env.NOTION_WEBHOOK_SECRET) {
       if (env.NOTION_ALLOW_VERIFICATION === 'true') {
         try {

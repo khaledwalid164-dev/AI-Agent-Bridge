@@ -115,4 +115,19 @@ test('bridge-router and agent-live-sync wire claude-code safely with secret isol
   const syncRes = await runLiveSync({ mode: 'session-start', harness: 'claude-code', repo: tempRepo, workspaceRoot: tempRoot });
   assert.equal(syncRes.pass, true);
   assert.equal(syncRes.state.harness, 'claude-code');
+  assert.ok(Array.isArray(syncRes.state.workspace.claude_skills));
+  assert.ok(Array.isArray(syncRes.state.workspace.dsh_skills));
+  assert.ok(Array.isArray(syncRes.state.workspace.goose_skills));
+  assert.match(syncRes.summary, /Claude/);
+
+  const { handleIngress } = await import('../src/ingress.mjs');
+  const badUtf8Res = await handleIngress(
+    new Request('https://bridge.example/webhooks/linear', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: new Uint8Array([0xff, 0xfe]),
+    }),
+    { LINEAR_WEBHOOK_SECRET: 'linear-secret', BRIDGE_STATE: { getByName: () => ({}) } },
+  );
+  assert.equal(badUtf8Res.status, 400);
 });
