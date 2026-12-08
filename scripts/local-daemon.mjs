@@ -132,14 +132,23 @@ export async function processOne(secret, options = {}) {
   const heartbeatMs = Math.max(5000, Number(options.heartbeatMs ?? 60_000));
   let heartbeatInFlight = false;
   let leaseLost = false;
+  let consecutiveHeartbeatFailures = 0;
   const sendHeartbeat = async () => {
     if (heartbeatInFlight || leaseLost || job.lease_token === undefined || job.lease_token === null) return;
     heartbeatInFlight = true;
     try {
       const renewed = await call('/jobs/heartbeat', secret, { job_id: job.idempotency_key, lease_token: job.lease_token, extend_seconds: 180 });
-      if (renewed?.ok !== true) leaseLost = true;
-    } catch {
-      leaseLost = true;
+      if (renewed?.ok === true) {
+        consecutiveHeartbeatFailures = 0;
+      } else {
+        leaseLost = true;
+      }
+    } catch (hbErr) {
+      consecutiveHeartbeatFailures += 1;
+      const hbMsg = String(hbErr?.message ?? hbErr ?? '');
+      if (consecutiveHeartbeatFailures >= 2 || /\b(?:401|403|404|409)\b|invalid[_ ]?lease|lease_token/i.test(hbMsg)) {
+        leaseLost = true;
+      }
     } finally {
       heartbeatInFlight = false;
     }
@@ -258,13 +267,16 @@ export async function processOne(secret, options = {}) {
       provider,
       error,
       ...(errorDetails ? { error_details: errorDetails } : {}),
+      isTerminalProviderError: errorDetails?.exit_code !== undefined && errorDetails?.exit_code !== null && Number(errorDetails.exit_code) !== 0,
+      terminal: errorDetails?.exit_code !== undefined && errorDetails?.exit_code !== null && Number(errorDetails.exit_code) !== 0,
       task,
       ...(job.lease_token !== undefined ? { lease_token: job.lease_token } : {}),
       execution_plane: 'local-daemon',
       latency_ms: latencyMs,
     });
     const expectedStatuses = ok ? ['succeeded'] : (blocked ? ['blocked'] : ['retry_wait', 'dead_letter']);
-    if (completion?.updated !== true || (completion.status && !expectedStatuses.includes(completion.status))) {
+    const statusAccepted = completion?.status ? expectedStatuses.includes(completion.status) : completion?.updated === true;
+    if (!statusAccepted) {
       throw new Error(`Bridge rejected job completion (${completion?.status ?? 'unacknowledged'})`);
     }
   } catch (completeErr) {
