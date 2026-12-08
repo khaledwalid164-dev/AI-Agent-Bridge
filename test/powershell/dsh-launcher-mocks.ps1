@@ -119,6 +119,112 @@ try {
   Assert-Equal $writeCalls.Value 1 'unknown write outcome is never replayed'
   Assert-True (-not $writeResult.Succeeded) 'write timeout remains a failure'
 
+  # Test provider environment scoping
+  $testSecrets = @{ ZAI_API_KEY = 'test-zai-key'; GEMINI_API_KEY = 'test-gemini-key' }
+  
+  # (a) zai attempt sees ZAI_API_KEY and $null for others
+  $env:ZAI_API_KEY = 'global-zai'
+  $env:GEMINI_API_KEY = 'global-gemini'
+  $env:OPENROUTER_API_KEY = 'global-openrouter'
+  $env:OPENAI_API_KEY = 'global-openai'
+  $env:CLOUDFLARE_AI_API_TOKEN = 'global-cloudflare'
+  
+  $zaiResult = Invoke-WithScopedProviderEnv -Provider 'zai' -VaultSecrets $testSecrets -ScriptBlock {
+    param()
+    [pscustomobject]@{
+      ZAI_API_KEY = [Environment]::GetEnvironmentVariable('ZAI_API_KEY', 'Process')
+      GEMINI_API_KEY = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'Process')
+      OPENROUTER_API_KEY = [Environment]::GetEnvironmentVariable('OPENROUTER_API_KEY', 'Process')
+      OPENAI_API_KEY = [Environment]::GetEnvironmentVariable('OPENAI_API_KEY', 'Process')
+      CLOUDFLARE_AI_API_TOKEN = [Environment]::GetEnvironmentVariable('CLOUDFLARE_AI_API_TOKEN', 'Process')
+    }
+  }
+  Assert-Equal $zaiResult.ZAI_API_KEY 'test-zai-key' 'zai attempt sees ZAI_API_KEY from vault'
+  Assert-Equal $zaiResult.GEMINI_API_KEY $null 'zai attempt sees $null for GEMINI_API_KEY'
+  Assert-Equal $zaiResult.OPENROUTER_API_KEY $null 'zai attempt sees $null for OPENROUTER_API_KEY'
+  Assert-Equal $zaiResult.OPENAI_API_KEY $null 'zai attempt sees $null for OPENAI_API_KEY'
+  Assert-Equal $zaiResult.CLOUDFLARE_AI_API_TOKEN $null 'zai attempt sees $null for CLOUDFLARE_AI_API_TOKEN'
+  
+  # (b) cloudflare sees both CLOUDFLARE_AI_API_TOKEN and CLOUDFLARE_ACCOUNT_ID and $null for others
+  $cloudflareSecrets = @{ CLOUDFLARE_AI_API_TOKEN = 'test-cloudflare-token'; CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account' }
+  $env:CLOUDFLARE_AI_API_TOKEN = 'global-cloudflare-token'
+  $env:CLOUDFLARE_ACCOUNT_ID = 'global-cloudflare-account'
+  
+  $cloudflareResult = Invoke-WithScopedProviderEnv -Provider 'cloudflare' -VaultSecrets $cloudflareSecrets -ScriptBlock {
+    param()
+    [pscustomobject]@{
+      CLOUDFLARE_AI_API_TOKEN = [Environment]::GetEnvironmentVariable('CLOUDFLARE_AI_API_TOKEN', 'Process')
+      CLOUDFLARE_ACCOUNT_ID = [Environment]::GetEnvironmentVariable('CLOUDFLARE_ACCOUNT_ID', 'Process')
+      ZAI_API_KEY = [Environment]::GetEnvironmentVariable('ZAI_API_KEY', 'Process')
+      GEMINI_API_KEY = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'Process')
+    }
+  }
+  Assert-Equal $cloudflareResult.CLOUDFLARE_AI_API_TOKEN 'test-cloudflare-token' 'cloudflare sees CLOUDFLARE_AI_API_TOKEN from vault'
+  Assert-Equal $cloudflareResult.CLOUDFLARE_ACCOUNT_ID 'test-cloudflare-account' 'cloudflare sees CLOUDFLARE_ACCOUNT_ID from vault'
+  Assert-Equal $cloudflareResult.ZAI_API_KEY $null 'cloudflare sees $null for ZAI_API_KEY'
+  Assert-Equal $cloudflareResult.GEMINI_API_KEY $null 'cloudflare sees $null for GEMINI_API_KEY'
+  
+  # (c) nvidia-nim is blocked unless DSH_NVIDIA_NIM_FREE_ENDPOINT=1
+  $nvidiaSecrets = @{ NVIDIA_NIM_API_KEY = 'test-nvidia-key' }
+  $env:DSH_NVIDIA_NIM_FREE_ENDPOINT = '0'
+  $env:NVIDIA_NIM_API_KEY = 'global-nvidia-key'
+  
+  try {
+    Invoke-WithScopedProviderEnv -Provider 'nvidia-nim' -VaultSecrets $nvidiaSecrets -ScriptBlock { param() $true }
+    throw 'Expected nvidia-nim to be blocked when DSH_NVIDIA_NIM_FREE_ENDPOINT is not 1'
+  } catch {
+    Assert-True ($_.Exception.Message -match 'DSH_NVIDIA_NIM_FREE_ENDPOINT=1 is required') 'nvidia-nim is blocked when DSH_NVIDIA_NIM_FREE_ENDPOINT is not 1'
+  }
+  
+  # (d) parent env vars are restored in finally even when Runner throws
+  $env:ZAI_API_KEY = 'original-zai'
+  $env:GEMINI_API_KEY = 'original-gemini'
+  
+  try {
+    Invoke-WithScopedProviderEnv -Provider 'zai' -VaultSecrets $testSecrets -ScriptBlock {
+      param() throw 'Script block throws'
+    }
+  } catch {
+    Assert-Equal $_.Exception.Message 'Script block throws' 'Script block exception is preserved'
+  }
+  
+  Assert-Equal ([Environment]::GetEnvironmentVariable('ZAI_API_KEY', 'Process')) 'original-zai' 'ZAI_API_KEY is restored after throw'
+  Assert-Equal ([Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'Process')) 'original-gemini' 'GEMINI_API_KEY is restored after throw'
+
+  # (e) Invoke-DshAttempts isolates secrets per attempt and skips nvidia-nim when disabled
+  $env:DSH_NVIDIA_NIM_FREE_ENDPOINT = '0'
+  $seenProviders = [System.Collections.Generic.List[object]]::new()
+  $multiResult = Invoke-DshAttempts -Task 'check scope' -PermissionMode 'read-only' -VaultSecrets @{
+    ZAI_API_KEY = 'scoped-zai'
+    CLOUDFLARE_AI_API_TOKEN = 'scoped-cf-tok'
+    CLOUDFLARE_ACCOUNT_ID = 'scoped-cf-acct'
+    NVIDIA_NIM_API_KEY = 'scoped-nim'
+  } -Attempts @(
+    [pscustomobject]@{ provider = 'nvidia-nim'; model = 'blocked-nim' },
+    [pscustomobject]@{ provider = 'zai'; model = 'glm-4.5-flash' },
+    [pscustomobject]@{ provider = 'cloudflare'; model = 'cf-model' }
+  ) -Runner {
+    param($task, $cand, $idx)
+    $seenProviders.Add([pscustomobject]@{
+      Provider = $cand.provider
+      Zai = [Environment]::GetEnvironmentVariable('ZAI_API_KEY', 'Process')
+      CfTok = [Environment]::GetEnvironmentVariable('CLOUDFLARE_AI_API_TOKEN', 'Process')
+      CfAcct = [Environment]::GetEnvironmentVariable('CLOUDFLARE_ACCOUNT_ID', 'Process')
+      Gemini = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'Process')
+    }) | Out-Null
+    if ($cand.provider -eq 'zai') { return [pscustomobject]@{ ExitCode = 1; Output = 'RATE_LIMIT: 429' } }
+    return [pscustomobject]@{ ExitCode = 0; Output = 'CF_OK' }
+  }
+  Assert-True $multiResult.Succeeded 'cloudflare fallback succeeds after skipping nvidia-nim and retrying zai 429'
+  Assert-Equal $seenProviders.Count 2 'nvidia-nim candidate was skipped before execution'
+  Assert-Equal $seenProviders[0].Provider 'zai' 'first executed candidate is zai'
+  Assert-Equal $seenProviders[0].Zai 'scoped-zai' 'zai candidate receives ZAI_API_KEY'
+  Assert-Equal $seenProviders[0].CfTok $null 'zai candidate cannot see CLOUDFLARE_AI_API_TOKEN'
+  Assert-Equal $seenProviders[1].Provider 'cloudflare' 'second executed candidate is cloudflare'
+  Assert-Equal $seenProviders[1].CfTok 'scoped-cf-tok' 'cloudflare candidate receives CLOUDFLARE_AI_API_TOKEN'
+  Assert-Equal $seenProviders[1].CfAcct 'scoped-cf-acct' 'cloudflare candidate receives CLOUDFLARE_ACCOUNT_ID'
+  Assert-Equal $seenProviders[1].Zai $null 'cloudflare candidate cannot see ZAI_API_KEY'
+
   'PowerShell parser and isolated launcher mocks passed.'
 } finally {
   Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
