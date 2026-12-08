@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { signEmail, forwardEmail, dryRunEmail, resolveWebhookSecret } from '../scripts/instinct-email-forwarder.mjs';
+import { signEmail, forwardEmail, dryRunEmail, resolveWebhookSecret, authorizeEmail } from '../scripts/instinct-email-forwarder.mjs';
 import { verifyBridgeHmac } from '../src/security.mjs';
 
 test('forwarder signs exact Unicode payload using live ingress contract', async () => {
@@ -12,6 +12,14 @@ test('forwarder signs exact Unicode payload using live ingress contract', async 
 });
 test('forwarder rejects HTTP failure without disclosing response body', async () => {
   await assert.rejects(forwardEmail({ message_id: 'fixture', from: 'owner@example.test' }, { policy: { senders: ['owner@example.test'] }, secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
+});
+
+test('forwarder formats approved sender, preserves subject/body, and rejects SSRF endpoints', async () => {
+  const payload = authorizeEmail({ message_id: 'mail-1', from: 'owner@example.test', subject: 'Question', text: 'Plain body', mode: 'autonomous-pipeline', target_agent: 'codex' }, { senders: ['owner@example.test'] });
+  assert.deepEqual(payload, { message_id: 'mail-1', from: 'owner@example.test', original_sender: 'owner@example.test', subject: 'Question', text: 'Plain body', source_authorization: { policy: 'local-allowlist-v1', smtp_identity_verified: false } });
+  let called = false;
+  await assert.rejects(forwardEmail({ message_id: 'mail-1', from: 'owner@example.test' }, { secret: 'fixture-secret', policy: { senders: ['owner@example.test'] }, endpoint: 'http://127.0.0.1/private', request: async () => { called = true; return new Response('{}'); } }), /public HTTPS URL/);
+  assert.equal(called, false);
 });
 
 test('Instinct dry-run validates and signs without making a network request', () => {

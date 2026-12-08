@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assertPublicUrl } from '../src/security.mjs';
 
 const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
 
@@ -45,8 +46,15 @@ export function signEmail(payload, secret, now = Date.now()) {
 }
 
 export async function forwardEmail(payload, { secret, request = fetch, now, policy, endpoint = resolveEmailEndpoint() } = {}) {
+  let safeEndpoint;
+  try {
+    safeEndpoint = assertPublicUrl(endpoint);
+    if (new URL(safeEndpoint).protocol !== 'https:') throw new Error('HTTPS required');
+  } catch {
+    throw new Error('Email webhook endpoint must be a public HTTPS URL');
+  }
   const signed = signEmail(authorizeEmail(payload, policy), secret, now);
-  const response = await request(endpoint, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
+  const response = await request(safeEndpoint, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`Email webhook HTTP ${response.status}`);
   const result = await response.json();
   return { http_status: response.status, deduped: result.deduped === true };
