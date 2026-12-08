@@ -2,6 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { runChatgptCodex } from './providers/chatgpt-codex-bridge.mjs';
 import { runDshHarness } from './providers/dsh-bridge.mjs';
+import { runClaudeCode } from './providers/claude-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './lib/resilience.mjs';
 import { sanitizeProviderError } from './lib/resilience.mjs';
 import { routeTask, runParallelResearch, runAutonomousPipeline } from '../scripts/bridge-router.mjs';
@@ -10,7 +11,7 @@ export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
 export const semaphore = new ProviderSemaphore();
 export const circuitBreaker = new ProviderCircuitBreaker();
 
-const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh' };
+const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
   const isReadOnly = READ_ONLY_MODES.has(mode);
@@ -51,8 +52,10 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
       return result;
     }
-    if (canonical === 'dsh') {
-      const result = await runDshHarness(task, { mode, runner, ...options });
+    if (canonical === 'dsh' || canonical === 'claude-code') {
+      const result = canonical === 'claude-code'
+        ? await runClaudeCode(task, { mode, runner, ...options })
+        : await runDshHarness(task, { mode, runner, ...options });
       if (result.status === 'failed') {
         const error = new Error(result.error);
         error.exitCode = result.error_details?.exit_code;

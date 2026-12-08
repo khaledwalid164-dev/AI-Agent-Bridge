@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildClaudeArgs, buildClaudeChildEnv, resolveClaudeInvocation, runClaudeCode } from '../local/providers/claude-bridge.mjs';
+import { routeLocalTask } from '../local/bridge-router.mjs';
+import { buildSanitizedChildEnv, selectProvidersForTarget } from '../scripts/bridge-router.mjs';
+import { runLiveSync } from '../scripts/agent-live-sync.mjs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+
+test('runClaudeCode enforces read-only confinement, E:\\AI-Workspace\\claude-home, and fails closed without FreeLLMAPI key', async () => {
+  const missingKey = await runClaudeCode('inspect bridge', {
+    mode: 'ask',
+    useVault: false,
+    syncLive: false,
+    baseEnv: { ANTHROPIC_AUTH_TOKEN: '', FREELLMAPI_UNIFIED_KEY: '' },
+    extraEnv: {},
+  });
+  assert.equal(missingKey.status, 'failed');
+  assert.match(missingKey.error, /No FreeLLMAPI key configured/i);
+
+  const readOnlyArgs = buildClaudeArgs({ readOnly: true, model: 'claude-haiku-4-5', mcpConfigPath: 'E:\\AI-Workspace\\claude-home\\mcp.json' });
+  assert.ok(readOnlyArgs.includes('--permission-mode'));
+  assert.equal(readOnlyArgs[readOnlyArgs.indexOf('--permission-mode') + 1], 'plan');
+  assert.ok(readOnlyArgs.includes('--disallowedTools'));
+
+  const env = buildClaudeChildEnv({
+    platform: 'win32',
+    readOnly: true,
+    baseEnv: { CLAUDE_CONFIG_DIR: 'C:\\Outside\\evil', GEMINI_API_KEY: 'gem-secret', OPENROUTER_API_KEY: 'or-secret' },
+    extraEnv: { FREELLMAPI_UNIFIED_KEY: 'freellmapi-test-token-123' },
+  });
+  assert.equal(env.CLAUDE_CONFIG_DIR, 'E:\\AI-Workspace\\claude-home');
+  assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:3131');
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, 'freellmapi-test-token-123');
+  assert.equal(env.GEMINI_API_KEY, undefined);
+  assert.equal(env.OPENROUTER_API_KEY, undefined);
+
+  const resolved = resolveClaudeInvocation({ CLAUDE_BIN: 'E:\\custom\\claude.exe' }, p => p === 'E:\\custom\\claude.exe');
+  assert.equal(resolved.command, 'E:\\custom\\claude.exe');
+});
+
+test('runClaudeCode executes cleanly via FreeLLMAPI and redacts secrets on error', async () => {
+  const ok = await runClaudeCode('status check', {
+    mode: 'review',
+    useVault: false,
+    syncLive: false,
+    baseEnv: { FREELLMAPI_UNIFIED_KEY: 'freellmapi-secret-xyz' },
+    runner: async (spec, task, opts) => {
+      assert.equal(spec.name, 'claude-code');
+      assert.equal(opts.readOnly, true);
+      assert.equal(opts.env.ANTHROPIC_AUTH_TOKEN, 'freellmapi-secret-xyz');
+      assert.match(task, /status check/);
+      return 'CLAUDE_MOCK_OK';
+    },
+  });
+  assert.equal(ok.status, 'succeeded');
+  assert.equal(ok.provider, 'claude-code');
+  assert.equal(ok.output, 'CLAUDE_MOCK_OK');
+
+  const routed = await routeLocalTask('audit via claude', {
+    provider: 'claude',
+    mode: 'ask',
+    useVault: false,
+    syncLive: false,
+    baseEnv: { FREELLMAPI_UNIFIED_KEY: 'freellmapi-secret-xyz' },
+    runner: async () => 'ROUTED_CLAUDE_OK',
+  });
+  assert.equal(routed.status, 'succeeded');
+  assert.equal(routed.provider, 'claude-code');
+
+  const failed = await runClaudeCode('status check', {
+    mode: 'ask',
+    useVault: false,
+    syncLive: false,
+    baseEnv: { FREELLMAPI_UNIFIED_KEY: 'freellmapi-secret-xyz' },
+    runner: async () => { throw new Error('auth failed with freellmapi-secret-xyz'); },
+  });
+  assert.equal(failed.status, 'failed');
+  assert.ok(!failed.error.includes('freellmapi-secret-xyz'));
+});
+
+test('bridge-router and agent-live-sync wire claude-code safely with secret isolation', async t => {
+  const selected = selectProvidersForTarget('claude-code');
+  assert.deepEqual(selected.map(p => p.name), ['claude-code']);
+  const aliasSelected = selectProvidersForTarget('claude');
+  assert.deepEqual(aliasSelected.map(p => p.name), ['claude-code']);
+
+  const claudeEnv = buildSanitizedChildEnv('claude-code', {
+    FREELLMAPI_UNIFIED_KEY: 'free-key',
+    ANTHROPIC_AUTH_TOKEN: 'anth-tok',
+    GROQ_API_KEY: 'groq-secret',
+  });
+  assert.equal(claudeEnv.FREELLMAPI_UNIFIED_KEY, 'free-key');
+  assert.equal(claudeEnv.ANTHROPIC_AUTH_TOKEN, 'anth-tok');
+  assert.equal(claudeEnv.GROQ_API_KEY, undefined);
+
+  const codexEnv = buildSanitizedChildEnv('codex', {
+    FREELLMAPI_UNIFIED_KEY: 'free-key',
+    ANTHROPIC_AUTH_TOKEN: 'anth-tok',
+    ANTHROPIC_API_KEY: 'anth-api',
+  });
+  assert.equal(codexEnv.FREELLMAPI_UNIFIED_KEY, undefined);
+  assert.equal(codexEnv.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(codexEnv.ANTHROPIC_API_KEY, undefined);
+
+  const tempRepo = mkdtempSync(path.join('E:\\AI-Workspace\\tmp', 'claude-sync-'));
+  t.after(() => rmSync(tempRepo, { recursive: true, force: true }));
+  mkdirSync(path.join(tempRepo, '.agents'), { recursive: true });
+  writeFileSync(path.join(tempRepo, '.agents', 'HANDOFF_LOG.md'), '# Handoff\n', 'utf8');
+  execFileSync('git', ['init', '-q'], { cwd: tempRepo, stdio: 'ignore', windowsHide: true });
+  const syncRes = await runLiveSync({ mode: 'session-start', harness: 'claude-code', repo: tempRepo, workspaceRoot: 'E:\\AI-Workspace' });
+  assert.equal(syncRes.pass, true);
+  assert.equal(syncRes.state.harness, 'claude-code');
+});

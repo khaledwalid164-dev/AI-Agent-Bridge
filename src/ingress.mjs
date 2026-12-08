@@ -8,7 +8,7 @@ export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramR
 const maxBytes = 32768;
 const completionMaxBytes = 262144;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'cohere', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
+const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'cohere', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',
