@@ -93,7 +93,7 @@ export async function runChatgptCodex(task, { mode = 'ask', worktree, runner = r
         ? { status: 'succeeded', approved: true, provider: 'codex', output: JSON.stringify(result) }
         : { status: 'blocked', approved: false, provider: 'codex', reason: String(result.feedback ?? 'Reviewer did not approve') };
     } catch (error) {
-      return { status: 'blocked', approved: false, provider: 'codex', reason: sanitizeProviderError(error?.message ?? error, [process.env.BRIDGE_SECRET]) };
+      return { status: 'failed', approved: false, provider: 'codex', error: sanitizeProviderError(error?.message ?? error, [process.env.BRIDGE_SECRET]) };
     }
   }
   const provider = {
