@@ -59,13 +59,14 @@ export function buildClaudeArgs({ readOnly = true, model = 'claude-haiku-4-5', m
 export function buildClaudeChildEnv({ baseEnv = process.env, extraEnv = {}, readOnly = true, platform = process.platform } = {}) {
   const childEnv = buildSanitizedChildEnv('claude-code', { ...baseEnv, ...extraEnv }, readOnly);
   const winPaths = platform === 'win32' ? path.win32 : path;
-  const resolvedHome = extraEnv.CLAUDE_CONFIG_DIR || baseEnv.CLAUDE_CONFIG_DIR || DEFAULT_CLAUDE_HOME;
+  const defaultHome = platform === 'win32' ? 'E:\\AI-Workspace\\claude-home' : DEFAULT_CLAUDE_HOME;
+  const resolvedHome = extraEnv.CLAUDE_CONFIG_DIR || baseEnv.CLAUDE_CONFIG_DIR || defaultHome;
   if (platform === 'win32') {
     const normalized = winPaths.resolve(resolvedHome);
     const workspaceRoot = winPaths.resolve('E:\\AI-Workspace');
     const rel = winPaths.relative(workspaceRoot, normalized);
     const insideWorkspace = Boolean(rel && rel !== '..' && !rel.startsWith(`..${winPaths.sep}`) && !winPaths.isAbsolute(rel));
-    childEnv.CLAUDE_CONFIG_DIR = insideWorkspace ? normalized : DEFAULT_CLAUDE_HOME;
+    childEnv.CLAUDE_CONFIG_DIR = insideWorkspace ? normalized : 'E:\\AI-Workspace\\claude-home';
   } else {
     childEnv.CLAUDE_CONFIG_DIR = resolvedHome;
   }

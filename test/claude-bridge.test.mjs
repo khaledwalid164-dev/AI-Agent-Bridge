@@ -6,6 +6,7 @@ import { buildSanitizedChildEnv, selectProvidersForTarget } from '../scripts/bri
 import { runLiveSync } from '../scripts/agent-live-sync.mjs';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 
 test('runClaudeCode enforces read-only confinement, E:\\AI-Workspace\\claude-home, and fails closed without FreeLLMAPI key', async () => {
@@ -104,12 +105,14 @@ test('bridge-router and agent-live-sync wire claude-code safely with secret isol
   assert.equal(codexEnv.ANTHROPIC_AUTH_TOKEN, undefined);
   assert.equal(codexEnv.ANTHROPIC_API_KEY, undefined);
 
-  const tempRepo = mkdtempSync(path.join('E:\\AI-Workspace\\tmp', 'claude-sync-'));
+  const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
+  mkdirSync(tempRoot, { recursive: true });
+  const tempRepo = mkdtempSync(path.join(tempRoot, 'claude-sync-'));
   t.after(() => rmSync(tempRepo, { recursive: true, force: true }));
   mkdirSync(path.join(tempRepo, '.agents'), { recursive: true });
   writeFileSync(path.join(tempRepo, '.agents', 'HANDOFF_LOG.md'), '# Handoff\n', 'utf8');
   execFileSync('git', ['init', '-q'], { cwd: tempRepo, stdio: 'ignore', windowsHide: true });
-  const syncRes = await runLiveSync({ mode: 'session-start', harness: 'claude-code', repo: tempRepo, workspaceRoot: 'E:\\AI-Workspace' });
+  const syncRes = await runLiveSync({ mode: 'session-start', harness: 'claude-code', repo: tempRepo, workspaceRoot: tempRoot });
   assert.equal(syncRes.pass, true);
   assert.equal(syncRes.state.harness, 'claude-code');
 });
