@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readVaultSecret } from './lib/vault-secret.mjs';
-import { sanitizeProviderError } from '../local/lib/resilience.mjs';
+import { formatBridgeJobTask, sanitizeProviderError } from '../local/lib/resilience.mjs';
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const defaultWorkspace = process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.homedir(), 'ai-workspace');
@@ -128,7 +128,7 @@ export async function processOne(secret, options = {}) {
   if (!claimed.job) return false;
   const job = claimed.job;
   const startedAt = Date.now();
-  const task = String(job.payload?.task ?? job.payload?.text ?? job.decision?.task ?? '');
+  const task = formatBridgeJobTask(job);
   const heartbeatMs = Math.max(5000, Number(options.heartbeatMs ?? 60_000));
   let heartbeatInFlight = false;
   let leaseLost = false;
@@ -194,7 +194,11 @@ export async function processOne(secret, options = {}) {
       if (code !== 0) throw new Error(stderr.slice(-500) || `router exit ${code}`);
       return parseRouterJson(stdout);
     });
-    const routed = await run(task);
+    const routed = await run(task, {
+      source: job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null),
+      replyTarget: job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null,
+      correlationId: job.decision?.correlation_id ?? job.payload?.correlation_id ?? null,
+    });
     if (routed && typeof routed === 'object') {
       output = String(routed.output ?? '');
       provider = typeof routed.provider === 'string' ? routed.provider : null;

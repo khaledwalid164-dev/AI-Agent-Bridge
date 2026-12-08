@@ -404,3 +404,25 @@ test('executeBuilderCommand terminates stalled commands on timeout', { timeout: 
     /timed out/i,
   );
 });
+
+test('Telegram multi-user tasks keep media and reply targets isolated per job', async () => {
+  const prompts = [];
+  const outputDir = await mkdtemp(path.join(process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir(), 'telegram-isolation-'));
+  for (const [chat, caption, privateText] of [['101', 'first image', 'alpha-only'], ['202', 'second image', 'beta-only']]) {
+    const job = { idempotency_key: `telegram-${chat}`, target_agent: 'codex', reply_target: `telegram:${chat}`, payload: { task: 'Describe this', caption, image_description: privateText } };
+    const seen = await processClaimedJob({
+      secret: 'fixture', job,
+      route: async (task, options) => { prompts.push({ task, target: options.replyTarget }); return { status: 'succeeded', output: `ok-${chat}`, provider: 'codex' }; },
+      request: async route => route === '/jobs/complete' ? { updated: true, status: 'succeeded' } : { ok: true },
+      outputDir,
+    });
+    assert.equal(seen.status, 'succeeded');
+  }
+  assert.equal(prompts[0].target, 'telegram:101');
+  assert.equal(prompts[1].target, 'telegram:202');
+  assert.match(prompts[0].task, /alpha-only/);
+  assert.doesNotMatch(prompts[0].task, /beta-only/);
+  assert.match(prompts[1].task, /beta-only/);
+  assert.doesNotMatch(prompts[1].task, /alpha-only/);
+  await rmSync(outputDir, { recursive: true, force: true });
+});

@@ -219,3 +219,26 @@ test('script daemon deletes pending output on HTTP and acknowledgement rejection
     assert.deepEqual(await readdir(outputDir), []);
   }
 });
+
+test('script daemon forwards Instinct and Muse context to the local router', async () => {
+  const jobs = [
+    { idempotency_key: 'instinct-mail', lease_token: 8, source: 'instinct', reply_target: 'mailto:owner@example.test', payload: { sender: 'instinct', original_sender: 'alerts@example.test', subject: 'Build alert', text: 'Compiler failed', task: 'Summarize this email' }, decision: { mode: 'router', correlation_id: 'mail-8' } },
+    { idempotency_key: 'muse-handoff', lease_token: 9, target_agent: 'codex', reply_target: 'telegram:222', payload: { task: 'Continue handoff', muse: { handoff_context: 'Review the previous analysis', status: 'waiting_external_connector' } }, decision: { mode: 'ask', source: 'muse', correlation_id: 'muse-9' } },
+  ];
+  const seen = [];
+  for (const job of jobs) {
+    await processOne('fixture', {
+      request: async route => route === '/jobs/claim-next' ? { job } : { updated: true, status: 'succeeded' },
+      routeTask: async (task, context) => { seen.push({ task, context }); return { output: 'done', provider: 'codex' }; },
+      log: async () => {}, mkdir: async () => {}, writeFile: async () => {},
+    });
+  }
+  assert.match(seen[0].task, /Compiler failed/);
+  assert.equal(seen[0].context.source, 'instinct');
+  assert.equal(seen[0].context.replyTarget, 'mailto:owner@example.test');
+  assert.equal(seen[0].context.correlationId, 'mail-8');
+  assert.match(seen[1].task, /Review the previous analysis/);
+  assert.equal(seen[1].context.source, 'muse');
+  assert.equal(seen[1].context.replyTarget, 'telegram:222');
+  assert.equal(seen[1].context.correlationId, 'muse-9');
+});

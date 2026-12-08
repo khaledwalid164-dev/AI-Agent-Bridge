@@ -16,6 +16,81 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'llm-mesh',
 ]);
 
+// Keep below Windows' command-line length ceiling because the script daemon
+// passes this as one argv value to the isolated router process.
+const MAX_JOB_CONTEXT_CHARS = 20_000;
+const MAX_CONTEXT_ITEMS = 24;
+const SAFE_CONTEXT_FIELDS = [
+  'task', 'text', 'caption', 'transcript', 'transcription', 'image_description',
+  'description', 'document_snippet', 'snippet', 'summary', 'subject', 'from',
+  'original_sender', 'sender', 'thread_id', 'threadId', 'handoff_context',
+  'handoff', 'context', 'media', 'attachments', 'documents', 'instinct', 'muse',
+];
+
+/** Format bridge context as bounded plain text; never dereference URLs or filesystem paths. */
+export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = {}) {
+  maxChars = Math.max(256, Math.min(MAX_JOB_CONTEXT_CHARS, Number(maxChars) || MAX_JOB_CONTEXT_CHARS));
+  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
+  const decision = job?.decision && typeof job.decision === 'object' ? job.decision : {};
+  const sections = [];
+  const seen = new WeakSet();
+  let items = 0;
+  const safeValue = (value, depth = 0) => {
+    if (value == null || typeof value === 'boolean' || typeof value === 'number') return String(value ?? '');
+    if (typeof value === 'string') {
+      const text = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').trim();
+      return text.length > 8_000 ? `${text.slice(0, 8_000)} [truncated]` : text;
+    }
+    if (depth >= 4 || items >= MAX_CONTEXT_ITEMS) return '[omitted: context limit]';
+    if (Array.isArray(value)) {
+      items++;
+      return value.slice(0, 12).map(item => safeValue(item, depth + 1)).filter(Boolean).join('\n');
+    }
+    if (typeof value === 'object') {
+      if (seen.has(value)) return '[omitted: cyclic context]';
+      seen.add(value);
+      items++;
+      const out = [];
+      for (const [key, child] of Object.entries(value).slice(0, 24)) {
+        if (/^(?:url|file_url|download_url|path|file_path)$/i.test(key)) {
+          if (['url', 'file_url', 'download_url'].includes(key)) out.push(`${key}: [not fetched]`);
+          else if (/path/i.test(key)) out.push(`${key}: [not opened]`);
+          continue;
+        }
+        if (/(?:token|secret|authorization|api[_-]?key|password|credential|bearer|base64|file_id|^data$)/i.test(key)) continue;
+        const text = safeValue(child, depth + 1);
+        if (text) out.push(`${key}: ${text}`);
+      }
+      return out.join('\n');
+    }
+    return '';
+  };
+  const put = (label, value) => {
+    const text = safeValue(value);
+    if (text) sections.push(`${label}:\n${text}`);
+  };
+  const primaryTask = safeValue(payload.task ?? payload.text ?? decision.task ?? '');
+  if (primaryTask) sections.push(primaryTask);
+  const extrasStart = sections.length;
+  for (const field of SAFE_CONTEXT_FIELDS) {
+    if (field === 'task') continue;
+    if (field === 'text' && (!payload.text || payload.text === primaryTask)) continue;
+    if (Object.hasOwn(payload, field)) put(field.replaceAll('_', ' '), payload[field]);
+  }
+  if (job?.source || job?.reply_target || decision.reply_target || decision.source || decision.correlation_id) {
+    put('Bridge routing context', {
+      source: job.source ?? decision.source ?? payload.source,
+      reply_target: job.reply_target ?? decision.reply_target ?? payload.reply_target,
+      correlation_id: decision.correlation_id ?? payload.correlation_id,
+      target_agent: job.target_agent ?? decision.target_agent,
+    });
+  }
+  if (sections.length > extrasStart && primaryTask) sections[0] = `Task:\n${primaryTask}`;
+  let result = sections.join('\n\n').trim();
+  if (result.length > maxChars) result = `${result.slice(0, Math.max(0, maxChars - 15))}\n[truncated]`;
+  return result;
+}
+
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 export const DSH_CLI_ERROR_RE = /(?:^|\r?\n)dsh:\s*(?:SERVER|QUOTA|RATE_LIMIT|CONTEXT_WINDOW_EXCEEDED|TIMEOUT|TRANSPORT|EMPTY_RESPONSE|MALFORMED_RESPONSE|ERROR)\s*:/i;
 export const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g;

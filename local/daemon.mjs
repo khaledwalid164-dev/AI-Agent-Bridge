@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readVaultSecret } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
-import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
+import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 
 const windowsWorkspaceRoot = 'E:\\AI-Workspace';
 function resolveWorkspace(configured, platform = process.platform) {
@@ -188,7 +188,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     return { idempotency_key: key, status: 'skipped_cloud_only', skipped: true, target_agent: job.target_agent };
   }
   const lease = job.lease_token;
-  const task = String(job.payload?.task ?? job.decision?.task ?? '');
+  const task = formatBridgeJobTask(job);
   const requestedMode = String(job.decision?.mode ?? 'ask').toLowerCase();
   const mode = SUPPORTED_MODES.has(requestedMode) ? requestedMode : 'ask';
   const provider = job.target_agent && job.target_agent !== 'auto' ? job.target_agent : 'auto';
@@ -218,7 +218,12 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY, process.env.OPENROUTER_API_KEY, process.env.COHERE_API_KEY, process.env.CLOUDFLARE_AI_API_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.ANTHROPIC_AUTH_TOKEN, process.env.ANTHROPIC_API_KEY, process.env.OPENAI_API_KEY];
   let result;
   try {
-    result = await route(task, { provider, mode, signal: abortController.signal });
+    result = await route(task, {
+      provider, mode, signal: abortController.signal,
+      source: job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null),
+      replyTarget: job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null,
+      correlationId: job.decision?.correlation_id ?? job.payload?.correlation_id ?? null,
+    });
     const exitCode = result.exit_code ?? result.exitCode;
     if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) {
       const error = new Error(result.error || 'Provider command exited unsuccessfully');

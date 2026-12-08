@@ -53,6 +53,8 @@ export async function runHttpFallback(task, { provider, env = process.env, fetch
 const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
+  if (typeof task !== 'string' || !task.trim()) throw new Error('task is required');
+  if (task.length > 20_000) task = `${task.slice(0, 19_985)}\n[truncated]`;
   const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
