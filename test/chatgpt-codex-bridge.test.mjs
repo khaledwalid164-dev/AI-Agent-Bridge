@@ -8,7 +8,7 @@ import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:
 import os from 'node:os';
 import { runChatgptCodex } from '../local/providers/chatgpt-codex-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, sanitizeProviderError } from '../local/lib/resilience.mjs';
-import { routeLocalTask } from '../local/bridge-router.mjs';
+import { getHttpFallbackProviders, routeLocalTask, runHttpFallback } from '../local/bridge-router.mjs';
 import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
 import { createDaemonWebSocketClient, drainConcurrentJobs, prepareRuntimeEnvironment, processClaimedJob } from '../local/daemon.mjs';
 
@@ -118,6 +118,64 @@ test('auto routing fails over from unavailable Codex to Goose without claiming f
   } });
   assert.deepEqual(tried, ['chatgpt', 'goose']);
   assert.equal(result.provider, 'goose');
+});
+
+test('HTTP fallback eligibility requires credentials or explicit keyless opt-in', () => {
+  assert.deepEqual(getHttpFallbackProviders({}), []);
+  assert.deepEqual(getHttpFallbackProviders({ FREELLMAPI_UNIFIED_KEY: 'fixture-freellmapi-key', GEMINI_API_KEY: 'fixture-gemini-key' }), ['freellmapi', 'gemini']);
+  assert.deepEqual(getHttpFallbackProviders({ BRIDGE_ENABLE_OVH_FALLBACK: '1', BRIDGE_ENABLE_LLM7_FALLBACK: 'true' }), ['ovh']);
+});
+
+test('auto routing reaches mocked HTTP fallback after local providers fail', async () => {
+  const tried = [];
+  const result = await routeLocalTask('offline task', {
+    provider: 'auto',
+    env: { FREELLMAPI_UNIFIED_KEY: 'fixture-freellmapi-key' },
+    executeProvider: async name => { tried.push(name); throw new Error(`${name} unavailable`); },
+    executeHttpFallback: async (name, task) => {
+      tried.push(name);
+      assert.equal(task, 'offline task');
+      return { status: 'succeeded', provider: name, output: 'HTTP_OK' };
+    },
+  });
+  assert.deepEqual(tried, ['chatgpt', 'goose', 'dsh', 'freellmapi']);
+  assert.equal(result.output, 'HTTP_OK');
+});
+
+test('HTTP fallback sends selected credential and prompt only to configured endpoint', async () => {
+  let request;
+  const result = await runHttpFallback('summarize', {
+    provider: 'freellmapi',
+    env: { FREELLMAPI_UNIFIED_KEY: 'fixture-freellmapi-key', GEMINI_API_KEY: 'must-not-leak' },
+    fetch: async (url, options) => {
+      request = { url, options };
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'FREE_OK' } }] }) };
+    },
+  });
+  assert.equal(request.url, 'http://127.0.0.1:3131/v1/chat/completions');
+  assert.equal(request.options.headers.authorization, 'Bearer fixture-freellmapi-key');
+  assert.equal(request.options.redirect, 'manual');
+  assert.deepEqual(JSON.parse(request.options.body), { model: 'auto', messages: [{ role: 'user', content: 'summarize' }], stream: false });
+  assert.equal(result.output, 'FREE_OK');
+});
+
+test('keyless fallback is opt-in and failed auto fallback redacts configured secrets', async () => {
+  await assert.rejects(runHttpFallback('x', { provider: 'ovh', env: {}, fetch: async () => { throw new Error('must not fetch'); } }), /BRIDGE_ENABLE_OVH_FALLBACK=1/);
+  await assert.rejects(runHttpFallback('x', { provider: 'llm7', env: { BRIDGE_ENABLE_LLM7_FALLBACK: '1' }, fetch: async (url, options) => {
+    assert.equal(url, 'https://api.llm7.io/v1/chat/completions');
+    assert.equal(options.headers.authorization, undefined);
+    return { ok: false, status: 503 };
+  } }), /llm7 HTTP 503/);
+
+  await assert.rejects(routeLocalTask('offline', {
+    provider: 'auto', env: { FREELLMAPI_UNIFIED_KEY: 'fixture-secret-value' },
+    executeProvider: async () => { throw new Error('local provider unavailable'); },
+    executeHttpFallback: async () => { throw new Error('request failed Bearer fixture-secret-value'); },
+  }), error => {
+    assert.doesNotMatch(error.message, /fixture-secret-value/);
+    assert.match(error.message, /\[REDACTED\]/);
+    return true;
+  });
 });
 
 test('daemon renews the claimed lease during a slow provider run and completes it', async () => {
