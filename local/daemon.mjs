@@ -168,6 +168,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
         idempotency_key: key,
         lease_token: job.lease_token,
         ok: false,
+        terminal: true,
         error: `Cloud-only target_agent ${job.target_agent} cannot run on local daemon`,
         provider: job.target_agent,
         execution_plane: 'local-daemon',
@@ -183,14 +184,21 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const started = Date.now();
   const abortController = new AbortController();
   let heartbeatInFlight = false;
+  let heartbeatFailures = 0;
   let leaseLost = false;
   const heartbeat = async () => {
     if (heartbeatInFlight || leaseLost || lease == null) return;
     heartbeatInFlight = true;
-    try { await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 }); }
-    catch {
-      leaseLost = true;
-      abortController.abort();
+    try {
+      await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 });
+      heartbeatFailures = 0;
+    } catch (err) {
+      heartbeatFailures += 1;
+      const explicitInvalid = /\b(?:404|409|410)\b|lease_mismatch|expired/i.test(String(err?.message || ''));
+      if (explicitInvalid || heartbeatFailures >= 2) {
+        leaseLost = true;
+        abortController.abort();
+      }
     }
     finally { heartbeatInFlight = false; }
   };
