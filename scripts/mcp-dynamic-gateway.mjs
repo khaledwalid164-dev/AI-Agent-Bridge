@@ -78,7 +78,13 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
   if (toolName.startsWith('bridge_') || toolName === 'search' || toolName === 'fetch') {
     const secret = options.secret ?? await readBridgeSecret();
     const requestFn = options.fetch ?? fetch;
-    const response = await requestFn(`${options.endpoint ?? DEFAULT_ENDPOINT}/mcp`, {
+    const endpoint = String(options.endpoint ?? DEFAULT_ENDPOINT).replace(/\/+$/, '');
+    const parsedEndpoint = new URL(endpoint);
+    const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsedEndpoint.hostname);
+    if (parsedEndpoint.protocol !== 'https:' && !(parsedEndpoint.protocol === 'http:' && isLoopback)) {
+      throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
+    }
+    const response = await requestFn(`${endpoint}/mcp`, {
       method: 'POST',
       headers: { authorization: `Bearer ${secret}`, accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: toolName, arguments: args } }),
@@ -185,7 +191,7 @@ export async function handleGatewayRpc(msg) {
         data = { matches: searchCatalog(catalog, args.query, args.limit) };
       } else if (name === 'execute_tool') {
         if (typeof args.name !== 'string' || !args.name) throw new Error('arguments.name is required');
-        data = await executeGatewayTool(args.name, args.arguments ?? {});
+        data = await executeGatewayTool(args.name, args.arguments ?? args.args ?? {});
       } else {
         return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Unknown meta-tool' } };
       }

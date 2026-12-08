@@ -1,6 +1,6 @@
 import { redactSensitiveText } from './security.mjs';
 
-const DEFAULT_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemma-4-31b-it', 'gemini-3.1-flash-lite'];
+const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemini-3.6-flash'];
 const ALLOWED_STANDALONE_MODES = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'ask', 'review', 'code', 'ops', 'linear', 'research']);
 
 export async function executeAntigravityCloud({ prompt, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
