@@ -10,6 +10,10 @@ export const DSH_BYOK_KEYS = Object.freeze([
   'NVIDIA_NIM_API_KEY',
   'ZAI_API_KEY',
   'GEMINI_API_KEY',
+  'OPENROUTER_API_KEY',
+  'COHERE_API_KEY',
+  'CLOUDFLARE_AI_API_TOKEN',
+  'CLOUDFLARE_ACCOUNT_ID',
   'OPENAI_API_KEY',
   'SAMBANOVA_API_KEY',
   'GROQ_API_KEY',
@@ -81,8 +85,13 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
     ? [
         { provider: 'google', model: 'gemini-3.6-flash', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
         { provider: 'google', model: 'gemini-3-flash-preview', envKey: 'GEMINI_API_KEY', tier: 'strongest' },
+        { provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
+        { provider: 'openrouter', model: 'nvidia/nemotron-3.5-super-vl:free', envKey: 'OPENROUTER_API_KEY', tier: 'strongest' },
+        { provider: 'cohere', model: 'command-a-plus-05-2026', envKey: 'COHERE_API_KEY', tier: 'strongest' },
+        { provider: 'cohere', model: 'command-a-03-2025', envKey: 'COHERE_API_KEY', tier: 'strongest' },
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemma-4-31b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'groq', model: 'openai/gpt-oss-120b', envKey: 'GROQ_API_KEY', tier: 'strongest' },
@@ -90,8 +99,10 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
     : [
         { provider: 'zai', model: 'glm-4.7-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
         { provider: 'zai', model: 'glm-4.5-flash', envKey: 'ZAI_API_KEY', tier: 'unlimited' },
+        { provider: 'google', model: 'gemma-4-31b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemini-3.1-flash-lite', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
         { provider: 'google', model: 'gemma-4-26b-a4b-it', envKey: 'GEMINI_API_KEY', tier: 'unlimited' },
+        { provider: 'openrouter', model: 'openrouter/free', envKey: 'OPENROUTER_API_KEY', tier: 'unlimited' },
         { provider: 'groq', model: 'qwen/qwen3.8-27b', envKey: 'GROQ_API_KEY', tier: 'unlimited' },
       ];
   return pool
