@@ -3,12 +3,16 @@ import { hmacSha256Hex, redactSensitiveText, signAgentCard, timingSafeEqual, ver
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
+import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
+import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
+import { renderClientAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
+import { hasAnyMeshKey } from './cloud-executor.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
 const completionMaxBytes = 262144;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'cohere', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh']);
+const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'cohere', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh', 'muse']);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',
@@ -67,13 +71,28 @@ function isEmailSenderAuthorized(payload, env) {
   return { configured: true, authorized: ok, sender: rawSender };
 }
 
-function validateTargetAgent(targetAgent) {
+function hasMuseBacking(env) {
+  if (!env || typeof env !== 'object') return false;
+  return Boolean(
+    env.AI ||
+    env.GEMINI_API_KEY ||
+    env.MUSE_WEBHOOK_URL ||
+    env.MUSE_ENABLED === '1' ||
+    hasAnyMeshKey(env),
+  );
+}
+
+function validateTargetAgent(targetAgent, env = null) {
   if (targetAgent === undefined || targetAgent === null || targetAgent === '') return null;
   if (targetAgent === 'antigravity') throw new Error('Invalid target_agent: antigravity; the local CLI has no enforced read-only sandbox');
   if (typeof targetAgent !== 'string' || !validTargetAgents.has(targetAgent.trim())) {
     throw new Error(`Invalid target_agent: ${targetAgent}`);
   }
-  return targetAgent.trim();
+  const normalized = targetAgent.trim();
+  if (normalized === 'muse' && env !== null && !hasMuseBacking(env)) {
+    throw new Error('Invalid target_agent: muse');
+  }
+  return normalized;
 }
 
 function validateTaskSize(task) {
@@ -170,22 +189,58 @@ async function sendTelegramReply(env, chatId, text, threadId = null) {
   } catch { return false; }
 }
 
+function isArabicTelegramUser(from = {}, sample = '') {
+  return String(from?.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(String(sample || ''));
+}
+
+async function sendTelegramMultipart(env, method, fields = {}, fileField, bytes, filename, contentType) {
+  if (!env?.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function' || !bytes?.byteLength) return false;
+  try {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined && value !== null && value !== '') form.append(key, String(value));
+    }
+    form.append(fileField, new Blob([bytes], { type: contentType || 'application/octet-stream' }), filename);
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(10000),
+    });
+    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+  } catch {
+    return false;
+  }
+}
+
 function telegramContactSavedReply(from, displayName) {
-  const arabic = String(from.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(displayName);
+  const arabic = isArabicTelegramUser(from, displayName);
   return arabic
     ? `شكراً يا ${displayName}! تم حفظ رقمك واسمك بدون أي تسجيل دخول — أرسل رسالتك أو ملفك أو صوتك الآن.`
     : `Thanks, ${displayName}! Your name and number are saved with no login needed — send a message, voice note, photo, or file anytime.`;
 }
 
-function telegramWelcome(from, displayName) {
-  const arabic = String(from.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(displayName);
-  return arabic
-    ? `أهلاً ${displayName}! لا تحتاج إلى تسجيل دخول. أرسل نصاً أو رسالة صوتية أو صورة أو فيديو أو ملفاً في أي وقت، وسأساعدك.`
-    : `Welcome, ${displayName}! No login is needed. Send me text, a voice note, photo, video, or file anytime, and I’ll help.`;
+function telegramWelcome(from, displayName, { hasRealName = true } = {}) {
+  const arabic = isArabicTelegramUser(from, displayName);
+  if (arabic) {
+    const nameHint = hasRealName ? '' : ' لإضافة اسمك المفضل في ملفك الشخصي، أرسل لي: "اسمي ...".';
+    return `أهلاً ${displayName}! لا تحتاج إلى تسجيل دخول — يتم حفظ معرّف تيليجرام واسمك تلقائياً في ملفك الشخصي لتخصيص التوصيات والمهام المجدولة لك.${nameHint} أرسل نصاً أو رسالة صوتية أو صورة أو فيديو أو ملفاً في أي وقت، وسأساعدك.`;
+  }
+  const nameHint = hasRealName ? '' : ' To set your preferred name, just reply with "my name is ...".';
+  return `Welcome, ${displayName}! No login is needed — your Telegram ID/number and name are saved automatically in your personal profile to customize recommendations and scheduled plans.${nameHint} Send me text, a voice note, photo, video, or file anytime, and I’ll help.`;
+}
+
+function telegramFirstUseNotice(from, displayName, { hasRealName = true } = {}) {
+  const arabic = isArabicTelegramUser(from, displayName);
+  if (arabic) {
+    const namePrompt = hasRealName ? '' : ' ويمكنك إخباري باسمك المفضل عبر إرسال "اسمي ...".';
+    return `مرحباً ${displayName}! تم إنشاء ملفك الشخصي تلقائياً باستخدام معرّف تيليجرام واسمك بدون تسجيل دخول أو كلمة مرور لتخصيص التوصيات والمهام لك.${namePrompt}`;
+  }
+  const namePrompt = hasRealName ? '' : ' You can also reply with "my name is ..." anytime to set your preferred name.';
+  return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
 }
 
 function naturalMediaPrompt(mediaType, displayName, from) {
-  const arabic = String(from.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(displayName);
+  const arabic = isArabicTelegramUser(from, displayName);
   return arabic
     ? `أجب المستخدم (${displayName}) بسلاسة بلغته بناءً على محتوى ${mediaType} المرفق. لخّص أو أجب عن المقصود مباشرة، واطلب توضيحاً فقط عند الحاجة.`
     : `Help ${displayName} naturally using the attached ${mediaType}. Respond in their language, summarize or answer directly, and ask for clarification only if needed.`;
@@ -198,7 +253,92 @@ function telegramMedia(message) {
   ];
   const [type, item] = candidates.find(([, value]) => value?.file_id) ?? ['text', null];
   const thumb = item?.thumbnail ?? item?.thumb ?? null;
-  return { type, ...(item ? { file_id: item.file_id, file_unique_id: item.file_unique_id ?? null, file_size: item.file_size ?? null, mime_type: item.mime_type ?? null, file_name: item.file_name ?? null, width: item.width ?? null, height: item.height ?? null, duration: item.duration ?? null, thumbnail_file_id: thumb?.file_id ?? null } : {}) };
+  return {
+    type,
+    ...(item ? {
+      file_id: item.file_id,
+      file_unique_id: item.file_unique_id ?? null,
+      file_size: item.file_size ?? null,
+      mime_type: item.mime_type ?? null,
+      file_name: item.file_name ?? null,
+      width: item.width ?? null,
+      height: item.height ?? null,
+      duration: item.duration ?? null,
+      thumbnail_file_id: thumb?.file_id ?? null,
+      ...(type === 'sticker' ? {
+        emoji: item.emoji ?? null,
+        set_name: item.set_name ?? null,
+        is_animated: Boolean(item.is_animated),
+        is_video: Boolean(item.is_video),
+      } : {}),
+    } : {}),
+  };
+}
+
+function uint8ToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function callGeminiInline(env, bytes, mimeType, prompt) {
+  if (!env.GEMINI_API_KEY || !bytes?.byteLength || typeof fetch !== 'function') return null;
+  try {
+    const model = 'gemini-2.5-flash';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType, data: uint8ToBase64(bytes) } }] }],
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok || res.status >= 300) return null;
+    const json = await res.json().catch(() => null);
+    const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
+    return text || null;
+  } catch { return null; }
+}
+
+async function describeMediaWithFreeVision(bytes, media, env) {
+  const canUseImageVision = media.type === 'photo' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
+  if (env.AI?.run && canUseImageVision) {
+    try {
+      const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...bytes], prompt: 'Describe this image briefly.' });
+      const text = String(vision?.description ?? vision?.response ?? '').trim();
+      if (text) return text.slice(0, 4000);
+    } catch {}
+  }
+  if (!bytes?.byteLength || typeof fetch !== 'function') return '';
+  const mimeType = media.mime_type || (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' ? 'video/mp4' : 'image/jpeg');
+  const geminiText = await callGeminiInline(env, bytes, mimeType, 'Describe this image briefly.');
+  if (geminiText) return geminiText;
+  if (env.ZAI_API_KEY && canUseImageVision) {
+    try {
+      const base64 = uint8ToBase64(bytes);
+      const res = await fetch('https://api.z.ai/api/paas/v4/chat/completions', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${env.ZAI_API_KEY}` },
+        body: JSON.stringify({
+          model: 'glm-4.6v-flash',
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe this image concisely and accurately.' }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }] }],
+          max_tokens: 512,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
+        if (text) return text.slice(0, 4000);
+      }
+    } catch {}
+  }
+  return '';
 }
 
 async function readBoundedBytes(response, limit) {
@@ -238,30 +378,25 @@ async function getTelegramMediaBytes(fileId, env) {
   return readBoundedBytes(await fetch(fileUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }), cap);
 }
 
-function bytesToBase64(bytes) {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
+function formatStickerDescription(media) {
+  const parts = ['Sticker'];
+  if (media.emoji) parts.push(`(${media.emoji})`);
+  if (media.set_name) parts.push(`from set "${media.set_name}"`);
+  if (media.is_animated) parts.push('[animated]');
+  else if (media.is_video) parts.push('[video]');
+  return parts.join(' ');
 }
 
-async function callGeminiInline(env, bytes, mimeType, prompt) {
-  if (!env.GEMINI_API_KEY) return null;
-  try {
-    const model = 'gemini-2.5-flash';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const res = await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType, data: bytesToBase64(bytes) } }] }] }), signal: AbortSignal.timeout(30000) });
-    if (!res.ok || res.status >= 300) return null;
-    const json = await res.json().catch(() => null);
-    const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
-    return text || null;
-  } catch { return null; }
-}
 async function processTelegramMedia(media, env) {
   const result = { media };
+  if (media.type === 'sticker') {
+    result.sticker_description = formatStickerDescription(media);
+  }
   const bytes = await getTelegramMediaBytes(media.file_id, env).catch(() => null);
-  if (!bytes) return result;
+  if (!bytes) {
+    if (media.type === 'sticker') result.image_description = result.sticker_description;
+    return result;
+  }
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
     try {
@@ -279,16 +414,8 @@ async function processTelegramMedia(media, env) {
       if (t) result.transcript = t;
     }
   } else if (media.type === 'photo') {
-    try {
-      if (env.AI?.run) {
-        const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...bytes], prompt: 'Describe this image briefly.' });
-        result.image_description = String(vision?.description ?? vision?.response ?? '').slice(0, 4000);
-      }
-    } catch {}
-    if (!result.image_description && env.GEMINI_API_KEY) {
-      const d = await callGeminiInline(env, bytes, media.mime_type || 'image/jpeg', 'Describe this image briefly.');
-      if (d) result.image_description = d;
-    }
+    const desc = await describeMediaWithFreeVision(bytes, media, env);
+    if (desc) result.image_description = desc;
   } else if (media.type === 'video' || media.type === 'video_note') {
     if (env.GEMINI_API_KEY) {
       const d = await callGeminiInline(env, bytes, media.mime_type || 'video/mp4', 'Summarize this video.');
@@ -298,18 +425,14 @@ async function processTelegramMedia(media, env) {
       const thumbId = media.thumbnail_file_id ?? media.thumb?.file_id ?? media.thumbnail?.file_id;
       const thumbBytes = await getTelegramMediaBytes(thumbId, env).catch(() => null);
       if (thumbBytes) {
-        try {
-          if (env.AI?.run) {
-            const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...thumbBytes], prompt: 'Describe this image briefly.' });
-            result.image_description = String(vision?.description ?? vision?.response ?? '').slice(0, 4000);
-          }
-        } catch {}
-        if (!result.image_description && env.GEMINI_API_KEY) {
-          const d = await callGeminiInline(env, thumbBytes, 'image/jpeg', 'Describe this image briefly.');
-          if (d) result.image_description = d;
-        }
+        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env);
+        if (desc) result.image_description = desc;
       }
     }
+  } else if (media.type === 'sticker') {
+    const isStatic = !media.is_animated && !media.is_video && (!media.mime_type || /webp|png|jpeg|jpg/i.test(media.mime_type));
+    const visionDesc = isStatic ? await describeMediaWithFreeVision(bytes, media, env) : '';
+    result.image_description = visionDesc ? `${result.sticker_description} — ${visionDesc}`.slice(0, 4000) : result.sticker_description;
   } else if (media.type === 'document') {
     const type = String(media.mime_type ?? '').toLowerCase();
     if (/^(text\/|application\/(json|csv|xml))/.test(type) || /\.(txt|json|csv|md|markdown)$/i.test(media.file_name ?? '')) {
@@ -334,6 +457,148 @@ async function callDoAnalytics(env, doState, path, method = 'GET', body = null) 
   }
 }
 
+function extractPreferredNameIntent(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return null;
+  const pureMatch = trimmed.match(/^(?:اسمي(?:\s+هو)?|نادني|my\s+name\s+is|call\s+me)\s*[:：]?\s*([^\n؟?!.،,]{1,80})$/iu);
+  if (pureMatch) {
+    const cleaned = sanitizeExtractedMemory(pureMatch[1], 80);
+    if (cleaned && cleaned.split(/\s+/).length <= 5 && !/\b(?:daily|weekly|hourly|plan|schedule|news|remind|يومي|اسبوعي|خطة|ذكرني)\b/i.test(cleaned)) {
+      return { name: cleaned, standalone: true };
+    }
+  }
+  const inlineMatch = trimmed.match(/^(?:اسمي(?:\s+هو)?|نادني|my\s+name\s+is|call\s+me)\s*[:：]?\s*([^\n؟?!.،,]{1,60})[،,\n]+(.+)$/iu);
+  if (inlineMatch) {
+    const cleaned = sanitizeExtractedMemory(inlineMatch[1], 60);
+    if (cleaned && cleaned.split(/\s+/).length <= 4) {
+      return { name: cleaned, standalone: false, remainder: inlineMatch[2].trim() };
+    }
+  }
+  return null;
+}
+
+function inferCadenceMinutes(text) {
+  const sample = String(text || '');
+  const everyHours = sample.match(/\bevery\s+(\d+)\s*h(?:ours?)?\b/i) || sample.match(/كل\s+(\d+)\s*ساع/);
+  if (everyHours) return Math.max(15, Math.min(10080, Number(everyHours[1]) * 60));
+  const everyMins = sample.match(/\bevery\s+(\d+)\s*m(?:in(?:utes?)?)?\b/i) || sample.match(/كل\s+(\d+)\s*دقيق/);
+  if (everyMins) return Math.max(5, Math.min(10080, Number(everyMins[1])));
+  if (/\bhourly\b|كل\s+ساع/i.test(sample)) return 60;
+  if (/\bweekly\b|أسبوع|اسبوع/i.test(sample)) return 10080;
+  return 1440;
+}
+
+function extractPlanOrDigestIntent(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return null;
+  if (/^(?:stop|pause|disable|mute)\s+(?:daily\s+)?digest\b|^(?:أوقف|ايقاف|إيقاف|عطّل|عطل)\s+(?:الملخص|التحديث)/i.test(trimmed)) {
+    return { kind: 'digest_toggle', enabled: false };
+  }
+  if (/^(?:resume|enable|start)\s+(?:daily\s+)?digest\b|^(?:فعّل|فعل|تشغيل)\s+(?:الملخص|التحديث)/i.test(trimmed)) {
+    return { kind: 'digest_toggle', enabled: true };
+  }
+  const explicitCmd = trimmed.match(/^\/(?:plan|schedule)(?:@[A-Za-z0-9_]+)?\s+([\s\S]+)$/i);
+  if (explicitCmd) {
+    const prompt = sanitizeExtractedMemory(explicitCmd[1], 800);
+    if (!prompt) return null;
+    return { kind: 'plan', explicit: true, title: prompt.slice(0, 100), prompt, cadenceMinutes: inferCadenceMinutes(prompt) };
+  }
+  const naturalMatch = trimmed.match(/^(?:please\s+)?(?:remind\s+me|schedule\s+(?:a|an|me)|send\s+me\s+(?:daily|weekly|hourly)|ذكرني|ذكّرني|جدول\s+لي|أرسل\s+لي\s+(?:يوميا|يومياً|أسبوعيا|أسبوعياً))\s+([\s\S]+)$/i);
+  if (naturalMatch || /\b(?:daily\s+digest|daily\s+news|ملخص\s+يومي|أخبار\s+يومية)\b/i.test(trimmed)) {
+    const prompt = sanitizeExtractedMemory((naturalMatch?.[1] || trimmed), 800);
+    if (!prompt) return null;
+    return { kind: 'plan', explicit: false, title: prompt.slice(0, 100), prompt, cadenceMinutes: inferCadenceMinutes(trimmed) };
+  }
+  return null;
+}
+
+async function extractTelegramUrlExcerpts(text, env) {
+  const matches = String(text || '').match(/https:\/\/[^\s<>()\]"']+/gi) || [];
+  const urls = [...new Set(matches.map(item => item.replace(/[.,;!?)]+$/, '')))].slice(0, 2);
+  if (urls.length === 0) return [];
+  const excerpts = [];
+  for (const rawUrl of urls) {
+    try {
+      const fetched = await fetchSafeUrlContent({ url: rawUrl, env });
+      if (fetched?.ok && fetched.text) {
+        const header = `URL (${fetched.url}${fetched.title ? ` — ${fetched.title}` : ''})`;
+        excerpts.push({ url: fetched.url, title: fetched.title || '', text: `${header}:\n${fetched.text.slice(0, 3000)}` });
+      }
+    } catch {}
+  }
+  return excerpts;
+}
+
+export async function handleTelegramGenerationIntent({ text, media = { type: 'text' }, env = {}, doState = {}, userId = '', chatId = '', threadId = null, from = {}, displayName = '' } = {}) {
+  const sample = String(text || '').trim();
+  if (!sample || (media?.type && media.type !== 'text')) return { handled: false };
+  const arabic = isArabicTelegramUser(from, `${displayName} ${sample}`);
+
+  const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
+  if (isChart) {
+    try {
+      const single = typeof doState.getTelegramUserProfile === 'function' ? await doState.getTelegramUserProfile(userId).catch(() => null) : null;
+      const rows = single ? [single] : (typeof doState.getTelegramUserAnalytics === 'function' ? await doState.getTelegramUserAnalytics({ limit: 50 }).catch(() => []) : []);
+      const report = renderClientAnalyticsReport(rows);
+      const svgBytes = new TextEncoder().encode(report.svg_chart || '');
+      const docDelivered = await sendTelegramMultipart(env, 'sendDocument', {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+        caption: arabic
+          ? `تقريرك التحليلي (المستخدمون: ${report.total_users}، النشطون: ${report.active_users_pct}%)`
+          : `Analytics report (Users: ${report.total_users}, Active: ${report.active_users_pct}%)`,
+      }, 'document', svgBytes, 'analytics-chart.svg', 'image/svg+xml');
+      const msgDelivered = await sendTelegramReply(env, chatId, `${arabic ? 'ملخص الرسم البياني:' : 'Analytics summary:'}\n\`\`\`mermaid\n${report.mermaid_pie}\n\`\`\``, threadId);
+      return { handled: true, kind: 'chart', report, delivered: Boolean(docDelivered || msgDelivered) };
+    } catch {
+      return { handled: false };
+    }
+  }
+
+  const isSticker = /(?:صمم\s+ستيكر|اصنع\s+ستيكر|ستيكر\s+لـ?|make\s+(?:a\s+)?sticker|generate\s+(?:a\s+)?sticker|create\s+(?:a\s+)?sticker)/i.test(sample);
+  const isImage = !isSticker && /(?:ارسم\s+صورة|ارسم\s+لي|أنشئ\s+صورة|انشئ\s+صورة|ولد\s+صورة|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image)/i.test(sample);
+  if (isSticker || isImage) {
+    if (!env.AI?.run && env.ENABLE_AI_HORDE !== '1') return { handled: false };
+    try {
+      const gen = await generateFreeImage({ prompt: sample, env, mode: isSticker ? 'sticker' : 'photo' });
+      if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
+      const method = gen.kind === 'sticker' ? 'sendSticker' : 'sendPhoto';
+      const field = gen.kind === 'sticker' ? 'sticker' : 'photo';
+      const ext = gen.contentType?.includes('webp') ? 'webp' : 'png';
+      const delivered = await sendTelegramMultipart(env, method, {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+        ...(gen.kind === 'photo' ? { caption: sample.slice(0, 200) } : {}),
+      }, field, gen.bytes, `${field}.${ext}`, gen.contentType || 'image/png');
+      return { handled: true, kind: gen.kind, provider: gen.provider, delivered, generated_media: { kind: gen.kind, provider: gen.provider, content_type: gen.contentType } };
+    } catch {
+      return { handled: false };
+    }
+  }
+
+  const isVoice = /(?:بصوت|رسالة\s+صوتية|اقرأ\s+بصوت|حول\s+لصوت|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)/i.test(sample);
+  if (isVoice) {
+    if (!env.AI?.run && !env.GROQ_API_KEY) return { handled: false };
+    try {
+      const cleanSpeech = sample
+        .replace(/^(?:اقرأ\s+بصوت|حول\s+لصوت|بصوت|رسالة\s+صوتية|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)\s*[:：-]?\s*/i, '')
+        .trim() || sample;
+      const gen = await generateFreeSpeech({ text: cleanSpeech, lang: arabic ? 'ar' : 'en', env });
+      if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
+      const ext = gen.contentType?.includes('wav') ? 'wav' : 'mp3';
+      const delivered = await sendTelegramMultipart(env, 'sendVoice', {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+      }, 'voice', gen.bytes, `voice.${ext}`, gen.contentType || 'audio/mpeg');
+      return { handled: true, kind: 'voice', provider: gen.provider, delivered, generated_media: { kind: 'voice', provider: gen.provider, content_type: gen.contentType } };
+    } catch {
+      return { handled: false };
+    }
+  }
+
+  return { handled: false };
+}
+
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   const message = update?.message;
@@ -344,18 +609,29 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const media = telegramMedia(message);
   const text = String(message.text ?? message.caption ?? '').trim();
   const displayName = telegramDisplayName(message.from);
+  const realName = [message.from?.first_name, message.from?.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
   const phoneNumber = sharedTelegramPhone(message, chatId, userId);
   const identity = { display_name: displayName, telegram_number: userId, ...(phoneNumber ? { phone_number: phoneNumber } : {}) };
   const eventId = `tg-${update.update_id ?? message.message_id}`;
+  const threadId = message.message_thread_id == null ? null : String(message.message_thread_id);
   const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
   const cmdInterests = /^\/interests(?:\s|$)/i.test(text);
   const cmdPreferences = /^\/preferences(?:\s|$)/i.test(text);
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
   const cmdMute = /^\/mute\s+/i.test(text);
+  const arabicUser = isArabicTelegramUser(message.from ?? {}, `${displayName} ${text}`);
   if (startCommand || (phoneNumber && !text && media.type === 'text')) {
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
+    await doState.upsertClientProfile?.({
+      user_id: userId,
+      chat_id: chatId,
+      preferred_name: realName || null,
+      first_use_notified_at: Date.now(),
+      onboarding_stage: realName ? 'named' : 'awaiting_name',
+      updated_at: Date.now(),
+    });
     const replyText = startCommand
-      ? telegramWelcome(message.from ?? {}, displayName)
+      ? telegramWelcome(message.from ?? {}, displayName, { hasRealName: Boolean(realName) })
       : telegramContactSavedReply(message.from ?? {}, displayName);
     await sendTelegramReply(env, chatId, replyText, message.message_thread_id);
     return;
@@ -398,14 +674,128 @@ async function processTelegramUpdate(update, env, ctx, state) {
     await sendTelegramReply(env, chatId, `Muted topic: "${topic}". Use /recommend to see updated suggestions.`, message.message_thread_id);
     return;
   }
+
+  const nameIntent = media.type === 'text' ? extractPreferredNameIntent(text) : null;
+  let existingProfile = null;
+  if (typeof doState.getClientProfile === 'function') {
+    existingProfile = await doState.getClientProfile(userId, chatId).catch(() => null);
+    if (!existingProfile || existingProfile.first_use_notified_at == null) {
+      await doState.upsertClientProfile?.({
+        user_id: userId,
+        chat_id: chatId,
+        preferred_name: nameIntent?.name || realName || existingProfile?.preferred_name || null,
+        first_use_notified_at: Date.now(),
+        onboarding_stage: (nameIntent?.name || realName || existingProfile?.preferred_name) ? 'named' : 'awaiting_name',
+        updated_at: Date.now(),
+      });
+      if (!nameIntent?.standalone) {
+        await sendTelegramReply(
+          env,
+          chatId,
+          telegramFirstUseNotice(message.from ?? {}, displayName, { hasRealName: Boolean(realName || existingProfile?.preferred_name) }),
+          message.message_thread_id,
+        );
+      }
+    }
+  }
+
+  if (nameIntent) {
+    await doState.upsertClientProfile?.({
+      user_id: userId,
+      chat_id: chatId,
+      preferred_name: nameIntent.name,
+      first_use_notified_at: existingProfile?.first_use_notified_at ?? Date.now(),
+      onboarding_stage: 'named',
+      updated_at: Date.now(),
+    });
+    if (nameIntent.standalone) {
+      await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, display_name: nameIntent.name, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
+      const savedReply = arabicUser
+        ? `تم حفظ اسمك المفضل (${nameIntent.name}) في ملفك الشخصي! سأستخدمه لتخصيص ردودك وتوصياتك.`
+        : `Saved your preferred name (${nameIntent.name}) in your profile! I’ll use it to personalize your replies and recommendations.`;
+      await sendTelegramReply(env, chatId, savedReply, message.message_thread_id);
+      return;
+    }
+  }
+
+  const effectiveText = nameIntent && !nameIntent.standalone ? nameIntent.remainder : text;
+  const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText) : null;
+  if (planIntent?.kind === 'digest_toggle') {
+    await doState.upsertClientProfile?.({
+      user_id: userId,
+      chat_id: chatId,
+      digest_enabled: planIntent.enabled ? 1 : 0,
+      updated_at: Date.now(),
+    });
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: effectiveText, event_id: eventId });
+    const toggleMsg = arabicUser
+      ? (planIntent.enabled ? 'تم تفعيل الملخص الدوري المخصص لك.' : 'تم إيقاف الملخص الدوري مؤقتاً كما طلبت.')
+      : (planIntent.enabled ? 'Your personalized digest is now enabled.' : 'Your periodic digest has been paused as requested.');
+    await sendTelegramReply(env, chatId, toggleMsg, message.message_thread_id);
+    return;
+  }
+
+  if (planIntent?.kind === 'plan') {
+    const nowMs = Date.now();
+    await doState.addClientPlan?.({
+      id: `plan_${eventId}`,
+      user_id: userId,
+      chat_id: chatId,
+      title: planIntent.title,
+      task_prompt: planIntent.prompt,
+      cadence_minutes: planIntent.cadenceMinutes,
+      next_run_at: nowMs + planIntent.cadenceMinutes * 60_000,
+      status: 'active',
+      created_at: nowMs,
+      updated_at: nowMs,
+    });
+    await doState.upsertClientProfile?.({
+      user_id: userId,
+      chat_id: chatId,
+      digest_enabled: 1,
+      digest_cadence_hours: Math.max(1, Math.round(planIntent.cadenceMinutes / 60)),
+      updated_at: nowMs,
+    });
+    if (planIntent.explicit) {
+      await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: effectiveText, event_id: eventId });
+      const planMsg = arabicUser
+        ? `تم حفظ خطتك المجدولة (${planIntent.title}) كل ${planIntent.cadenceMinutes} دقيقة.`
+        : `Saved your scheduled plan (${planIntent.title}) every ${planIntent.cadenceMinutes} minutes.`;
+      await sendTelegramReply(env, chatId, planMsg, message.message_thread_id);
+      return;
+    }
+  }
+
+  const genResult = await handleTelegramGenerationIntent({
+    text: effectiveText,
+    media,
+    env,
+    doState,
+    userId,
+    chatId,
+    threadId,
+    from: message.from ?? {},
+    displayName,
+  });
+  if (genResult.handled && genResult.delivered) {
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text: effectiveText, event_id: eventId });
+    return;
+  }
+
   const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
-  const task = [!text && media.type !== 'text' && naturalMediaPrompt(media.type, telegramPromptName(message.from ?? {}), message.from ?? {}), text, understood.transcript && `Transcript: ${understood.transcript}`, understood.image_description && `Image description: ${understood.image_description}`, understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
+  const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env) : [];
+  const task = [
+    !effectiveText && media.type !== 'text' && naturalMediaPrompt(media.type, telegramPromptName(message.from ?? {}), message.from ?? {}),
+    effectiveText,
+    understood.transcript && `Transcript: ${understood.transcript}`,
+    understood.image_description && `Image description: ${understood.image_description}`,
+    understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`,
+    ...urlExcerpts.map(item => item.text),
+  ].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
   const prefix = extractCommandPrefix(task);
   const modeResolution = resolveUntrustedMode(prefix);
-  const threadId = message.message_thread_id == null ? null : String(message.message_thread_id);
   const replyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-  const realName = [message.from?.first_name, message.from?.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
-  const safePromptDisplayName = realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128));
+  const safePromptDisplayName = nameIntent?.name || existingProfile?.preferred_name || (realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128)));
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
   const mediaPayload = { ...understood, display_name: safePromptDisplayName, telegram_number: userId.slice(0, 128), ...(languageCode ? { language_code: languageCode } : {}), user_id: userId, chat_id: chatId, handle_masked: maskTelegramHandle(message.from?.username), message_thread_id: threadId };
   const user_text = [text, understood.transcript, understood.image_description, understood.document_excerpt].filter(Boolean).join('\n');
@@ -430,7 +820,20 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const dispatched = await doState.dispatchEvent(
     eventId,
     'telegram',
-    { task, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, media: mediaPayload, ...(understood.transcript ? { transcript: understood.transcript } : {}), ...(understood.image_description ? { image_description: understood.image_description } : {}), ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}), reply_target: replyTarget },
+    {
+      task,
+      chat_id: chatId,
+      user_id: userId,
+      message_id: message.message_id,
+      message_thread_id: threadId,
+      media: mediaPayload,
+      ...(understood.transcript ? { transcript: understood.transcript } : {}),
+      ...(understood.image_description ? { image_description: understood.image_description } : {}),
+      ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}),
+      ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title }) => ({ url: u, title })) } : {}),
+      ...(genResult.generated_media ? { generated_media: genResult.generated_media } : {}),
+      reply_target: replyTarget,
+    },
     decision,
   );
   const pendingTelegram = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
@@ -443,6 +846,167 @@ export async function handleIngress(request, env, ctx = null) {
   const state = () => env.BRIDGE_STATE.getByName('project');
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
+  const daemonOrMasterAuthorized = () => {
+    const authHeader = request.headers.get('authorization') || '';
+    return [env.CF_WEBHOOK_SHARED_SECRET, env.BRIDGE_MASTER_TOKEN]
+      .some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(authHeader, `Bearer ${secret.trim()}`));
+  };
+  const doProxyHeader = () => {
+    const token = (typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim())
+      || (typeof env.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim())
+      || '';
+    return token ? { authorization: `Bearer ${token}` } : {};
+  };
+
+  if (path === '/v1/chat/completions') {
+    return handleOpenClawChatCompletions(request, env, ctx, state);
+  }
+  if (path === '/hooks/agent') {
+    return handleOpenClawHookAgent(request, env, ctx, state);
+  }
+  if (path === '/chat/sync') {
+    if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const doState = state();
+    let parsedPost = null;
+    if (request.method === 'POST') {
+      parsedPost = await readJsonBounded(request);
+      if (!parsedPost.ok) return Response.json({ error: parsedPost.error }, { status: parsedPost.status });
+    }
+    if (typeof doState.fetch === 'function') {
+      const proxyReq = new Request(request.url, {
+        method: request.method,
+        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
+      });
+      const proxyRes = await doState.fetch(proxyReq);
+      if (proxyRes && proxyRes.status !== 404 && proxyRes.status !== 501) return proxyRes;
+    }
+    if (request.method === 'POST') {
+      if (typeof doState.postLiveChat !== 'function') return Response.json({ error: 'chat_sync_unavailable' }, { status: 503 });
+      return Response.json(await doState.postLiveChat(parsedPost.data));
+    }
+    if (typeof doState.getLiveChat === 'function') {
+      const sinceSeq = Number(url.searchParams.get('since_seq') ?? url.searchParams.get('sinceSeq') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 50);
+      const topic = url.searchParams.get('topic') || null;
+      return Response.json(await doState.getLiveChat({ sinceSeq, limit, topic }));
+    }
+    return Response.json({ messages: [] });
+  }
+  if (path === '/analytics/report') {
+    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const doState = state();
+    const format = String(url.searchParams.get('format') || 'json').toLowerCase();
+    if (typeof doState.fetch === 'function') {
+      const proxyRes = await doState.fetch(new Request(request.url, { method: 'GET', headers: doProxyHeader() }));
+      if (proxyRes && proxyRes.status !== 404 && proxyRes.status !== 501) return proxyRes;
+    }
+    const activity_status = url.searchParams.get('activity_status') || null;
+    const topic = url.searchParams.get('topic') || null;
+    const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 100;
+    const userId = url.searchParams.get('user_id') || null;
+    let report = typeof doState.getAnalyticsReport === 'function'
+      ? await doState.getAnalyticsReport({ format, activity_status, topic, limit, user_id: userId })
+      : null;
+    if (!report) {
+      const rows = userId && typeof doState.getTelegramUserProfile === 'function'
+        ? [await doState.getTelegramUserProfile(userId)].filter(Boolean)
+        : (await doState.getTelegramUserAnalytics?.({ activity_status, topic, limit }) ?? []);
+      report = renderClientAnalyticsReport(rows);
+    }
+    if (report instanceof Response) return report;
+    if (format === 'svg') {
+      const svg = typeof report === 'string' ? report : (report?.svg_chart || '');
+      return new Response(svg, { status: 200, headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store' } });
+    }
+    if (format === 'mermaid') {
+      const mermaid = typeof report === 'string' ? report : [report?.mermaid_pie, report?.mermaid_activity_bar].filter(Boolean).join('\n\n');
+      return new Response(mermaid, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+    }
+    return Response.json(report, { headers: { 'cache-control': 'no-store' } });
+  }
+  if (path === '/clients/profile') {
+    if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const doState = state();
+    let parsedPost = null;
+    if (request.method === 'POST') {
+      parsedPost = await readJsonBounded(request);
+      if (!parsedPost.ok) return Response.json({ error: parsedPost.error }, { status: parsedPost.status });
+    }
+    if (typeof doState.fetch === 'function') {
+      const proxyReq = new Request(request.url, {
+        method: request.method,
+        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
+      });
+      const proxyRes = await doState.fetch(proxyReq);
+      if (proxyRes && proxyRes.status !== 404 && proxyRes.status !== 501) return proxyRes;
+    }
+    if (request.method === 'POST') {
+      if (typeof doState.upsertClientProfile !== 'function') return Response.json({ error: 'client_profile_unavailable' }, { status: 503 });
+      return Response.json(await doState.upsertClientProfile(parsedPost.data));
+    }
+    const userId = url.searchParams.get('user_id');
+    const chatId = url.searchParams.get('chat_id');
+    if (!userId) return Response.json({ error: 'user_id is required' }, { status: 400 });
+    const profile = await doState.getClientProfile?.(userId, chatId);
+    return profile ? Response.json(profile) : Response.json({ error: 'not_found' }, { status: 404 });
+  }
+  if (path === '/clients/plans') {
+    if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const doState = state();
+    let parsedPost = null;
+    if (request.method === 'POST') {
+      parsedPost = await readJsonBounded(request);
+      if (!parsedPost.ok) return Response.json({ error: parsedPost.error }, { status: parsedPost.status });
+    }
+    if (typeof doState.fetch === 'function') {
+      const proxyReq = new Request(request.url, {
+        method: request.method,
+        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
+      });
+      const proxyRes = await doState.fetch(proxyReq);
+      if (proxyRes && proxyRes.status !== 404 && proxyRes.status !== 501) return proxyRes;
+    }
+    if (request.method === 'POST') {
+      if (typeof doState.addClientPlan !== 'function') return Response.json({ error: 'client_plans_unavailable' }, { status: 503 });
+      return Response.json(await doState.addClientPlan(parsedPost.data), { status: 201 });
+    }
+    const userId = url.searchParams.get('user_id') || null;
+    const chatId = url.searchParams.get('chat_id') || null;
+    const status = url.searchParams.get('status') || null;
+    const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 50;
+    const plans = await doState.listClientPlans?.({ user_id: userId, chat_id: chatId, status, limit }) ?? [];
+    return Response.json(Array.isArray(plans) ? { plans } : plans);
+  }
+  if (path === '/provider-health') {
+    if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const doState = state();
+    let parsedPost = null;
+    if (request.method === 'POST') {
+      parsedPost = await readJsonBounded(request);
+      if (!parsedPost.ok) return Response.json({ error: parsedPost.error }, { status: parsedPost.status });
+    }
+    if (typeof doState.fetch === 'function') {
+      const proxyReq = new Request(request.url, {
+        method: request.method,
+        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
+      });
+      const proxyRes = await doState.fetch(proxyReq);
+      if (proxyRes && proxyRes.status !== 404 && proxyRes.status !== 501) return proxyRes;
+    }
+    if (request.method === 'POST') {
+      return Response.json(await doState.recordProviderHealth?.(parsedPost.data) ?? { ok: true });
+    }
+    return Response.json(await doState.getProviderHealth?.() ?? { providers: [] });
+  }
 
   if (path === '/analytics/users' || path.startsWith('/analytics/users/') || path === '/analytics/preferences' || path === '/analytics/recommendations' || path === '/analytics/cross-channel') {
     const allowedMethod = (path.startsWith('/analytics/users') ? request.method === 'GET' : ['GET', 'POST'].includes(request.method));
@@ -590,7 +1154,7 @@ export async function handleIngress(request, env, ctx = null) {
       try {
         validateTaskSize(text);
         mode = resolveValidMode(params.mode, extractCommandPrefix(text));
-        targetAgent = validateTargetAgent(params.target_agent ?? params.provider);
+        targetAgent = validateTargetAgent(params.target_agent ?? params.provider, env);
         replyTarget = validateReplyTarget(params.reply_target);
       } catch (err) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: err.message } }, { status: 400 });
@@ -945,8 +1509,9 @@ export async function handleIngress(request, env, ctx = null) {
     const text = typeof rawText === 'string' ? rawText : '';
     const prefix = extractCommandPrefix(text);
     const isForwardedEmail = payload.sender === 'instinct' || Boolean(payload.source_authorization) || Boolean(payload.original_sender);
+    let senderCheck = { configured: false, authorized: false, sender: null };
     if (isForwardedEmail) {
-      const senderCheck = isEmailSenderAuthorized(payload, env);
+      senderCheck = isEmailSenderAuthorized(payload, env);
       if (senderCheck.configured && !senderCheck.authorized) {
         return Response.json({ error: 'sender_not_authorized', sender: senderCheck.sender }, { status: 403 });
       }
@@ -962,11 +1527,12 @@ export async function handleIngress(request, env, ctx = null) {
         mode = res.mode;
         downgraded = res.downgraded || Boolean(payload.mode);
         targetAgent = null;
+        replyTarget = senderCheck.authorized && senderCheck.sender ? `email:${senderCheck.sender}` : null;
       } else {
         mode = resolveValidMode(payload.mode, prefix);
-        targetAgent = validateTargetAgent(payload.target_agent ?? payload.provider);
+        targetAgent = validateTargetAgent(payload.target_agent ?? payload.provider, env);
+        replyTarget = validateReplyTarget(payload.reply_target);
       }
-      replyTarget = validateReplyTarget(payload.reply_target);
     } catch (err) {
       return Response.json({ error: err.message }, { status: 400 });
     }
@@ -1025,6 +1591,16 @@ export async function handleIngress(request, env, ctx = null) {
     if (!timingSafeEqual(expected, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const delivery = request.headers.get('linear-delivery');
     if (!delivery || !/^[A-Za-z0-9-]{1,128}$/.test(delivery)) return new Response('Invalid delivery ID', { status: 400 });
+    const isLinearBotActor = payload.actor?.type === 'bot' ||
+      payload.actor?.type === 'app' ||
+      payload.actor?.isBot === true ||
+      payload.data?.botActor != null ||
+      payload.data?.user?.isMe === true ||
+      (env.LINEAR_BOT_ACTOR_ID && (payload.actor?.id === env.LINEAR_BOT_ACTOR_ID || payload.data?.userId === env.LINEAR_BOT_ACTOR_ID)) ||
+      (payload.type === 'Comment' && typeof payload.data?.body === 'string' && payload.data.body.trimStart().startsWith('[Bridge '));
+    if (isLinearBotActor) {
+      return Response.json({ ok: true, ignored: true, reason: 'bot_actor' });
+    }
     const key = `linear:${delivery}`;
     const bodyReplayKey = `linear_body:${await sha256Hex(raw)}`;
     try {
@@ -1041,6 +1617,7 @@ export async function handleIngress(request, env, ctx = null) {
         source: 'linear-webhook',
         correlation_id: delivery,
         task,
+        autonomous_participation: true,
         untrusted_source: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(replyTarget ? { reply_target: replyTarget } : {}),
@@ -1071,7 +1648,7 @@ export async function handleIngress(request, env, ctx = null) {
       resolveValidMode,
       extractCommandPrefix,
       validateReplyTarget,
-      validateTargetAgent,
+      validateTargetAgent: agent => validateTargetAgent(agent, env),
     });
   }
   if (path === '/webhooks/email' || path === '/webhooks/notion') {
@@ -1106,15 +1683,59 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof eventId !== 'string' || !eventId) return new Response('Missing event ID', { status: 400 });
     if (!isEmail) {
       if (!/^[A-Za-z0-9-]{1,128}$/.test(eventId)) return new Response('Invalid event ID', { status: 400 });
+      const notionActorIsBot = payload.actor?.type === 'bot' ||
+        payload.author?.type === 'bot' ||
+        payload.data?.created_by?.type === 'bot' ||
+        (Array.isArray(payload.authors) && payload.authors.length > 0 && payload.authors.every(a => a?.type === 'bot')) ||
+        (env.NOTION_BOT_USER_ID && (payload.actor?.id === env.NOTION_BOT_USER_ID || payload.author?.id === env.NOTION_BOT_USER_ID || payload.data?.created_by?.id === env.NOTION_BOT_USER_ID));
+      if (notionActorIsBot) {
+        return Response.json({ ok: true, ignored: true, reason: 'bot_actor' });
+      }
       const key = `notion:${eventId}`;
       const notionEntityId = payload.entity?.id;
-      const notionSummary = [payload.task, payload.text, payload.type && notionEntityId ? `${payload.type} (${notionEntityId})` : payload.type]
+      let hydratedText = '';
+      if (!payload.task && !payload.text && env.NOTION_TOKEN && typeof notionEntityId === 'string' && /^[A-Za-z0-9-]+$/.test(notionEntityId) && payload.type !== 'page.deleted' && typeof fetch === 'function') {
+        try {
+          if (payload.entity?.type === 'comment') {
+            const cRes = await fetch(`https://api.notion.com/v1/comments/${encodeURIComponent(notionEntityId)}`, {
+              method: 'GET',
+              redirect: 'manual',
+              headers: { authorization: `Bearer ${env.NOTION_TOKEN}`, 'notion-version': '2022-06-28' },
+              signal: AbortSignal.timeout(5000),
+            });
+            if (cRes.ok) {
+              const cJson = await cRes.json().catch(() => null);
+              hydratedText = (cJson?.rich_text || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 4000);
+            }
+          } else if (payload.entity?.type === 'page') {
+            const pRes = await fetch(`https://api.notion.com/v1/pages/${encodeURIComponent(notionEntityId)}`, {
+              method: 'GET',
+              redirect: 'manual',
+              headers: { authorization: `Bearer ${env.NOTION_TOKEN}`, 'notion-version': '2022-06-28' },
+              signal: AbortSignal.timeout(5000),
+            });
+            if (pRes.ok) {
+              const pJson = await pRes.json().catch(() => null);
+              const titleProp = Object.values(pJson?.properties || {}).find(prop => prop?.type === 'title');
+              hydratedText = (titleProp?.title || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 1000);
+            }
+          }
+        } catch {}
+      }
+      const notionSummary = [payload.task, payload.text, hydratedText, payload.type && notionEntityId ? `${payload.type} (${notionEntityId})` : payload.type]
         .find(value => typeof value === 'string' && value.trim()) ?? `Notion webhook ${eventId}`;
       const task = notionSummary;
       const modeRes = resolveUntrustedMode(extractCommandPrefix(task));
       const replyEntityId = ['page', 'database', 'comment'].includes(payload.entity?.type) && payload.type !== 'page.deleted' ? notionEntityId : null;
+      const routeMuse = hasMuseBacking(env) && /^comment/i.test(String(payload.type || ''));
       const decision = {
-        mode: modeRes.mode, source: 'notion-webhook', correlation_id: eventId, task, untrusted_source: true,
+        mode: modeRes.mode,
+        source: 'notion-webhook',
+        correlation_id: eventId,
+        task,
+        autonomous_participation: true,
+        untrusted_source: true,
+        ...(routeMuse ? { target_agent: 'muse' } : {}),
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(typeof replyEntityId === 'string' && /^[A-Za-z0-9-]+$/.test(replyEntityId) ? { reply_target: `notion:${replyEntityId}` } : {}),
       };
@@ -1133,10 +1754,11 @@ export async function handleIngress(request, env, ctx = null) {
         return new Response('State unavailable', { status: 503 });
       }
     }
+    let emailSenderCheck = { configured: false, authorized: false, sender: null };
     if (isEmail) {
-      const senderCheck = isEmailSenderAuthorized(payload, env);
-      if (senderCheck.configured && !senderCheck.authorized) {
-        return Response.json({ error: 'sender_not_authorized', sender: senderCheck.sender }, { status: 403 });
+      emailSenderCheck = isEmailSenderAuthorized(payload, env);
+      if (emailSenderCheck.configured && !emailSenderCheck.authorized) {
+        return Response.json({ error: 'sender_not_authorized', sender: emailSenderCheck.sender }, { status: 403 });
       }
     }
     try {
@@ -1145,13 +1767,16 @@ export async function handleIngress(request, env, ctx = null) {
       const text = String(payload.task || payload.text || payload.subject || payload.type || `Email webhook ${eventId}`);
       const prefix = extractCommandPrefix(text);
       const modeRes = resolveUntrustedMode(prefix);
+      const emailReplyTarget = emailSenderCheck.authorized && emailSenderCheck.sender ? `email:${emailSenderCheck.sender}` : null;
       const decision = {
         mode: modeRes.mode,
         source: 'email-webhook',
         correlation_id: eventId,
         task: text,
+        autonomous_participation: true,
         untrusted_source: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
+        ...(emailReplyTarget ? { reply_target: emailReplyTarget } : {}),
       };
       const dispatched = await doState.dispatchEvent(eventId, 'email', { ...payload, correlation_id: eventId, task: text }, decision);
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
@@ -1163,6 +1788,84 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
     } catch (error) {
       console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
+      return new Response('State unavailable', { status: 503 });
+    }
+  }
+  if (path === '/webhooks/github') {
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    if (!env.GITHUB_WEBHOOK_SECRET) return new Response('GitHub webhook is not configured', { status: 503 });
+    const rawRes = await readRawBodySafely(request);
+    if (!rawRes.ok) return rawRes.response;
+    const raw = rawRes.raw;
+    const sig = request.headers.get('x-hub-signature-256') || '';
+    const expected = `sha256=${await hmacSha256Hex(env.GITHUB_WEBHOOK_SECRET, raw)}`;
+    if (!timingSafeEqual(expected, sig)) return new Response('Invalid signature', { status: 401 });
+    let payload;
+    try { payload = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
+
+    const eventType = String(request.headers.get('x-github-event') || payload.event || '').trim();
+    if (eventType === 'ping') return Response.json({ ok: true, pong: true });
+    if (eventType && !['issue_comment', 'pull_request_review_comment', 'issues'].includes(eventType)) {
+      return Response.json({ ok: true, ignored: true, event: eventType });
+    }
+    const senderLogin = String(payload.sender?.login || '');
+    const isBotSender = payload.sender?.type === 'Bot' ||
+      /\[bot\]$/i.test(senderLogin) ||
+      (env.GITHUB_BOT_LOGIN && senderLogin === env.GITHUB_BOT_LOGIN) ||
+      (typeof payload.comment?.body === 'string' && payload.comment.body.trimStart().startsWith('[Bridge '));
+    if (isBotSender) {
+      return Response.json({ ok: true, ignored: true, reason: 'bot_sender' });
+    }
+    if (payload.action === 'deleted' || payload.action === 'closed') {
+      return Response.json({ ok: true, ignored: true, action: payload.action });
+    }
+
+    const headerDelivery = request.headers.get('x-github-delivery');
+    if (headerDelivery && !/^[A-Za-z0-9-]{1,128}$/.test(headerDelivery)) return new Response('Invalid delivery ID', { status: 400 });
+    const deliveryId = headerDelivery || (await sha256Hex(raw)).slice(0, 32);
+    const key = `github:${deliveryId}`;
+    const bodyReplayKey = `github_body:${await sha256Hex(raw)}`;
+    const task = [
+      payload.comment?.body,
+      payload.issue?.title && (payload.issue?.body ? `${payload.issue.title}\n\n${payload.issue.body}` : payload.issue.title),
+      payload.pull_request?.title,
+      payload.task,
+    ].find(value => typeof value === 'string' && value.trim()) ?? `GitHub ${eventType || 'webhook'} event`;
+    const repo = payload.repository?.full_name;
+    const issueNum = payload.issue?.number ?? payload.pull_request?.number;
+    const replyTarget = typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && Number.isSafeInteger(Number(issueNum)) && Number(issueNum) > 0
+      ? `github:${repo}#${Number(issueNum)}`
+      : null;
+    const prefix = extractCommandPrefix(task);
+    const modeRes = resolveUntrustedMode(prefix);
+    const decision = {
+      mode: modeRes.mode,
+      source: 'github-webhook',
+      correlation_id: deliveryId,
+      task,
+      autonomous_participation: true,
+      untrusted_source: true,
+      ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
+      ...(replyTarget ? { reply_target: replyTarget } : {}),
+    };
+    try {
+      const dispatched = await state().dispatchEvent(key, 'github', {
+        correlation_id: deliveryId,
+        event: eventType || null,
+        action: payload.action ?? null,
+        task,
+        ...(replyTarget ? { reply_target: replyTarget } : {}),
+      }, decision, {
+        replay: { source: 'github-body', id: bodyReplayKey },
+      });
+      if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
+      if (dispatched.queue_full) return new Response('Queue full', { status: 429, headers: { 'retry-after': '30' } });
+      if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
+      const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
+      if (!ctx?.waitUntil) await pending;
+      return Response.json({ ok: true, event: eventType || null, deduplicated: Boolean(dispatched.deduplicated) });
+    } catch {
       return new Response('State unavailable', { status: 503 });
     }
   }
@@ -1182,7 +1885,7 @@ export async function handleIngress(request, env, ctx = null) {
       raw: await readBoundedBody(request),
       timestamp: request.headers.get('x-slack-request-timestamp'),
       signature: request.headers.get('x-slack-signature'),
-    }, settings);
+    }, { ...settings, botUserId: env.SLACK_BOT_USER_ID || null });
   } catch {
     return new Response(null, { status: 400 });
   }
@@ -1194,19 +1897,21 @@ export async function handleIngress(request, env, ctx = null) {
     if (event.text?.trim() && typeof doState.dispatchEvent === 'function') {
       const prefix = extractCommandPrefix(event.text);
       const modeRes = resolveUntrustedMode(prefix);
+      const replyTarget = event.channelId ? `slack:${event.channelId}:${event.threadTimestamp}` : event.threadTimestamp;
       const decision = {
         mode: modeRes.mode,
         source: 'slack-webhook',
         correlation_id: event.eventId,
         task: event.text,
+        autonomous_participation: true,
         untrusted_source: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
-        reply_target: event.threadTimestamp,
+        reply_target: replyTarget,
       };
       const dispatched = await doState.dispatchEvent(
         event.eventId,
         'slack',
-        { task: event.text, correlation_id: event.eventId, slackUserId: event.slackUserId, threadTimestamp: event.threadTimestamp },
+        { task: event.text, correlation_id: event.eventId, slackUserId: event.slackUserId, channelId: event.channelId ?? null, threadTimestamp: event.threadTimestamp },
         decision,
       );
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
