@@ -61,7 +61,7 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
 export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
-  if (env.EMAIL_OUTBOUND_WEBHOOK_URL && (!replyTarget || /^(?:email|outlook):/i.test(replyTarget))) {
+  if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook):/i.test(replyTarget)) {
     const emailStatus = await deliverEmailDigestWebhook({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus });
     return { ...emailStatus, channel: 'email' };
   }
@@ -78,7 +78,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'webhook' };
     }
   }
-  if (replyTarget?.startsWith('email:')) {
+  if (/^(?:email|outlook):/i.test(replyTarget ?? '')) {
     const auditProvider = /outlook/i.test(replyTarget) ? 'outlook' : 'gmail';
     const record = delivered => {
       try { state?.recordHopTelemetry?.(String(idempotencyKey || '').slice(0, 160), 'email_reply_delivery', { agent: auditProvider, status: delivered ? 'delivered' : 'failed', source: 'email', extra: { provider: auditProvider } }); } catch {}
