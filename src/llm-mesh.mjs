@@ -207,6 +207,34 @@ export function buildCacheStablePrompt({ staticSystem = '', coreMemory = '', ret
   return [staticSystem, coreMemory, retrievedDocs, dynamicContext].map(value => String(value ?? '')).filter(Boolean).join('\n\n');
 }
 
+export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFetch } = {}) {
+  if (typeof env.OPENALEX_API_KEY !== 'string' || !env.OPENALEX_API_KEY.trim()) return '';
+  const search = typeof query === 'string' ? query.trim() : '';
+  if (!search || !/\b(research|academic|study|studies|paper|papers|scientific|evidence|source|sources|citation|citations|factual|fact-check|literature|scholar|journal|theory|history|statistics|what|who|when|where|which|define|explain|how many|how much)\b/i.test(search)) return '';
+  try {
+    const url = new URL(assertMeshProviderUrl('https://api.openalex.org/works', 'api.openalex.org'));
+    url.searchParams.set('search', search.slice(0, 500));
+    url.searchParams.set('per-page', '3');
+    url.searchParams.set('select', 'title,publication_year,doi,open_access');
+    url.searchParams.set('api_key', env.OPENALEX_API_KEY.trim());
+    const response = await fetchImpl(url.toString(), { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });
+    if (!response?.ok) return '';
+    const data = await response.json();
+    if (!Array.isArray(data?.results)) return '';
+    return data.results.slice(0, 3).flatMap(item => {
+      const title = typeof item?.title === 'string' ? item.title.replace(/[\r\n\s]+/g, ' ').trim().slice(0, 240) : '';
+      if (!title) return [];
+      const year = Number.isInteger(item.publication_year) ? String(item.publication_year) : 'n.d.';
+      const rawDoi = typeof item.doi === 'string' ? item.doi : '';
+      const doi = /^https?:\/\/doi\.org\//i.test(rawDoi) ? rawDoi.replace(/^https?:\/\/doi\.org\//i, '') : rawDoi;
+      const safeDoi = /^10\.\d{4,9}\/[-._;()/:A-Z0-9]+$/i.test(doi) ? ` - ${doi.slice(0, 180)}` : '';
+      return [`- [${title}] (${year})${safeDoi}`];
+    }).join('\n');
+  } catch {
+    return '';
+  }
+}
+
 function getMeshSecrets(env = {}) {
   return [
     env.ZAI_API_KEY,
