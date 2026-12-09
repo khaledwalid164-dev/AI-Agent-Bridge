@@ -1,5 +1,5 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
-import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
+import { classifyTaskRoute, executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
@@ -200,6 +200,8 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
     return Boolean(hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
   }
   const hasOfflineFallback = Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
+  if (['chat', 'research', 'ask', 'router', 'muse', 'multimodal'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
+  if (target === 'muse') return Boolean(hasOfflineFallback);
   if (target === 'goose') {
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
@@ -229,7 +231,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     return runWorkersAiDirect({ env, task: job.task, startedAt });
   }
 
-  if (target !== 'cohere' && Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
+  if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
     try {
       return await invokeOpenAiMeshProvider(target, { task: job.task, mode: job.mode || 'router', env, fetchImpl });
     } catch (meshErr) {
@@ -244,6 +246,20 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       if (env.AI && job.fallback) return runWorkersAiDirect({ env, task: job.task, startedAt });
       throw meshErr;
     }
+  }
+
+  if (target === 'muse' || ['chat', 'research', 'ask', 'router', 'multimodal'].includes(String(target).toLowerCase())) {
+    const route = classifyTaskRoute(job.task, job.media ?? null);
+    let meshError = null;
+    try {
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode: route.taskClass === 'council' ? 'council' : job.mode || 'router', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), totalBudgetMs: 22_000, fetchImpl });
+      return mesh;
+    } catch (error) { meshError = error; }
+    if (env.GEMINI_API_KEY) {
+      try { return { ...(await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' }; } catch {}
+    }
+    if (env.AI) return runWorkersAiDirect({ env, task: job.task, startedAt });
+    throw meshError || new Error('No cloud fallback is configured.');
   }
 
   if ((target === 'dsh' || target === 'claude' || target === 'claude-code') && daemonsConnected === 0) {

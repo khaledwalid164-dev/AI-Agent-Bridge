@@ -1,0 +1,83 @@
+import { classifyTaskRoute, executeLlmMeshCascade } from './llm-mesh.mjs';
+
+const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
+const constantTimeEqual = (a, b) => {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+
+export async function handleOpenClawChatCompletions(request, env = {}, ctx = null, state = null) {
+  if (request.method !== 'POST') return json({ error: { message: 'Method not allowed', type: 'invalid_request_error' } }, 405);
+  const token = bearer(request);
+  if (![env.BRIDGE_MASTER_TOKEN, env.CF_WEBHOOK_SHARED_SECRET].some(secret => constantTimeEqual(token, String(secret || '')))) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
+  if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.some(m => !m || typeof m.role !== 'string' || typeof m.content !== 'string')) return json({ error: { message: 'messages must be a non-empty array of role/content objects', type: 'invalid_request_error' } }, 400);
+  const task = body.messages.map(m => `${m.role}: ${m.content}`).join('\n');
+  const route = classifyTaskRoute(task);
+  let result;
+  try {
+    result = await executeLlmMeshCascade({ task, mode: body.mode || 'router', messages: body.messages, env, preferredProviders: route.providers.filter(p => p !== 'workers-ai'), totalBudgetMs: 22_000 });
+  } catch (error) {
+    if (!env.AI?.run) return json({ error: { message: String(error?.message || 'No provider available').slice(0, 300), type: 'server_error' } }, 503);
+    try {
+      const ai = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages: body.messages, max_tokens: 1024 });
+      result = { output: String(ai?.response || ai?.result?.response || ''), provider: 'workers-ai' };
+    } catch (fallbackError) { return json({ error: { message: String(fallbackError?.message || 'Workers AI failed').slice(0, 300), type: 'server_error' } }, 503); }
+  }
+  const completion = { id: `chatcmpl-${crypto.randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: body.model || result.model || result.provider || 'mesh', choices: [{ index: 0, message: { role: 'assistant', content: String(result.output || '') }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } };
+  return json(completion);
+}
+
+export async function handleOpenClawHookAgent(request, env = {}, ctx = null, state = null) {
+  const configured = String(env.OPENCLAW_HOOKS_TOKEN || '');
+  if (!configured || !constantTimeEqual(bearer(request), configured)) return json({ error: 'unauthorized' }, 401);
+  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  const idempotencyKey = request.headers.get('Idempotency-Key')?.trim();
+  if (!idempotencyKey || idempotencyKey.length > 200) return json({ error: 'valid Idempotency-Key required' }, 400);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
+  const task = typeof body?.message === 'string' ? body.message : typeof body?.task === 'string' ? body.task : '';
+  if (!task.trim() || task.length > 20_000) return json({ error: 'message/task required' }, 400);
+  const mode = /\b(research|investigate|sources)\b/i.test(task) ? 'research' : 'router';
+  const accessor = typeof state === 'function' ? state() : state;
+  if (!accessor || typeof accessor.dispatchEvent !== 'function') return json({ error: 'dispatch_unavailable' }, 503);
+  try {
+    const result = await accessor.dispatchEvent(`openclaw:${idempotencyKey}`, 'openclaw', { task, session_key: null }, { mode, task, target_agent: 'llm-mesh', fallback: true, allowRequestSessionKey: false, idempotency_key: idempotencyKey });
+    return json({ ok: true, idempotency_key: idempotencyKey, mode, result: result ?? null }, 202);
+  } catch (error) { return json({ error: String(error?.message || 'dispatch_failed').slice(0, 256) }, 503); }
+}
+
+export function normalizeOpenClawFrame(frame, seq = 0) {
+  if (!frame || typeof frame !== 'object') throw new TypeError('frame must be an object');
+  const type = ['req', 'res', 'event'].includes(frame.type) ? frame.type : 'event';
+  return { type, seq: Number.isSafeInteger(seq) && seq >= 0 ? seq : 0, ...(typeof frame.id === 'string' ? { id: frame.id } : {}), ...(typeof frame.method === 'string' ? { method: frame.method } : {}), ...(Object.hasOwn(frame, 'payload') ? { payload: frame.payload } : {}), ...(Object.hasOwn(frame, 'result') ? { result: frame.result } : {}), ...(Object.hasOwn(frame, 'error') ? { error: frame.error } : {}), ...(typeof frame.event === 'string' ? { event: frame.event } : {}) };
+}
+
+export function parseSkillFrontmatterGating(markdown) {
+  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(markdown ?? ''));
+  const output = { name: '', description: '', requires: { bins: [], env: [] } };
+  if (!match) return output;
+  const lines = match[1].split(/\r?\n/);
+  let section = '';
+  let subsection = '';
+  for (const line of lines) {
+    const prop = /^\s{2}(bins|env):\s*(?:\[([^\]]*)\])?\s*$/.exec(line);
+    if (prop && section === 'requires') {
+      subsection = prop[1];
+      if (prop[2]) output.requires[subsection].push(...prop[2].split(',').map(v => v.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean));
+      continue;
+    }
+    const item = /^\s{4}-\s*([^#]+?)\s*$/.exec(line);
+    if (item && section === 'requires' && subsection) { output.requires[subsection].push(item[1].trim().replace(/^['"]|['"]$/g, '')); continue; }
+    const field = /^(name|description|requires):\s*(.*)$/.exec(line);
+    if (field) {
+      section = field[1]; subsection = '';
+      if (field[1] === 'name' || field[1] === 'description') output[field[1]] = field[2].trim().replace(/^['"]|['"]$/g, '');
+    }
+  }
+  return output;
+}
