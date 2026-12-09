@@ -148,7 +148,9 @@ test('scheduleMaintenance retry agent filter excludes bare antigravity', async (
   const f = fixture();
   try {
     await f.state.dispatchEvent('retry-antigravity', 'test', { task: 'retry' }, { mode: 'router', task: 'retry', target_agent: 'antigravity' });
+    await f.state._alarmChain;
     f.db.prepare("UPDATE jobs SET status='retry_wait', next_run_at=? WHERE idempotency_key=?").run(Date.now() + 60_000, 'retry-antigravity');
+    await f.ctx.storage.setAlarm(null);
     await f.state.scheduleMaintenance(Date.now());
     assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE status='retry_wait' AND target_agent='antigravity'").get().n, 1);
     assert.ok(Math.abs((await f.ctx.storage.getAlarm()) - (Date.now() + 6 * 60 * 60 * 1000)) < 1000);
