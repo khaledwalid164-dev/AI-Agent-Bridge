@@ -1,4 +1,4 @@
-import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
+import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, safeFetch } from './security.mjs';
 
 export function envSecrets(env) {
   return Object.entries(env ?? {})
@@ -11,14 +11,61 @@ export function validateReplyTarget(replyTarget) {
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
   if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|\d+\.\d+)$/.test(trimmed)) {
+  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|(?:email|outlook):[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+|\d+\.\d+)$/.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
 }
 
+export async function deliverEmailDigestWebhook({ env, replyTarget = null, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
+  if (!env.EMAIL_OUTBOUND_WEBHOOK_URL) return { delivered: false, channel: 'email', error: 'missing_webhook_url' };
+  let webhookUrl;
+  try {
+    webhookUrl = assertPublicUrl(env.EMAIL_OUTBOUND_WEBHOOK_URL);
+  } catch {
+    return { delivered: false, channel: 'email', error: 'invalid_webhook_url' };
+  }
+
+  const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
+  const payload = {
+    idempotency_key: idempotencyKey,
+    reply_target: replyTarget,
+    status: statusTag,
+    provider,
+    task: taskSummary,
+    summary: resultSummary,
+    timestamp: new Date().toISOString(),
+  };
+  const serialized = JSON.stringify(payload);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const hmacSecret = env.EMAIL_WEBHOOK_SECRET || env.CF_HMAC_SECRET || '';
+  const headers = { 'content-type': 'application/json' };
+  if (hmacSecret) {
+    const signature = await hmacSha256Hex(hmacSecret, `${ts}.${serialized}`);
+    headers['x-bridge-timestamp'] = ts;
+    headers['x-bridge-signature'] = signature;
+  }
+
+  try {
+    const res = await safeFetch(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: serialized,
+    });
+    return { delivered: res.ok, channel: 'email', status: res.status };
+  } catch {
+    return { delivered: false, channel: 'email' };
+  }
+}
+
 export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
+
+  if (env.EMAIL_OUTBOUND_WEBHOOK_URL && (!replyTarget || /^(?:email|outlook):/i.test(replyTarget))) {
+    const emailStatus = await deliverEmailDigestWebhook({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus });
+    return { ...emailStatus, channel: 'email' };
+  }
+  
   if (replyTarget && /^https:/i.test(replyTarget)) {
     try {
       const res = await safeFetch(replyTarget, {
