@@ -34,6 +34,7 @@ function safeChildEnv() {
     env.npm_config_cache = path.join(workspaceRoot, 'npm-cache');
   }
   env.CI = 'true';
+  env.AI_BRIDGE_SELF_HEAL_NESTED = '1';
   return env;
 }
 
@@ -131,8 +132,9 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
     if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
   }
 
+  const skipNestedTests = ci || Boolean(process.env.NODE_TEST_CONTEXT) || process.env.AI_BRIDGE_SELF_HEAL_NESTED === '1';
   const gates = [
-    ...(!ci ? [['tests', ['--test'], 180_000]] : []),
+    ...(!skipNestedTests ? [['tests', ['--test'], 180_000]] : []),
     ['evals', ['evals/run-zero-cost-evals.mjs'], 90_000],
     ['mcp_gateway', ['scripts/mcp-dynamic-gateway.mjs', '--self-test'], 30_000],
     ['doctor', ['scripts/bridge-doctor.mjs', '--lint'], 30_000],
