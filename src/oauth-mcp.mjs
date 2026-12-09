@@ -839,7 +839,12 @@ export async function handleOAuthRequest(request, env, getState) {
       const refreshHash = await sha256Hex(body.refresh_token);
       const accessToken = `ab_oauth_${randomTokenHex(32)}`;
       const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
-      const audience = typeof body.resource === 'string' && body.resource.trim() ? normalizeResourceUrl(body.resource) : null;
+      // A refresh token's audience is part of its binding. Supplying the
+      // endpoint's default audience when omitted prevents the DO from treating
+      // omission as an instruction to skip audience comparison.
+      const audience = body.resource === undefined
+        ? `${env.OAUTH_ISSUER || url.origin}/mcp`
+        : (typeof body.resource === 'string' && body.resource.trim() ? normalizeResourceUrl(body.resource) : null);
       const rotated = await getState().rotateOAuthRefreshToken({
         refreshTokenHash: refreshHash,
         newAccessTokenHash: await sha256Hex(accessToken),

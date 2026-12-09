@@ -58,6 +58,9 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_telegram_user_analytics', server: 'ai-agent-bridge', description: 'Query Telegram user analytics by status or topic.', parameters: { activity_status: 'string?', topic: 'string?', limit: 'number?' } },
   { name: 'bridge_telegram_user_profile', server: 'ai-agent-bridge', description: 'Fetch Telegram user profile by id.', parameters: { user_id: 'string' } },
   { name: 'bridge_muse_handoff', server: 'ai-agent-bridge', description: 'Create or inspect a Muse handoff.', parameters: { handoff_id: 'string?', payload: 'object?' } },
+  { name: 'bridge_user_preferences', server: 'ai-agent-bridge', description: 'Read user personalization preferences.', parameters: { user_id: 'string?' } },
+  { name: 'bridge_user_recommendations', server: 'ai-agent-bridge', description: 'Read personalized recommendations.', parameters: { user_id: 'string?', limit: 'number?' } },
+  { name: 'bridge_record_feedback', server: 'ai-agent-bridge', description: 'Record feedback, mute, or preference updates.', parameters: { user_id: 'string?', feedback: 'object?', mute: 'object?', preferences: 'object?' } },
 ];
 
 export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
@@ -90,6 +93,12 @@ const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'bridge_job_result',
   'bridge_jobs_list',
   'bridge_audit_list',
+  'bridge_telegram_user_analytics',
+  'bridge_telegram_user_profile',
+  'bridge_muse_handoff',
+  'bridge_user_preferences',
+  'bridge_user_recommendations',
+  'bridge_record_feedback',
   'bridge_email_route',
   'bridge_email_release',
   'search',
