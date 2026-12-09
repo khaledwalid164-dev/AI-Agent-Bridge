@@ -836,6 +836,11 @@ export async function handleOAuthRequest(request, env, getState) {
       if (body.resource !== undefined && typeof body.resource !== 'string') {
         return oauthJson({ error: 'invalid_request', error_description: 'resource must be a string' }, 400);
       }
+      if (body.resource !== undefined) {
+        const resource = body.resource.trim();
+        if (!resource) return oauthJson({ error: 'invalid_target' }, 400);
+        try { new URL(resource); } catch { return oauthJson({ error: 'invalid_target' }, 400); }
+      }
       const refreshHash = await sha256Hex(body.refresh_token);
       const accessToken = `ab_oauth_${randomTokenHex(32)}`;
       const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
@@ -844,7 +849,7 @@ export async function handleOAuthRequest(request, env, getState) {
       // omission as an instruction to skip audience comparison.
       const audience = body.resource === undefined
         ? `${env.OAUTH_ISSUER || url.origin}/mcp`
-        : (typeof body.resource === 'string' && body.resource.trim() ? normalizeResourceUrl(body.resource) : null);
+        : normalizeResourceUrl(body.resource);
       const rotated = await getState().rotateOAuthRefreshToken({
         refreshTokenHash: refreshHash,
         newAccessTokenHash: await sha256Hex(accessToken),

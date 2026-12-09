@@ -85,65 +85,6 @@ function redactUsername(username) {
   if (name.length <= 2) return 'user****';
   return `user****${name.slice(-2)}`;
 }
-
-function extractUserInterests(text, { category = 'general' } = {}) {
-  if (!text || typeof text !== 'string') return [];
-
-  // Simple interest extraction - can be enhanced with NLP
-  const interests = [];
-  const words = text.toLowerCase().split(/\s+/);
-  const stopWords = new Set(['the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are', 'was', 'were', 'be', 'been', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'can', 'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them']);
-
-  // Extract meaningful words (longer than 2 chars, not stop words)
-  const meaningfulWords = words.filter(word =>
-    word.length > 2 &&
-    !stopWords.has(word) &&
-    /^[a-z0-9_\-]+$/.test(word)
-  );
-
-  // Add topics based on patterns
-  meaningfulWords.forEach(word => {
-    if (word.length >= 4) {
-      interests.push({
-        topic: word,
-        category: category,
-        score: 1.0
-      });
-    }
-  });
-
-  // Special topic detection
-  if (text.toLowerCase().includes('code') || text.toLowerCase().includes('programming') || text.toLowerCase().includes('bug')) {
-    interests.push({ topic: 'programming', category: 'technical', score: 1.5 });
-  }
-  if (text.toLowerCase().includes('design') || text.toLowerCase().includes('ui') || text.toLowerCase().includes('ux')) {
-    interests.push({ topic: 'design', category: 'creative', score: 1.5 });
-  }
-  if (text.toLowerCase().includes('research') || text.toLowerCase().includes('analysis')) {
-    interests.push({ topic: 'research', category: 'academic', score: 1.5 });
-  }
-
-  return interests;
-}
-
-function classifyUserActivityCadence(user) {
-  const thirtyDayActivity = user.active_days_count >= 3;
-  const highFrequency = user.message_count >= 10;
-  const recentStreak = user.streak_days >= 7;
-
-  if (thirtyDayActivity || (recentStreak && highFrequency)) {
-    return 'always_active';
-  } else if (user.active_days_count >= 1 && user.message_count >= 3) {
-    return 'regular';
-  } else if (user.active_days_count >= 1 && user.message_count >= 2) {
-    return 'occasional';
-  } else {
-    return 'dormant';
-  }
-}
-
-
-
 function initOAuthSchema(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -397,7 +338,7 @@ export class OAuthState extends DurableObject {
         }
         return { ok: false, family_revoked: Boolean(row.family_id) };
       }
-      if (row.expires_at <= nowIso || row.client_id !== clientId || (audience && row.audience !== audience)) return { ok: false };
+      if (row.expires_at <= nowIso || row.client_id !== clientId || (row.audience && audience !== undefined && audience !== row.audience)) return { ok: false };
       const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0 AND revoked=0', refreshTokenHash);
       if (updated.rowsWritten !== 1) return { ok: false };
       const fid = row.family_id || crypto.randomUUID();
@@ -1079,7 +1020,7 @@ export class BridgeState extends OAuthState {
       "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
     ).toArray()[0]?.next_handoff ?? null;
     const connected = this.activeDaemonSockets(now).length;
-    const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'goose', 'antigravity', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
+    const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
     const agentFilter = connected === 0
       ? `(target_agent IS NULL OR target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')}))`
       : `target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')})`;
