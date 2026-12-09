@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPublicUrl } from '../src/security.mjs';
+import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
 
@@ -64,10 +65,16 @@ export function selfCheckOutlookForwarder() {
   return parsed.channel === 'outlook' && parsed.category === 'instinct' && parsed.tags.includes('instinct') && signed.headers['x-bridge-signature'].startsWith('sha256=');
 }
 
-export async function resolveOutlookWebhookSecret({ env = process.env, read = readFile } = {}) {
+export async function resolveOutlookWebhookSecret({ env = process.env, read = readFile, readSecret = readVaultSecret, platform = process.platform } = {}) {
   const direct = env.CF_HMAC_SECRET || env.BRIDGE_SECRET || env.CF_WEBHOOK_SHARED_SECRET;
   if (direct) return direct;
   if (env.CF_HMAC_SECRET_FILE) return (await read(env.CF_HMAC_SECRET_FILE, 'utf8')).trim();
+  if (env.BRIDGE_AUTO_DPAPI === '1' && platform === 'win32') {
+    try {
+      const vaultVal = readSecret('CF_HMAC_SECRET', { env, platform });
+      if (vaultVal) return vaultVal;
+    } catch {}
+  }
   throw new Error('CF_HMAC_SECRET must be injected from the DPAPI vault');
 }
 

@@ -184,3 +184,99 @@ function setupOneMinuteTrigger() {
     .everyMinutes(1)
     .create();
 }
+
+function constantTimeEqual(a, b) {
+  var left = String(a || '');
+  var right = String(b || '');
+  var len = Math.max(left.length, right.length);
+  var diff = left.length ^ right.length;
+  for (var i = 0; i < len; i += 1) {
+    var ca = i < left.length ? left.charCodeAt(i) : 0;
+    var cb = i < right.length ? right.charCodeAt(i) : 0;
+    diff = diff | (ca ^ cb);
+  }
+  return diff === 0;
+}
+
+function verifyInboundBridgeHmac(secret, timestamp, rawBody, signatureHeader, maxSkewSeconds, nowSeconds) {
+  if (!secret || !timestamp || !signatureHeader || typeof rawBody !== 'string') return false;
+  var tsNum = Number(String(timestamp).trim());
+  if (!isFinite(tsNum)) return false;
+  var skew = typeof maxSkewSeconds === 'number' ? maxSkewSeconds : 300;
+  var nowSec = typeof nowSeconds === 'number' ? nowSeconds : Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > skew) return false;
+  var sig = String(signatureHeader).trim().toLowerCase();
+  if (/^[0-9a-f]{64}$/.test(sig)) {
+    sig = 'sha256=' + sig;
+  }
+  if (!/^sha256=[0-9a-f]{64}$/.test(sig)) return false;
+  var expected = computeBridgeSignatureHex(secret, String(timestamp).trim(), rawBody);
+  return constantTimeEqual(expected, sig);
+}
+
+function getHeaderCaseInsensitive(headers, targetName) {
+  if (!headers || typeof headers !== 'object') return '';
+  var wanted = String(targetName || '').toLowerCase();
+  for (var key in headers) {
+    if (Object.prototype.hasOwnProperty.call(headers, key) && String(key).toLowerCase() === wanted) {
+      return String(headers[key] || '');
+    }
+  }
+  return '';
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  var props = PropertiesService.getScriptProperties();
+  var webhookSecret = props.getProperty('CF_HMAC_SECRET') || props.getProperty('EMAIL_WEBHOOK_SECRET') || '';
+  var allowedSenders = props.getProperty('ALLOWED_SENDERS') || '';
+  if (!webhookSecret) {
+    return jsonResponse({ ok: false, error: 'missing_hmac_secret' });
+  }
+
+  var rawBody = e && e.postData && typeof e.postData.contents === 'string' ? e.postData.contents : '';
+  if (!rawBody) {
+    return jsonResponse({ ok: false, error: 'missing_body' });
+  }
+
+  var headers = (e && e.headers) ? e.headers : {};
+  var params = (e && e.parameter) ? e.parameter : {};
+  var ts = getHeaderCaseInsensitive(headers, 'x-bridge-timestamp') || String(params.ts || params.timestamp || '');
+  var sig = getHeaderCaseInsensitive(headers, 'x-bridge-signature') || String(params.sig || params.signature || '');
+  if (!verifyInboundBridgeHmac(webhookSecret, ts, rawBody, sig, 300)) {
+    return jsonResponse({ ok: false, error: 'unauthorized' });
+  }
+
+  var payload;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch (err) {
+    return jsonResponse({ ok: false, error: 'invalid_json' });
+  }
+
+  var rawTarget = String((payload && (payload.reply_target || payload.to)) || '').replace(/^(?:email|outlook|gmail):/i, '');
+  var recipient = extractPlainEmailAddress(rawTarget);
+  if (!isAllowedEmailSender(recipient, allowedSenders)) {
+    return jsonResponse({ ok: false, error: 'recipient_not_allowlisted' });
+  }
+
+  var statusTag = String((payload && payload.status) || 'update').slice(0, 40);
+  var taskHint = String((payload && (payload.task || payload.idempotency_key)) || 'Bridge Reply').replace(/[\r\n]+/g, ' ').slice(0, 120);
+  var subject = '[AI-BRIDGE] ' + statusTag + ' - ' + taskHint;
+  var summaryText = String((payload && (payload.summary || payload.body || payload.message)) || '').slice(0, 12000);
+  var metaFooter = '\n\n---\nProvider: ' + String((payload && payload.provider) || 'bridge') +
+    '\nIdempotency Key: ' + String((payload && payload.idempotency_key) || 'none');
+
+  GmailApp.sendEmail(recipient, subject, summaryText + metaFooter);
+  return jsonResponse({
+    ok: true,
+    delivered: true,
+    recipient: recipient,
+    idempotency_key: String((payload && payload.idempotency_key) || ''),
+  });
+}

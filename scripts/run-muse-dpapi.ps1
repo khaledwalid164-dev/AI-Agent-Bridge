@@ -10,6 +10,7 @@ param(
   [string]$Slice = 'general',
   [string]$ApiBase,
   [switch]$SelfCheckOnly,
+  [switch]$Broadcast,
   [string]$BridgeRepo
 )
 
@@ -43,7 +44,8 @@ if ($resolvedApiBase -eq 'http://127.0.0.1:3131' -and (Test-Path -LiteralPath $f
 }
 
 $apiKey = $env:FREELLMAPI_UNIFIED_KEY
-if ([string]::IsNullOrWhiteSpace($apiKey)) {
+$bridgeMasterToken = $env:BRIDGE_MASTER_TOKEN
+if ([string]::IsNullOrWhiteSpace($apiKey) -or [string]::IsNullOrWhiteSpace($bridgeMasterToken)) {
   if (-not (Test-Path -LiteralPath $vaultPath)) {
     throw "DPAPI vault not found at $vaultPath"
   }
@@ -56,7 +58,12 @@ if ([string]::IsNullOrWhiteSpace($apiKey)) {
   )
   try {
     $parsed = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
-    $apiKey = [string]$parsed.PSObject.Properties['FREELLMAPI_UNIFIED_KEY'].Value
+    if ([string]::IsNullOrWhiteSpace($apiKey)) {
+      $apiKey = [string]$parsed.PSObject.Properties['FREELLMAPI_UNIFIED_KEY'].Value
+    }
+    if ([string]::IsNullOrWhiteSpace($bridgeMasterToken)) {
+      $bridgeMasterToken = [string]$parsed.PSObject.Properties['BRIDGE_MASTER_TOKEN'].Value
+    }
   } finally {
     [Array]::Clear($plainBytes, 0, $plainBytes.Length)
   }
@@ -129,8 +136,30 @@ $content
 [System.IO.File]::WriteAllText($latestPath, $archiveText, [System.Text.UTF8Encoding]::new($false))
 
 $summary = "Muse task completed [$Slice]: $(($content.Length))b archived at $responsePath"
-if ($env:MUSE_SKIP_CHAT_POST -ne '1') {
-  & node $syncScript --mode=chat-post --harness=muse --repo $repoRoot --target=muse-task --task="$summary"
+$prevBridgeUrl = $env:BRIDGE_URL
+$prevBridgeToken = $env:BRIDGE_MASTER_TOKEN
+$prevAutoDpapi = $env:BRIDGE_AUTO_DPAPI
+try {
+  if (-not [string]::IsNullOrWhiteSpace($bridgeMasterToken)) {
+    if ([string]::IsNullOrWhiteSpace($env:BRIDGE_URL)) {
+      $env:BRIDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev'
+    }
+    $env:BRIDGE_MASTER_TOKEN = $bridgeMasterToken
+    $env:BRIDGE_AUTO_DPAPI = '1'
+  }
+  if ($env:MUSE_SKIP_CHAT_POST -ne '1') {
+    & node $syncScript --mode=chat-post --harness=muse --repo $repoRoot --target=muse-task --task="$summary"
+  }
+  if ($Broadcast) {
+    $broadcastScript = Join-Path $repoRoot 'scripts\broadcast-milestone.mjs'
+    if (Test-Path -LiteralPath $broadcastScript) {
+      & node $broadcastScript --harness=muse --repo $repoRoot --title="Muse [$Slice] Completed" --summary="$summary" --skip-local *> $null
+    }
+  }
+} finally {
+  if ($null -eq $prevBridgeUrl) { Remove-Item Env:BRIDGE_URL -ErrorAction SilentlyContinue } else { $env:BRIDGE_URL = $prevBridgeUrl }
+  if ($null -eq $prevBridgeToken) { Remove-Item Env:BRIDGE_MASTER_TOKEN -ErrorAction SilentlyContinue } else { $env:BRIDGE_MASTER_TOKEN = $prevBridgeToken }
+  if ($null -eq $prevAutoDpapi) { Remove-Item Env:BRIDGE_AUTO_DPAPI -ErrorAction SilentlyContinue } else { $env:BRIDGE_AUTO_DPAPI = $prevAutoDpapi }
 }
 
 $syncStop = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'stop' -Repo $repoRoot -Runner $syncRunner
