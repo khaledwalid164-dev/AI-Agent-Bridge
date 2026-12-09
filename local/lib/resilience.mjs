@@ -92,8 +92,9 @@ function formatTelegramUserContext(job, payload, decision) {
   );
   const contactPhone = safeScalarText(contact?.phone_number);
   const contactName = firstNonEmpty(contact?.display_name, fullName(contact));
+  const personalization = job?.user_profile ?? payload?.user_profile ?? payload?.user_context ?? {};
 
-  const hasUserHints = Boolean(userName || effectiveUserId || language || contactPhone);
+  const hasUserHints = Boolean(userName || effectiveUserId || language || contactPhone || (personalization.interests?.length ?? 0) || (personalization.top_categories?.length ?? 0) || personalization.preferred_format);
   const isTelegramSource = source.toLowerCase() === 'telegram';
   const isTelegramTarget = replyTarget.startsWith('telegram:');
   if (!isTelegramSource && !telegram && !hasUserHints && !(isTelegramTarget && !source)) return '';
@@ -104,6 +105,12 @@ function formatTelegramUserContext(job, payload, decision) {
   if (telegramNumber && telegramNumber !== effectiveUserId) lines.push(`telegram_number: ${telegramNumber}`);
   if (language) lines.push(`language: ${language} (respond in this language unless the user writes in another)`);
   if (contactPhone) lines.push(`shared_contact_phone: ${contactPhone}${contactName ? ` (${contactName})` : ''}`);
+  const interests = Array.isArray(personalization.interests) ? personalization.interests : [];
+  const topCategories = Array.isArray(personalization.top_categories) ? personalization.top_categories : [];
+  const preferredFormat = safeScalarText(personalization.preferred_format);
+  if (interests.length) lines.push(`interests: ${interests.slice(0, 5).map(item => safeScalarText(typeof item === 'string' ? item : item?.topic)).filter(Boolean).join(', ')}`);
+  if (topCategories.length) lines.push(`top_categories: ${topCategories.slice(0, 4).map(value => safeScalarText(value)).filter(Boolean).join(', ')}`);
+  if (preferredFormat) lines.push(`preferred_format: ${preferredFormat}`);
   lines.push('tone: Reply directly in a natural, helpful tone without login/auth jargon or echoing internal technical notes.');
   return `Telegram user context:\n${lines.join('\n')}`;
 }
@@ -155,6 +162,14 @@ export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = 
   if (primaryTask) sections.push(primaryTask);
 
   const extrasStart = sections.length;
+  const personalization = job?.user_profile ?? payload.user_profile ?? payload.user_context;
+  if (personalization && typeof personalization === 'object') {
+    const interests = Array.isArray(personalization.interests) ? personalization.interests.slice(0, 5).map(item => typeof item === 'string' ? item : item?.topic).filter(Boolean) : [];
+    const categories = Array.isArray(personalization.top_categories) ? personalization.top_categories.slice(0, 4) : [];
+    const format = safeScalarText(personalization.preferred_format, 32);
+    const summary = [interests.length && `interests: ${interests.map(v => safeScalarText(v, 64)).join(', ')}`, categories.length && `top_categories: ${categories.map(v => safeScalarText(v, 48)).join(', ')}`, format && `preferred_format: ${format}`].filter(Boolean).join('\n');
+    if (summary) sections.push(`User personalization:\n${summary}`);
+  }
   const telegramUserContext = formatTelegramUserContext(job, payload, decision);
   if (telegramUserContext) sections.push(telegramUserContext);
 

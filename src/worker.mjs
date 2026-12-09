@@ -3,9 +3,11 @@ import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import telegramUserAnalytics from '../migrations/0003-telegram-user-analytics.sql';
 import telegramSeamlessIdentity from '../migrations/0004-telegram-seamless-identity.sql';
+import migrations0005 from '../migrations/0007-user-interests-and-recommendations.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
+import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -21,6 +23,18 @@ const OAUTH_PIN_WINDOW_MS = 15 * 60 * 1000;
 const WS_STALE_MS = 120_000;
 const MAX_DAEMON_WS = 16;
 const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
+
+function maskPhone(value) {
+  if (!value) return null;
+  const phone = String(value);
+  return phone.replace(/\d/g, (digit, index) => {
+    const laterDigits = phone.slice(index + 1).replace(/\D/g, '').length;
+    return laterDigits <= 2 ? digit : '*';
+  });
+}
+
+const CROSS_CHANNELS = new Set(['slack','notion','linear','github','gmail','outlook','muse','instinct','telegram']);
+const PREFERENCE_FIELDS = ['language','preferred_channel','preferred_format','proactive_opt_in','quiet_hours_utc','muted_topics_json'];
 
 async function sha256Hex(value) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
@@ -108,14 +122,7 @@ function classifyUserActivityCadence(user) {
   }
 }
 
-function updatePreferredFormats(user, mediaType) {
-  const formats = user.preferred_formats_json ? JSON.parse(user.preferred_formats_json) : {};
-  if (!formats[mediaType]) {
-    formats[mediaType] = 0;
-  }
-  formats[mediaType]++;
-  return JSON.stringify(formats);
-}
+
 
 function initOAuthSchema(sql) {
   sql.exec(`
@@ -448,6 +455,7 @@ export class BridgeState extends OAuthState {
     // SQLite lacks ADD COLUMN IF NOT EXISTS. Guard each additive migration
     // against the live schema so DO reconstruction is safe.
     this.ctx.storage.sql.exec(telegramSeamlessIdentity);
+    this.ctx.storage.sql.exec(migrations0005);
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
     if (!hasTelegramColumn('display_name')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN display_name TEXT');
@@ -564,7 +572,7 @@ export class BridgeState extends OAuthState {
     const displayName = String(activity.display_name ?? '').trim().slice(0, 160) || (activity.username ? `@${String(activity.username).replace(/^@/, '').slice(0, 64)}` : telegramNumber);
     const phoneNumber = typeof activity.phone_number === 'string' && activity.phone_number.trim() ? activity.phone_number.trim().slice(0, 64) : null;
     const text = String(activity.text ?? '').slice(0, 12000);
-    const topics = extractUserInterests(text);
+    const topics = extractPersonalizationInterests(text);
     const eventId = String(activity.event_id ?? `tg-${userId}-${chatId}-${now}`).slice(0, 160);
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql.exec('SELECT * FROM telegram_users WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
@@ -577,7 +585,7 @@ export class BridgeState extends OAuthState {
       const formats = safeJsonParse(existing?.preferred_formats_json, {});
       formats[mediaType] = Number(formats[mediaType] ?? 0) + 1;
       const user = { last_seen_at: now, active_days_count: activeDays, streak_days: streak, message_count: messageCount };
-      const activityStatus = classifyUserActivityCadence(user);
+      const activityStatus = classifyCadencePersonalization(user, now);
       this.ctx.storage.sql.exec(
         `INSERT INTO telegram_users(user_id,chat_id,handle_masked,first_seen_at,last_seen_at,message_count,active_days_count,last_active_day,streak_days,activity_status,preferred_formats_json,updated_at,display_name,telegram_number,phone_number)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET handle_masked=excluded.handle_masked,last_seen_at=excluded.last_seen_at,message_count=excluded.message_count,active_days_count=excluded.active_days_count,last_active_day=excluded.last_active_day,streak_days=excluded.streak_days,activity_status=excluded.activity_status,preferred_formats_json=excluded.preferred_formats_json,updated_at=excluded.updated_at,display_name=excluded.display_name,telegram_number=excluded.telegram_number,phone_number=COALESCE(excluded.phone_number,telegram_users.phone_number)`,
@@ -585,14 +593,64 @@ export class BridgeState extends OAuthState {
       );
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO telegram_user_events(id,user_id,chat_id,media_type,topics_json,created_at) VALUES(?,?,?,?,?,?)', eventId, userId, chatId, mediaType, JSON.stringify(topics.map(topic => topic.topic)), now);
       for (const topic of topics) {
+        const previous = this.ctx.storage.sql.exec('SELECT score,last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? AND topic=?', userId, chatId, topic.topic).toArray()[0];
+        const daysInactive = previous ? Math.max(0, (now - Number(previous.last_seen_at)) / 86400000) : 0;
+        const score = decayAndBoostScore({ score: Number(previous?.score ?? 0), daysInactive, boost: topic.score, cap: 5 });
         this.ctx.storage.sql.exec(
           `INSERT INTO telegram_user_interests(user_id,chat_id,topic,category,score,hit_count,last_seen_at) VALUES(?,?,?,?,?,?,?)
-           ON CONFLICT(user_id,chat_id,topic) DO UPDATE SET score=telegram_user_interests.score+excluded.score,hit_count=telegram_user_interests.hit_count+1,last_seen_at=excluded.last_seen_at,category=excluded.category`,
-          userId, chatId, topic.topic, topic.category, topic.score, 1, now,
+           ON CONFLICT(user_id,chat_id,topic) DO UPDATE SET score=excluded.score,hit_count=telegram_user_interests.hit_count+1,last_seen_at=excluded.last_seen_at,category=excluded.category`,
+          userId, chatId, topic.topic, topic.category, score, 1, now,
         );
       }
+      if (activity.language_code) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO user_preferences(channel,user_id,language,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(user_preferences.language,excluded.language),updated_at=excluded.updated_at`,
+          'telegram', userId, String(activity.language_code).slice(0, 16), new Date(now).toISOString(),
+        );
+      }
+      this.recordCrossChannelActivity({ channel: 'telegram', source: 'telegram', user_id: userId, text, topics, language_code: activity.language_code }, { inTransaction: true, nowMs: now });
       return { activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays };
     });
+  }
+
+  recordCrossChannelActivity(activity = {}, { inTransaction = false, nowMs = Date.now() } = {}) {
+    const channel = String(activity.channel ?? activity.source ?? 'telegram').toLowerCase().trim();
+    const userId = String(activity.user_id ?? '').trim().slice(0, 128);
+    if (!userId || !CROSS_CHANNELS.has(channel)) return { recorded: false, reason: 'invalid_user_or_channel' };
+    const source = String(activity.source ?? channel).trim().slice(0, 80);
+    const sentiment = String(activity.sentiment ?? 'like').trim().slice(0, 24);
+    const confidence = Number.isFinite(Number(activity.confidence)) ? Number(activity.confidence) : 0.6;
+    const nowIso = new Date(nowMs).toISOString();
+    const rawTopics = Array.isArray(activity.topics) && activity.topics.length
+      ? activity.topics
+      : activity.topic
+        ? [{ topic: String(activity.topic).trim().toLowerCase().slice(0, 120), category: classifyTopic(String(activity.topic)), score: Number(activity.score || 1) }]
+        : extractPersonalizationInterests(String(activity.text ?? '').slice(0, 12000));
+    const apply = () => {
+      if (activity.language_code) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO user_preferences(channel,user_id,language,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(user_preferences.language,excluded.language),updated_at=excluded.updated_at`,
+          channel, userId, String(activity.language_code).slice(0, 16), nowIso,
+        );
+      }
+      const saved = [];
+      for (const item of rawTopics) {
+        const topic = String(item?.topic ?? '').trim().toLowerCase().slice(0, 120);
+        if (!topic) continue;
+        const category = String(item?.category || classifyTopic(topic)).slice(0, 64);
+        const existing = this.ctx.storage.sql.exec('SELECT score,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? AND topic=?', channel, userId, topic).toArray()[0];
+        const daysInactive = existing ? Math.max(0, (nowMs - Date.parse(existing.last_seen_at || nowIso)) / 86400000) : 0;
+        const score = decayAndBoostScore({ score: Number(existing?.score || 0), daysInactive, boost: Number(item?.score ?? 1), cap: 5 });
+        this.ctx.storage.sql.exec(
+          `INSERT INTO cross_channel_interests(channel,user_id,topic,category,score,hit_count,confidence,source,sentiment,last_seen_at) VALUES(?,?,?,?,?,1,?,?,?,?)
+           ON CONFLICT(channel,user_id,topic) DO UPDATE SET category=excluded.category,score=excluded.score,hit_count=cross_channel_interests.hit_count+1,confidence=excluded.confidence,source=excluded.source,sentiment=excluded.sentiment,last_seen_at=excluded.last_seen_at`,
+          channel, userId, topic, category, score, confidence, source, sentiment, nowIso,
+        );
+        saved.push({ topic, category, score });
+      }
+      return { recorded: true, channel, user_id: userId, topics: saved };
+    };
+    return inTransaction ? apply() : this.ctx.storage.transactionSync(apply);
   }
 
   getTelegramUserAnalytics({ activity_status = null, topic = null, limit = 100 } = {}) {
@@ -602,18 +660,99 @@ export class BridgeState extends OAuthState {
     if (activity_status && ['always_active', 'regular', 'occasional', 'dormant'].includes(activity_status)) { clauses.push('u.activity_status=?'); args.push(activity_status); }
     if (topic) { clauses.push('EXISTS (SELECT 1 FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id AND i.topic=?)'); args.push(String(topic).slice(0, 80).toLowerCase()); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return this.ctx.storage.sql.exec(`SELECT u.user_id,u.chat_id,u.handle_masked,u.display_name,u.telegram_number,u.phone_number,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,(SELECT json_group_array(json_object('topic',i.topic,'category',i.category,'score',i.score,'hit_count',i.hit_count)) FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id) AS interests_json FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?`, ...args, safeLimit).toArray().map(row => ({ ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
+    return this.ctx.storage.sql.exec(`SELECT u.user_id,u.chat_id,u.handle_masked,u.display_name,u.telegram_number,u.phone_number,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,(SELECT json_group_array(json_object('topic',i.topic,'category',i.category,'score',i.score,'hit_count',i.hit_count)) FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id) AS interests_json FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?`, ...args, safeLimit).toArray().map(row => ({ ...row, has_phone: Boolean(row.phone_number), phone_number: maskPhone(row.phone_number), preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
   }
 
   getTelegramUserProfile(userId) {
     const row = this.ctx.storage.sql.exec(`SELECT user_id,chat_id,handle_masked,display_name,telegram_number,phone_number,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status,preferred_formats_json FROM telegram_users WHERE user_id=? ORDER BY last_seen_at DESC LIMIT 1`, String(userId).slice(0, 128)).toArray()[0];
     if (!row) return null;
     const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC LIMIT 100', row.user_id, row.chat_id).toArray();
-    return { ...row, preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests };
+    return { ...row, has_phone: Boolean(row.phone_number), phone_number: maskPhone(row.phone_number), preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests };
   }
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith('/analytics/') && !['/analytics/users'].includes(url.pathname) && !/^\/analytics\/users\/[^/]+$/.test(url.pathname)) {
+      if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
+      const readBody = async () => {
+        if (request.method === 'GET') return Object.fromEntries(url.searchParams);
+        try { return await request.json(); } catch { return null; }
+      };
+      const body = await readBody();
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'invalid_request' }, { status: 400 });
+      const userId = String(body.user_id ?? '').trim().slice(0, 128);
+      const channel = String(body.channel ?? 'telegram').toLowerCase();
+      if (!CROSS_CHANNELS.has(channel)) return Response.json({ error: 'invalid_user_or_channel' }, { status: 400 });
+      if (url.pathname === '/analytics/preferences' && ['GET','POST'].includes(request.method)) {
+        if (request.method === 'GET') {
+          if (!userId) {
+            return Response.json({ preferences: this.ctx.storage.sql.exec('SELECT * FROM user_preferences ORDER BY updated_at DESC LIMIT 50').toArray() });
+          }
+          const row = this.ctx.storage.sql.exec('SELECT * FROM user_preferences WHERE channel=? AND user_id=?', channel, userId).toArray()[0];
+          const topInterests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,source,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT 20', channel, userId).toArray();
+          return Response.json({ ...(row || { channel, user_id: userId }), interests: topInterests });
+        }
+        if (!userId) return Response.json({ error: 'invalid_user_or_channel' }, { status: 400 });
+        const merged = { ...(body.preferences && typeof body.preferences === 'object' ? body.preferences : {}), ...body };
+        if (typeof body.mute === 'string' && body.mute.trim()) {
+          const existingMuted = safeJsonParse(this.ctx.storage.sql.exec('SELECT muted_topics_json FROM user_preferences WHERE channel=? AND user_id=?', channel, userId).toArray()[0]?.muted_topics_json, []);
+          const muteTopic = body.mute.trim().toLowerCase().slice(0, 120);
+          if (!existingMuted.includes(muteTopic)) existingMuted.push(muteTopic);
+          merged.muted_topics_json = JSON.stringify(existingMuted);
+        }
+        const values = PREFERENCE_FIELDS.map(field => merged[field] ?? null);
+        if (values[2] != null && !['concise','detailed','bullets','audio'].includes(values[2])) return Response.json({ error: 'invalid_preferred_format' }, { status: 400 });
+        if (values[3] != null) values[3] = Number(Boolean(values[3]));
+        if (values[5] != null && typeof values[5] !== 'string') values[5] = JSON.stringify(values[5]);
+        this.ctx.storage.sql.exec(`INSERT INTO user_preferences(channel,user_id,language,preferred_channel,preferred_format,proactive_opt_in,quiet_hours_utc,muted_topics_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(excluded.language,user_preferences.language),preferred_channel=COALESCE(excluded.preferred_channel,user_preferences.preferred_channel),preferred_format=COALESCE(excluded.preferred_format,user_preferences.preferred_format),proactive_opt_in=COALESCE(excluded.proactive_opt_in,user_preferences.proactive_opt_in),quiet_hours_utc=COALESCE(excluded.quiet_hours_utc,user_preferences.quiet_hours_utc),muted_topics_json=COALESCE(excluded.muted_topics_json,user_preferences.muted_topics_json),updated_at=excluded.updated_at`, channel, userId, ...values, new Date().toISOString());
+        if (body.feedback) {
+          const fb = typeof body.feedback === 'string' ? { action: body.feedback } : body.feedback;
+          const fbAction = String(fb?.action ?? '').toLowerCase();
+          if (fb?.id && ['like','dismiss','mute'].includes(fbAction)) {
+            const status = fbAction === 'like' ? 'liked' : 'dismissed';
+            this.ctx.storage.sql.exec('UPDATE proactive_recommendations SET status=? WHERE id=? AND channel=? AND user_id=?', status, String(fb.id).slice(0, 180), channel, userId);
+          } else if (fb?.topic || body.topic) {
+            this.recordCrossChannelActivity({ channel, user_id: userId, topic: fb?.topic ?? body.topic, sentiment: fbAction || 'like', score: fbAction === 'dislike' ? 0 : 1 });
+          }
+        }
+        return Response.json(this.ctx.storage.sql.exec('SELECT * FROM user_preferences WHERE channel=? AND user_id=?', channel,userId).toArray()[0]);
+      }
+      if (url.pathname === '/analytics/recommendations' && ['GET','POST'].includes(request.method)) {
+        if (request.method === 'GET' && !userId) {
+          return Response.json(this.ctx.storage.sql.exec("SELECT * FROM proactive_recommendations WHERE status IN ('queued','sent') ORDER BY created_at DESC LIMIT ?", clampInt(url.searchParams.get('limit'), 25, 1, 50)).toArray());
+        }
+        if (!userId) return Response.json({ error: 'invalid_user_or_channel' }, { status: 400 });
+        const action = String(body.action ?? '').toLowerCase();
+        if (['like','dismiss','mute'].includes(action)) {
+          const id = String(body.id ?? body.recommendation_id ?? '').slice(0, 180);
+          const rec = this.ctx.storage.sql.exec('SELECT * FROM proactive_recommendations WHERE id=? AND channel=? AND user_id=?', id,channel,userId).toArray()[0];
+          if (!rec) return Response.json({ error: 'not_found' }, { status: 404 });
+          if (action === 'mute') {
+            const row = this.ctx.storage.sql.exec('SELECT muted_topics_json FROM user_preferences WHERE channel=? AND user_id=?', channel,userId).toArray()[0];
+            const muted = safeJsonParse(row?.muted_topics_json, []);
+            if (!muted.includes(rec.topic)) muted.push(rec.topic);
+            this.ctx.storage.sql.exec('INSERT INTO user_preferences(channel,user_id,muted_topics_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET muted_topics_json=excluded.muted_topics_json,updated_at=excluded.updated_at', channel,userId,JSON.stringify(muted),new Date().toISOString());
+          }
+          const status = action === 'like' ? 'liked' : 'dismissed';
+          this.ctx.storage.sql.exec('UPDATE proactive_recommendations SET status=? WHERE id=?', status,id);
+          return Response.json({ ok: true, action, id });
+        }
+        const preferences = this.ctx.storage.sql.exec('SELECT * FROM user_preferences WHERE channel=? AND user_id=?', channel,userId).toArray()[0] || { channel,user_id:userId };
+        const existingRecs = this.ctx.storage.sql.exec("SELECT * FROM proactive_recommendations WHERE channel=? AND user_id=? AND status IN ('queued','sent') ORDER BY created_at DESC LIMIT 50", channel,userId).toArray();
+        if (request.method === 'GET' || body.generate !== true) return Response.json(existingRecs);
+        const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT 100', channel,userId).toArray();
+        const recs = generateTailoredRecommendations({ user:{user_id:userId,channel}, preferences, interests, existingRecs });
+        for (const rec of recs) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO proactive_recommendations(id,channel,user_id,topic,category,title,suggestion_text,reason,status,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', rec.id,channel,userId,rec.topic,rec.category,rec.title,rec.suggestion_text,rec.reason,rec.status,rec.created_at,null);
+        return Response.json(recs);
+      }
+      if (url.pathname === '/analytics/cross-channel' && request.method === 'POST') {
+        if (!userId) return Response.json({ error: 'invalid_user_or_channel' }, { status: 400 });
+        if (!body.topic) return Response.json({ error: 'topic_required' }, { status: 400 });
+        const recorded = this.recordCrossChannelActivity({ channel, user_id: userId, topic: body.topic, score: body.score, confidence: body.confidence, source: body.source, sentiment: body.sentiment, language_code: body.language_code });
+        const first = recorded.topics?.[0] || {};
+        return Response.json({ ok:true,channel,user_id:userId,topic:first.topic ?? String(body.topic).trim().toLowerCase(),category:first.category ?? classifyTopic(body.topic),score:first.score ?? 1 });
+      }
+    }
     if (url.pathname === '/analytics/users' && request.method === 'GET') {
       if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
       const activity_status = url.searchParams.get('activity_status');
@@ -1470,8 +1609,27 @@ export class BridgeState extends OAuthState {
       this.sweepExpiredLeases(now);
     });
     if (this.controlMode() === 'RUNNING') await this.resumeCloudJobs(now);
+    this.generateDueRecommendations(now);
     this.pruneExpired(now);
     await this.scheduleMaintenance(now);
+  }
+
+  generateDueRecommendations(now = Date.now()) {
+    const users = this.ctx.storage.sql.exec('SELECT channel,user_id FROM cross_channel_interests GROUP BY channel,user_id').toArray();
+    let generated = 0;
+    for (const { channel, user_id: userId } of users) {
+      const preferences = this.ctx.storage.sql.exec('SELECT * FROM user_preferences WHERE channel=? AND user_id=?',channel,userId).toArray()[0] || { channel,user_id:userId };
+      if (Number(preferences.proactive_opt_in ?? 1) === 0) continue;
+      const existing = this.ctx.storage.sql.exec("SELECT * FROM proactive_recommendations WHERE channel=? AND user_id=? AND status IN ('queued','sent') ORDER BY created_at DESC LIMIT 50",channel,userId).toArray();
+      if (existing.some(rec => now - Date.parse(rec.created_at) < 12 * 3600000)) continue;
+      const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT 100',channel,userId).toArray();
+      const recs = generateTailoredRecommendations({ user:{user_id:userId,channel},preferences,interests,existingRecs:existing,nowIso:new Date(now).toISOString() });
+      for (const rec of recs) {
+        this.ctx.storage.sql.exec('INSERT OR IGNORE INTO proactive_recommendations(id,channel,user_id,topic,category,title,suggestion_text,reason,status,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',rec.id,channel,userId,rec.topic,rec.category,rec.title,rec.suggestion_text,rec.reason,rec.status,rec.created_at,null);
+        generated++;
+      }
+    }
+    return generated;
   }
 }
 

@@ -1,0 +1,142 @@
+const STOPWORDS = new Set(['the','a','an','and','or','but','in','on','at','to','for','of','with','by','is','are','was','were','be','been','have','has','had','do','does','did','will','would','could','should','may','might','can','this','that','these','those','i','you','he','she','it','we','they','me','him','her','us','them','from','about','into','over','after','before','between','through','during','without','under','above','below','up','down','out','off','again','further','then','once','here','there','when','where','why','how','all','any','both','each','few','more','most','other','some','such','no','nor','not','only','own','same','so','than','too','very','just','don','now','ال','في','على','من','إلى','عن','مع','هذا','هذه','ذلك','التي','الذي','أو','و','ثم','لكن','أن','إن','كان','كانت','يكون','تكون','هو','هي','هم','هن','أنا','نحن','أنت','أنتم','لقد','قد','لا','ما','ماذا','كيف','لماذا','متى','أين']);
+
+const CATEGORY_KEYWORDS = {
+  ai_agents: ['ai','agent','llm','gpt','model','prompt','automation','assistant','ذكاء','وكيل'],
+  chemeng: ['chem','chemical','reactor','thermo','coolprop','cantera','process','kinetics','كيمياء','تفاعل','حرارة'],
+  cloud_devops: ['cloud','docker','kubernetes','deploy','worker','wrangler','devops','aws','azure','سحابة','نشر'],
+  security: ['security','auth','oauth','token','secret','vulnerability','cve',' sicherheit'.trim(),' أمن','امان','حماية'],
+  design_media: ['design','ui','ux','media','image','video','figma','تصميم','وسائط'],
+  productivity_brokers: ['task','workflow','broker','queue','schedule','productivity','مهمة','جدول'],
+  research_science: ['research','science','analysis','experiment','paper','بحث','علم','تحليل'],
+  programming: ['code','programming','bug','function','api','javascript','python','برمجة','كود','خطأ'],
+};
+
+const ARABIC_CATEGORY_KEYWORDS = { ai_agents:['ذكاء','وكيل'], chemeng:['كيمياء','تفاعل','حرارة'], cloud_devops:['سحابة','نشر'], security:['أمن','امان','حماية'], design_media:['تصميم','وسائط'], productivity_brokers:['مهمة','جدول'], research_science:['بحث','علم','تحليل'], programming:['برمجة','كود','خطأ'] };
+
+export function classifyTopic(topic) {
+  const t = String(topic || '').toLowerCase();
+  for (const [cat, words] of Object.entries(CATEGORY_KEYWORDS)) {
+    if (words.some(w => t.includes(w)) || (ARABIC_CATEGORY_KEYWORDS[cat] || []).some(w => t.includes(w))) return cat;
+  }
+  return 'general';
+}
+
+function isArabicToken(token) {
+  return /[\u0600-\u06FF]/.test(token);
+}
+
+export function extractTopics(text, { category = 'general' } = {}) {
+  if (!text || typeof text !== 'string') return [];
+  const cleaned = text.replace(/[^\p{L}\p{N}\s_-]/gu, ' ');
+  const raw = cleaned.split(/\s+/).map(t => t.trim()).filter(Boolean);
+  const tokens = [];
+  for (const r of raw) {
+    const low = r.toLowerCase();
+    if (STOPWORDS.has(low)) continue;
+    if (isArabicToken(low)) {
+      if (low.length < 3) continue;
+    } else {
+      if (low.length < 4) continue;
+    }
+    if (/^(please|help|can|you|make|create|write|generate|give|show|tell)$/i.test(low)) continue;
+    tokens.push(low);
+  }
+  const unique = [...new Set(tokens)];
+  const arabicStopwords = new Set(['ال','في','على','من','إلى','عن','مع','هذا','هذه','ذلك','التي','الذي','أو','و','ثم','لكن','أن','إن','كان','كانت','هو','هي','هم','أنا','نحن','أنت','لا','ما','كيف','لماذا','متى','أين']);
+  return unique
+    .filter(topic => !isArabicToken(topic) || !arabicStopwords.has(topic))
+    .map(topic => {
+      const resolvedCategory = category === 'general' ? classifyTopic(topic) : category;
+      return { topic, category: resolvedCategory, score: resolvedCategory === 'general' ? 1.0 : 2.0 };
+    });
+}
+
+export function extractUserInterests(text, opts) { return extractTopics(text, opts); }
+
+export function decayAndBoostScore(...args) {
+  let score = 0, days = 0, boost = 1, cap = 5;
+  if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
+    const o = args[0];
+    score = Number(o.score ?? o.oldScore ?? o.value ?? 0);
+    days = Number(o.daysInactive ?? o.inactiveDays ?? o.daysSince ?? o.days ?? 0);
+    boost = Number(o.boost ?? o.increment ?? 1);
+    cap = Number(o.cap ?? o.max ?? 5);
+  } else {
+    score = Number(args[0] ?? 0);
+    days = Number(args[1] ?? 0);
+    boost = Number(args[2] ?? 1);
+    cap = Number(args[3] ?? 5);
+  }
+  if (!Number.isFinite(score)) score = 0;
+  if (!Number.isFinite(days) || days < 0) days = 0;
+  const decayed = score * Math.pow(0.9, Math.min(days, 3650));
+  const next = Math.min(Math.max(0, cap), decayed + Math.max(0, boost));
+  return Math.max(0, next);
+}
+
+export function classifyUserActivityCadence(user, nowMs) {
+  const u = user || {};
+  const activeDays = Number(u.active_days_count ?? 0);
+  const msgCount = Number(u.message_count ?? activeDays);
+  const streak = Number(u.streak_days ?? 0);
+  const lastSeen = u.last_seen_at;
+  let daysSince = 0;
+  if (lastSeen != null) {
+    const lastMs = typeof lastSeen === 'number' ? lastSeen : Date.parse(lastSeen);
+    if (Number.isFinite(lastMs)) daysSince = Math.max(0, ((nowMs ?? Date.now()) - lastMs) / 86400000);
+  } else if (u.days_since_last_seen != null) {
+    daysSince = Number(u.days_since_last_seen);
+  }
+  if (daysSince >= 14) return 'dormant';
+  if (activeDays >= 3 || (streak >= 7 && msgCount >= 10)) return 'always_active';
+  if (activeDays >= 1 && msgCount >= 3) return 'regular';
+  if (activeDays >= 1 && msgCount >= 2) return 'occasional';
+  return 'dormant';
+}
+
+export function generateTailoredRecommendations({ user, preferences, interests, existingRecs, nowIso } = {}) {
+  const prefs = preferences || {};
+  const optIn = prefs.proactive_opt_in == null ? 1 : Number(prefs.proactive_opt_in);
+  if (optIn === 0) return [];
+  const muted = new Set((prefs.muted_topics_json ? safeParse(prefs.muted_topics_json) : (prefs.muted_topics || [])).map(x => String(x).toLowerCase()));
+  const lang = prefs.language || user?.language || 'en';
+  const format = prefs.preferred_format || 'concise';
+  const now = nowIso ? Date.parse(nowIso) : Date.now();
+  const cooldownMs = 12 * 3600 * 1000;
+  const recentTopics = new Set((existingRecs || []).filter(r => {
+    const created = r.created_at ? Date.parse(r.created_at) : 0;
+    return Number.isFinite(created) && (now - created) < cooldownMs;
+  }).map(r => String(r.topic).toLowerCase()));
+  const sorted = [...(interests || [])].sort((a,b) => Number(b.score||0) - Number(a.score||0));
+  const recs = [];
+  for (const it of sorted) {
+    const topic = String(it.topic || '').toLowerCase();
+    if (!topic || muted.has(topic)) continue;
+    if (recentTopics.has(topic)) continue;
+    recentTopics.add(topic);
+    recs.push({
+      id: `rec-${topic}-${now}`,
+      channel: prefs.preferred_channel || prefs.channel || user?.channel || 'telegram',
+      user_id: prefs.user_id || user?.user_id || '',
+      topic: it.topic,
+      category: it.category || 'general',
+      title: lang === 'ar' ? `اقتراح: ${it.topic}` : `Recommendation: ${it.topic}`,
+      suggestion_text: format === 'concise'
+        ? (lang === 'ar' ? `جرّب ${it.topic}` : `Try ${it.topic}`)
+        : (lang === 'ar' ? `توصية مفصلة حول ${it.topic}` : `Detailed recommendation about ${it.topic}`),
+      reason: `Top interest score ${it.score}`,
+      status: 'queued',
+      created_at: nowIso || new Date(now).toISOString(),
+      sent_at: null,
+    });
+    if (recs.length >= 3) break;
+  }
+  return recs;
+}
+
+function safeParse(raw) {
+  try { const v = JSON.parse(raw); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+export const classifyCadencePersonalization = classifyUserActivityCadence;
+export const extractPersonalizationInterests = extractUserInterests;

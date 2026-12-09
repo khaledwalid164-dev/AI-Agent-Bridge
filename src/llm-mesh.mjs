@@ -507,7 +507,7 @@ export async function executeLlmMeshCascade({
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
   const order = Array.isArray(preferredProviders) && preferredProviders.length > 0
     ? preferredProviders
-    : (route.providers || TASK_CLASS_CASCADES[taskClass] || TASK_CLASS_CASCADES['high-volume']);
+    : (TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume']);
 
   const secrets = getMeshSecrets(env);
   const failures = [];
@@ -536,7 +536,7 @@ export async function executeLlmMeshCascade({
         taskClass,
         fetchImpl,
         timeoutMs: Math.max(1000, Math.min(Number(timeoutMs ?? MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs ?? 8000), deadline - Date.now(), 8000)),
-        max429Retries: 0,
+        max429Retries,
         sleep,
         random,
       });
