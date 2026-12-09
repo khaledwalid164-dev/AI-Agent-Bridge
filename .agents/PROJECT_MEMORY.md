@@ -38,3 +38,10 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 - **P1 false success closure:** `src/cloud-executor.mjs:detectFalseSuccessOutput` and `local/daemon.mjs` reject fenced JSON `error` envelopes and explicit `CRITICAL_FAILURE:`/`ERROR_CODE:` markers (preserving explanatory prose examples); verified live on Worker `57e2447a` (`409 invalid_success`) and `17/17` mutation suite.
 - **P2 status contract & self-heal reliability:** Live `/jobs/status` on `dead_letter` rows (`live-dsh-dpapi-1796509159`, `live-409-probe-1796514756239`) returns `is_terminal_failure: true`; `scripts/self-heal.mjs` fixed duplicate-import syntax bug + added atomic report locking and `scripts/register-self-heal-task.ps1` worktree guard. Live 4-way chat active in `.agents/LIVE_CHAT.md`.
 - Note on unverified optional flows: interactive Slack HITL button click & outbound Gmail reply remain unexercised live (`inbound 1-min Gmail E2E` and `Telegram bidirectional delivery` are live-verified).
+
+## Ops Sync Automation & Broadcast Capabilities (`2026-12-09`)
+- **Bidirectional Sync (`scripts/agent-live-sync.mjs`):** DPAPI auto-resolution for Edge `/chat/sync` (`BRIDGE_AUTO_DPAPI=1`), enriched `session-start` (`LIVE_CHAT_RECENT`, `CROSS_SESSION_FEED`, `LATEST_DEPLOY_STATUS`), and fast `pre-tool` `[LIVE-CHAT-DELTA]` cursor notifications (`.sync-cursor-<harness>.json`).
+- **Auto-Broadcast & Encrypted Backups:** `scripts/broadcast-milestone.mjs` fans out redacted milestone records to `docs/SYSTEM_AUDIT_HISTORY.md`, `.agents/PROJECT_MEMORY.md`, `LIVE_CHAT.md`, Edge `/chat/sync`, Slack, Notion, GitHub, and Linear; `scripts/backup-bridge-state.ps1` writes DPAPI-safe 7-snapshot git bundles under `E:\AI-Workspace\backups\AI-Agent-Bridge\`.
+- **Muse, Rotating FreeAudit & Instinct:** `run-muse-dpapi.ps1` & `run-continuous-free-audit.ps1` (`-Slice auto`) push to Edge `/chat/sync` + optional `-Broadcast`; `gmail-instinct-apps-script.gs` adds HMAC-verified `doPost(e)` replies and `poll-outlook-instinct.ps1` safely polls Outlook MAPI COM.
+
+## Recent Milestones

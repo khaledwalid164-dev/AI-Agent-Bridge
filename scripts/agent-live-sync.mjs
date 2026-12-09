@@ -6,9 +6,14 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_EDGE_BRIDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
+let cachedDpapiEdgeToken = null;
+let cachedDpapiEdgeAttempted = false;
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
 const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'cli', 'ci']);
 const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'powershell']);
@@ -18,10 +23,11 @@ const STDIN_TIMEOUT_MS = 40;
 const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>|2>&1|\*>)\s*\S+/i;
 
 function parseArgs(argv) {
-  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '', mcp: false, writeState: false };
+  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '', mcp: false, writeState: false, quiet: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--mcp') { out.mcp = true; continue; }
     if (argv[i] === '--write-state') { out.writeState = true; continue; }
+    if (argv[i] === '--quiet') { out.quiet = true; continue; }
     const m = /^--(mode|harness|repo|target|task)(?:=(.*))?$/.exec(argv[i]);
     if (!m) continue;
     out[m[1]] = m[2] !== undefined ? m[2] : (argv[i + 1] ?? '');
@@ -538,6 +544,8 @@ export async function runLiveSync({
   target = '',
   task = '',
   writeState = false,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   const activeRepo = resolveDefaultRepo(repo);
   if (!MODES.has(mode)) throw new Error(`Unknown mode: ${mode}`);
@@ -555,7 +563,10 @@ export async function runLiveSync({
     ]);
     const lockDirRepo = !requestedProfile && primaryRepo !== DEFAULT_ROOT && existsSync(path.join(primaryRepo, '.agents')) && isValidWorkspaceDir(primaryRepo) ? primaryRepo : activeRepo;
     const lockPath = path.join(lockDirRepo, '.agents', 'ACTIVE_LOCKS.json');
-    const locks = normalizeLocks(await safeReadLockFile(lockPath, '[]'), nowMs);
+    const [locks, chatDelta] = await Promise.all([
+      normalizeLocks(await safeReadLockFile(lockPath, '[]'), nowMs),
+      readPreToolChatDelta({ activeRepo, primaryRepo, harness, nowDate }),
+    ]);
     const state = {
       schema_version: '1.0',
       updated_at: nowDate.toISOString(),
@@ -592,6 +603,7 @@ export async function runLiveSync({
       pass: !conflict,
       conflict,
       summary: buildCompactSummary(state),
+      chat_delta: chatDelta,
       state,
     };
   }
@@ -730,10 +742,29 @@ export async function runLiveSync({
     ? detectLockConflict({ harness, locks, primaryRepo, repo: activeRepo, payload })
     : null;
 
+  let sessionContext = '';
+  let chatDelta = [];
+  if (mode === 'session-start') {
+    sessionContext = await buildSessionStartContext({
+      activeRepo,
+      primaryRepo,
+      workspaceRoot,
+      env,
+      fetchImpl,
+      state,
+      projMemRaw,
+      nowDate,
+    });
+  } else if (mode === 'pre-tool') {
+    chatDelta = await readPreToolChatDelta({ activeRepo, primaryRepo, harness, nowDate });
+  }
+
   return {
     pass: !conflict,
     conflict,
     summary: buildCompactSummary(state),
+    ...(sessionContext ? { session_context: sessionContext } : {}),
+    ...(mode === 'pre-tool' ? { chat_delta: chatDelta } : {}),
     state,
   };
 }
@@ -849,19 +880,174 @@ function sanitizeChatText(raw, maxLen = 800) {
 }
 
 const VALID_CHAT_STATUSES = new Set(['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved']);
+const CHAT_ENTRY_LINE_RE = /^\s*-\s+\[(\d{4}-\d{2}-\d{2}T[^\]]+)\]\s+\[([^\]]+)\]/;
 
-export function resolveEdgeChatSyncConfig(env = process.env) {
-  const baseUrl = String(env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
-  const token = String(env?.BRIDGE_MASTER_TOKEN || env?.CF_WEBHOOK_SHARED_SECRET || '').trim();
-  if (!baseUrl || !token) return null;
+export function clearEdgeChatSyncCache() {
+  cachedDpapiEdgeToken = null;
+  cachedDpapiEdgeAttempted = false;
+}
+
+export function resolveEdgeChatSyncConfig(env = process.env, options = {}) {
+  const explicitUrl = String(env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  const autoDpapi = env?.BRIDGE_AUTO_DPAPI === '1';
+  const vaultPath = String(options.vaultPath || env?.BRIDGE_DPAPI_VAULT || DEFAULT_DPAPI_VAULT_PATH);
+  const vaultExists = typeof options.existsSyncImpl === 'function'
+    ? options.existsSyncImpl(vaultPath)
+    : existsSync(vaultPath);
+  const baseUrl = explicitUrl || (autoDpapi && vaultExists ? DEFAULT_EDGE_BRIDGE_URL : '');
+  if (!baseUrl) return null;
+
+  let token = String(env?.BRIDGE_MASTER_TOKEN || env?.CF_WEBHOOK_SHARED_SECRET || env?.BRIDGE_SECRET || '').trim();
+  const activePlatform = options.platform ?? process.platform;
+  if (!token && activePlatform === 'win32' && vaultExists && env?.BRIDGE_AUTO_DPAPI !== '0' && (autoDpapi || explicitUrl)) {
+    if (typeof options.readSecretImpl === 'function') {
+      try {
+        token = String(options.readSecretImpl('BRIDGE_MASTER_TOKEN', { env }) || '').trim();
+      } catch {
+        token = '';
+      }
+    } else {
+      if (!cachedDpapiEdgeAttempted) {
+        cachedDpapiEdgeAttempted = true;
+        try {
+          cachedDpapiEdgeToken = String(readVaultSecret('BRIDGE_MASTER_TOKEN', { env }) || '').trim() || null;
+        } catch {
+          cachedDpapiEdgeToken = null;
+        }
+      }
+      token = cachedDpapiEdgeToken || '';
+    }
+  }
+  if (!token) return null;
   try {
     const parsed = new URL(baseUrl);
+    if (parsed.username || parsed.password) return null;
     const isLoopbackHttp = parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
     if (parsed.protocol !== 'https:' && !isLoopbackHttp) return null;
     return { baseUrl: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, ''), token };
   } catch {
     return null;
   }
+}
+
+function resolveChatFileRepo(activeRepo, primaryRepo) {
+  const activeChat = path.join(activeRepo, '.agents', 'LIVE_CHAT.md');
+  if (existsSync(activeChat)) return activeRepo;
+  if (primaryRepo && primaryRepo !== activeRepo && existsSync(path.join(primaryRepo, '.agents', 'LIVE_CHAT.md'))) {
+    return primaryRepo;
+  }
+  return activeRepo;
+}
+
+function extractChatLineAuthorAndTs(line) {
+  const m = CHAT_ENTRY_LINE_RE.exec(line);
+  return m ? { ts: m[1], author: m[2].toLowerCase() } : { ts: '', author: '' };
+}
+
+async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new Date()) {
+  if (!lastEntry) return;
+  const cursorPath = path.join(agentsDir, `.sync-cursor-${harness}.json`);
+  const { ts } = extractChatLineAuthorAndTs(lastEntry);
+  const payload = `${JSON.stringify({ updated_at: nowDate.toISOString(), last_entry: lastEntry, last_ts: ts })}\n`;
+  try {
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(cursorPath, payload, 'utf8');
+  } catch {}
+}
+
+export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRepo, harness = 'cli', nowDate = new Date() } = {}) {
+  const chatRepo = resolveChatFileRepo(activeRepo, primaryRepo);
+  const chatPath = path.join(chatRepo, '.agents', 'LIVE_CHAT.md');
+  if (!existsSync(chatPath)) return [];
+  const raw = await safeReadText(chatPath, '');
+  if (!raw) return [];
+  const chatLines = raw.split(/\r?\n/).filter(l => CHAT_ENTRY_LINE_RE.test(l)).map(l => l.trim());
+  if (chatLines.length === 0) return [];
+
+  const agentsDir = path.join(activeRepo, '.agents');
+  const cursorPath = path.join(agentsDir, `.sync-cursor-${harness}.json`);
+  let cursor = null;
+  try {
+    cursor = JSON.parse(await readFile(cursorPath, 'utf8'));
+  } catch {}
+
+  let unseen = [];
+  if (cursor && typeof cursor.last_entry === 'string' && cursor.last_entry) {
+    const idx = chatLines.lastIndexOf(cursor.last_entry);
+    if (idx !== -1) {
+      unseen = chatLines.slice(idx + 1);
+    } else if (cursor.last_ts) {
+      unseen = chatLines.filter(line => extractChatLineAuthorAndTs(line).ts > cursor.last_ts);
+    } else {
+      unseen = chatLines.slice(-3);
+    }
+  } else if (cursor && cursor.last_ts) {
+    unseen = chatLines.filter(line => extractChatLineAuthorAndTs(line).ts > cursor.last_ts);
+  } else {
+    unseen = chatLines.slice(-3);
+  }
+
+  if (unseen.length === 0) return [];
+  const latestEntry = chatLines[chatLines.length - 1];
+  await writeSyncCursorFast(agentsDir, harness, latestEntry, nowDate);
+
+  const normalizedHarness = String(harness || '').toLowerCase();
+  const partnerUnseen = unseen.filter(line => extractChatLineAuthorAndTs(line).author !== normalizedHarness);
+  return partnerUnseen
+    .slice(-3)
+    .map(line => sanitizeChatText(line.replace(/^\s*-\s+/, ''), 220))
+    .filter(Boolean);
+}
+
+async function buildSessionStartContext({ activeRepo, primaryRepo, workspaceRoot, env, fetchImpl, state, projMemRaw, nowDate }) {
+  const sections = [];
+  const chatRepo = resolveChatFileRepo(activeRepo, primaryRepo);
+  const hasLocalChat = existsSync(path.join(chatRepo, '.agents', 'LIVE_CHAT.md'));
+  const hasEdge = Boolean(resolveEdgeChatSyncConfig(env));
+  let recentMessages = [];
+  if (hasLocalChat || hasEdge) {
+    const chat = await readLiveChatMessages(chatRepo, 6, { env, fetchImpl });
+    recentMessages = Array.isArray(chat?.messages) ? chat.messages.slice(-6) : [];
+  }
+  if (recentMessages.length > 0) {
+    const formattedChat = recentMessages.map(m => `- ${sanitizeChatText(m, 240)}`);
+    sections.push(['LIVE_CHAT_RECENT:', ...formattedChat].join('\n'));
+    const lastMsg = recentMessages[recentMessages.length - 1];
+    await writeSyncCursorFast(path.join(activeRepo, '.agents'), state.harness, `- ${lastMsg}`, nowDate);
+  } else {
+    sections.push('LIVE_CHAT_RECENT: (none)');
+  }
+
+  const crossFeedMdPath = env?.BRIDGE_CROSS_FEED_MD || path.join(workspaceRoot, 'state', 'LIVE_CROSS_SESSION_FEED.md');
+  const crossFeedRaw = await safeReadText(crossFeedMdPath, '');
+  if (crossFeedRaw) {
+    const feedLines = crossFeedRaw
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(l => l && !l.startsWith('#'))
+      .slice(0, 8)
+      .map(l => sanitizeChatText(l, 200));
+    if (feedLines.length > 0) {
+      sections.push(['CROSS_SESSION_FEED:', ...feedLines].join('\n'));
+    }
+  }
+
+  const deployStatusPath = env?.BRIDGE_DEPLOY_STATUS_FILE || path.join(workspaceRoot, 'logs', 'latest-deploy.json');
+  let deploySummary = '';
+  const deployRaw = await safeReadText(deployStatusPath, '');
+  if (deployRaw) {
+    try {
+      const parsed = JSON.parse(deployRaw);
+      deploySummary = sanitizeChatText(`version=${parsed.version_id || parsed.versionId || 'unknown'} status=${parsed.status || 'ok'} at=${parsed.updated_at || parsed.timestamp || ''}`, 180);
+    } catch {}
+  }
+  if (!deploySummary && projMemRaw) {
+    const workerLine = projMemRaw.split(/\r?\n/).find(l => /Live Worker:|Worker `/i.test(l));
+    if (workerLine) deploySummary = sanitizeChatText(workerLine.replace(/^[-\s*]+/, ''), 180);
+  }
+  const head = state.git.head_commit || 'none';
+  sections.push(`LATEST_DEPLOY_STATUS: branch=${state.git.branch || 'detached'} | head=${head}${deploySummary ? ` | ${deploySummary}` : ''}`);
+  return sections.join('\n');
 }
 
 export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', status = 'discuss', env = process.env, fetchImpl = globalThis.fetch } = {}) {
@@ -1214,6 +1400,15 @@ async function main() {
       process.exitCode = args.harness === 'codex' ? 2 : 1;
       return;
     }
+    if (!args.quiet && Array.isArray(result.chat_delta) && result.chat_delta.length > 0) {
+      const lines = result.chat_delta.map(line => `- ${line}`).join('\n');
+      process.stdout.write(`[LIVE-CHAT-DELTA] ${result.chat_delta.length} new message(s):\n${lines}\n`);
+    }
+    return;
+  }
+
+  if (args.mode === 'session-start' && !args.quiet && result.session_context) {
+    process.stdout.write(`${result.summary}\n${result.session_context}\n`);
     return;
   }
 
