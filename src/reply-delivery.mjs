@@ -11,13 +11,13 @@ export function validateReplyTarget(replyTarget) {
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
   if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|\d+\.\d+)$/.test(trimmed)) {
+  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|email:[^\s@]+@[^\s@]+|\d+\.\d+)$/.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
 }
 
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
   if (replyTarget && /^https:/i.test(replyTarget)) {
     try {
@@ -30,6 +30,19 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     } catch {
       return { delivered: false, channel: 'webhook' };
     }
+  }
+  if (replyTarget?.startsWith('email:')) {
+    const auditProvider = /outlook/i.test(replyTarget) ? 'outlook' : 'gmail';
+    const record = delivered => {
+      try { state?.recordHopTelemetry?.(String(idempotencyKey || '').slice(0, 160), 'email_reply_delivery', { agent: auditProvider, status: delivered ? 'delivered' : 'failed', source: 'email', extra: { provider: auditProvider } }); } catch {}
+    };
+    if (!env.INSTINCT_EMAIL_WEBHOOK) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'unconfigured' }; }
+    try {
+      const endpoint = assertPublicUrl(env.INSTINCT_EMAIL_WEBHOOK);
+      const res = await safeFetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reply_target: replyTarget.slice(6, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider }) });
+      record(res.ok);
+      return { delivered: res.ok, channel: 'email', provider: auditProvider, status: res.status };
+    } catch { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'delivery_failed' }; }
   }
   if (replyTarget?.startsWith('notion:')) {
     if (!env.NOTION_TOKEN) return { delivered: false, channel: 'notion', error: 'missing_token' };
@@ -69,6 +82,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     const threadId = threadPart || (messagePart && !messageId ? messagePart : null);
     if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
+      if (ok && body?.media_reply && ['photo', 'sticker', 'voice', 'video', 'document'].includes(body.media_reply.kind)) {
+        const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, body.media_reply.caption ?? resultSummary);
+        if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
+      }
       // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
       const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${resultSummary}`);
       for (let index = 0; index < chunks.length; index++) {
@@ -119,6 +136,38 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     }
   }
   return { delivered: false, channel: null };
+}
+
+export async function sendTelegramMedia(env, chatId, mediaResult, threadId = null, replyToMessageId = null, caption = '') {
+  const methods = { photo: 'sendPhoto', sticker: 'sendSticker', voice: 'sendVoice', video: 'sendVideo', document: 'sendDocument' };
+  const kind = mediaResult?.kind;
+  if (!methods[kind] || !env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId))) return { delivered: false, error: 'invalid_media' };
+  const field = kind === 'photo' ? 'photo' : kind;
+  const payload = { chat_id: String(chatId), ...(threadId ? { message_thread_id: Number(threadId) } : {}), ...(replyToMessageId ? { reply_to_message_id: Number(replyToMessageId) } : {}) };
+  let init;
+  if (mediaResult.bytes instanceof Uint8Array || mediaResult.bytes instanceof ArrayBuffer) {
+    const bytes = mediaResult.bytes instanceof Uint8Array ? mediaResult.bytes : new Uint8Array(mediaResult.bytes);
+    if (bytes.byteLength > 20 * 1024 * 1024) return { delivered: false, error: 'media_too_large' };
+    const form = new FormData();
+    for (const [key, value] of Object.entries(payload)) form.append(key, String(value));
+    if (kind !== 'sticker' && caption) form.append('caption', String(caption).slice(0, 900));
+    const filename = String(mediaResult.filename || `${kind}.${kind === 'photo' ? 'jpg' : kind === 'voice' ? 'ogg' : kind === 'video' ? 'mp4' : 'bin'}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+    form.append(field, new Blob([bytes], { type: String(mediaResult.contentType || 'application/octet-stream').slice(0,100) }), filename);
+    init = { method: 'POST', body: form, signal: AbortSignal.timeout(15000) };
+  } else {
+    let url;
+    try { url = assertPublicUrl(mediaResult.url); } catch { return { delivered: false, error: 'invalid_media_url' }; }
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === 'api.telegram.org' || host.endsWith('.telegram.org')) return { delivered: false, error: 'invalid_media_url' };
+    payload[field] = url;
+    if (kind !== 'sticker' && caption) payload.caption = String(caption).slice(0, 900);
+    init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000) };
+  }
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${methods[kind]}`, init);
+    const result = await response.json().catch(() => ({}));
+    return { delivered: Boolean(response.ok && result.ok === true) };
+  } catch { return { delivered: false, error: 'delivery_failed' }; }
 }
 
 function splitTelegramReply(text, maxChars = 3500) {

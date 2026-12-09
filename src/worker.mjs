@@ -3,10 +3,14 @@ import migrations from '../migrations/0001-operational-state.sql';
 import slackInbox from '../migrations/0002-slack-inbox.sql';
 import telegramUserAnalytics from '../migrations/0003-telegram-user-analytics.sql';
 import telegramSeamlessIdentity from '../migrations/0004-telegram-seamless-identity.sql';
+import decentralizedMeshSync from '../migrations/0005-decentralized-mesh-sync.sql';
+import clientIntelligenceDb from '../migrations/0006-client-intelligence-db.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
+import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, renderClientAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
+import { updateLatencyEwma } from './llm-mesh.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
@@ -445,6 +449,8 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.sql.exec(migrations);
     this.ctx.storage.sql.exec(slackInbox);
     this.ctx.storage.sql.exec(telegramUserAnalytics);
+    this.ctx.storage.sql.exec(decentralizedMeshSync);
+    this.ctx.storage.sql.exec(clientIntelligenceDb);
     // SQLite lacks ADD COLUMN IF NOT EXISTS. Guard each additive migration
     // against the live schema so DO reconstruction is safe.
     this.ctx.storage.sql.exec(telegramSeamlessIdentity);
@@ -564,7 +570,8 @@ export class BridgeState extends OAuthState {
     const displayName = String(activity.display_name ?? '').trim().slice(0, 160) || (activity.username ? `@${String(activity.username).replace(/^@/, '').slice(0, 64)}` : telegramNumber);
     const phoneNumber = typeof activity.phone_number === 'string' && activity.phone_number.trim() ? activity.phone_number.trim().slice(0, 64) : null;
     const text = String(activity.text ?? '').slice(0, 12000);
-    const topics = extractUserInterests(text);
+    const categories = classifyLifeCategories(text, mediaType);
+    const topics = extractUserInterests(text).map(item => ({ ...item, category: categories[0] ?? 'General' }));
     const eventId = String(activity.event_id ?? `tg-${userId}-${chatId}-${now}`).slice(0, 160);
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql.exec('SELECT * FROM telegram_users WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
@@ -591,6 +598,21 @@ export class BridgeState extends OAuthState {
           userId, chatId, topic.topic, topic.category, topic.score, 1, now,
         );
       }
+      const profile = this.ctx.storage.sql.exec('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
+      const recommendation = recommendModelForUser({ ...profile, display_name: displayName, preferred_lang: activity.language }, categories);
+      const extractedName = String(activity.preferred_name ?? '').trim().slice(0, 80) || null;
+      this.ctx.storage.sql.exec(`INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,updated_at)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET
+        preferred_name=COALESCE(client_profiles.preferred_name,excluded.preferred_name),
+        preferred_model=COALESCE(client_profiles.preferred_model,excluded.preferred_model),
+        first_use_notified_at=COALESCE(client_profiles.first_use_notified_at,excluded.first_use_notified_at),
+        onboarding_stage=CASE WHEN client_profiles.onboarding_stage='new' THEN excluded.onboarding_stage ELSE client_profiles.onboarding_stage END,
+        updated_at=excluded.updated_at`, userId, chatId, extractedName, recommendation.model, now, 'active', now);
+      const memoryText = sanitizeExtractedMemory(text, 1000);
+      if (memoryText && /\b(?:i prefer|i like|i work|my name is|call me|remember|my goal|i am|i'm)\b/i.test(memoryText)) {
+        const note = createClientMemoryNote({ user_id: userId, chat_id: chatId, content: memoryText, memory_type: 'semantic', created_at: now });
+        if (note.content) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO client_memory_notes(id,user_id,chat_id,memory_type,content,content_hash,confidence_score,trust_level,is_verified,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', note.id, note.user_id, note.chat_id, note.memory_type, note.content, note.content_hash, note.confidence_score, note.trust_level, note.is_verified, note.created_at, note.expires_at);
+      }
       return { activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays };
     });
   }
@@ -614,6 +636,28 @@ export class BridgeState extends OAuthState {
 
   async fetch(request) {
     const url = new URL(request.url);
+    const internalAuth = Boolean(this.env.CF_WEBHOOK_SHARED_SECRET) && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`);
+    const readBody = async () => { try { return await request.json(); } catch { return {}; } };
+    if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report'].includes(url.pathname)) {
+      if (!internalAuth) return new Response('Unauthorized', { status: 401 });
+      if (url.pathname === '/chat/sync') {
+        if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit') }));
+        if (request.method === 'POST') return Response.json(this.postLiveChat(await readBody()));
+      }
+      if (url.pathname === '/provider-health') {
+        if (request.method === 'GET') return Response.json(this.getProviderHealthMap());
+        if (request.method === 'POST') return Response.json(this.recordProviderHealth(await readBody()));
+      }
+      if (url.pathname === '/clients/profile') {
+        if (request.method === 'GET') return Response.json(this.getClientProfile(url.searchParams.get('user_id'), url.searchParams.get('chat_id')) ?? {});
+        if (request.method === 'POST') return Response.json(this.upsertClientProfile(await readBody()));
+      }
+      if (url.pathname === '/clients/plans') {
+        if (request.method === 'GET') return Response.json(this.listClientPlans(url.searchParams.get('user_id'), url.searchParams.get('chat_id')));
+        if (request.method === 'POST') return Response.json(this.addClientPlan(await readBody()));
+      }
+      if (url.pathname === '/analytics/report' && request.method === 'GET') return Response.json(renderClientAnalyticsReport(this.getTelegramUserAnalytics({ activity_status: url.searchParams.get('activity_status'), topic: url.searchParams.get('topic'), limit: url.searchParams.get('limit') })));
+    }
     if (url.pathname === '/analytics/users' && request.method === 'GET') {
       if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
       const activity_status = url.searchParams.get('activity_status');
@@ -640,6 +684,55 @@ export class BridgeState extends OAuthState {
     }
     return new Response('Not found', { status: 404 });
   }
+
+  postLiveChat({ id, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
+    const safe = [String(id || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), String(message).slice(0, 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO live_chat_messages(id,harness,status,topic,message,peer_id,hlc_ms,created_at) VALUES(?,?,?,?,?,?,?,?)', ...safe);
+    return this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
+  }
+
+  getLiveChat({ since_seq = 0, limit = 100 } = {}) {
+    const rows = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', Math.max(0, Math.trunc(Number(since_seq) || 0)), clampInt(limit, 100, 1, 200)).toArray();
+    return rows.reverse();
+  }
+
+  recordProviderHealth({ provider, ok, latency_ms = 0, cooldown_until = 0, last_error = null } = {}) {
+    const id = String(provider || '').slice(0, 80);
+    if (!id) throw new Error('provider is required');
+    const previous = this.ctx.storage.sql.exec('SELECT * FROM provider_health WHERE provider=?', id).toArray()[0];
+    const latency = Math.max(0, Math.min(600000, Number(latency_ms) || 0));
+    const ewma = updateLatencyEwma(Number(previous?.avg_latency_ms) || 0, latency);
+    this.ctx.storage.sql.exec(`INSERT INTO provider_health(provider,success_count,error_count,avg_latency_ms,cooldown_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(provider) DO UPDATE SET success_count=provider_health.success_count+excluded.success_count,error_count=provider_health.error_count+excluded.error_count,avg_latency_ms=excluded.avg_latency_ms,cooldown_until=excluded.cooldown_until,last_error=excluded.last_error,updated_at=excluded.updated_at`, id, ok ? 1 : 0, ok ? 0 : 1, ewma, Math.max(0, Number(cooldown_until) || 0), ok ? null : String(last_error || 'provider error').slice(0, 300), Date.now());
+    return this.ctx.storage.sql.exec('SELECT * FROM provider_health WHERE provider=?', id).toArray()[0];
+  }
+
+  getProviderHealthMap() { return Object.fromEntries(this.ctx.storage.sql.exec('SELECT * FROM provider_health ORDER BY provider').toArray().map(row => [row.provider, row])); }
+
+  getClientProfile(userId, chatId) { return this.ctx.storage.sql.exec('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', String(userId || '').slice(0,128), String(chatId || '').slice(0,128)).toArray()[0] ?? null; }
+
+  upsertClientProfile(profile = {}) {
+    const userId = String(profile.user_id || '').slice(0,128), chatId = String(profile.chat_id || '').slice(0,128);
+    if (!userId || !chatId) throw new Error('user_id and chat_id are required');
+    const now = Date.now();
+    const current = this.getClientProfile(userId, chatId);
+    const fields = ['preferred_name','preferred_model','first_use_notified_at','onboarding_stage','digest_enabled','digest_cadence_hours','timezone_offset_min','last_digest_at'];
+    const values = fields.map(key => profile[key] ?? current?.[key] ?? (key === 'onboarding_stage' ? 'new' : key === 'digest_enabled' ? 1 : key === 'digest_cadence_hours' ? 24 : key === 'timezone_offset_min' ? 0 : null));
+    this.ctx.storage.sql.exec('INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,digest_enabled,digest_cadence_hours,timezone_offset_min,last_digest_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET preferred_name=excluded.preferred_name,preferred_model=excluded.preferred_model,first_use_notified_at=excluded.first_use_notified_at,onboarding_stage=excluded.onboarding_stage,digest_enabled=excluded.digest_enabled,digest_cadence_hours=excluded.digest_cadence_hours,timezone_offset_min=excluded.timezone_offset_min,last_digest_at=excluded.last_digest_at,updated_at=excluded.updated_at', userId, chatId, ...values, now);
+    return this.getClientProfile(userId, chatId);
+  }
+
+  addClientPlan({ id = crypto.randomUUID(), user_id, chat_id, title, task_prompt, cadence_minutes = 0, next_run_at } = {}) {
+    if (!user_id || !chat_id || !title || !task_prompt || !Number.isFinite(Number(next_run_at))) throw new Error('plan fields are required');
+    const now = Date.now();
+    this.ctx.storage.sql.exec('INSERT INTO client_plans(id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,\'active\',?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,task_prompt=excluded.task_prompt,cadence_minutes=excluded.cadence_minutes,next_run_at=excluded.next_run_at,updated_at=excluded.updated_at', String(id).slice(0,160), String(user_id).slice(0,128), String(chat_id).slice(0,128), String(title).slice(0,160), String(task_prompt).slice(0,4000), clampInt(cadence_minutes, 0, 0, 525600), Math.max(0, Number(next_run_at)), now, now);
+    this.ctx.storage.setAlarm?.(Math.min(Number(next_run_at), now + MAINTENANCE_ALARM_MS));
+    return this.ctx.storage.sql.exec('SELECT * FROM client_plans WHERE id=?', String(id).slice(0,160)).toArray()[0];
+  }
+
+  listClientPlans(userId, chatId) { return this.ctx.storage.sql.exec('SELECT * FROM client_plans WHERE user_id=? AND chat_id=? ORDER BY next_run_at LIMIT 200', String(userId || '').slice(0,128), String(chatId || '').slice(0,128)).toArray(); }
+
+  getAnalyticsReport(filter = {}) { return renderClientAnalyticsReport(this.getTelegramUserAnalytics(filter)); }
 
   webSocketMessage(ws, message) {
     if (message === 'ping') {
@@ -806,16 +899,18 @@ export class BridgeState extends OAuthState {
 
   async resumeCloudJobs(now = Date.now()) {
     if (this.controlMode() !== 'RUNNING') return { scheduled: 0 };
-    const rows = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,decision_json,target_agent,execution_plane FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND next_run_at<=?)) ORDER BY updated_at,idempotency_key LIMIT 100`,
-      now,
-    ).toArray();
     const connected = this.activeDaemonSockets(now).length;
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0)))) ORDER BY updated_at,idempotency_key LIMIT 100`,
+      now, connected,
+    ).toArray();
     let scheduled = 0;
     const tasks = [];
     for (const row of rows) {
       if (scheduled >= 8) break;
       const decision = { ...safeJsonParse(row.decision_json, {}), control_mode: 'RUNNING' };
+      const stalledLocalRetry = row.status === 'retry_wait' && row.execution_plane === 'local-daemon' && connected === 0 && decision.fallback !== false;
+      if (row.status === 'retry_wait' && Number(row.next_run_at || 0) > now && !stalledLocalRetry) continue;
       if (row.target_agent === 'muse' || (!CLOUD_ONLY_TARGET_AGENTS.includes(row.target_agent) && row.execution_plane === 'local-daemon' && connected > 0 && !decision.fallback)) continue;
       if (!isCloudEligible({ targetAgent: decision.target_agent || row.target_agent || 'auto', daemonsConnected: connected, env: this.env, fallback: Boolean(decision.fallback) })) continue;
       tasks.push(runCloudExecutionForJob({ env: this.env, state: () => this, key: row.idempotency_key, decision, daemonsConnected: connected }));
@@ -1470,8 +1565,39 @@ export class BridgeState extends OAuthState {
       this.sweepExpiredLeases(now);
     });
     if (this.controlMode() === 'RUNNING') await this.resumeCloudJobs(now);
+    try { await this.processClientAlarms(now); } catch { /* Client alarms must not interfere with job recovery. */ }
     this.pruneExpired(now);
     await this.scheduleMaintenance(now);
+  }
+
+  async processClientAlarms(now = Date.now()) {
+    const duePlans = this.ctx.storage.sql.exec("SELECT * FROM client_plans WHERE status='active' AND next_run_at<=? ORDER BY next_run_at LIMIT 20", now).toArray();
+    for (const plan of duePlans) {
+      const cadence = Math.max(0, Number(plan.cadence_minutes) || 0);
+      const next = cadence ? now + cadence * 60000 : now + MAINTENANCE_ALARM_MS;
+      this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=? AND status='active'", now, next, now, plan.id);
+      if (this.controlMode() === 'RUNNING' && plan.task_prompt && plan.task_prompt.length <= 4000) {
+        try { await this.dispatchEvent(`plan-${plan.id}-${now}`, 'client-plan', { task: plan.task_prompt, reply_target: `telegram:${plan.chat_id}` }, { task: plan.task_prompt, target_agent: 'auto', fallback: true, reply_target: `telegram:${plan.chat_id}` }, { maxQueued: 100 }); } catch {}
+      }
+    }
+    const profiles = this.ctx.storage.sql.exec(`SELECT p.*,u.display_name FROM client_profiles p JOIN telegram_users u ON u.user_id=p.user_id AND u.chat_id=p.chat_id
+      WHERE p.digest_enabled=1 AND (p.last_digest_at IS NULL OR p.last_digest_at<=? - p.digest_cadence_hours * 3600000)
+      AND EXISTS(SELECT 1 FROM telegram_user_interests i WHERE i.user_id=p.user_id AND i.chat_id=p.chat_id AND i.last_seen_at>=?) LIMIT 20`, now, now - 90 * 24 * 60 * 60 * 1000).toArray();
+    let digests = 0;
+    for (const profile of profiles) {
+      const dueAt = Number(profile.last_digest_at || 0) + Math.max(1, Number(profile.digest_cadence_hours) || 24) * 3600000;
+      if (profile.last_digest_at != null && dueAt > now) continue;
+      const interests = this.ctx.storage.sql.exec('SELECT topic,category,score FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC,last_seen_at DESC LIMIT 5', profile.user_id, profile.chat_id).toArray();
+      if (!interests.length) continue;
+      const text = buildProactiveDigestMessage({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
+      const id = `digest-${profile.user_id}-${profile.chat_id}-${now}`;
+      this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);
+      this.ctx.storage.sql.exec('UPDATE client_profiles SET last_digest_at=?,updated_at=? WHERE user_id=? AND chat_id=?', now, now, profile.user_id, profile.chat_id);
+      if (this.env.TELEGRAM_BOT_TOKEN) {
+        try { const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: profile.chat_id, text: String(text).slice(0,4000), disable_web_page_preview: true }), signal: AbortSignal.timeout(8000) }); if (response.ok) digests++; } catch {}
+      }
+    }
+    return { plans: duePlans.length, digests };
   }
 }
 

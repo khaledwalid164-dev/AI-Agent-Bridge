@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { deliverReplyTarget, handleIngress } from '../src/ingress.mjs';
-import { completionReplySummary } from '../src/reply-delivery.mjs';
+import { completionReplySummary, sendTelegramMedia } from '../src/reply-delivery.mjs';
 
 test('allowlisted Telegram update persists telegram reply target for eventual completion delivery', async () => {
   const body = JSON.stringify({ update_id: 77, message: { message_id: 8, chat: { id: 1234567 }, text: 'Check bridge health' } });
@@ -94,6 +94,53 @@ test('Telegram completion target includes reply message and forum thread identif
     assert.equal(sent[0].chat_id, '-99');
     assert.equal(sent[0].reply_to_message_id, 12);
     assert.equal(sent[0].message_thread_id, 34);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Telegram generated media uses multipart delivery and preserves reply/thread metadata', async () => {
+  const originalFetch = globalThis.fetch;
+  let sent;
+  globalThis.fetch = async (url, init) => { sent = { url: String(url), form: init.body }; return Response.json({ ok: true }); };
+  try {
+    const result = await deliverReplyTarget({ env: { TELEGRAM_BOT_TOKEN: 'fixture-token' }, replyTarget: 'telegram:-99:12:34', idempotencyKey: 'media-1', taskSummary: '', resultSummary: 'caption', ok: true, body: { media_reply: { kind: 'photo', bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png', filename: 'generated.png', caption: 'generated' } } });
+    assert.deepEqual(result, { delivered: true, channel: 'telegram', media: 'photo' });
+    assert.match(sent.url, /\/sendPhoto$/);
+    assert.equal(sent.form.get('chat_id'), '-99');
+    assert.equal(sent.form.get('reply_to_message_id'), '12');
+    assert.equal(sent.form.get('message_thread_id'), '34');
+    assert.equal(sent.form.get('caption'), 'generated');
+    assert.equal(sent.form.get('photo').name, 'generated.png');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('Telegram media URL delivery rejects private targets and supports safe public URLs', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => { requests.push({ url: String(url), body: JSON.parse(init.body) }); return Response.json({ ok: true }); };
+  try {
+    assert.deepEqual(await sendTelegramMedia({ TELEGRAM_BOT_TOKEN: 'fixture-token' }, '123', { kind: 'document', url: 'https://files.example.test/report.pdf' }), { delivered: true });
+    assert.equal(requests[0].body.document, 'https://files.example.test/report.pdf');
+    assert.deepEqual(await sendTelegramMedia({ TELEGRAM_BOT_TOKEN: 'fixture-token' }, '123', { kind: 'photo', url: 'https://127.0.0.1/private.png' }), { delivered: false, error: 'invalid_media_url' });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('email reply target posts only to the configured public Instinct webhook and records bounded provider telemetry', async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  const events = [];
+  globalThis.fetch = async (url, init) => { request = { url: String(url), body: JSON.parse(init.body) }; return Response.json({ accepted: true }); };
+  try {
+    const result = await deliverReplyTarget({ env: { INSTINCT_EMAIL_WEBHOOK: 'https://mail.example.test/reply' }, replyTarget: 'email:user@example.test', idempotencyKey: 'email-job', taskSummary: 'task', resultSummary: 'done', ok: true, state: { recordHopTelemetry: (...args) => events.push(args) } });
+    assert.equal(result.delivered, true);
+    assert.equal(result.provider, 'gmail');
+    assert.equal(request.url, 'https://mail.example.test/reply');
+    assert.equal(request.body.reply_target, 'user@example.test');
+    assert.equal(events[0][1], 'email_reply_delivery');
+    assert.equal(events[0][2].agent, 'gmail');
+    const unconfigured = await deliverReplyTarget({ env: {}, replyTarget: 'email:user@example.test', idempotencyKey: 'no-mail', taskSummary: '', resultSummary: '', ok: true });
+    assert.equal(unconfigured.error, 'unconfigured');
+    const blocked = await deliverReplyTarget({ env: { INSTINCT_EMAIL_WEBHOOK: 'https://127.0.0.1/hook' }, replyTarget: 'email:user@example.test', idempotencyKey: 'ssrf', taskSummary: '', resultSummary: '', ok: true });
+    assert.equal(blocked.delivered, false);
   } finally { globalThis.fetch = originalFetch; }
 });
 
