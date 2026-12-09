@@ -1,6 +1,6 @@
 # AI-Agent-Bridge — Shared Project Memory
 
-Updated: 2026-12-08 (Africa/Cairo). This is the concise shared source of project intent and current evidence for Codex, Antigravity, DeepSeek (`dsh`), Goose, Git, and CI. Read this and `.agents/target-invariants.json` before editing.
+Updated: 2026-12-09 (Africa/Cairo). This is the concise shared source of project intent and current evidence for Codex (`gpt-6-luna low`), Claude Code, Antigravity, DeepSeek (`dsh`), Goose, Muse, Git, and CI. Read this and `.agents/target-invariants.json` before editing.
 
 ## North Star
 
@@ -11,9 +11,10 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 - Notion collaboration hub: `4261aa68-f3c5-81ae-baa2-c829bef3eeb3` / Apps Map: `4271aa68-f3c5-812a-a4ab-d999782b43e5`.
 - Slack project channel: `C0CML04BXS6` (bot + signing configured; interactive HITL UI proof open).
 - Linear project: `P-KHA-1` (`LINEAR_API_KEY` + `LINEAR_WEBHOOK_SECRET` active & verified live on webhook `09a85929`).
-- Live Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev` (Version `6e531036-745b-4ba7-808c-c5e7fabc34df`).
+- Live Worker: `https://ai-agent-bridge.khaledwalid164.workers.dev` (check `/status` or `bridge_status` `worker_version` for current deployed revision).
+- Windows Scheduled Tasks: `AI-Agent-Bridge-Daemon`, `AI-Agent-Bridge-CrossSync` (15s telemetry bridge), `AI-Agent-Bridge-FreeAudit`, `AI-Agent-Bridge-SelfHeal`.
 
-## Current Verified Baseline (`2026-12-07`, 5-way full-codebase hardening)
+## Current Verified Baseline (`2026-12-09`, multi-wave personalization, multimodal, mesh & cross-sync)
 
 | Surface | State | Verified Evidence |
 |---|---|---|
@@ -23,7 +24,8 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 | `$0` LLM Mesh & DSH Two-Tier | **PARTIAL_LIVE** | `ZAI_API_KEY`, `GEMINI_API_KEY`, `COHERE_API_KEY`, & `GROQ_API_KEY` verified live; `dsh` supports OpenRouter free models, Cohere, Cloudflare AI (`CLOUDFLARE_AI_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` DPAPI), and per-attempt child env isolation (`Invoke-WithScopedProviderEnv` in `scripts/lib/dsh-launcher.psm1` + `scripts/run-dsh-dpapi.ps1`), plus non-DSH env isolation (`DSH_ONLY_LLM_ENV_RE`). `NVIDIA_NIM_API_KEY` awaits verification (`401` confirmed) and defaults off unless `DSH_NVIDIA_NIM_FREE_ENDPOINT=1`; PRs `#74`–`#93` (`71ba0c6`) + Worker `6e531036-745b-4ba7-808c-c5e7fabc34df`. |
 | Instinct Gmail 1m Bridge | **VERIFIED_LIVE** | `AI-Agent-Bridge-Instinct` Apps Script updated with `CF_HMAC_SECRET` (`BRIDGE_WEBHOOK_SECRET` deleted; `0%` trigger errors; `gmail-1a246c9b69d3a0a6` `succeeded` `INSTINCT_LIVE_GMAIL_OK`). |
 | Telegram `@khaled_bridge_2026_bot` | **VERIFIED_LIVE** | Bidirectional webhook (`tg-1796492866` `succeeded`, `telegram_reply_delivery=delivered`). |
-| Windows Read-Only CLIs & `E:`-Only Policy | **VERIFIED_LIVE** | `Goose` CLI `E:\Downloads\Goose\resources\bin\goose.exe` (`GOOSE_MODE=chat`) & `Gemini` (`GEMINI_CLI_TRUST_WORKSPACE=false`) blocked sentinel writes (`sentinel_created=false`). PC User Shell Folders (`Desktop`, `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`) & 25+ toolchain/cache env vars (`TEMP`/`TMP`, `PIP`, `NPM`, `UV`, `CARGO`, `GO`, `HF`, `TORCH`, `PLAYWRIGHT`, `DSH_HOME`) pinned strictly to `E:\`; `drift-guardian` enforces `E:\AI-Workspace\` across 38 env vars. |
+| Client Intelligence, Personalization & Brokers | **MERGED & TESTED** | `migrations/0005`–`0007` (`src/personalization.mjs`, `src/client-intelligence.mjs`): bilingual EN/AR topic scoring, `/interests` `/preferences` `/recommend` `/mute`, `bridge_user_preferences` / `bridge_user_recommendations` / `bridge_record_feedback` / `bridge_client_report`, Gemini multimodal header + video thumbnail fallback, Outlook forwarder + HMAC email digest webhook, Slack `interactivity`. |
+| Windows Read-Only CLIs, `Muse` & `E:`-Only Policy | **VERIFIED_LIVE** | `Codex` pinned strictly to `gpt-6-luna` / `low`; `Claude Code` (`run-claude-dpapi.ps1`) & `Muse` (`run-muse-dpapi.ps1`) use FreeLLMAPI loopback; `Goose` (`GOOSE_MODE=chat`) & `Gemini` (`GEMINI_CLI_TRUST_WORKSPACE=false`) block writes; `AI-Agent-Bridge-CrossSync` mirrors live cross-session + Codex feeds to `E:\AI-Workspace\state\LIVE_CROSS_SESSION_FEED.md`; `drift-guardian` enforces `E:\AI-Workspace\` only. |
 | GitHub CI & Scans | **GREEN** | Verified on `main @ 71ba0c6` + local verification gates: `node --test`, mutation suite (`scripts/mutation-test.py`), fuzz (`scripts/fuzz-endpoints.mjs`), `evals/run-zero-cost-evals.mjs`, `bridge-doctor --lint`, `drift-guardian`, `chemeng-core-mcp` unit tests, WinPS 5.1 `dsh-launcher-mocks.ps1` & `pwsh-bridge-sync.test.mjs`, pinned Gitleaks & Betterleaks `0` leaks. Live Worker `6e531036-745b-4ba7-808c-c5e7fabc34df` deployed and verified on `/health`, `/.well-known/oauth-protected-resource/mcp`, `/mcp`, and live Worker->Daemon->Codex E2E. |
 | Linear & Notion Webhooks | **VERIFIED_LIVE** | Both `LINEAR_WEBHOOK_SECRET` (`len=51`, webhook `09a85929`) and `NOTION_WEBHOOK_SECRET` (`len=50`, setup window closed `409`) synced to DPAPI/Cloudflare and proven live (`401` invalid sig, `200` signed + deduped). |
 
