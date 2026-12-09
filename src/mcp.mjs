@@ -2,6 +2,7 @@ import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { redactSensitiveText } from './security.mjs';
+import { recommendModelForUser, renderClientAnalyticsReport } from './client-intelligence.mjs';
 
 const MCP_CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -58,6 +59,7 @@ const TOOL_REQUIRED_SCOPE = Object.freeze({
   bridge_audit_list: 'mcp:read',
   bridge_telegram_user_analytics: 'mcp:read',
   bridge_telegram_user_profile: 'mcp:read',
+  bridge_client_report: 'mcp:read',
   bridge_user_preferences: 'mcp:read',
   bridge_user_recommendations: 'mcp:read',
   bridge_record_feedback: 'mcp:write',
@@ -442,6 +444,21 @@ export async function handleMcpRequest({
           description: 'Read a Telegram user profile by user ID.',
           inputSchema: { type: 'object', properties: { user_id: { type: 'string' } }, required: ['user_id'], additionalProperties: false },
         },
+        {
+          name: 'bridge_client_report',
+          description: 'Render % life-category, activity, format, and model-affinity analytics with Mermaid diagrams and a standalone SVG chart (secrets/phone masked).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              user_id: { type: 'string', description: 'Optional user ID to scope the report to one user profile.' },
+              activity_status: { type: 'string', description: 'Optional user activity status filter.' },
+              limit: { type: 'integer', minimum: 1, maximum: 50 },
+              topic: { type: 'string', description: 'Optional topic filter.' },
+              include_svg: { type: 'boolean', description: 'Include standalone SVG bar chart markup (default true).' },
+            },
+            additionalProperties: false,
+          },
+        },
         { name: 'bridge_user_preferences', description: 'Read user preferences used for personalization.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' } }, additionalProperties: false } },
         { name: 'bridge_user_recommendations', description: 'Read personalized user recommendations.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, additionalProperties: false } },
         { name: 'bridge_record_feedback', description: 'Record feedback, mute a recommendation, or update user preferences.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' }, feedback: { type: 'object' }, mute: { type: 'object' }, preferences: { type: 'object' } }, additionalProperties: false } },
@@ -538,6 +555,42 @@ export async function handleMcpRequest({
       } else if (name === 'bridge_telegram_user_profile') {
         if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id is required');
         value = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`);
+      } else if (name === 'bridge_client_report') {
+        if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
+        if (args.activity_status !== undefined && typeof args.activity_status !== 'string') throw new Error('activity_status must be a string');
+        if (args.topic !== undefined && typeof args.topic !== 'string') throw new Error('topic must be a string');
+        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50)) throw new Error('limit must be an integer from 1 to 50');
+        if (args.include_svg !== undefined && typeof args.include_svg !== 'boolean') throw new Error('include_svg must be a boolean');
+
+        let raw;
+        if (args.user_id) {
+          raw = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`);
+        } else {
+          const query = new URLSearchParams();
+          if (args.activity_status) query.set('activity_status', args.activity_status);
+          if (args.limit !== undefined) query.set('limit', String(args.limit));
+          if (args.topic) query.set('topic', args.topic);
+          raw = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`);
+        }
+        if (raw && !Array.isArray(raw) && raw.error) throw new Error(raw.error);
+        const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.users) ? raw.users : (raw && typeof raw === 'object' ? [raw] : []));
+        const report = renderClientAnalyticsReport(rows);
+        const { svg_chart: svgMarkup, ...reportWithoutSvg } = report;
+        const baseReport = args.include_svg === false ? reportWithoutSvg : { ...reportWithoutSvg, svg_chart: svgMarkup };
+        value = args.user_id && rows[0]
+          ? {
+              ...baseReport,
+              scope: 'single_user',
+              user: {
+                user_id: rows[0].user_id ?? args.user_id.trim(),
+                display_name: rows[0].display_name ?? null,
+                handle_masked: rows[0].handle_masked ?? null,
+                phone_number: rows[0].phone_number ?? null,
+                activity_status: rows[0].activity_status ?? 'dormant',
+              },
+              recommended_model: recommendModelForUser(rows[0], report.category_breakdown_pct),
+            }
+          : { ...baseReport, scope: 'cohort' };
       } else if (name === 'bridge_user_preferences') {
         const query = new URLSearchParams();
         if (args.user_id !== undefined) {
