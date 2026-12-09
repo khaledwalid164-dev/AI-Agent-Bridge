@@ -116,7 +116,7 @@ function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   };
 }
 
-export async function runCloudExecutionForJob({ env, state, key, decision, daemonsConnected = null }) {
+export async function runCloudExecutionForJob({ env, state, key, decision, daemonsConnected = null, forceCloudFallback = false, options = {} }) {
   try {
     const doState = state();
     let mode = decision?.control_mode;
@@ -133,26 +133,73 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
     }
     if (mode !== 'RUNNING') return null;
 
+    const isForcedCloudFallback = Boolean(forceCloudFallback || options?.forceCloudFallback);
     const targetAgent = decision?.target_agent || 'auto';
-    const fallback = Boolean(decision?.fallback);
-    if (!isCloudEligible({ targetAgent, daemonsConnected: connected, env, fallback })) return null;
+    const fallback = isForcedCloudFallback ? decision?.fallback !== false : Boolean(decision?.fallback);
+    const effectiveDaemonsConnected = isForcedCloudFallback ? 0 : connected;
+    if (!isCloudEligible({ targetAgent, daemonsConnected: effectiveDaemonsConnected, env, fallback, forceCloudFallback: isForcedCloudFallback })) return null;
     if (typeof doState.claimJobForCloud !== 'function') return null;
 
     const claimed = await doState.claimJobForCloud(key, 'cloudflare-edge');
     if (!claimed) return null;
 
+    const claimedPayload = claimed.payload ?? {};
+    const task = decision?.task || claimedPayload?.task || '';
+    const replyTargetForContext = claimed.reply_target ?? decision?.reply_target ?? claimedPayload?.reply_target ?? '';
+    const tgContextMatch = typeof replyTargetForContext === 'string' ? /^telegram:([^:]+)/.exec(replyTargetForContext) : null;
+    const contextUserId = claimedPayload?.user_id ?? claimedPayload?.media?.user_id ?? decision?.user_id ?? null;
+    const contextChatId = claimedPayload?.chat_id ?? claimedPayload?.media?.chat_id ?? decision?.chat_id ?? tgContextMatch?.[1] ?? null;
+    let userContext = null;
     try {
-      const execResult = await executeOnCloud({
+      userContext = await Promise.resolve().then(() =>
+        doState.getCloudExecutionContext?.({ user_id: contextUserId, chat_id: contextChatId, task }),
+      ) ?? null;
+    } catch {
+      userContext = null;
+    }
+
+    const normalizedUserContext = userContext && typeof userContext === 'object'
+      ? {
+          ...userContext,
+          preferred_name: userContext.preferred_name ?? userContext.profile?.preferred_name ?? userContext.profile?.display_name ?? null,
+          preferred_model: userContext.preferred_model ?? userContext.profile?.preferred_model ?? null,
+          interests: Array.isArray(userContext.interests)
+            ? userContext.interests.map(item => (typeof item === 'string' ? item : item?.topic ? `${item.topic}${item.category ? ` (${item.category})` : ''}` : '')).filter(Boolean)
+            : userContext.interests ?? [],
+          memory_notes: Array.isArray(userContext.memory_notes)
+            ? userContext.memory_notes.map(item => (typeof item === 'string' ? item : item?.content ?? '')).filter(Boolean)
+            : userContext.memory_notes ?? [],
+          recent_turns: Array.isArray(userContext.recent_turns) ? userContext.recent_turns : [],
+        }
+      : null;
+
+    const payload = {
+      ...claimedPayload,
+      display_name: claimedPayload?.display_name ?? claimedPayload?.media?.display_name ?? userContext?.profile?.preferred_name ?? userContext?.profile?.display_name ?? null,
+      language_code: claimedPayload?.language_code ?? claimedPayload?.media?.language_code ?? userContext?.profile?.language ?? null,
+      media: claimedPayload?.media ?? null,
+      instinct: claimedPayload?.instinct ?? null,
+      muse: claimedPayload?.muse ?? null,
+    };
+    const executeCloud = typeof options?.executeOnCloud === 'function' ? options.executeOnCloud : executeOnCloud;
+
+    try {
+      const execResult = await executeCloud({
         env,
         job: {
           idempotency_key: key,
           mode: decision?.mode || 'router',
           target_agent: targetAgent,
           fallback,
-          task: decision?.task || claimed.payload?.task || '',
+          task,
+          ...(payload.media !== null ? { media: payload.media } : {}),
+          ...(normalizedUserContext ? { userContext: normalizedUserContext } : {}),
         },
+        payload,
+        userContext,
+        forceCloudFallback: isForcedCloudFallback,
         leaseToken: claimed.lease_token,
-        daemonsConnected: connected,
+        daemonsConnected: effectiveDaemonsConnected,
       });
       if (!execResult) {
         await doState.completeJob(key, {
