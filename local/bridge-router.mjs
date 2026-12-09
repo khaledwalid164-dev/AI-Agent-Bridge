@@ -6,6 +6,7 @@ import { runClaudeCode } from './providers/claude-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './lib/resilience.mjs';
 import { sanitizeProviderError } from './lib/resilience.mjs';
 import { routeTask, runParallelResearch, runAutonomousPipeline } from '../scripts/bridge-router.mjs';
+import { readVaultSecrets } from '../scripts/lib/vault-secret.mjs';
 
 export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
 export const semaphore = new ProviderSemaphore();
@@ -87,13 +88,84 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         }
       }
     }
-    throw new Error(`No local or HTTP provider completed the task. ${failures.join(' | ')}`);
+    const exhaustionErr = new Error(`No local or HTTP provider completed the task. ${failures.join(' | ')}`);
+    exhaustionErr.cloudFailoverEligible = mode !== 'builder-reviewer' && failures.length > 0;
+    exhaustionErr.localExhausted = true;
+    exhaustionErr.quotaExhausted = failures.some(f => /quota|rate[_ ]?limit|429|resource[_ ]?exhausted|insufficient[_ -]?quota/i.test(f));
+    exhaustionErr.failedProviders = failures.map(f => f.split(':')[0].trim());
+    throw exhaustionErr;
   }
   const canonical = aliases[provider] ?? provider;
   if (mode === 'builder-reviewer' && canonical !== 'chatgpt' && canonical !== 'codex') {
     return { status: 'blocked', provider: canonical, reason: 'This provider has no isolated builder and reviewer execution contract' };
   }
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
+    if (canonical === 'muse') {
+      if (typeof options.executeMuse === 'function') {
+        const res = await options.executeMuse(task, { mode, readOnly: isReadOnly, ...options });
+        if (res?.status === 'succeeded') return { ...res, provider: res.provider ?? 'muse' };
+        const err = new Error(res?.error ?? 'muse execution failed');
+        err.cloudFailoverEligible = mode !== 'builder-reviewer';
+        throw err;
+      }
+      if (runner || options.runProvider) {
+        const res = await routeTask(task, {
+          targetAgent: 'muse',
+          mode,
+          readOnly: isReadOnly,
+          ...(runner ? { runProvider: runner } : {}),
+          ...options,
+          env: { ...(options.env ?? {}) },
+        });
+        return { status: 'succeeded', provider: res.provider ?? 'muse', output: res.output };
+      }
+      const baseEnv = options.env ?? process.env;
+      const platform = options.platform ?? process.platform;
+      const useVault = options.useVault ?? (platform === 'win32');
+      const vaultKeys = useVault && !String(baseEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim()
+        ? readVaultSecrets(['FREELLMAPI_UNIFIED_KEY'], { env: baseEnv, platform })
+        : {};
+      const museEnv = { ...baseEnv, ...vaultKeys };
+      const museFailures = [];
+      if (String(museEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim()) {
+        try {
+          const res = options.executeHttpFallback
+            ? await options.executeHttpFallback('freellmapi', task, { ...options, env: museEnv })
+            : await runHttpFallback(task, { provider: 'freellmapi', env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: options.timeoutMs });
+          if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
+          museFailures.push(`freellmapi: ${res?.error ?? 'failed'}`);
+        } catch (err) {
+          museFailures.push(`freellmapi: ${err?.message ?? err}`);
+        }
+      }
+      for (const localRunner of ['dsh', 'claude-code']) {
+        try {
+          const res = localRunner === 'dsh'
+            ? await runDshHarness(task, { mode, ...options, env: museEnv })
+            : await runClaudeCode(task, { mode, ...options, env: museEnv });
+          if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
+          museFailures.push(`${localRunner}: ${res?.error ?? 'failed'}`);
+        } catch (err) {
+          museFailures.push(`${localRunner}: ${err?.message ?? err}`);
+        }
+      }
+      for (const fallback of getHttpFallbackProviders(museEnv).filter(name => name !== 'freellmapi')) {
+        try {
+          const res = options.executeHttpFallback
+            ? await options.executeHttpFallback(fallback, task, { ...options, env: museEnv })
+            : await runHttpFallback(task, { provider: fallback, env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: options.timeoutMs });
+          if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
+          museFailures.push(`${fallback}: ${res?.error ?? 'failed'}`);
+        } catch (err) {
+          museFailures.push(`${fallback}: ${err?.message ?? err}`);
+        }
+      }
+      const museErr = new Error(`Muse local execution exhausted. ${museFailures.join(' | ') || 'No configured $0 Muse provider'}`);
+      museErr.cloudFailoverEligible = mode !== 'builder-reviewer';
+      museErr.localExhausted = true;
+      museErr.failedProviders = ['muse'];
+      throw museErr;
+    }
     if (canonical === 'chatgpt' || canonical === 'codex') {
       const result = await runChatgptCodex(task, { mode, runner, ...options });
       if (result.status === 'failed') {
@@ -105,6 +177,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         if (typeof error.exitCode === 'number' && error.exitCode !== 0 && !providerFault) {
           error.isTaskFailure = true;
         }
+        error.cloudFailoverEligible = mode !== 'builder-reviewer' && !error.isTaskFailure;
         throw error;
       }
       return result;
@@ -122,6 +195,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         if (typeof error.exitCode === 'number' && error.exitCode !== 0 && !providerFault) {
           error.isTaskFailure = true;
         }
+        error.cloudFailoverEligible = mode !== 'builder-reviewer' && !error.isTaskFailure;
         throw error;
       }
       return result;
@@ -155,6 +229,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       if (typeof err?.exitCode === 'number' && err.exitCode !== 0 && !providerFault) {
         err.isTaskFailure = true;
       }
+      err.cloudFailoverEligible = mode !== 'builder-reviewer' && !err.isTaskFailure;
       throw err;
     }
   }));

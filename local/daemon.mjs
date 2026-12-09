@@ -188,7 +188,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const job = suppliedJob ?? (await request('/jobs/claim-next', secret)).job;
   if (!job) return null;
   const key = job.idempotency_key;
-  if (CLOUD_ONLY_TARGET_AGENTS.has(job.target_agent)) {
+  if (job.target_agent !== 'muse' && CLOUD_ONLY_TARGET_AGENTS.has(job.target_agent)) {
     if (job.lease_token != null) {
       await request('/jobs/complete', secret, {
         idempotency_key: key,
@@ -235,6 +235,8 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const replyTarget = job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null;
   const isTelegramReply = Boolean((typeof replyTarget === 'string' && replyTarget.startsWith('telegram:')) || String(source ?? '').toLowerCase() === 'telegram');
   let result;
+  let cloudFailoverEligible = false;
+  let localExhausted = false;
   try {
     result = await route(task, {
       provider, mode, signal: abortController.signal,
@@ -290,34 +292,57 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
         }
       }
     } else if (result.status === 'failed') {
+      cloudFailoverEligible = Boolean(
+        mode !== 'builder-reviewer' && (
+          result.cloudFailoverEligible === true
+          || result.error_details?.cloud_failover_eligible === true
+          || /No local or HTTP provider completed|Muse local execution exhausted|quota|rate[_ ]?limit|429|resource[_ ]?exhausted|circuit open/i.test(String(result.error ?? ''))
+        )
+      );
+      const baseDetails = result.error_details ?? buildDiagnosticErrorDetails({
+        provider: result.provider ?? provider,
+        stage: 'local-exec',
+        mode,
+        rootCause: result.error ?? 'Provider failed',
+        secrets,
+      });
       result = {
         ...result,
         error: sanitizeProviderError(result.error ?? 'Provider failed', secrets),
-        error_details: result.error_details ?? buildDiagnosticErrorDetails({
-          provider: result.provider ?? provider,
-          stage: 'local-exec',
-          mode,
-          rootCause: result.error ?? 'Provider failed',
-          secrets,
-        }),
+        error_details: cloudFailoverEligible ? { ...baseDetails, cloud_failover_eligible: true } : baseDetails,
       };
     }
   } catch (error) {
     const rawMsg = error?.message ?? error;
+    localExhausted = Boolean(error?.localExhausted);
+    cloudFailoverEligible = Boolean(
+      mode !== 'builder-reviewer' && (
+        error?.cloudFailoverEligible === true
+        || localExhausted
+        || /No local or HTTP provider completed|Muse local execution exhausted|quota|rate[_ ]?limit|429|resource[_ ]?exhausted|circuit open/i.test(String(rawMsg))
+      )
+    );
+    const details = buildDiagnosticErrorDetails({
+      provider: result?.provider ?? provider,
+      stage: 'local-exec',
+      mode,
+      exitCode: error?.exitCode ?? null,
+      rootCause: rawMsg,
+      stderr: error?.stderr ?? '',
+      stdout: error?.stdout ?? '',
+      secrets,
+    });
+    if (cloudFailoverEligible) {
+      details.cloud_failover_eligible = true;
+      if (Array.isArray(error?.failedProviders) && error.failedProviders.length > 0) {
+        details.failed_providers = error.failedProviders;
+      }
+    }
     result = {
       status: 'failed',
       provider: result?.provider ?? provider,
       error: sanitizeProviderError(rawMsg, secrets),
-      error_details: buildDiagnosticErrorDetails({
-        provider: result?.provider ?? provider,
-        stage: 'local-exec',
-        mode,
-        exitCode: error?.exitCode ?? null,
-        rootCause: rawMsg,
-        stderr: error?.stderr ?? '',
-        stdout: error?.stdout ?? '',
-        secrets,
-      }),
+      error_details: details,
     };
   } finally { clearInterval(timer); }
   while (heartbeatInFlight) await sleep(10);
@@ -349,12 +374,16 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const succeeded = result.status === 'succeeded';
   let completed;
   try {
+    const isTerminal = result.status === 'failed'
+      && !localExhausted
+      && isTerminalProviderError(`${result.error ?? ''}\n${JSON.stringify(result.error_details ?? {})}`);
     completed = await request('/jobs/complete', secret, {
       idempotency_key: key,
       lease_token: lease,
       ok: succeeded,
       blocked: result.status === 'blocked',
-      terminal: result.status === 'failed' && isTerminalProviderError(`${result.error ?? ''}\n${JSON.stringify(result.error_details ?? {})}`),
+      terminal: isTerminal,
+      ...(cloudFailoverEligible && !succeeded ? { cloud_failover_eligible: true } : {}),
       output: succeeded ? result.output : '',
       error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
       error_details: succeeded ? null : (result.error_details ?? null),
@@ -376,7 +405,11 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     try { await rename(pendingFile, finalFile); }
     catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret]) }; }
   }
-  return { idempotency_key: key, status: completed.status };
+  return {
+    idempotency_key: key,
+    status: completed.status,
+    ...(cloudFailoverEligible && !succeeded ? { cloud_failover_eligible: true } : {}),
+  };
 }
 
 export async function drainConcurrentJobs({ secret, request = bridgeRequest, processJob = processClaimedJob, maxConcurrent = 5, onResult = async () => {} } = {}) {

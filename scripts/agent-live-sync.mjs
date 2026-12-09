@@ -18,9 +18,10 @@ const STDIN_TIMEOUT_MS = 40;
 const MUTATING_GIT_OR_FS_RE = /\b(?:git\s+(?:add|commit|push|merge|rebase|checkout|switch|reset|cherry-pick|am)|npm(?:\.cmd)?\s+(?:install|ci)|wrangler\s+deploy|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|rm\b|mv\b|cp\b)\b|(?:>|>>|2>&1|\*>)\s*\S+/i;
 
 function parseArgs(argv) {
-  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '', mcp: false };
+  const out = { mode: 'session-start', harness: 'cli', repo: '', target: '', task: '', mcp: false, writeState: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--mcp') { out.mcp = true; continue; }
+    if (argv[i] === '--write-state') { out.writeState = true; continue; }
     const m = /^--(mode|harness|repo|target|task)(?:=(.*))?$/.exec(argv[i]);
     if (!m) continue;
     out[m[1]] = m[2] !== undefined ? m[2] : (argv[i + 1] ?? '');
@@ -106,6 +107,66 @@ async function safeReadText(filePath, fallback = '') {
   } catch {
     return fallback;
   }
+}
+
+async function safeReadLockFile(filePath, fallback = '[]') {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return await readFile(filePath, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') return fallback;
+      if (RENAME_RETRY_CODES.has(err?.code) && attempt < 4) {
+        await new Promise(r => setTimeout(r, 10 * (attempt + 1)));
+        continue;
+      }
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+async function resolvePrimaryRepoFast(activeRepo) {
+  const dotGit = path.join(activeRepo, '.git');
+  try {
+    const st = await stat(dotGit);
+    if (st.isDirectory()) return activeRepo;
+    if (st.isFile()) {
+      const raw = await readFile(dotGit, 'utf8');
+      const m = /^gitdir:\s*(.+)$/im.exec(raw.trim());
+      if (m) {
+        const gitDir = path.resolve(activeRepo, m[1].trim());
+        const commonDirRaw = await safeReadText(path.join(gitDir, 'commondir'), '');
+        if (commonDirRaw.trim()) {
+          return path.dirname(path.resolve(gitDir, commonDirRaw.trim()));
+        }
+        const marker = `${path.sep}.git${path.sep}worktrees${path.sep}`;
+        const idx = gitDir.toLowerCase().indexOf(marker.toLowerCase());
+        if (idx > 0) return gitDir.slice(0, idx);
+      }
+    }
+  } catch {}
+  return activeRepo;
+}
+
+async function readBranchFast(activeRepo) {
+  const dotGit = path.join(activeRepo, '.git');
+  try {
+    const st = await stat(dotGit);
+    let headPath = '';
+    if (st.isDirectory()) {
+      headPath = path.join(dotGit, 'HEAD');
+    } else if (st.isFile()) {
+      const raw = await readFile(dotGit, 'utf8');
+      const m = /^gitdir:\s*(.+)$/im.exec(raw.trim());
+      if (m) headPath = path.join(path.resolve(activeRepo, m[1].trim()), 'HEAD');
+    }
+    if (headPath) {
+      const headRaw = (await readFile(headPath, 'utf8')).trim();
+      const refMatch = /^ref:\s*refs\/heads\/(.+)$/i.exec(headRaw);
+      return refMatch ? refMatch[1].trim() : 'detached';
+    }
+  } catch {}
+  return 'detached';
 }
 
 export async function atomicWriteAndRename(target, content, { renameFile = rename, platform = process.platform, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
@@ -396,26 +457,54 @@ async function writeStateFiles(targets, state, md) {
   });
 }
 
-async function withFileMutex(mutexPath, fn) {
+const MUTEX_STALE_MS = 7000;
+const MUTEX_DEADLINE_MS = 10_000;
+
+function isPidDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return err?.code === 'ESRCH';
+  }
+}
+
+async function isMutexStale(mutexPath, nowMs = Date.now()) {
+  try {
+    const info = await stat(mutexPath);
+    let lockTs = info.mtimeMs;
+    let lockPid = null;
+    try {
+      const parsed = JSON.parse(await readFile(mutexPath, 'utf8'));
+      if (Number.isFinite(parsed?.ts)) lockTs = parsed.ts;
+      if (Number.isInteger(parsed?.pid)) lockPid = parsed.pid;
+    } catch {}
+    if (lockPid && isPidDead(lockPid)) return true;
+    return (nowMs - lockTs) > MUTEX_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+export async function withFileMutex(mutexPath, fn) {
   await mkdir(path.dirname(mutexPath), { recursive: true });
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + MUTEX_DEADLINE_MS;
   let handle = null;
   while (!handle) {
     try {
       handle = await open(mutexPath, 'wx');
+      await handle.writeFile(JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8').catch(() => {});
     } catch (err) {
       if (err?.code === 'EPERM' && process.platform === 'win32') {
         // NTFS leaves unlinked lockfiles briefly DELETE_PENDING; retry cleanly up to deadline.
       } else if (err?.code !== 'EEXIST') {
         throw err;
       }
-      try {
-        const info = await stat(mutexPath);
-        if (Date.now() - info.mtimeMs > 15_000) {
-          const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.stale`;
-          await rename(mutexPath, stalePath).then(() => unlink(stalePath).catch(() => {})).catch(() => {});
-        }
-      } catch {}
+      if (await isMutexStale(mutexPath, Date.now())) {
+        const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.stale`;
+        await rename(mutexPath, stalePath).then(() => unlink(stalePath).catch(() => {})).catch(() => {});
+      }
       if (Date.now() > deadline) throw new Error(`Timed out acquiring mutex: ${path.basename(mutexPath)}`);
       await new Promise(r => setTimeout(r, 15));
     }
@@ -448,6 +537,7 @@ export async function runLiveSync({
   now = () => new Date(),
   target = '',
   task = '',
+  writeState = false,
 } = {}) {
   const activeRepo = resolveDefaultRepo(repo);
   if (!MODES.has(mode)) throw new Error(`Unknown mode: ${mode}`);
@@ -455,6 +545,57 @@ export async function runLiveSync({
 
   const nowDate = now();
   const nowMs = nowDate.getTime();
+  const fastPreTool = mode === 'pre-tool' && !writeState;
+  const requestedProfile = String(repo || activeRepo).toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`);
+
+  if (fastPreTool) {
+    const [primaryRepo, branchName] = await Promise.all([
+      resolvePrimaryRepoFast(activeRepo),
+      readBranchFast(activeRepo),
+    ]);
+    const lockDirRepo = !requestedProfile && primaryRepo !== DEFAULT_ROOT && existsSync(path.join(primaryRepo, '.agents')) && isValidWorkspaceDir(primaryRepo) ? primaryRepo : activeRepo;
+    const lockPath = path.join(lockDirRepo, '.agents', 'ACTIVE_LOCKS.json');
+    const locks = normalizeLocks(await safeReadLockFile(lockPath, '[]'), nowMs);
+    const state = {
+      schema_version: '1.0',
+      updated_at: nowDate.toISOString(),
+      harness,
+      mode,
+      active_repo: activeRepo,
+      primary_repo: primaryRepo,
+      git: {
+        branch: branchName,
+        head_commit: '',
+        status: [],
+        worktrees: [],
+        commits: [],
+      },
+      locks,
+      handoffs: [],
+      partner: { latest_commit: 'none', latest_handoff: 'none' },
+      pending_tasks: [],
+      vault_keys: [],
+      workspace: {
+        binaries: [],
+        antigravity_skills: [],
+        codex_skills: [],
+        claude_skills: [],
+        dsh_skills: [],
+        goose_skills: [],
+      },
+      wrangler: { zero_cost_ok: true },
+      handoff_appended: false,
+    };
+    const payload = parseToolPayload(input);
+    const conflict = detectLockConflict({ harness, locks, primaryRepo, repo: activeRepo, payload });
+    return {
+      pass: !conflict,
+      conflict,
+      summary: buildCompactSummary(state),
+      state,
+    };
+  }
+
   const [statusRaw, wtRaw, logRaw, handoffRaw, vaultRaw, wranglerRaw, projMemRaw, binList, agySkills, codexSkills, claudeSkills, dshSkills, gooseSkills] = await Promise.all([
     safeGit(activeRepo, ['status', '--short', '--branch']),
     safeGit(activeRepo, ['worktree', 'list', '--porcelain']),
@@ -485,11 +626,10 @@ export async function runLiveSync({
 
   const worktrees = parseWorktrees(wtRaw);
   const primaryRepo = worktrees[0]?.path ? path.resolve(worktrees[0].path) : activeRepo;
-  const requestedProfile = String(repo || activeRepo).toLowerCase().includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`);
   const lockDirRepo = !requestedProfile && primaryRepo !== DEFAULT_ROOT && existsSync(path.join(primaryRepo, '.agents')) && isValidWorkspaceDir(primaryRepo) ? primaryRepo : activeRepo;
   const lockPath = path.join(lockDirRepo, '.agents', 'ACTIVE_LOCKS.json');
   const prevStateRaw = mode === 'stop'
-    ? await withFileMutex(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.lock'), () => safeReadText(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.json')))
+    ? await safeReadLockFile(path.join(activeRepo, '.agents', 'LIVE_WORKSPACE_STATE.json'), '')
     : '';
 
   let vaultData = vaultRaw;
@@ -510,7 +650,7 @@ export async function runLiveSync({
       cur.filter(l => !(l.owner === harness && path.resolve(l.target).toLowerCase() === lockTarget.toLowerCase()))
     );
   } else {
-    locks = await withFileMutex(`${lockPath}.lock`, async () => normalizeLocks(await safeReadText(lockPath, '[]'), nowMs));
+    locks = normalizeLocks(await safeReadLockFile(lockPath, '[]'), nowMs);
   }
 
   const commits = logRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -533,13 +673,16 @@ export async function runLiveSync({
         : `commit ${headCommit}`;
       const entry = `- [${nowDate.toISOString()}] (${harness}) branch \`${branchName}\`: ${scope}.`;
       const handoffPath = path.join(activeRepo, '.agents', 'HANDOFF_LOG.md');
-      const prefix = handoffRaw && !handoffRaw.endsWith('\n') ? '\n' : '';
       await withFileMutex(`${handoffPath}.lock`, async () => {
         const current = await safeReadText(handoffPath, '');
-        await atomicWriteAndRename(handoffPath, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${entry}\n`);
+        const currentHandoffs = parseHandoffLines(current, 10);
+        const dup = currentHandoffs.some(line => (headCommit && line.includes(headCommit.split(' ')[0])) && changedFiles.length === 0);
+        if (!dup) {
+          await atomicWriteAndRename(handoffPath, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${entry}\n`);
+          handoffs.push(entry.slice(2));
+          handoffAppended = true;
+        }
       });
-      handoffs.push(entry.slice(2));
-      handoffAppended = true;
     }
   }
 
@@ -707,7 +850,21 @@ function sanitizeChatText(raw, maxLen = 800) {
 
 const VALID_CHAT_STATUSES = new Set(['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved']);
 
-async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', status = 'discuss' } = {}) {
+export function resolveEdgeChatSyncConfig(env = process.env) {
+  const baseUrl = String(env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  const token = String(env?.BRIDGE_MASTER_TOKEN || env?.CF_WEBHOOK_SHARED_SECRET || '').trim();
+  if (!baseUrl || !token) return null;
+  try {
+    const parsed = new URL(baseUrl);
+    const isLoopbackHttp = parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !isLoopbackHttp) return null;
+    return { baseUrl: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, ''), token };
+  } catch {
+    return null;
+  }
+}
+
+export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', status = 'discuss', env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const cleanMsg = sanitizeChatText(rawMessage, 1000);
   if (!cleanMsg) throw new Error('message is required');
   const cleanTopic = sanitizeChatText(topic, 80);
@@ -715,7 +872,8 @@ async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', 
   const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
   const header = '# AI-Agent-Bridge — Live Real-Time Agent Chat (Antigravity <-> DeepSeek <-> Codex <-> Goose <-> PowerShell)\n\n';
   const topicTag = cleanTopic ? ` \`${cleanTopic}\`` : '';
-  const entry = `- [${new Date().toISOString()}] [${harness}] (${safeStatus})${topicTag}: ${cleanMsg}`;
+  const ts = new Date().toISOString();
+  const entry = `- [${ts}] [${harness}] (${safeStatus})${topicTag}: ${cleanMsg}`;
   let totalMessages = 0;
   await withFileMutex(`${chatPath}.lock`, async () => {
     const existing = await safeReadText(chatPath, header);
@@ -737,7 +895,22 @@ async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', 
     await mkdir(path.dirname(chatPath), { recursive: true });
     await atomicWriteAndRename(chatPath, out);
   });
-  return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md' };
+
+  let edgeSynced = false;
+  const edge = resolveEdgeChatSyncConfig(env);
+  if (edge && typeof fetchImpl === 'function') {
+    try {
+      const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${edge.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ harness, topic: cleanTopic, status: safeStatus, message: cleanMsg, entry, timestamp: ts }),
+        signal: AbortSignal.timeout(3000),
+      });
+      edgeSynced = Boolean(res?.ok);
+    } catch {}
+  }
+
+  return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md', ...(edge ? { edge_synced: edgeSynced } : {}) };
 }
 
 async function postLiveTeamSplit(repoRoot, coordinator, goal, assignments = [], topic = 'task-split') {
@@ -798,16 +971,64 @@ async function postLiveTeamSplit(repoRoot, coordinator, goal, assignments = [], 
   };
 }
 
-async function readLiveChatMessages(repoRoot, limit = 30) {
+function formatRemoteChatItem(item) {
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    const withoutBullet = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
+    return withoutBullet.replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 1100);
+  }
+  if (!item || typeof item !== 'object') return '';
+  if (typeof item.entry === 'string' && item.entry.trim()) {
+    const trimmed = item.entry.trim();
+    return (trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed).replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 1100);
+  }
+  const ts = sanitizeChatText(item.timestamp || item.ts || new Date().toISOString(), 40);
+  const h = sanitizeChatText(item.harness || item.author || 'edge', 32) || 'edge';
+  const st = VALID_CHAT_STATUSES.has(item.status) ? item.status : 'discuss';
+  const topic = item.topic ? ` \`${sanitizeChatText(item.topic, 80)}\`` : '';
+  const msg = sanitizeChatText(item.message || item.text || '', 1000);
+  return msg ? `[${ts}] [${h}] (${st})${topic}: ${msg}` : '';
+}
+
+export async function readLiveChatMessages(repoRoot, limit = 30, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
   const raw = await safeReadText(chatPath, '');
   const chatLines = raw.split(/\r?\n/).filter(l => /^\s*-\s+\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[[^\]]+\]/.test(l));
   const boundedLimit = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 30)));
+  const localMessages = chatLines.map(l => l.trim().slice(2));
+  const merged = [...localMessages];
+  const seen = new Set(localMessages);
+
+  let edgeSynced = false;
+  const edge = resolveEdgeChatSyncConfig(env);
+  if (edge && typeof fetchImpl === 'function') {
+    try {
+      const res = await fetchImpl(`${edge.baseUrl}/chat/sync?limit=${boundedLimit}`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${edge.token}` },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res?.ok) {
+        const data = await res.json().catch(() => null);
+        const remoteList = Array.isArray(data) ? data : (Array.isArray(data?.messages) ? data.messages : []);
+        for (const item of remoteList) {
+          const formatted = formatRemoteChatItem(item);
+          if (formatted && !seen.has(formatted)) {
+            seen.add(formatted);
+            merged.push(formatted);
+          }
+        }
+        edgeSynced = true;
+      }
+    } catch {}
+  }
+
   return {
     path: '.agents/LIVE_CHAT.md',
-    total_messages: chatLines.length,
-    messages: chatLines.slice(-boundedLimit).map(l => l.trim().slice(2)),
+    total_messages: merged.length,
+    messages: merged.slice(-boundedLimit),
     raw_tail: raw.slice(-4000),
+    ...(edge ? { edge_synced: edgeSynced } : {}),
   };
 }
 
@@ -941,6 +1162,10 @@ async function main() {
     await runMcpServer(args.repo, args.harness);
     return;
   }
+  if (process.env.BRIDGE_SKIP_SYNC_HOOK === '1' && ['session-start', 'stop', 'brief'].includes(args.mode)) {
+    process.stdout.write(`[LIVE-SYNC ${args.harness}] skipped (BRIDGE_SKIP_SYNC_HOOK=1)\n`);
+    return;
+  }
   if (args.mode === 'chat-post') {
     const repo = resolveDefaultRepo(args.repo);
     const harness = HARNESSES.has(args.harness) ? args.harness : 'cli';
@@ -972,6 +1197,7 @@ async function main() {
     input,
     target: args.target,
     task: args.task,
+    writeState: args.writeState,
   });
 
   if (args.mode === 'pre-tool') {

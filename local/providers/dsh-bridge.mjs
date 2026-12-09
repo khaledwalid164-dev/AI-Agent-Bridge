@@ -22,7 +22,8 @@ export const DSH_BYOK_KEYS = Object.freeze([
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const LIVE_SYNC_SCRIPT = path.join(REPO_ROOT, 'scripts', 'agent-live-sync.mjs');
 
-function syncDshWorkspace(mode, repo = REPO_ROOT) {
+function syncDshWorkspace(mode, repo = REPO_ROOT, env = process.env) {
+  if ((env?.BRIDGE_SKIP_SYNC_HOOK ?? process.env.BRIDGE_SKIP_SYNC_HOOK) === '1') return;
   if (!existsSync(LIVE_SYNC_SCRIPT)) return;
   try {
     spawnSync(process.execPath, [LIVE_SYNC_SCRIPT, '--harness=dsh', `--mode=${mode}`, '--repo', repo], {
@@ -78,7 +79,7 @@ export function buildDshFailoverSequence({ task = '', mode = 'ask', env = proces
     && typeof env.GEMINI_API_KEY === 'string'
     && env.GEMINI_API_KEY.trim().length > 0;
   const estTurn1Tokens = 4800 + Math.ceil(String(task || '').length / 3.5);
-  const groqFitsBudget = estTurn1Tokens < 6500;
+  const groqFitsBudget = estTurn1Tokens < 32_000;
   const pool = useStrongest && nvidiaNimEnabled
     ? [
         ...nvidiaNimPool,
@@ -182,6 +183,7 @@ export function buildDshChildEnv({ baseEnv = process.env, extraEnv = {}, readOnl
   sanitized.DSH_TELEMETRY_MODE = baseEnv.DSH_TELEMETRY_MODE || 'DISABLED';
   sanitized.FASTMCP_CHECK_FOR_UPDATES = 'off';
   sanitized.PYTHONUNBUFFERED = '1';
+  sanitized.BRIDGE_SKIP_SYNC_HOOK = mergedProviderEnv.BRIDGE_SKIP_SYNC_HOOK || '1';
   // Forward only configured BYOK LLM provider keys (never bridge master, HMAC, SambaNova, or external connector tokens).
   for (const key of DSH_BYOK_KEYS) {
     if (key === 'SAMBANOVA_API_KEY') continue;
@@ -226,7 +228,9 @@ export async function runDshHarness(task, {
   runner = runProvider,
   baseEnv = process.env,
   env: extraEnv = {},
-  timeoutMs = 120_000,
+  timeoutMs = 90_000,
+  totalBudgetMs = 240_000,
+  now = Date.now,
   signal,
   platform = process.platform,
   exists = existsSync,
@@ -287,12 +291,22 @@ export async function runDshHarness(task, {
       error_details: buildDiagnosticErrorDetails({ provider: 'dsh', stage: 'provider-selection', mode, rootCause: error }),
     };
   }
-  if (syncLive) syncDshWorkspace('session-start', syncRepo);
+  if (syncLive) syncDshWorkspace('session-start', syncRepo, { ...baseEnv, ...mergedExtraEnv });
   const attempts = candidates;
+  const perAttemptMs = Math.max(1000, Number(timeoutMs) || 90_000);
+  const overallBudgetMs = Math.max(perAttemptMs, Number(totalBudgetMs) || 240_000);
+  const startedAt = now();
 
   try {
     let lastError = null;
     for (let i = 0; i < attempts.length; i += 1) {
+      const elapsedMs = Math.max(0, now() - startedAt);
+      const remainingMs = overallBudgetMs - elapsedMs;
+      if (remainingMs < 500) {
+        if (!lastError) lastError = new Error(`DSH failover budget exhausted after ${overallBudgetMs}ms`);
+        break;
+      }
+      const attemptTimeoutMs = Math.max(1000, Math.min(perAttemptMs, remainingMs));
       const attemptEnv = attempts[i].provider
         ? { ...childEnv, DSH_DEFAULT_PROVIDER: attempts[i].provider, DSH_DEFAULT_MODEL: attempts[i].model }
         : childEnv;
@@ -301,7 +315,7 @@ export async function runDshHarness(task, {
           cwd,
           mode,
           readOnly,
-          timeoutMs,
+          timeoutMs: attemptTimeoutMs,
           ...(signal ? { signal } : {}),
           platform,
           env: attemptEnv,
@@ -325,12 +339,13 @@ export async function runDshHarness(task, {
           i = approvedFallback - 1;
           continue;
         }
-        const retryable = /RATE_LIMIT|QUOTA|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|empty or helper-failure output|\b401\b|\b403\b|\b413\b|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
-        const preTurnQuotaOrOverload = /(?:QUOTA|RATE_LIMIT|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|\b429\b|\b413\b|\b503\b|"code"\s*:\s*"1305"|overloaded)/i.test(msg)
-          && !/timeout|timed out|STREAM_CLOSED/i.test(msg)
-          && !/^\s*dsh:\s*tool\s*:/im.test(msg);
-        // A timeout in workspace-write mode may hide an already-applied edit; never replay it.
-        if ((!readOnly && !preTurnQuotaOrOverload) || !retryable || i + 1 >= attempts.length) break;
+        const retryable = /RATE_LIMIT|QUOTA|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|empty or helper-failure output|\b401\b|\b403\b|\b413\b|\b429\b|\b503\b|\b502\b|\b500\b|\b404\b|model not found|resource has been exhausted|timeout|timed out|overloaded|unavailable/i.test(msg);
+        const hasToolSideEffects = /^\s*dsh:\s*tool\s*:/im.test(msg) || /\b(?:tool_call|tool_use|function_call)\b/i.test(msg);
+        const preTurnTransientOrRate = /(?:QUOTA|RATE_LIMIT|RESOURCE_EXHAUSTED|CONTEXT_WINDOW_EXCEEDED|rate_limit_exceeded|tokens per minute|\bTPM\b|\bSERVER\b|\bEMPTY_RESPONSE\b|\bMALFORMED_RESPONSE\b|\bSTREAM_CLOSED\b|\bTRANSPORT\b|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|empty or helper-failure output|\b401\b|\b403\b|\b404\b|\b413\b|\b429\b|\b500\b|\b502\b|\b503\b|"code"\s*:\s*"1305"|model not found|resource has been exhausted|overloaded|unavailable)/i.test(msg)
+          && !/timeout|timed out/i.test(msg)
+          && !hasToolSideEffects;
+        // A timeout or post-tool error in workspace-write mode may hide an already-applied edit; never replay it.
+        if ((!readOnly && !preTurnTransientOrRate) || !retryable || i + 1 >= attempts.length) break;
       }
     }
     throw lastError;
@@ -357,6 +372,6 @@ export async function runDshHarness(task, {
       }),
     };
   } finally {
-    if (syncLive) syncDshWorkspace('stop', syncRepo);
+    if (syncLive) syncDshWorkspace('stop', syncRepo, { ...baseEnv, ...mergedExtraEnv });
   }
 }

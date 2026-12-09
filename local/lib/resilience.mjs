@@ -1,4 +1,4 @@
-export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 2, goose: 1, 'claude-code': 2, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
+export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 5, goose: 2, 'claude-code': 5, muse: 3, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
 
 export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'workers-ai',
@@ -8,7 +8,6 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'github-runner',
   'antigravity-runner',
   'chemeng-cloud',
-  'muse',
   'zai',
   'nvidia-nim',
   'sambanova',
