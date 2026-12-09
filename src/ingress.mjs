@@ -537,8 +537,8 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
     try {
-      const single = typeof doState.getTelegramUserProfile === 'function' ? await doState.getTelegramUserProfile(userId).catch(() => null) : null;
-      const rows = single ? [single] : (typeof doState.getTelegramUserAnalytics === 'function' ? await doState.getTelegramUserAnalytics({ limit: 50 }).catch(() => []) : []);
+      const single = typeof doState.getTelegramUserProfile === 'function' ? await Promise.resolve().then(() => doState.getTelegramUserProfile(userId)).catch(() => null) : null;
+      const rows = single ? [single] : (typeof doState.getTelegramUserAnalytics === 'function' ? await Promise.resolve().then(() => doState.getTelegramUserAnalytics({ limit: 50 })).catch(() => []) : []);
       const report = renderClientAnalyticsReport(rows);
       const svgBytes = new TextEncoder().encode(report.svg_chart || '');
       const docDelivered = await sendTelegramMultipart(env, 'sendDocument', {
@@ -678,7 +678,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const nameIntent = media.type === 'text' ? extractPreferredNameIntent(text) : null;
   let existingProfile = null;
   if (typeof doState.getClientProfile === 'function') {
-    existingProfile = await doState.getClientProfile(userId, chatId).catch(() => null);
+    existingProfile = await Promise.resolve().then(() => doState.getClientProfile(userId, chatId)).catch(() => null);
     if (!existingProfile || existingProfile.first_use_notified_at == null) {
       await doState.upsertClientProfile?.({
         user_id: userId,
