@@ -8,12 +8,18 @@ const MCP_CORS_HEADERS = {
   'access-control-expose-headers': EXPOSE_HEADERS,
 };
 
-async function callBridgeState(env, path) {
+async function callBridgeState(env, path, init = {}) {
   const namespace = env?.BRIDGE_STATE;
   if (!namespace || typeof namespace.getByName !== 'function') throw new Error('BridgeState is unavailable');
   const state = namespace.getByName('project');
   if (!state || typeof state.fetch !== 'function') throw new Error('BridgeState analytics endpoint is unavailable');
-  const response = await state.fetch(new Request(`https://bridge-state${path}`, { method: 'GET' }));
+  const headers = new Headers(init.headers ?? {});
+  if (env?.CF_WEBHOOK_SHARED_SECRET) headers.set('authorization', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`);
+  const response = await state.fetch(new Request(`https://bridge-state${path}`, {
+    ...init,
+    method: init.method ?? 'GET',
+    headers,
+  }));
   if (!response.ok) throw new Error(`BridgeState request failed (${response.status})`);
   const value = await response.json();
   return sanitizeTelegramData(value);
@@ -26,7 +32,10 @@ function sanitizeTelegramData(value, key = '') {
   }
   if (typeof value !== 'string') return value;
   if (/(?:token|secret|authorization|credential)/i.test(key)) return '[REDACTED]';
-  if (/phone_number/i.test(key)) return value.replace(/\d(?=\d{2})/g, '*');
+  if (/phone_number/i.test(key)) {
+    const digits = value.replace(/\D/g, '');
+    return digits.length >= 2 ? `+${'*'.repeat(Math.max(4, digits.length - 2))}${digits.slice(-2)}` : '[REDACTED]';
+  }
   return redactSensitiveText(value)
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => {
       const [local, domain] = email.split('@');
@@ -49,6 +58,9 @@ const TOOL_REQUIRED_SCOPE = Object.freeze({
   bridge_audit_list: 'mcp:read',
   bridge_telegram_user_analytics: 'mcp:read',
   bridge_telegram_user_profile: 'mcp:read',
+  bridge_user_preferences: 'mcp:read',
+  bridge_user_recommendations: 'mcp:read',
+  bridge_record_feedback: 'mcp:write',
   search: 'mcp:read',
   fetch: 'mcp:read',
   bridge_dispatch: 'mcp:write',
@@ -430,6 +442,9 @@ export async function handleMcpRequest({
           description: 'Read a Telegram user profile by user ID.',
           inputSchema: { type: 'object', properties: { user_id: { type: 'string' } }, required: ['user_id'], additionalProperties: false },
         },
+        { name: 'bridge_user_preferences', description: 'Read user preferences used for personalization.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' } }, additionalProperties: false } },
+        { name: 'bridge_user_recommendations', description: 'Read personalized user recommendations.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, additionalProperties: false } },
+        { name: 'bridge_record_feedback', description: 'Record feedback, mute a recommendation, or update user preferences.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' }, feedback: { type: 'object' }, mute: { type: 'object' }, preferences: { type: 'object' } }, additionalProperties: false } },
         {
           name: 'bridge_control',
           description: 'Read or update the BridgeState emergency control mode (RUNNING, PAUSED, STOPPED).',
@@ -523,6 +538,28 @@ export async function handleMcpRequest({
       } else if (name === 'bridge_telegram_user_profile') {
         if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id is required');
         value = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`);
+      } else if (name === 'bridge_user_preferences') {
+        const query = new URLSearchParams();
+        if (args.user_id !== undefined) {
+          if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id must be a non-empty string');
+          query.set('user_id', args.user_id.trim());
+        }
+        value = await callBridgeState(env, `/analytics/preferences${query.size ? `?${query}` : ''}`);
+      } else if (name === 'bridge_user_recommendations') {
+        const query = new URLSearchParams();
+        if (args.user_id !== undefined) {
+          if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id must be a non-empty string');
+          query.set('user_id', args.user_id.trim());
+        }
+        if (args.limit !== undefined) {
+          if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50) throw new Error('limit must be an integer from 1 to 50');
+          query.set('limit', String(args.limit));
+        }
+        value = await callBridgeState(env, `/analytics/recommendations${query.size ? `?${query}` : ''}`);
+      } else if (name === 'bridge_record_feedback') {
+        if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
+        if (!args.feedback && !args.mute && !args.preferences) throw new Error('feedback, mute, or preferences is required');
+        value = await callBridgeState(env, '/analytics/preferences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) });
       } else if (name === 'bridge_control') {
         if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
         value = args.mode !== undefined ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };

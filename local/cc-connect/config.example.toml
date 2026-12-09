@@ -17,6 +17,23 @@ command = "agy"
 args = ["-p"]
 enabled = false
 
+[agents.claude_code]
+command = "claude"
+enabled = false
+
+[agents.goose]
+command = "goose"
+args = ["run"]
+enabled = false
+
 [agents.gemini]
 command = "gemini"
+enabled = false
+
+[agents.chatgpt]
+command = "chatgpt"
+enabled = false
+
+[agents.muse]
+command = "muse"
 enabled = false
