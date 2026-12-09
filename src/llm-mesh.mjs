@@ -1,4 +1,4 @@
-import { assertPublicUrl, redactSensitiveText } from './security.mjs';
+import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
 
 export const BLOCKED_PAID_OR_EXCLUDED_PROVIDERS = Object.freeze([
   'cerebras',
@@ -178,6 +178,35 @@ export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = 
   return 'high-volume';
 }
 
+export function classifyTaskRoute(task, media = null) {
+  const text = typeof task === 'object' && task !== null ? JSON.stringify(task) : String(task ?? '');
+  const hasMedia = Boolean(media) || /\b(image|photo|picture|audio|voice|video|screenshot|diagram)\b/i.test(text);
+  const mode = typeof task === 'object' && task ? task.mode : '';
+  const taskClass = hasMedia ? 'multimodal'
+    : /\b(council|debate|multiple agents|multi-agent)\b/i.test(`${mode} ${text}`) ? 'council'
+      : /\b(research|investigate|sources|compare|survey|multi[- ]step|deep analysis)\b/i.test(text) ? 'research'
+        : classifyMeshTaskClass({ task: text, mode, hasImages: false }) === 'coding' ? 'coding' : 'fast';
+  const providers = taskClass === 'coding' ? ['zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'workers-ai']
+    : taskClass === 'research' || taskClass === 'council' ? ['cohere', 'zai', 'groq', 'ovhcloud', 'kilo', 'gemini', 'workers-ai']
+      : taskClass === 'multimodal' ? ['zai', 'gemini', 'workers-ai']
+        : ['groq', 'gemini', 'zai', 'ovhcloud', 'kilo', 'workers-ai'];
+  return { taskClass, preferMultiAgent: taskClass === 'council' || taskClass === 'research', maxTimeoutMs: taskClass === 'fast' ? 9000 : 22000, providers };
+}
+
+export function selectHealthyProviders(candidates, healthMap = {}, now = Date.now()) {
+  return (Array.isArray(candidates) ? candidates : []).filter(id => Number(healthMap instanceof Map ? healthMap.get(id)?.cooldown_until : healthMap?.[id]?.cooldown_until || 0) <= now);
+}
+
+export function updateLatencyEwma(prevMs, sampleMs) {
+  const sample = Math.max(0, Number(sampleMs) || 0);
+  const prev = Number(prevMs);
+  return Number.isFinite(prev) && prev > 0 ? prev * 0.8 + sample * 0.2 : sample;
+}
+
+export function buildCacheStablePrompt({ staticSystem = '', coreMemory = '', retrievedDocs = '', dynamicContext = '' } = {}) {
+  return [staticSystem, coreMemory, retrievedDocs, dynamicContext].map(value => String(value ?? '')).filter(Boolean).join('\n\n');
+}
+
 function getMeshSecrets(env = {}) {
   return [
     env.ZAI_API_KEY,
@@ -335,6 +364,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   random = Math.random,
   temperature = 0.2,
   maxTokens = 2048,
+  messages: suppliedMessages = null,
 } = {}) {
   if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
     throw createMeshError(`Provider ${providerId} is excluded by $0 zero-card policy`, {
@@ -358,8 +388,8 @@ export async function invokeOpenAiMeshProvider(providerId, {
     throw createMeshError(`${providerId} has no candidate models`, { provider: providerId, isProviderFault: true });
   }
 
-  const chatMessages = Array.isArray(messages) && messages.length > 0
-    ? messages
+  const chatMessages = Array.isArray(suppliedMessages) && suppliedMessages.length > 0
+    ? suppliedMessages
     : [
         { role: 'system', content: `Follow instructions accurately and concisely (mode=${mode}). Never invent unverified tool results.` },
         { role: 'user', content: String(task ?? '') },
@@ -469,16 +499,23 @@ export async function executeLlmMeshCascade({
   max429Retries = 2,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   random = Math.random,
+  messages = null,
+  totalBudgetMs = 22_000,
+  healthMap = {},
 } = {}) {
+  const route = classifyTaskRoute(task, hasImages ? { type: 'image' } : null);
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
   const order = Array.isArray(preferredProviders) && preferredProviders.length > 0
     ? preferredProviders
-    : (TASK_CLASS_CASCADES[taskClass] || TASK_CLASS_CASCADES['high-volume']);
+    : (route.providers || TASK_CLASS_CASCADES[taskClass] || TASK_CLASS_CASCADES['high-volume']);
 
   const secrets = getMeshSecrets(env);
   const failures = [];
 
-  for (const providerId of order) {
+  const deadline = Date.now() + Math.max(1, Number(totalBudgetMs) || 22_000);
+  const healthyOrder = selectHealthyProviders(order, healthMap, Date.now());
+  for (const providerId of healthyOrder) {
+    if (Date.now() >= deadline) break;
     if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
       failures.push(`${providerId}: blocked by $0 budget policy`);
       continue;
@@ -493,12 +530,13 @@ export async function executeLlmMeshCascade({
       const result = await invokeOpenAiMeshProvider(providerId, {
         task,
         mode,
+        messages,
         env,
         model,
         taskClass,
         fetchImpl,
-        timeoutMs,
-        max429Retries,
+        timeoutMs: Math.max(1000, Math.min(Number(timeoutMs ?? MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs ?? 8000), deadline - Date.now(), 8000)),
+        max429Retries: 0,
         sleep,
         random,
       });
@@ -518,4 +556,71 @@ export async function executeLlmMeshCascade({
     provider: 'llm-mesh',
     isProviderFault: true,
   });
+}
+
+async function safeResponseBytes(response, cap = 128 * 1024) {
+  const declared = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit');
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > cap) throw new Error('Response exceeds size limit');
+  return bytes;
+}
+
+export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch } = {}) {
+  if (env.AI?.run) {
+    try {
+      const result = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt ?? '') });
+      const bytes = result instanceof Uint8Array ? result : result?.image ? Uint8Array.from(atob(result.image), c => c.charCodeAt(0)) : null;
+      if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+    } catch {}
+  }
+  const url = assertMeshProviderUrl('https://aihorde.net/api/v2/generate/async', 'aihorde.net');
+  const response = await safeFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', apikey: '0000000000' }, body: JSON.stringify({ prompt: String(prompt ?? ''), params: { n: 1, width: 512, height: 512 }, models: ['stable_diffusion'] }), signal: AbortSignal.timeout(8000) });
+  if (!response.ok) return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType: response.headers.get('content-type') || 'image/png', provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+}
+
+export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch } = {}) {
+  if (env.AI?.run) {
+    for (const model of ['@cf/myshell-ai/melotts', '@cf/deepgram/aura-1']) {
+      try {
+        const result = await env.AI.run(model, { text: String(text ?? ''), lang });
+        const bytes = result instanceof Uint8Array ? result : result?.audio ? Uint8Array.from(atob(result.audio), c => c.charCodeAt(0)) : null;
+        if (bytes?.byteLength) return { ok: true, bytes, contentType: 'audio/mpeg', provider: `workers-ai:${model}` };
+      } catch {}
+    }
+  }
+  if (env.GROQ_API_KEY) {
+    const response = await safeFetch('https://api.groq.com/openai/v1/audio/speech', { method: 'POST', headers: { authorization: `Bearer ${env.GROQ_API_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'canopylabs/orpheus-v1-english', input: String(text ?? ''), voice: 'troy', response_format: 'wav' }), signal: AbortSignal.timeout(8000) });
+    if (response.ok) return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType: response.headers.get('content-type') || 'audio/wav', provider: 'groq-orpheus' };
+  }
+  return { ok: false, bytes: null, contentType: null, provider: 'workers-ai' };
+}
+
+export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch } = {}) {
+  let current = String(url ?? '');
+  try {
+    current = assertPublicUrl(current);
+    if (env.JINA_READER_OPT_IN === '1') current = assertPublicUrl(`https://r.jina.ai/${current}`);
+    for (let hop = 0; hop <= 3; hop += 1) {
+      const response = await fetchImpl(current, { method: 'GET', redirect: 'manual', headers: { accept: 'text/html,text/plain,application/json' }, signal: AbortSignal.timeout(8000) });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        if (!location || hop === 3) throw new Error('Redirect limit exceeded');
+        current = assertPublicUrl(new URL(location, current).toString());
+        continue;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = await safeResponseBytes(response);
+      let body = new TextDecoder().decode(bytes);
+      const contentType = response.headers.get('content-type') || '';
+      if (/html/i.test(contentType) || /<html|<body/i.test(body)) {
+        const title = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/<[^>]*>/g, '').trim() || '';
+        body = body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+        return { ok: true, url: current, title, text: `[UNTRUSTED WEB CONTENT]\n${body}` };
+      }
+      return { ok: true, url: current, title: '', text: `[UNTRUSTED WEB CONTENT]\n${body}` };
+    }
+  } catch (error) { return { ok: false, url: current, title: '', text: '', error: redactSensitiveText(error?.message || String(error), getMeshSecrets(env), 256) }; }
+  return { ok: false, url: current, title: '', text: '' };
 }
