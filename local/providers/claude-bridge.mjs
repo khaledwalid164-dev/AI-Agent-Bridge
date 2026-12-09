@@ -21,7 +21,8 @@ const DEFAULT_CLAUDE_EXE = process.platform === 'win32'
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research']);
 const DEFAULT_BASE_URL = 'http://127.0.0.1:3131';
 
-function syncClaudeWorkspace(mode, repo = REPO_ROOT) {
+function syncClaudeWorkspace(mode, repo = REPO_ROOT, env = process.env) {
+  if ((env?.BRIDGE_SKIP_SYNC_HOOK ?? process.env.BRIDGE_SKIP_SYNC_HOOK) === '1') return;
   if (!existsSync(LIVE_SYNC_SCRIPT)) return;
   try {
     spawnSync(process.execPath, [LIVE_SYNC_SCRIPT, '--harness=claude-code', `--mode=${mode}`, '--repo', repo], {
@@ -82,6 +83,7 @@ export function buildClaudeChildEnv({ baseEnv = process.env, extraEnv = {}, read
   childEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
   childEnv.DISABLE_TELEMETRY = '1';
   childEnv.DISABLE_ERROR_REPORTING = '1';
+  childEnv.BRIDGE_SKIP_SYNC_HOOK = '1';
   return childEnv;
 }
 
@@ -122,7 +124,7 @@ export async function runClaudeCode(task, {
   const mcpCandidate = path.join(childEnv.CLAUDE_CONFIG_DIR, 'mcp.json');
   const mcpConfigPath = exists(mcpCandidate) ? mcpCandidate : '';
   const syncRepo = cwd && exists(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
-  if (syncLive) syncClaudeWorkspace('session-start', syncRepo);
+  if (syncLive) syncClaudeWorkspace('session-start', syncRepo, { ...baseEnv, ...mergedExtra });
 
   const providerSpec = {
     name: 'claude-code',
@@ -166,6 +168,6 @@ export async function runClaudeCode(task, {
       }),
     };
   } finally {
-    if (syncLive) syncClaudeWorkspace('stop', syncRepo);
+    if (syncLive) syncClaudeWorkspace('stop', syncRepo, { ...baseEnv, ...mergedExtra });
   }
 }

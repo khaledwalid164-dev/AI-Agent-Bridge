@@ -7,6 +7,7 @@ and .agents\LIVE_CHAT.md.
 [CmdletBinding()]
 param(
   [int]$IntervalSeconds = 15,
+  [int]$MirrorCooldownSeconds = 300,
   [int]$MaxIterations = 0,
   [switch]$Once,
   [switch]$SelfCheckOnly,
@@ -29,7 +30,7 @@ if ($SelfCheckOnly) {
 $iter = 0
 while ($true) {
   $iter += 1
-  & node $syncScript --mirror-chat --repo $repoRoot *> $null
+  & node $syncScript --mirror-chat --mirror-cooldown $MirrorCooldownSeconds --repo $repoRoot *> $null
   if ($Once) { break }
   if ($MaxIterations -gt 0 -and $iter -ge $MaxIterations) { break }
   Start-Sleep -Seconds ([Math]::Max(5, $IntervalSeconds))

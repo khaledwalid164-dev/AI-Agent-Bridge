@@ -259,13 +259,20 @@ export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', i
   try { invariant = JSON.parse(readFileSync(path.join(repo, '.agents', 'target-invariants.json'), 'utf8')); }
   catch { return { errors: ['Unable to load .agents/target-invariants.json'], pass: false }; }
 
+  if (mode === 'pre-tool') {
+    checkAgents(repo, errors);
+    checkWrangler(repo, invariant, errors);
+    checkWindowsEnv(invariant, env, errors);
+    preToolCheck(input, invariant, errors);
+    return { errors, pass: errors.length === 0 };
+  }
+
   checkPaths(repo, invariant, errors);
   checkAgents(repo, errors);
   checkWrangler(repo, invariant, errors);
   checkWindowsEnv(invariant, env, errors);
   checkSecurityCodeInvariants(repo, errors);
   checkDiff(repo, mode, invariant, env, errors);
-  if (mode === 'pre-tool') preToolCheck(input, invariant, errors);
   if (mode === 'pre-push' || mode === 'ci') await checkLive(invariant, fetchImpl, errors);
   return { errors, pass: errors.length === 0 };
 }

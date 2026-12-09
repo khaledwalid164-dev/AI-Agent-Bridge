@@ -288,18 +288,32 @@ export async function runCrossSessionSync(options = {}) {
 
   let mirrored = false;
   if (options.mirrorChat) {
+    const nowMs = options.nowMs ?? Date.now();
+    const mirrorCooldownMs = Math.max(0, Number(options.mirrorCooldownMs ?? 300_000));
+    const structuralInput = JSON.stringify({
+      peers: snapshot.antigravity_chats.map(c => c.id).sort(),
+      codex: snapshot.codex_sessions.map(s => s.session_id).sort(),
+      wt: snapshot.worktrees.map(w => ({ p: w.path, b: w.branch })).sort((a, b) => String(a.p).localeCompare(String(b.p))),
+    });
+    const structuralDigest = createHash('sha256').update(structuralInput).digest('hex').slice(0, 16);
     const digestInput = JSON.stringify({
       chats: snapshot.antigravity_chats.map(c => ({ id: c.id, u: c.last_user_text, m: c.last_model_text, s: c.step_count })),
       codex: snapshot.codex_sessions.map(s => ({ id: s.session_id, u: s.last_user_instruction, a: s.last_agent_message })),
       wt: snapshot.worktrees.map(w => ({ b: w.branch, h: w.head, d: w.dirty_files })),
     });
     const digest = createHash('sha256').update(digestInput).digest('hex').slice(0, 16);
-    let prevDigest = '';
+    let prevCursor = null;
     try {
-      prevDigest = JSON.parse(await readFile(cursorPath, 'utf8'))?.digest ?? '';
+      prevCursor = JSON.parse(await readFile(cursorPath, 'utf8'));
     } catch {}
-    if (digest !== prevDigest) {
-      await atomicWriteAndRename(cursorPath, `${JSON.stringify({ digest, updated_at: snapshot.updated_at }, null, 2)}\n`);
+    const prevDigest = prevCursor?.digest ?? '';
+    const prevStructuralDigest = prevCursor?.structural_digest ?? '';
+    const lastMirroredMs = prevCursor?.last_mirrored_at ? Date.parse(prevCursor.last_mirrored_at) : 0;
+    const structuralChanged = !prevCursor || structuralDigest !== prevStructuralDigest;
+    const digestChanged = !prevCursor || digest !== prevDigest;
+    const cooldownElapsed = !Number.isFinite(lastMirroredMs) || lastMirroredMs <= 0 || (nowMs - lastMirroredMs) >= mirrorCooldownMs;
+    if (structuralChanged || (digestChanged && cooldownElapsed)) {
+      await atomicWriteAndRename(cursorPath, `${JSON.stringify({ digest, structural_digest: structuralDigest, last_mirrored_at: snapshot.updated_at, updated_at: snapshot.updated_at }, null, 2)}\n`);
       const peerChats = snapshot.antigravity_chats.filter(c => !snapshot.self_conversation_id || c.id !== snapshot.self_conversation_id).slice(0, 2);
       const topCodex = snapshot.codex_sessions[0];
       const activeDirtyWts = snapshot.worktrees.filter(w => w.dirty_files?.length > 0).map(w => `${path.basename(w.path)}(${w.dirty_files.length})`);
@@ -337,6 +351,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const repoIdx = args.indexOf('--repo');
   const repoRoot = repoIdx >= 0 && args[repoIdx + 1] ? path.resolve(args[repoIdx + 1]) : DEFAULT_REPO;
   const mirrorChat = args.includes('--mirror-chat');
-  const res = await runCrossSessionSync({ repoRoot, mirrorChat });
+  const cooldownIdx = args.indexOf('--mirror-cooldown');
+  const mirrorCooldownSec = cooldownIdx >= 0 && args[cooldownIdx + 1] ? Number(args[cooldownIdx + 1]) : 300;
+  const mirrorCooldownMs = Number.isFinite(mirrorCooldownSec) && mirrorCooldownSec >= 0 ? mirrorCooldownSec * 1000 : 300_000;
+  const res = await runCrossSessionSync({ repoRoot, mirrorChat, mirrorCooldownMs });
   console.log(`CROSS_SESSION_SYNC chats=${res.snapshot.antigravity_chats.length} codex=${res.snapshot.codex_sessions.length} worktrees=${res.snapshot.worktrees.length} mirrored=${res.mirrored}`);
 }

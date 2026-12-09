@@ -181,10 +181,21 @@ const CLAUDE_PROVIDER = {
   },
 };
 
+const MUSE_PROVIDER = {
+  name: 'muse',
+  run: async (task, opts = {}) => {
+    const { routeLocalTask } = await import('../local/bridge-router.mjs');
+    const res = await routeLocalTask(task, { ...opts, provider: 'muse' });
+    if (res.status !== 'succeeded') throw new Error(res.error || res.reason || 'muse failed');
+    return res.output;
+  },
+};
+
 export function selectProvidersForTarget(targetAgent = 'auto', providers = PROVIDERS) {
   if (!targetAgent || targetAgent === 'auto') return providers;
   if (targetAgent === 'dsh' || targetAgent === 'deepseek-harness') return [DSH_PROVIDER];
   if (targetAgent === 'claude' || targetAgent === 'claude-code') return [CLAUDE_PROVIDER];
+  if (targetAgent === 'muse') return [MUSE_PROVIDER];
   if (targetAgent === 'llm-mesh') return [LLM_MESH_PROVIDER];
   if (MESH_TARGETS.has(targetAgent)) return [MESH_TARGETS.get(targetAgent)];
   const exact = providers.filter(p => p.name === targetAgent);
