@@ -197,7 +197,8 @@ function telegramMedia(message) {
     ['video', message.video], ['video_note', message.video_note], ['document', message.document], ['sticker', message.sticker],
   ];
   const [type, item] = candidates.find(([, value]) => value?.file_id) ?? ['text', null];
-  return { type, ...(item ? { file_id: item.file_id, file_unique_id: item.file_unique_id ?? null, file_size: item.file_size ?? null, mime_type: item.mime_type ?? null, file_name: item.file_name ?? null, width: item.width ?? null, height: item.height ?? null, duration: item.duration ?? null } : {}) };
+  const thumb = item?.thumbnail ?? item?.thumb ?? null;
+  return { type, ...(item ? { file_id: item.file_id, file_unique_id: item.file_unique_id ?? null, file_size: item.file_size ?? null, mime_type: item.mime_type ?? null, file_name: item.file_name ?? null, width: item.width ?? null, height: item.height ?? null, duration: item.duration ?? null, thumbnail_file_id: thumb?.file_id ?? null } : {}) };
 }
 
 async function readBoundedBytes(response, limit) {
@@ -230,17 +231,38 @@ async function getTelegramMediaBytes(fileId, env) {
   const meta = metaResponse.ok && metaResponse.status < 300 ? await metaResponse.json().catch(() => null) : null;
   const filePath = meta?.result?.file_path;
   const size = Number(meta?.result?.file_size ?? 0);
-  if (typeof filePath !== 'string' || !/^[A-Za-z0-9_./-]{1,256}$/.test(filePath) || filePath.includes('..') || size > 2 * 1024 * 1024) return null;
+  const cap = 6 * 1024 * 1024;
+  if (typeof filePath !== 'string' || !/^[A-Za-z0-9_./-]{1,256}$/.test(filePath) || filePath.includes('..') || size > cap) return null;
   const fileUrl = new URL(`https://api.telegram.org/file/bot${token}/${filePath}`);
   if (fileUrl.origin !== 'https://api.telegram.org') return null;
-  return readBoundedBytes(await fetch(fileUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }), 2 * 1024 * 1024);
+  return readBoundedBytes(await fetch(fileUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }), cap);
 }
 
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function callGeminiInline(env, bytes, mimeType, prompt) {
+  if (!env.GEMINI_API_KEY) return null;
+  try {
+    const model = 'gemini-2.5-flash';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const res = await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType, data: bytesToBase64(bytes) } }] }] }), signal: AbortSignal.timeout(30000) });
+    if (!res.ok || res.status >= 300) return null;
+    const json = await res.json().catch(() => null);
+    const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
+    return text || null;
+  } catch { return null; }
+}
 async function processTelegramMedia(media, env) {
   const result = { media };
   const bytes = await getTelegramMediaBytes(media.file_id, env).catch(() => null);
   if (!bytes) return result;
-  const isAudio = ['voice', 'audio', 'video_note'].includes(media.type);
+  const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
     try {
       if (env.AI?.run) {
@@ -252,13 +274,42 @@ async function processTelegramMedia(media, env) {
         if (res.ok && res.status < 300) result.transcript = String((await res.json().catch(() => ({}))).text ?? '').slice(0, 12000);
       }
     } catch {}
-  } else if (media.type === 'photo' || media.type === 'video') {
+    if (!result.transcript && env.GEMINI_API_KEY) {
+      const t = await callGeminiInline(env, bytes, media.mime_type || 'audio/ogg', 'Transcribe this audio.');
+      if (t) result.transcript = t;
+    }
+  } else if (media.type === 'photo') {
     try {
       if (env.AI?.run) {
         const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...bytes], prompt: 'Describe this image briefly.' });
         result.image_description = String(vision?.description ?? vision?.response ?? '').slice(0, 4000);
       }
     } catch {}
+    if (!result.image_description && env.GEMINI_API_KEY) {
+      const d = await callGeminiInline(env, bytes, media.mime_type || 'image/jpeg', 'Describe this image briefly.');
+      if (d) result.image_description = d;
+    }
+  } else if (media.type === 'video' || media.type === 'video_note') {
+    if (env.GEMINI_API_KEY) {
+      const d = await callGeminiInline(env, bytes, media.mime_type || 'video/mp4', 'Summarize this video.');
+      if (d) result.image_description = d;
+    }
+    if (!result.image_description && (media.thumbnail_file_id || media.thumb?.file_id || media.thumbnail?.file_id)) {
+      const thumbId = media.thumbnail_file_id ?? media.thumb?.file_id ?? media.thumbnail?.file_id;
+      const thumbBytes = await getTelegramMediaBytes(thumbId, env).catch(() => null);
+      if (thumbBytes) {
+        try {
+          if (env.AI?.run) {
+            const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...thumbBytes], prompt: 'Describe this image briefly.' });
+            result.image_description = String(vision?.description ?? vision?.response ?? '').slice(0, 4000);
+          }
+        } catch {}
+        if (!result.image_description && env.GEMINI_API_KEY) {
+          const d = await callGeminiInline(env, thumbBytes, 'image/jpeg', 'Describe this image briefly.');
+          if (d) result.image_description = d;
+        }
+      }
+    }
   } else if (media.type === 'document') {
     const type = String(media.mime_type ?? '').toLowerCase();
     if (/^(text\/|application\/(json|csv|xml))/.test(type) || /\.(txt|json|csv|md|markdown)$/i.test(media.file_name ?? '')) {
@@ -270,6 +321,17 @@ async function processTelegramMedia(media, env) {
     }
   }
   return result;
+}
+
+async function callDoAnalytics(env, doState, path, method = 'GET', body = null) {
+  if (typeof doState?.fetch !== 'function' || !env.CF_WEBHOOK_SHARED_SECRET) return null;
+  try {
+    const headers = { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`, ...(body !== null ? { 'content-type': 'application/json' } : {}) };
+    const res = await doState.fetch(new Request(`https://bridge${path}`, { method, headers, ...(body !== null ? { body: JSON.stringify(body) } : {}) }));
+    return res.ok ? await res.json().catch(() => null) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function processTelegramUpdate(update, env, ctx, state) {
@@ -286,12 +348,54 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const identity = { display_name: displayName, telegram_number: userId, ...(phoneNumber ? { phone_number: phoneNumber } : {}) };
   const eventId = `tg-${update.update_id ?? message.message_id}`;
   const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
+  const cmdInterests = /^\/interests(?:\s|$)/i.test(text);
+  const cmdPreferences = /^\/preferences(?:\s|$)/i.test(text);
+  const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
+  const cmdMute = /^\/mute\s+/i.test(text);
   if (startCommand || (phoneNumber && !text && media.type === 'text')) {
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
     const replyText = startCommand
       ? telegramWelcome(message.from ?? {}, displayName)
       : telegramContactSavedReply(message.from ?? {}, displayName);
     await sendTelegramReply(env, chatId, replyText, message.message_thread_id);
+    return;
+  }
+  if (cmdInterests) {
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    const data = await callDoAnalytics(env, doState, `/analytics/preferences?channel=telegram&user_id=${encodeURIComponent(userId)}`);
+    const top = Array.isArray(data?.interests) && data.interests.length
+      ? data.interests.slice(0, 8).map(item => `${item.topic} (${item.category || 'general'})`).join(', ')
+      : null;
+    await sendTelegramReply(env, chatId, top ? `Top interests: ${top}` : 'No saved interests yet — keep chatting and I will learn your preferences.', message.message_thread_id);
+    return;
+  }
+  if (cmdPreferences) {
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    const prefs = await callDoAnalytics(env, doState, `/analytics/preferences?channel=telegram&user_id=${encodeURIComponent(userId)}`);
+    const summary = prefs
+      ? `Language: ${prefs.language || 'auto'} | Format: ${prefs.preferred_format || 'concise'} | Proactive: ${prefs.proactive_opt_in === 0 ? 'off' : 'on'}. Use /recommend or /mute <topic>.`
+      : 'Use /recommend to see tailored suggestions, or /mute <topic> to mute a topic.';
+    await sendTelegramReply(env, chatId, summary, message.message_thread_id);
+    return;
+  }
+  if (cmdRecommend) {
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    const recs = await callDoAnalytics(env, doState, '/analytics/recommendations', 'POST', { user_id: userId, channel: 'telegram', generate: true });
+    const list = Array.isArray(recs) && recs.length
+      ? recs.slice(0, 3).map((r, idx) => `${idx + 1}. ${r.title || r.topic}: ${r.suggestion_text || r.reason || ''}`).join('\n')
+      : 'No new recommendations right now.';
+    await sendTelegramReply(env, chatId, `Recommendations:\n${list}`, message.message_thread_id);
+    return;
+  }
+  if (cmdMute) {
+    const topic = text.replace(/^\/mute\s+/i, '').trim().slice(0, 120);
+    if (!topic) {
+      await sendTelegramReply(env, chatId, 'Usage: /mute <topic>', message.message_thread_id);
+      return;
+    }
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    await callDoAnalytics(env, doState, '/analytics/preferences', 'POST', { user_id: userId, channel: 'telegram', mute: topic });
+    await sendTelegramReply(env, chatId, `Muted topic: "${topic}". Use /recommend to see updated suggestions.`, message.message_thread_id);
     return;
   }
   const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
@@ -304,7 +408,17 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const safePromptDisplayName = realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128));
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
   const mediaPayload = { ...understood, display_name: safePromptDisplayName, telegram_number: userId.slice(0, 128), ...(languageCode ? { language_code: languageCode } : {}), user_id: userId, chat_id: chatId, handle_masked: maskTelegramHandle(message.from?.username), message_thread_id: threadId };
-  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, text: task, event_id: eventId });
+  const user_text = [text, understood.transcript, understood.image_description, understood.document_excerpt].filter(Boolean).join('\n');
+  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, event_id: eventId });
+  await doState.recordCrossChannelActivity?.({
+    source: 'telegram',
+    user_id: userId,
+    chat_id: chatId,
+    media_type: media.type,
+    text: user_text,
+    language_code: languageCode,
+    event_id: eventId,
+  });
   const decision = {
     mode: modeResolution.mode,
     source: 'telegram',
@@ -330,10 +444,11 @@ export async function handleIngress(request, env, ctx = null) {
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
 
-  if (path === '/analytics/users' || path.startsWith('/analytics/users/')) {
-    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+  if (path === '/analytics/users' || path.startsWith('/analytics/users/') || path === '/analytics/preferences' || path === '/analytics/recommendations' || path === '/analytics/cross-channel') {
+    const allowedMethod = (path.startsWith('/analytics/users') ? request.method === 'GET' : ['GET', 'POST'].includes(request.method));
+    if (!allowedMethod) return new Response(null, { status: 405, headers: { Allow: path.startsWith('/analytics/users') ? 'GET' : 'GET, POST' } });
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
-    return state().fetch(new Request(request.url, { method: 'GET', headers: { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}` } }));
+    return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(request.method === 'POST' ? { body: await request.arrayBuffer() } : {}) }));
   }
 
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
@@ -883,6 +998,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (result.conflict) return Response.json({ error: 'Idempotency key was already used for a different task' }, { status: 409 });
       const pendingInbox = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
       if (!ctx?.waitUntil) await pendingInbox;
+      await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : payload.sender === 'instinct' ? 'instinct' : 'gmail')).toLowerCase(), source: isForwardedEmail ? 'email-forwarder' : 'inbox', user_id: String(payload.original_sender || payload.sender || payload.from || key), text, event_id: key });
       return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision });
     } catch {
       return Response.json({ error: 'State unavailable' }, { status: 503 });
@@ -937,6 +1053,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
       const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pending;
+      await state().recordCrossChannelActivity?.({ channel: 'linear', source: 'linear-webhook', user_id: String(payload.actor?.id || payload.data?.assigneeId || 'linear-user'), text: task, event_id: key });
       return Response.json({ ok: true, deduplicated: dispatched.deduplicated });
     } catch {
       return new Response('State unavailable', { status: 503 });
@@ -1010,6 +1127,7 @@ export async function handleIngress(request, env, ctx = null) {
         if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
         const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
         if (!ctx?.waitUntil) await pending;
+        await state().recordCrossChannelActivity?.({ channel: 'notion', source: 'notion-webhook', user_id: String(payload.authors?.[0]?.id || notionEntityId || 'notion-user'), text: task, event_id: key });
         return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
       } catch {
         return new Response('State unavailable', { status: 503 });
@@ -1041,6 +1159,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
       const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pending;
+      await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(), source: 'email-webhook', user_id: String(payload.original_sender || payload.sender || payload.from || eventId), text, event_id: eventId });
       return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
     } catch (error) {
       console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
@@ -1095,6 +1214,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
       const pendingSlack = scheduleCloudExecutionIfEligible({ env, ctx, state, key: event.eventId, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pendingSlack;
+      await doState.recordCrossChannelActivity?.({ channel: 'slack', source: 'slack-webhook', user_id: String(event.slackUserId || 'slack-user'), text: event.text, event_id: event.eventId });
     } else {
       await doState.recordSlackEvent(event);
     }
