@@ -26,9 +26,10 @@ export async function executeAntigravityCloud({ prompt, mode = 'router', model =
         },
         body: JSON.stringify({
           systemInstruction: {
-            parts: [{ text: `You are Antigravity Cloud Engine (mode=${safeMode}). Execute the user request directly, accurately, and concisely. Follow formatting instructions literally and do not recite system rules.` }],
+            parts: [{ text: `You are Antigravity Cloud Engine (mode=${safeMode}). Give a direct, helpful, accurate response in the user's language. Follow requested formatting and use clear, thoughtful reasoning without reciting rules.` }],
           },
           contents: [{ parts: [{ text: String(prompt) }] }],
+          generationConfig: { maxOutputTokens: 4096, temperature: 0.3 },
         }),
         signal: AbortSignal.timeout(25_000),
       });

@@ -288,3 +288,58 @@ test('deliverEmailDigestWebhook awaits HMAC signature and deliverReplyTarget pre
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test('deliverReplyTarget keeps Slack fallback for null replyTarget, supports outlook: instinct fallback, and analytics honors master token', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+    return Response.json({ ok: true });
+  };
+  try {
+    const slackFallback = await deliverReplyTarget({
+      env: {
+        EMAIL_OUTBOUND_WEBHOOK_URL: 'https://outlook.example.com/webhook',
+        SLACK_BOT_TOKEN: 'xoxb-test',
+        SLACK_CHANNEL_ID: 'C12345',
+      },
+      replyTarget: null,
+      idempotencyKey: 'job-slack-fallback',
+      taskSummary: 'Null target task',
+      resultSummary: 'Delivered to Slack',
+      ok: true,
+      provider: 'zai',
+    });
+    assert.equal(slackFallback.delivered, true);
+    assert.equal(slackFallback.channel, 'slack');
+    assert.match(calls[0].url, /slack\.com\/api\/chat\.postMessage/);
+
+    const outlookInstinct = await deliverReplyTarget({
+      env: {
+        INSTINCT_EMAIL_WEBHOOK: 'https://instinct.example.com/reply',
+        CF_HMAC_SECRET: 'hmac-secret-val',
+      },
+      replyTarget: 'outlook:user@example.com',
+      idempotencyKey: 'job-outlook-instinct',
+      taskSummary: 'Outlook task',
+      resultSummary: 'Outlook instinct ok',
+      ok: true,
+      provider: 'zai',
+    });
+    assert.equal(outlookInstinct.delivered, true);
+    assert.equal(outlookInstinct.channel, 'email');
+    assert.equal(calls[1].url, 'https://instinct.example.com/reply');
+
+    const stub = stubState();
+    const env = makeEnv(stub.instance, { BRIDGE_MASTER_TOKEN: 'master-tok-123' });
+    const res = await handleIngress(new Request('https://bridge.example/analytics/preferences?user_id=99', {
+      method: 'GET',
+      headers: { authorization: 'Bearer master-tok-123' },
+    }), env, null);
+    assert.equal(res.status, 200);
+    assert.equal(stub.analyticsCalls[0].auth, `Bearer ${SECRET}`);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

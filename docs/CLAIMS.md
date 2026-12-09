@@ -1,7 +1,7 @@
 # Verified Capabilities, Limits & Claims Matrix
 
 **Updated:** 2026-12-09 (Africa/Cairo)  
-**Last independently verified Worker version:** `6e531036-745b-4ba7-808c-c5e7fabc34df` (being superseded upon deploy of PRs `#108`–`#127`; always query `/status` or `bridge_status` `worker_version` on `https://ai-agent-bridge.khaledwalid164.workers.dev` after deploying and never cite a pre-deploy version for post-deploy code). Historical OMEGA-8 baseline was `b9e79f20-b40e-4c61-9fde-34d9f9ba406f` (`0c0e1bd`).
+**Last independently verified Worker version:** `ef699b1b-b456-4aa2-9d35-1377ded57d08` (matching live deploy of commit `b4a9423`, HEAD `b99004e` local self-heal fix; always query `/status` or `bridge_status` `worker_version` on `https://ai-agent-bridge.khaledwalid164.workers.dev` after deploying and never cite a pre-deploy version for post-deploy code). Historical OMEGA-8 baseline was `b9e79f20-b40e-4c61-9fde-34d9f9ba406f` (`0c0e1bd`).
 **Purpose:** Single factual inventory of what is verified by code/CI/live probes, what remains externally gated, and what operational boundaries apply under the `$0` Workers Free + SQLite Durable Object architecture.
 
 ---

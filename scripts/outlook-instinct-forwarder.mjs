@@ -65,7 +65,7 @@ export function selfCheckOutlookForwarder() {
 }
 
 export async function resolveOutlookWebhookSecret({ env = process.env, read = readFile } = {}) {
-  const direct = env.CF_HMAC_SECRET || env.BRIDGE_SECRET;
+  const direct = env.CF_HMAC_SECRET || env.BRIDGE_SECRET || env.CF_WEBHOOK_SHARED_SECRET;
   if (direct) return direct;
   if (env.CF_HMAC_SECRET_FILE) return (await read(env.CF_HMAC_SECRET_FILE, 'utf8')).trim();
   throw new Error('CF_HMAC_SECRET must be injected from the DPAPI vault');

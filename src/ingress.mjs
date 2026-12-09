@@ -1011,8 +1011,11 @@ export async function handleIngress(request, env, ctx = null) {
   if (path === '/analytics/users' || path.startsWith('/analytics/users/') || path === '/analytics/preferences' || path === '/analytics/recommendations' || path === '/analytics/cross-channel') {
     const allowedMethod = (path.startsWith('/analytics/users') ? request.method === 'GET' : ['GET', 'POST'].includes(request.method));
     if (!allowedMethod) return new Response(null, { status: 405, headers: { Allow: path.startsWith('/analytics/users') ? 'GET' : 'GET, POST' } });
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
-    return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(request.method === 'POST' ? { body: await request.arrayBuffer() } : {}) }));
+    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const analyticsAuth = env.CF_WEBHOOK_SHARED_SECRET
+      ? `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`
+      : (request.headers.get('authorization') || '');
+    return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: analyticsAuth, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(request.method === 'POST' ? { body: await request.arrayBuffer() } : {}) }));
   }
 
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
