@@ -6,15 +6,18 @@ import telegramSeamlessIdentity from '../migrations/0004-telegram-seamless-ident
 import decentralizedMeshSync from '../migrations/0005-decentralized-mesh-sync.sql';
 import clientIntelligenceDb from '../migrations/0006-client-intelligence-db.sql';
 import migrations0005 from '../migrations/0007-user-interests-and-recommendations.sql';
+import conversationParity from '../migrations/0008-conversation-parity.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
-import { canonicalJsonStringify, timingSafeEqual } from './security.mjs';
+import { canonicalJsonStringify, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, renderClientAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
+const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
+const MAX_CONVERSATION_TURNS_PER_CHAT = 40;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
 const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const MAINTENANCE_ALARM_MS = 6 * 60 * 60 * 1000;
@@ -58,6 +61,19 @@ function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function sanitizeConversationContent(value, sensitiveValues = [], maxLength = 4000) {
+  let text = String(value ?? '')
+    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\uFEFF]/g, '');
+  text = redactSensitiveText(text, sensitiveValues, Number.POSITIVE_INFINITY).trim();
+  if (text.length > maxLength) {
+    text = text.slice(0, maxLength).trim();
+  }
+  return text;
 }
 
 // Telegram User Intelligence Functions
@@ -462,6 +478,7 @@ export class BridgeState extends OAuthState {
     // against the live schema so DO reconstruction is safe.
     this.ctx.storage.sql.exec(telegramSeamlessIdentity);
     this.ctx.storage.sql.exec(migrations0005);
+    this.ctx.storage.sql.exec(conversationParity);
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
     if (!hasTelegramColumn('display_name')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN display_name TEXT');
@@ -634,8 +651,122 @@ export class BridgeState extends OAuthState {
         const note = createClientMemoryNote({ user_id: userId, chat_id: chatId, content: memoryText, memory_type: 'semantic', created_at: now });
         if (note.content) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO client_memory_notes(id,user_id,chat_id,memory_type,content,content_hash,confidence_score,trust_level,is_verified,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', note.id, note.user_id, note.chat_id, note.memory_type, note.content, note.content_hash, note.confidence_score, note.trust_level, note.is_verified, note.created_at, note.expires_at);
       }
+      const trimmedTurn = text.trim();
+      const isInternalPlaceholder = !trimmedTurn
+        || /^\/(?:start|interests|preferences|recommend|mute)\b/i.test(trimmedTurn)
+        || /^\[(?:media|voice|audio|photo|video|document|sticker|internal)\]$/i.test(trimmedTurn);
+      if (!isInternalPlaceholder) {
+        this.recordConversationTurn({
+          id: `${eventId}-user`,
+          user_id: userId,
+          chat_id: chatId,
+          role: 'user',
+          content: trimmedTurn,
+          provider: 'telegram',
+          execution_plane: 'telegram-ingress',
+          created_at: now,
+        }, { inTransaction: true });
+      }
       return { activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays };
     });
+  }
+
+  recordConversationTurn(
+    { id = null, user_id, chat_id, role, content, provider = null, execution_plane = null, created_at = Date.now() } = {},
+    { inTransaction = false } = {},
+  ) {
+    const userId = String(user_id ?? '').trim().slice(0, 128);
+    const chatId = String(chat_id ?? '').trim().slice(0, 128);
+    if (!userId || !chatId) return { recorded: false, reason: 'missing_identity' };
+    if (role !== 'user' && role !== 'assistant') return { recorded: false, reason: 'invalid_role' };
+    const cleanContent = sanitizeConversationContent(content, this.sensitiveValues, 4000);
+    if (!cleanContent) return { recorded: false, reason: 'empty_content' };
+    const turnId = String(id || crypto.randomUUID()).slice(0, 160);
+    const safeProvider = provider ? String(provider).trim().slice(0, 80) : null;
+    const safePlane = execution_plane ? String(execution_plane).trim().slice(0, 80) : null;
+    const createdAt = Number.isFinite(Number(created_at)) ? Math.trunc(Number(created_at)) : Date.now();
+    const apply = () => {
+      const inserted = this.ctx.storage.sql.exec(
+        'INSERT OR IGNORE INTO conversation_turns(id,user_id,chat_id,role,content,provider,execution_plane,created_at) VALUES(?,?,?,?,?,?,?,?)',
+        turnId, userId, chatId, role, cleanContent, safeProvider, safePlane, createdAt,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM conversation_turns
+         WHERE user_id=? AND chat_id=?
+           AND id NOT IN (
+             SELECT id FROM conversation_turns
+             WHERE user_id=? AND chat_id=?
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?
+           )`,
+        userId, chatId, userId, chatId, MAX_CONVERSATION_TURNS_PER_CHAT,
+      );
+      return { recorded: inserted.rowsWritten > 0, id: turnId, user_id: userId, chat_id: chatId, role };
+    };
+    return inTransaction ? apply() : this.ctx.storage.transactionSync(apply);
+  }
+
+  getRecentConversationTurns(userId, chatId, limit = 8) {
+    const safeUserId = String(userId ?? '').trim().slice(0, 128);
+    const safeChatId = String(chatId ?? '').trim().slice(0, 128);
+    if (!safeUserId || !safeChatId) return [];
+    const safeLimit = clampInt(limit, 8, 1, MAX_CONVERSATION_TURNS_PER_CHAT);
+    return this.ctx.storage.sql.exec(
+      'SELECT role, content, provider, execution_plane, created_at FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      safeUserId, safeChatId, safeLimit,
+    ).toArray().reverse();
+  }
+
+  getCloudExecutionContext({ user_id, chat_id, task = '' } = {}) {
+    const userId = String(user_id ?? '').trim().slice(0, 128);
+    const chatId = String(chat_id ?? '').trim().slice(0, 128);
+    if (!userId || !chatId) return null;
+    const now = Date.now();
+    const clientProfile = this.ctx.storage.sql.exec(
+      'SELECT preferred_name, preferred_model, onboarding_stage, digest_enabled FROM client_profiles WHERE user_id=? AND chat_id=?',
+      userId, chatId,
+    ).toArray()[0] ?? null;
+    const telegramUser = this.ctx.storage.sql.exec(
+      'SELECT display_name, activity_status FROM telegram_users WHERE user_id=? AND chat_id=?',
+      userId, chatId,
+    ).toArray()[0] ?? null;
+    const userPref = this.ctx.storage.sql.exec(
+      'SELECT language, preferred_format FROM user_preferences WHERE channel=? AND user_id=?',
+      'telegram', userId,
+    ).toArray()[0] ?? null;
+    const interests = this.ctx.storage.sql.exec(
+      'SELECT topic, category, score, hit_count FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC, last_seen_at DESC LIMIT 6',
+      userId, chatId,
+    ).toArray();
+    const rawNotes = this.ctx.storage.sql.exec(
+      'SELECT memory_type, content, confidence_score, is_verified, created_at FROM client_memory_notes WHERE user_id=? AND chat_id=? AND (expires_at IS NULL OR expires_at>?) ORDER BY is_verified DESC, created_at DESC, confidence_score DESC LIMIT 6',
+      userId, chatId, now,
+    ).toArray();
+    const memoryNotes = rawNotes
+      .map(note => {
+        const clean = redactSensitiveText(sanitizeExtractedMemory(note.content, 400), this.sensitiveValues, 400).trim();
+        return clean ? { ...note, content: clean } : null;
+      })
+      .filter(Boolean);
+    const recentTurns = this.getRecentConversationTurns(userId, chatId, 6);
+    const profile = (clientProfile || telegramUser || userPref)
+      ? {
+          user_id: userId,
+          chat_id: chatId,
+          preferred_name: clientProfile?.preferred_name ? redactSensitiveText(clientProfile.preferred_name, this.sensitiveValues, 80) : null,
+          display_name: telegramUser?.display_name ? redactSensitiveText(telegramUser.display_name, this.sensitiveValues, 160) : null,
+          preferred_model: clientProfile?.preferred_model ?? null,
+          ...(userPref?.language ? { language: userPref.language } : {}),
+          ...(userPref?.preferred_format ? { preferred_format: userPref.preferred_format } : {}),
+        }
+      : null;
+    void task;
+    return {
+      profile,
+      interests,
+      memory_notes: memoryNotes,
+      recent_turns: recentTurns,
+    };
   }
 
   recordCrossChannelActivity(activity = {}, { inTransaction = false, nowMs = Date.now() } = {}) {
@@ -955,11 +1086,18 @@ export class BridgeState extends OAuthState {
     const earliestCloudRetry = this.controlMode() === 'RUNNING'
       ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND ${agentFilter} AND attempts<3`).toArray()[0]?.next_retry ?? null
       : null;
+    const cloudOnlySql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
+    const earliestUnclaimedLocal = this.controlMode() === 'RUNNING'
+      ? this.ctx.storage.sql.exec(
+          `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0`,
+        ).toArray()[0]?.oldest_queued ?? null
+      : null;
     const candidates = [now + MAINTENANCE_ALARM_MS];
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
     if (earliestLease != null) candidates.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) candidates.push(Math.max(now + 1000, earliestMuse + 1000));
     if (earliestCloudRetry != null) candidates.push(Math.max(now + 1000, earliestCloudRetry));
+    if (earliestUnclaimedLocal != null) candidates.push(Math.max(now + 1000, Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS));
     const desired = Math.min(...candidates);
     const prev = this._alarmChain ?? Promise.resolve();
     const next = prev.catch(() => {}).then(async () => {
@@ -1043,7 +1181,7 @@ export class BridgeState extends OAuthState {
     if (this.controlMode() !== 'RUNNING') return { scheduled: 0 };
     const connected = this.activeDaemonSockets(now).length;
     const rows = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0)))) ORDER BY updated_at,idempotency_key LIMIT 100`,
+      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0)))) ORDER BY updated_at,idempotency_key LIMIT 100`,
       now, connected,
     ).toArray();
     let scheduled = 0;
@@ -1053,9 +1191,25 @@ export class BridgeState extends OAuthState {
       const decision = { ...safeJsonParse(row.decision_json, {}), control_mode: 'RUNNING' };
       const stalledLocalRetry = row.status === 'retry_wait' && row.execution_plane === 'local-daemon' && connected === 0 && decision.fallback !== false;
       if (row.status === 'retry_wait' && Number(row.next_run_at || 0) > now && !stalledLocalRetry) continue;
-      if (row.target_agent === 'muse' || (!CLOUD_ONLY_TARGET_AGENTS.includes(row.target_agent) && row.execution_plane === 'local-daemon' && connected > 0 && !decision.fallback)) continue;
-      if (!isCloudEligible({ targetAgent: decision.target_agent || row.target_agent || 'auto', daemonsConnected: connected, env: this.env, fallback: Boolean(decision.fallback) })) continue;
-      tasks.push(runCloudExecutionForJob({ env: this.env, state: () => this, key: row.idempotency_key, decision, daemonsConnected: connected }));
+      const isCloudOnlyTarget = Boolean(row.target_agent && CLOUD_ONLY_TARGET_AGENTS.includes(row.target_agent));
+      const unclaimedLocalFailover = row.status === 'queued'
+        && row.execution_plane === 'local-daemon'
+        && !isCloudOnlyTarget
+        && row.target_agent !== 'muse'
+        && decision.fallback !== false
+        && (now - Number(row.updated_at || 0)) >= UNCLAIMED_LOCAL_FAILOVER_MS;
+      if (row.target_agent === 'muse' || (!isCloudOnlyTarget && row.execution_plane === 'local-daemon' && connected > 0 && !unclaimedLocalFailover)) continue;
+      const effectiveConnected = unclaimedLocalFailover ? 0 : connected;
+      const effectiveDecision = unclaimedLocalFailover ? { ...decision, fallback: decision.fallback ?? true } : decision;
+      if (!isCloudEligible({ targetAgent: effectiveDecision.target_agent || row.target_agent || 'auto', daemonsConnected: effectiveConnected, env: this.env, fallback: Boolean(effectiveDecision.fallback), forceCloudFallback: unclaimedLocalFailover })) continue;
+      tasks.push(runCloudExecutionForJob({
+        env: this.env,
+        state: () => this,
+        key: row.idempotency_key,
+        decision: effectiveDecision,
+        daemonsConnected: connected,
+        forceCloudFallback: unclaimedLocalFailover,
+      }));
       scheduled += 1;
     }
     if (tasks.length) this.ctx.waitUntil?.(Promise.allSettled(tasks));
@@ -1174,7 +1328,11 @@ export class BridgeState extends OAuthState {
 
     if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full) {
       if (targetAgent !== 'muse') this.broadcastJobAvailable(key, targetAgent);
-      this.ctx.waitUntil?.(this.scheduleMaintenance(timestamp, handoffExpiresAt ? handoffExpiresAt + 1000 : null).catch(() => {}));
+      const isCloudOnlyTarget = Boolean(targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent));
+      const failoverAt = (executionPlane === 'local-daemon' && !isCloudOnlyTarget && decision?.fallback !== false)
+        ? timestamp + UNCLAIMED_LOCAL_FAILOVER_MS
+        : null;
+      this.ctx.waitUntil?.(this.scheduleMaintenance(timestamp, handoffExpiresAt ? handoffExpiresAt + 1000 : failoverAt).catch(() => {}));
     }
     return outcome;
   }
@@ -1484,6 +1642,30 @@ export class BridgeState extends OAuthState {
           serializedOutput, exit_code, provider, plane, now, key,
         );
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: plane }, now);
+        const replyTargetStr = typeof (row.reply_target ?? storedDecision?.reply_target ?? storedPayload?.reply_target) === 'string'
+          ? (row.reply_target ?? storedDecision?.reply_target ?? storedPayload?.reply_target)
+          : '';
+        const tgMatch = /^telegram:([^:]+)/.exec(replyTargetStr);
+        const turnChatId = String(storedPayload?.chat_id ?? storedPayload?.media?.chat_id ?? storedDecision?.chat_id ?? tgMatch?.[1] ?? '').trim().slice(0, 128);
+        let turnUserId = String(storedPayload?.user_id ?? storedPayload?.media?.user_id ?? storedDecision?.user_id ?? '').trim().slice(0, 128);
+        if (!turnUserId && turnChatId) {
+          turnUserId = this.ctx.storage.sql.exec(
+            'SELECT user_id FROM telegram_users WHERE chat_id=? ORDER BY last_seen_at DESC LIMIT 1',
+            turnChatId,
+          ).toArray()[0]?.user_id ?? (tgMatch ? turnChatId : '');
+        }
+        if (turnUserId && turnChatId && output.trim()) {
+          this.recordConversationTurn({
+            id: `job-${key}-assistant`,
+            user_id: turnUserId,
+            chat_id: turnChatId,
+            role: 'assistant',
+            content: output,
+            provider,
+            execution_plane: plane,
+            created_at: now,
+          }, { inTransaction: true });
+        }
         return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
       }
       const terminalFailure = isTerminalFailure({ error, error_details, output, terminal });
