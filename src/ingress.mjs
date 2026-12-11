@@ -1,18 +1,18 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { hmacSha256Hex, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
-import { hasAnyMeshKey } from './cloud-executor.mjs';
+import { CLOUD_ONLY_TARGET_AGENTS, hasAnyMeshKey } from './cloud-executor.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
 const completionMaxBytes = 262144;
 const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
-const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'cohere', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh', 'muse']);
+const validTargetAgents = new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt', ...CLOUD_ONLY_TARGET_AGENTS]);
 const inboxModeMap = Object.freeze({
   solo: 'solo',
   router: 'router',
@@ -499,8 +499,10 @@ async function readBoundedBytes(response, limit) {
   return bytes;
 }
 
-async function getTelegramMediaBytes(fileId, env) {
-  if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return null;
+async function getTelegramMediaBytes(mediaOrFileId, env) {
+  const isMediaObject = mediaOrFileId && typeof mediaOrFileId === 'object';
+  const fileId = isMediaObject ? mediaOrFileId.file_id : mediaOrFileId;
+  if (!fileId || !env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return null;
   const token = String(env.TELEGRAM_BOT_TOKEN);
   const metaUrl = new URL(`https://api.telegram.org/bot${token}/getFile`);
   metaUrl.searchParams.set('file_id', fileId);
@@ -508,11 +510,27 @@ async function getTelegramMediaBytes(fileId, env) {
   const meta = metaResponse.ok && metaResponse.status < 300 ? await metaResponse.json().catch(() => null) : null;
   const filePath = meta?.result?.file_path;
   const size = Number(meta?.result?.file_size ?? 0);
-  const cap = 6 * 1024 * 1024;
+  const mediaType = isMediaObject ? mediaOrFileId.type : null;
+  const mimeType = isMediaObject ? String(mediaOrFileId.mime_type ?? '').toLowerCase() : '';
+  const cap = (mediaType === 'document' || mimeType === 'application/pdf') ? 8 * 1024 * 1024 : 6 * 1024 * 1024;
   if (typeof filePath !== 'string' || !/^[A-Za-z0-9_./-]{1,256}$/.test(filePath) || filePath.includes('..') || size > cap) return null;
   const fileUrl = new URL(`https://api.telegram.org/file/bot${token}/${filePath}`);
   if (fileUrl.origin !== 'https://api.telegram.org') return null;
-  return readBoundedBytes(await fetch(fileUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }), cap);
+  let currentUrl = fileUrl.toString();
+  let response = null;
+  for (let hop = 0; hop <= 3; hop += 1) {
+    response = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    const location = response.headers.get('location');
+    try { await response.body?.cancel?.(); } catch {}
+    if (!location || hop === 3) return null;
+    try {
+      currentUrl = assertPublicUrl(new URL(location, currentUrl).toString());
+    } catch {
+      return null;
+    }
+  }
+  return response ? readBoundedBytes(response, cap) : null;
 }
 
 function formatStickerDescription(media) {
@@ -529,7 +547,7 @@ async function processTelegramMedia(media, env) {
   if (media.type === 'sticker') {
     result.sticker_description = formatStickerDescription(media);
   }
-  const bytes = await getTelegramMediaBytes(media.file_id, env).catch(() => null);
+  const bytes = await getTelegramMediaBytes(media, env).catch(() => null);
   if (!bytes) {
     if (media.type === 'sticker') result.image_description = result.sticker_description;
     return result;
@@ -565,7 +583,7 @@ async function processTelegramMedia(media, env) {
     }
     if (!result.image_description && (media.thumbnail_file_id || media.thumb?.file_id || media.thumbnail?.file_id)) {
       const thumbId = media.thumbnail_file_id ?? media.thumb?.file_id ?? media.thumbnail?.file_id;
-      const thumbBytes = await getTelegramMediaBytes(thumbId, env).catch(() => null);
+      const thumbBytes = await getTelegramMediaBytes({ file_id: thumbId, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
         const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env);
         if (desc) result.image_description = desc;
@@ -1466,7 +1484,11 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof key !== 'string' || !key || body?.lease_token === undefined || body?.lease_token === null) {
       return Response.json({ error: 'job_id and lease_token are required' }, { status: 400 });
     }
-    const res = await state().heartbeatJob(key, { lease_token: body.lease_token, extend_seconds: body.extend_seconds ?? 180 });
+    const res = await state().heartbeatJob(key, {
+      lease_token: body.lease_token,
+      extend_seconds: body.extend_seconds ?? 180,
+      ...(body.lease_generation !== undefined ? { lease_generation: body.lease_generation } : {}),
+    });
     if (!res.ok) return Response.json({ error: res.error }, { status: 409 });
     return Response.json(res);
   }
@@ -1489,6 +1511,7 @@ export async function handleIngress(request, env, ctx = null) {
       error_details: body.error_details ?? null,
       provider: body.provider ?? null,
       lease_token: body.lease_token ?? null,
+      ...(body.lease_generation !== undefined ? { lease_generation: body.lease_generation } : {}),
       latency_ms: body.latency_ms ?? null,
       execution_plane: body.execution_plane ?? null,
     });
@@ -1722,10 +1745,12 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
-    const task = processTelegramUpdate(parsed.data, env, ctx, state);
-    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
-    else await task;
-    return Response.json({ ok: true });
+    try {
+      await processTelegramUpdate(parsed.data, env, ctx, state);
+      return Response.json({ ok: true });
+    } catch {
+      return Response.json({ error: 'State unavailable' }, { status: 503 });
+    }
   }
   if (request.method === 'POST' && path === '/email/release') {
     const hmacSecret = getWebhookHmacSecret(env);
@@ -1794,7 +1819,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const doState = state();
     const correlationId = typeof payload.correlation_id === 'string' && payload.correlation_id.trim() ? payload.correlation_id.trim() : key;
-    const fallback = isForwardedEmail ? false : Boolean(payload.fallback);
+    const fallback = isForwardedEmail ? (senderCheck.authorized && payload.fallback === true) : Boolean(payload.fallback);
     const decision = {
       mode,
       source: isForwardedEmail ? 'email-forwarder' : (prefix ? 'prefix-rule' : (payload.mode ? 'explicit-mode' : 'default')),
@@ -2034,6 +2059,7 @@ export async function handleIngress(request, env, ctx = null) {
       const modeRes = resolveUntrustedMode(prefix);
       const emailReplyTarget = emailSenderCheck.authorized && emailSenderCheck.sender ? `email:${emailSenderCheck.sender}` : null;
       const emailReplayKey = eventId.startsWith('email:') ? eventId : `email:${eventId}`;
+      const fallback = emailSenderCheck.authorized && payload.fallback === true;
       const decision = {
         mode: modeRes.mode,
         source: 'email-webhook',
@@ -2041,7 +2067,7 @@ export async function handleIngress(request, env, ctx = null) {
         task: text,
         autonomous_participation: true,
         untrusted_source: true,
-        fallback: false,
+        fallback,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(emailReplyTarget ? { reply_target: emailReplyTarget } : {}),
       };

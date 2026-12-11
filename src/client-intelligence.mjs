@@ -18,6 +18,8 @@ export const LIFE_CATEGORIES = Object.freeze([
   'General',
 ]);
 
+const LIFE_CATEGORY_BY_LOWER = new Map(LIFE_CATEGORIES.map(c => [c.toLowerCase(), c]));
+
 export const ACTIVITY_STATUSES = Object.freeze([
   'always_active',
   'regular',
@@ -515,11 +517,12 @@ function resolveInterestCategories(row) {
     const rawHitWeight = Number(item.hit_count ?? item.score ?? 1);
     const hitWeight = Number.isFinite(rawHitWeight) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, rawHitWeight)) : 0;
     const rawCat = String(item.category || '').trim();
+    const canonicalCat = LIFE_CATEGORY_BY_LOWER.get(rawCat.toLowerCase());
     const mappedLegacy = LEGACY_CATEGORY_MAP[rawCat.toLowerCase()];
     const topicCats = classifyLifeCategories(String(item.topic || ''));
     let chosen = 'General';
-    if (LIFE_CATEGORIES.includes(rawCat) && rawCat !== 'General') {
-      chosen = rawCat;
+    if (canonicalCat && canonicalCat !== 'General') {
+      chosen = canonicalCat;
     } else if (topicCats.length > 0 && topicCats[0] !== 'General') {
       chosen = topicCats[0];
     } else if (mappedLegacy) {
@@ -530,8 +533,9 @@ function resolveInterestCategories(row) {
 
   if (Array.isArray(row?.categories)) {
     for (const cat of row.categories) {
-      if (LIFE_CATEGORIES.includes(cat)) {
-        weights[cat] = Math.min(Number.MAX_SAFE_INTEGER, (weights[cat] || 0) + 1);
+      const canonicalCat = LIFE_CATEGORY_BY_LOWER.get(String(cat ?? '').trim().toLowerCase());
+      if (canonicalCat) {
+        weights[canonicalCat] = Math.min(Number.MAX_SAFE_INTEGER, (weights[canonicalCat] || 0) + 1);
       }
     }
   }
