@@ -14,11 +14,15 @@ const runSelfCheck = script => spawnSync(powershell, [
 ], { encoding: 'utf8', timeout: 30_000 });
 
 test('Claude runner self-check succeeds and read-only mode blocks Agent subagents', t => {
-  const result = runSelfCheck('claude');
   const source = readFileSync('scripts/run-claude-dpapi.ps1', 'utf8');
   assert.match(source, /\$disallowedTools\s*=\s*@\('Edit', 'Write', 'NotebookEdit', 'Bash', 'WebFetch', 'WebSearch'\)/);
   assert.match(source, /if \(-not \$AllowSubagents\) \{ \$disallowedTools \+= 'Agent' \}/);
   assert.match(source, /ForEach-Object\s*\{\s*\[Console\]::Out\.WriteLine\("\$_"\)\s*\[Console\]::Out\.Flush\(\)/);
+  if (process.platform !== 'win32') {
+    t.skip('PowerShell DPAPI runner self-check requires Windows host.');
+    return;
+  }
+  const result = runSelfCheck('claude');
   if (result.status !== 0 && /vaultPath=false|sync=false/.test(`${result.stdout}\n${result.stderr}`)) {
     t.skip('Self-check prerequisites unavailable in this sandbox (vault ACL or live-sync lock).');
     return;
@@ -27,7 +31,7 @@ test('Claude runner self-check succeeds and read-only mode blocks Agent subagent
   assert.match(result.stdout, /CLAUDE_RUNNER_SELFCHECK ok=true/);
 });
 
-test('DSH runner self-check succeeds before vault or launch processing', t => {
+test('DSH runner self-check succeeds before vault or launch processing', { skip: process.platform !== 'win32' }, t => {
   const result = runSelfCheck('dsh');
   if (result.status !== 0 && /vaultPath=false|sync=false/.test(`${result.stdout}\n${result.stderr}`)) {
     t.skip('Self-check prerequisites unavailable in this sandbox (vault ACL or live-sync lock).');
@@ -37,7 +41,7 @@ test('DSH runner self-check succeeds before vault or launch processing', t => {
   assert.match(result.stdout, /DSH_RUNNER_SELFCHECK ok=true/);
 });
 
-test('Muse runner self-check succeeds', t => {
+test('Muse runner self-check succeeds', { skip: process.platform !== 'win32' }, t => {
   const result = runSelfCheck('muse');
   if (result.status !== 0 && /vaultExists=false|syncOk=false|Timed out acquiring mutex|Access is denied/i.test(`${result.stdout}\n${result.stderr}`)) {
     t.skip('Self-check prerequisites unavailable in this sandbox (DPAPI ACL or live-sync lock).');
