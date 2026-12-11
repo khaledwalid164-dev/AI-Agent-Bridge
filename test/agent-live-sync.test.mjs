@@ -1,12 +1,12 @@
 ﻿import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteAndRename, runLiveSync } from '../scripts/agent-live-sync.mjs';
+import { atomicWriteAndRename, runLiveSync, withFileMutex } from '../scripts/agent-live-sync.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
@@ -54,6 +54,21 @@ test('atomicWriteAndRename retries transient Windows rename failures and cleans 
   assert.equal(await readFile(target, 'utf8'), 'complete state');
   assert.equal(attempts, 3);
   assert.deepEqual(waits, [40, 80]);
+});
+
+test('withFileMutex reclaims a stale lock owned by a dead PID without waiting for timeout', async t => {
+  const dir = mkdtempSync(path.join(tempRoot, 'live-sync-mutex-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, 'HANDOFF_LOG.md.lock');
+  writeFileSync(lockPath, JSON.stringify({ pid: 2_147_483_647, createdAt: Date.now(), harness: 'dsh' }));
+  const before = Date.now();
+  utimesSync(lockPath, before / 1000, before / 1000);
+
+  const startedAt = Date.now();
+  let ran = false;
+  await withFileMutex(lockPath, async () => { ran = true; }, { harness: 'codex' });
+  assert.equal(ran, true);
+  assert.ok(Date.now() - startedAt < 2_000, 'stale lock should be reclaimed promptly');
 });
 
 test('session-start writes LIVE_WORKSPACE_STATE json/md with key names only and no secrets', async t => {
