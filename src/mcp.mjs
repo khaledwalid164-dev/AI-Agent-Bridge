@@ -191,10 +191,33 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       muse: claimedPayload?.muse ?? null,
     };
     const executeCloud = typeof options?.executeOnCloud === 'function' ? options.executeOnCloud : executeOnCloud;
+    let healthMap = {};
+    try {
+      if (typeof doState.getProviderHealthMap === 'function') healthMap = await doState.getProviderHealthMap() ?? {};
+      else healthMap = await callBridgeState(env, '/provider-health');
+    } catch { healthMap = {}; }
+    const providerAttempts = [];
+    const recordHealth = async telemetry => {
+      const records = Array.isArray(telemetry) ? telemetry : [telemetry];
+      await Promise.allSettled(records.filter(item => item && (item.provider || item.ok !== undefined)).map(item => {
+        const record = {
+          provider: item.provider,
+          ok: Boolean(item.ok),
+          latency_ms: Math.max(0, Number(item.latency_ms ?? item.latencyMs) || 0),
+          cooldown_until: Math.max(0, Number(item.cooldown_until) || 0),
+          last_error: item.ok ? null : String(item.last_error ?? item.error ?? 'provider error').slice(0, 300),
+        };
+        return Promise.resolve().then(() => typeof doState.recordProviderHealth === 'function'
+          ? doState.recordProviderHealth(record)
+          : callBridgeState(env, '/provider-health', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(record) }));
+      }));
+    };
 
     try {
       const execResult = await executeCloud({
         env,
+        healthMap,
+        onProviderAttempt: attempt => { if (attempt && typeof attempt === 'object') providerAttempts.push(attempt); },
         job: {
           idempotency_key: key,
           mode: decision?.mode || 'router',
@@ -210,6 +233,9 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         leaseToken: claimed.lease_token,
         daemonsConnected: effectiveDaemonsConnected,
       });
+      const resultTelemetry = execResult?.telemetry ?? (execResult?.provider ? [{ provider: execResult.provider, ok: execResult.ok !== false, latency_ms: execResult.latency_ms ?? execResult.latencyMs ?? 0 }] : []);
+      const finalTelemetry = Array.isArray(resultTelemetry) ? resultTelemetry : [resultTelemetry];
+      await recordHealth([...providerAttempts, ...finalTelemetry.filter(item => !providerAttempts.some(attempt => attempt.provider === item?.provider && Boolean(attempt.ok) === Boolean(item?.ok)))]);
       if (!execResult) {
         await doState.completeJob(key, {
           ok: false,
@@ -283,6 +309,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       }
       return execResult;
     } catch (err) {
+      await recordHealth([...providerAttempts, ...(Array.isArray(err?.telemetry) ? err.telemetry : err?.provider ? [{ provider: err.provider, ok: false, latency_ms: err.latency_ms ?? 0, last_error: err?.message }] : [])]);
       const failPayload = {
         ok: false,
         error: err?.message ?? String(err),
