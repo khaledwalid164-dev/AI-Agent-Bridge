@@ -1,18 +1,13 @@
 import { classifyTaskRoute, executeLlmMeshCascade } from './llm-mesh.mjs';
+import { scheduleCloudExecutionIfEligible as scheduleCloudExecution } from './mcp.mjs';
+import { timingSafeEqual } from './security.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
-const constantTimeEqual = (a, b) => {
-  if (!a || !b || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-};
-
 export async function handleOpenClawChatCompletions(request, env = {}, ctx = null, state = null) {
   if (request.method !== 'POST') return json({ error: { message: 'Method not allowed', type: 'invalid_request_error' } }, 405);
   const token = bearer(request);
-  if (![env.BRIDGE_MASTER_TOKEN, env.CF_WEBHOOK_SHARED_SECRET].some(secret => constantTimeEqual(token, String(secret || '')))) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
+  if (![env.BRIDGE_MASTER_TOKEN, env.CF_WEBHOOK_SHARED_SECRET].some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(token, secret.trim()))) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
   if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.some(m => !m || typeof m.role !== 'string' || typeof m.content !== 'string')) return json({ error: { message: 'messages must be a non-empty array of role/content objects', type: 'invalid_request_error' } }, 400);
@@ -32,9 +27,9 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   return json(completion);
 }
 
-export async function handleOpenClawHookAgent(request, env = {}, ctx = null, state = null) {
-  const configured = String(env.OPENCLAW_HOOKS_TOKEN || '');
-  if (!configured || !constantTimeEqual(bearer(request), configured)) return json({ error: 'unauthorized' }, 401);
+export async function handleOpenClawHookAgent(request, env = {}, ctx = null, state = null, scheduleCloudExecutionIfEligible = scheduleCloudExecution) {
+  const configured = typeof env.OPENCLAW_HOOKS_TOKEN === 'string' ? env.OPENCLAW_HOOKS_TOKEN.trim() : '';
+  if (!configured || !timingSafeEqual(bearer(request), configured)) return json({ error: 'unauthorized' }, 401);
   if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
   const idempotencyKey = request.headers.get('Idempotency-Key')?.trim();
   if (!idempotencyKey || idempotencyKey.length > 200) return json({ error: 'valid Idempotency-Key required' }, 400);
@@ -42,11 +37,15 @@ export async function handleOpenClawHookAgent(request, env = {}, ctx = null, sta
   try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
   const task = typeof body?.message === 'string' ? body.message : typeof body?.task === 'string' ? body.task : '';
   if (!task.trim() || task.length > 20_000) return json({ error: 'message/task required' }, 400);
-  const mode = /\b(research|investigate|sources)\b/i.test(task) ? 'research' : 'router';
+  const mode = /\b(research|investigate|sources)\b/i.test(task) ? 'parallel-research' : 'router';
   const accessor = typeof state === 'function' ? state() : state;
   if (!accessor || typeof accessor.dispatchEvent !== 'function') return json({ error: 'dispatch_unavailable' }, 503);
   try {
     const result = await accessor.dispatchEvent(`openclaw:${idempotencyKey}`, 'openclaw', { task, session_key: null }, { mode, task, target_agent: 'llm-mesh', fallback: true, allowRequestSessionKey: false, idempotency_key: idempotencyKey });
+    if (result?.blocked || result?.status === 'blocked') return json({ error: 'blocked', idempotency_key: idempotencyKey }, 403);
+    if (result?.queue_full || result?.status === 'queue_full') return json({ error: 'queue_full', idempotency_key: idempotencyKey }, 429);
+    if (result?.conflict || result?.status === 'conflict') return json({ error: 'conflict', idempotency_key: idempotencyKey }, 409);
+    if (typeof scheduleCloudExecutionIfEligible === 'function') scheduleCloudExecutionIfEligible({ env, ctx, state: () => accessor, key: `openclaw:${idempotencyKey}`, decision: { mode, task, target_agent: 'llm-mesh', fallback: true }, dispatchResult: result });
     return json({ ok: true, idempotency_key: idempotencyKey, mode, result: result ?? null }, 202);
   } catch (error) { return json({ error: String(error?.message || 'dispatch_failed').slice(0, 256) }, 503); }
 }

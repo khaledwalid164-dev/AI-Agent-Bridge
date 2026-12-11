@@ -4,6 +4,7 @@ import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
 export const MUSE_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
+const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 
 export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'workers-ai',
@@ -146,7 +147,7 @@ const WORKERS_AI_MODELS = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ];
 
-async function runWorkersAiDirect({ env, task, startedAt, messages = null }) {
+async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null }) {
   if (!env.AI) throw new Error('Workers AI binding not configured');
   const errors = [];
   for (const model of WORKERS_AI_MODELS) {
@@ -160,7 +161,7 @@ async function runWorkersAiDirect({ env, task, startedAt, messages = null }) {
           { role: 'user', content: String(task) },
         ],
         max_tokens: 2500,
-      });
+      }, signal ? { signal } : undefined);
       const output = String(res?.response ?? res?.result?.response ?? '').trim();
       if (!output) {
         errors.push(`${model}: empty output`);
@@ -201,8 +202,8 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
     return Boolean(hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
   }
   const hasOfflineFallback = Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
-  if (['chat', 'research', 'ask', 'router', 'muse', 'multimodal'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
-  if (target === 'muse') return Boolean(hasOfflineFallback);
+  if (String(target).toLowerCase() === 'muse') return Boolean(forceCloudFallback || (daemonsConnected === 0 && hasOfflineFallback));
+  if (['chat', 'research', 'ask', 'router', 'multimodal'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
   if (target === 'goose') {
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
@@ -240,15 +241,16 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
   const research = cleanContextValue(userContext.openalex_research ?? await fetchOpenAlexContext({ query: task, env }), 1600);
   const staticSystem = 'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.';
-  const systemContent = buildCacheStablePrompt({ staticSystem, coreMemory: profile, retrievedDocs: research ? `Verified research references:\n${research}` : '' });
+  const systemContent = buildCacheStablePrompt({ staticSystem, retrievedDocs: research ? `Verified research references:\n${research}` : '' });
   const history = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12).flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];
     const content = cleanContextValue(turn.content, 3000);
     return content ? [{ role: turn.role, content }] : [];
   });
   const volatileContext = cleanContextValue(userContext.preferred_model, 120) ? `Preferred model: ${cleanContextValue(userContext.preferred_model, 120)}` : '';
-  const composedSystem = buildCacheStablePrompt({ staticSystem: systemContent, dynamicContext: volatileContext });
-  return [{ role: 'system', content: composedSystem }, ...history, { role: 'user', content: task }];
+  const untrustedContext = [profile, volatileContext].filter(Boolean).join('\n');
+  const userContent = untrustedContext ? `${task}\n\n<untrusted_user_context>\n${untrustedContext}\n</untrusted_user_context>` : task;
+  return [{ role: 'system', content: systemContent }, ...history, { role: 'user', content: userContent }];
 }
 
 function configuredCouncilProviders(env = {}) {
@@ -259,20 +261,28 @@ function configuredCouncilProviders(env = {}) {
   return providers;
 }
 
-async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt }) {
+async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages = null, signal = null }) {
   const configured = configuredCouncilProviders(env);
   if (configured.length < 2) return null;
   const providers = configured.slice(0, 2);
-  const messages = await buildEnrichedCloudMessages(job, { env });
-  const withTimeout = (promise, ms) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Council provider timed out')), ms);
-    promise.then(resolve, reject).finally(() => clearTimeout(timer));
+  messages ??= await buildEnrichedCloudMessages(job, { env });
+  const advisorMessages = [{ role: 'system', content: 'Cloud Council core model. Produce an accurate answer. Muse advisor role: add creative, proactive strategic insight. Instinct advisor role: preserve continuity, actionable next steps, and relevant cross-app context. Integrate both perspectives when available.' }, ...messages];
+  const calls = providers.map(async provider => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(new Error('Council provider timed out')), 7000);
+    const relayAbort = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', relayAbort, { once: true });
+    if (signal?.aborted) relayAbort();
+    const councilFetch = (url, init = {}) => fetchImpl(url, { ...init, signal: controller.signal });
+    try {
+      const operation = (async () => {
+        if (provider === 'gemini') return { ...(await executeAntigravityCloud({ prompt: advisorMessages.map(m => `${m.role}: ${m.content}`).join('\n\n'), mode: job.mode || 'council', env, fetchImpl: councilFetch })), provider: 'gemini' };
+        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages: advisorMessages, totalBudgetMs: 7000, timeoutMs: 7000, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal });
+        return runWorkersAiDirect({ env, task: job.task, startedAt, messages: advisorMessages, signal: controller.signal });
+      })();
+      return await Promise.race([operation, new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason || new Error('Council provider timed out')), { once: true }))]);
+    } finally { clearTimeout(timeout); signal?.removeEventListener('abort', relayAbort); }
   });
-  const calls = providers.map(async provider => withTimeout((async () => {
-    if (provider === 'gemini') return { ...(await executeAntigravityCloud({ prompt: messages.map(m => `${m.role}: ${m.content}`).join('\n\n'), mode: job.mode || 'council', env, fetchImpl })), provider: 'gemini' };
-    if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages, totalBudgetMs: 14_000, timeoutMs: 7000, max429Retries: 0, fetchImpl });
-    return runWorkersAiDirect({ env, task: messages.map(m => `${m.role}: ${m.content}`).join('\n\n'), startedAt });
-  })(), 7000));
   const settled = await Promise.allSettled(calls);
   const successes = settled.filter(item => item.status === 'fulfilled' && item.value?.output);
   if (!successes.length) return null;
@@ -281,6 +291,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt }) {
   const uniqueDrafts = [...new Map(drafts.map(draft => [draft.provider, draft])).values()];
   if (uniqueDrafts.length < 2) return uniqueDrafts[0];
   const synthesisTask = `Synthesize these independent drafts into one accurate, clear answer. Resolve disagreements carefully and preserve useful detail.\n\n${uniqueDrafts.map((draft, index) => `Draft ${index + 1} (${draft.provider}):\n${String(draft.output).slice(0, 6000)}`).join('\n\n')}`;
+  const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Council synthesis timed out')), ms))]);
   try {
     const synthesizer = uniqueDrafts.find(draft => draft.provider === 'gemini');
     if (synthesizer && env.GEMINI_API_KEY) {
@@ -296,6 +307,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt }) {
 }
 
 export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch }) {
+  if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const target = job.target_agent || 'auto';
   const startedAt = Date.now();
 
@@ -327,7 +339,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     const messages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
     if (route.preferMultiAgent && job.forceSingle !== true) {
       try {
-        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt });
+        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages });
         if (council) return council;
       } catch {}
     }

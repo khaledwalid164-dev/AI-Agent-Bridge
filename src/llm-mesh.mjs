@@ -250,7 +250,9 @@ function getMeshSecrets(env = {}) {
     env.BAZAARLINK_API_KEY, env.ORCAROUTER_API_KEY, env.UNOROUTER_API_KEY,
     env.AGNES_API_KEY, env.LONGCAT_API_KEY, env.CHEAPLLM_API_KEY, env.KILO_API_KEY,
     env.BRIDGE_MASTER_TOKEN,
-    env.CF_WEBHOOK_SHARED_SECRET,
+    env.CF_WEBHOOK_SHARED_SECRET, env.COHERE_API_KEY, env.OPENALEX_API_KEY,
+    env.OPENCLAW_HOOKS_TOKEN, env.GITHUB_WEBHOOK_SECRET, env.INSTINCT_WEBHOOK_SECRET,
+    env.SLACK_BOT_TOKEN, env.TELEGRAM_BOT_TOKEN, env.NOTION_TOKEN, env.LINEAR_API_KEY,
   ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 6);
 }
 
@@ -393,6 +395,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   temperature = 0.2,
   maxTokens = 2048,
   messages: suppliedMessages = null,
+  signal = null,
 } = {}) {
   if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
     throw createMeshError(`Provider ${providerId} is excluded by $0 zero-card policy`, {
@@ -438,7 +441,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
             ...(rawKey ? { authorization: `Bearer ${rawKey}` } : {}),
           },
           redirect: 'manual',
-          signal: AbortSignal.timeout(resolvedTimeout),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(resolvedTimeout)]) : AbortSignal.timeout(resolvedTimeout),
           body: JSON.stringify({
             model: selectedModel,
             messages: chatMessages,
@@ -525,6 +528,7 @@ export async function executeLlmMeshCascade({
   fetchImpl = fetch,
   timeoutMs = null,
   max429Retries = 2,
+  signal = null,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   random = Math.random,
   messages = null,
@@ -565,6 +569,7 @@ export async function executeLlmMeshCascade({
         fetchImpl,
         timeoutMs: Math.max(1000, Math.min(Number(timeoutMs ?? MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs ?? 8000), deadline - Date.now(), 8000)),
         max429Retries,
+        signal,
         sleep,
         random,
       });
@@ -589,8 +594,26 @@ export async function executeLlmMeshCascade({
 async function safeResponseBytes(response, cap = 128 * 1024) {
   const declared = Number(response.headers?.get?.('content-length'));
   if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit');
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > cap) throw new Error('Response exceeds size limit');
+  const reader = response.body?.getReader?.();
+  if (response.body == null) return new Uint8Array();
+  if (!reader) throw new Error('Response body is not safely readable');
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > cap) {
+        await reader.cancel('Response exceeds size limit').catch(() => {});
+        throw new Error('Response exceeds size limit');
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock?.(); }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   return bytes;
 }
 
@@ -602,10 +625,24 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
       if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
     } catch {}
   }
+  if (env.ENABLE_AI_HORDE !== '1') return { ok: false, error: 'image_provider_unavailable', bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   const url = assertMeshProviderUrl('https://aihorde.net/api/v2/generate/async', 'aihorde.net');
-  const response = await safeFetch(url, { method: 'POST', headers: { 'content-type': 'application/json', apikey: '0000000000' }, body: JSON.stringify({ prompt: String(prompt ?? ''), params: { n: 1, width: 512, height: 512 }, models: ['stable_diffusion'] }), signal: AbortSignal.timeout(8000) });
+  const response = await fetchImpl(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', apikey: '0000000000' }, body: JSON.stringify({ prompt: String(prompt ?? ''), params: { n: 1, width: 512, height: 512 }, models: ['stable_diffusion'] }), signal: AbortSignal.timeout(8000) });
   if (!response.ok) return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
-  return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType: response.headers.get('content-type') || 'image/png', provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  const contentType = response.headers.get('content-type') || '';
+  if (/^application\/json\b/i.test(contentType)) {
+    const metadata = await response.json().catch(() => null);
+    const image = metadata?.generation?.img;
+    if (typeof image === 'string' && image.length <= 12 * 1024 * 1024) {
+      try {
+        const bytes = Uint8Array.from(atob(image), char => char.charCodeAt(0));
+        if (bytes.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+      } catch {}
+    }
+    return { ok: false, error: 'async_image_pending', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  }
+  if (!/^image\//i.test(contentType)) return { ok: false, error: 'invalid_image_content_type', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
 }
 
 export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch } = {}) {
@@ -629,9 +666,10 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
   let current = String(url ?? '');
   try {
     current = assertPublicUrl(current);
-    if (env.JINA_READER_OPT_IN === '1') current = assertPublicUrl(`https://r.jina.ai/${current}`);
+    const useJina = env.JINA_READER_OPT_IN === '1' && typeof env.JINA_API_KEY === 'string' && env.JINA_API_KEY.trim();
+    if (useJina) current = assertPublicUrl(`https://r.jina.ai/${current}`);
     for (let hop = 0; hop <= 3; hop += 1) {
-      const response = await fetchImpl(current, { method: 'GET', redirect: 'manual', headers: { accept: 'text/html,text/plain,application/json' }, signal: AbortSignal.timeout(8000) });
+      const response = await fetchImpl(current, { method: 'GET', redirect: 'manual', headers: { accept: 'text/html,text/plain,application/json', ...(useJina && new URL(current).hostname === 'r.jina.ai' ? { authorization: `Bearer ${env.JINA_API_KEY.trim()}` } : {}) }, signal: AbortSignal.timeout(8000) });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         if (!location || hop === 3) throw new Error('Redirect limit exceeded');
