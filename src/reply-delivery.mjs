@@ -1,5 +1,151 @@
 import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, safeFetch } from './security.mjs';
 
+const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
+const TELEGRAM_RETRY_BUDGET_MS = 5000;
+const SLACK_MAX_CHARS = 39000;
+
+const MEDIA_METHODS = {
+  photo: 'sendPhoto',
+  sticker: 'sendSticker',
+  voice: 'sendVoice',
+  audio: 'sendAudio',
+  video: 'sendVideo',
+  document: 'sendDocument',
+};
+
+const MEDIA_MAX_BYTES = {
+  photo: 10 * 1024 * 1024,
+  sticker: 20 * 1024 * 1024,
+  voice: 20 * 1024 * 1024,
+  audio: 50 * 1024 * 1024,
+  video: 50 * 1024 * 1024,
+  document: 50 * 1024 * 1024,
+};
+
+function sleep(ms) {
+  return ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+function isTelegramReplyNotFoundError(res, json) {
+  return res.status === 400 && /message to be replied not found|replied message not found|reply_to_message_id/i.test(String(json?.description || ''));
+}
+
+function isTelegramThreadNotFoundError(res, json) {
+  return res.status === 400 && /message thread not found|thread not found|topic_deleted/i.test(String(json?.description || ''));
+}
+
+function parseTelegramRetryAfterMs(res, json) {
+  const raw = json?.parameters?.retry_after ?? res.headers?.get?.('retry-after');
+  const sec = Number(raw);
+  return Number.isFinite(sec) && sec >= 0 ? sec * 1000 : 500;
+}
+
+function attachTelegramDeliveryMeta(result, meta) {
+  Object.defineProperties(result, {
+    chunks_sent: { value: meta.chunks_sent, enumerable: false },
+    total_chunks: { value: meta.total_chunks, enumerable: false },
+    partial: { value: meta.partial, enumerable: false },
+    sent_message_ids: { value: meta.sent_message_ids, enumerable: false },
+    unknown_ambiguous_index: { value: meta.unknown_ambiguous_index, enumerable: false },
+  });
+  return result;
+}
+
+async function sendTelegramChunkWithFallback(env, basePayload, budget) {
+  const currentPayload = { ...basePayload };
+  let transientRetries = 0;
+
+  while (true) {
+    let telegramRes;
+    try {
+      telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(currentPayload),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        ambiguous: true,
+        error: String(error?.message || 'network_error').slice(0, 120),
+        threadRemoved: false,
+      };
+    }
+
+    const telegramJson = await telegramRes.json().catch(() => ({}));
+    if (telegramRes.ok && telegramJson?.ok === true) {
+      return {
+        ok: true,
+        ambiguous: false,
+        messageId: telegramJson?.result?.message_id ?? null,
+        threadRemoved: currentPayload.message_thread_id == null && basePayload.message_thread_id != null,
+      };
+    }
+
+    if (telegramRes.status === 429) {
+      const waitMs = parseTelegramRetryAfterMs(telegramRes, telegramJson);
+      if (transientRetries < TELEGRAM_MAX_TRANSIENT_RETRIES && waitMs <= budget.remainingMs) {
+        budget.remainingMs -= waitMs;
+        transientRetries += 1;
+        await sleep(waitMs);
+        continue;
+      }
+      return {
+        ok: false,
+        ambiguous: false,
+        error: telegramJson?.description || 'rate_limited',
+        threadRemoved: false,
+      };
+    }
+
+    if (telegramRes.status >= 500 && telegramRes.status <= 599) {
+      const waitMs = Math.min(150 * (transientRetries + 1), budget.remainingMs);
+      if (transientRetries < TELEGRAM_MAX_TRANSIENT_RETRIES && budget.remainingMs > 0) {
+        budget.remainingMs -= waitMs;
+        transientRetries += 1;
+        await sleep(waitMs);
+        continue;
+      }
+      return {
+        ok: false,
+        ambiguous: false,
+        error: telegramJson?.description || `http_${telegramRes.status}`,
+        threadRemoved: false,
+      };
+    }
+
+    // Specific 400 fallback ladder: preserve message_thread_id strictly unless thread itself is missing.
+    if (
+      currentPayload.parse_mode &&
+      telegramRes.status === 400 &&
+      !isTelegramReplyNotFoundError(telegramRes, telegramJson) &&
+      !isTelegramThreadNotFoundError(telegramRes, telegramJson)
+    ) {
+      delete currentPayload.parse_mode;
+      continue;
+    }
+
+    if (currentPayload.reply_to_message_id != null && isTelegramReplyNotFoundError(telegramRes, telegramJson)) {
+      delete currentPayload.reply_to_message_id;
+      delete currentPayload.allow_sending_without_reply;
+      continue;
+    }
+
+    if (currentPayload.message_thread_id != null && isTelegramThreadNotFoundError(telegramRes, telegramJson)) {
+      delete currentPayload.message_thread_id;
+      continue;
+    }
+
+    return {
+      ok: false,
+      ambiguous: false,
+      error: telegramJson?.description || (telegramRes.ok ? 'delivery_failed' : `http_${telegramRes.status}`),
+      threadRemoved: false,
+    };
+  }
+}
+
 export function envSecrets(env) {
   return Object.entries(env ?? {})
     .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
@@ -62,8 +208,15 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
   if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook|gmail):/i.test(replyTarget)) {
-    const emailStatus = await deliverEmailDigestWebhook({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus });
-    return { ...emailStatus, channel: 'email' };
+    let emailStatus = null;
+    try {
+      emailStatus = await deliverEmailDigestWebhook({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus });
+    } catch {
+      emailStatus = { delivered: false, channel: 'email', error: 'delivery_failed' };
+    }
+    if (emailStatus?.delivered || !env.INSTINCT_EMAIL_WEBHOOK) {
+      return { ...emailStatus, channel: 'email' };
+    }
   }
   
   if (replyTarget && /^https:/i.test(replyTarget)) {
@@ -138,20 +291,25 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     const threadId = threadPart || null;
     if (!chatId || !/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
-      if (ok && body?.media_reply && ['photo', 'sticker', 'voice', 'video', 'document'].includes(body.media_reply.kind)) {
+      if (ok && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, body.media_reply.caption ?? resultSummary);
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
       }
       // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
       const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${resultSummary}`);
+      const total_chunks = chunks.length;
+      const sent_message_ids = [];
+      let chunks_sent = 0;
+      let effectiveThreadId = threadId;
       const initialParseMode = body?.parse_mode || body?.options?.parse_mode || null;
-      for (let index = 0; index < chunks.length; index++) {
-        const text = chunks[index];
-        let currentPayload = {
+      const budget = { remainingMs: TELEGRAM_RETRY_BUDGET_MS };
+
+      for (let index = 0; index < total_chunks; index++) {
+        const basePayload = {
           chat_id: chatId,
-          text,
+          text: chunks[index],
           disable_web_page_preview: true,
-          ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+          ...(effectiveThreadId ? { message_thread_id: Number(effectiveThreadId) } : {}),
           ...(index === 0 && messageId ? {
             reply_to_message_id: Number(messageId),
             allow_sending_without_reply: true,
@@ -159,115 +317,160 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           ...(initialParseMode ? { parse_mode: initialParseMode } : {}),
         };
 
-        let telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(currentPayload),
-          signal: AbortSignal.timeout(8000),
-        });
-        let telegramJson = await telegramRes.json().catch(() => ({}));
-
-        // Fallback 1: parse_mode failure (e.g. can't parse entities / formatting error)
-        if ((!telegramRes.ok || telegramJson?.ok !== true) && currentPayload.parse_mode) {
-          delete currentPayload.parse_mode;
-          telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(currentPayload),
-            signal: AbortSignal.timeout(8000),
-          });
-          telegramJson = await telegramRes.json().catch(() => ({}));
+        const outcome = await sendTelegramChunkWithFallback(env, basePayload, budget);
+        if (outcome.ok) {
+          if (outcome.threadRemoved) effectiveThreadId = null;
+          chunks_sent += 1;
+          if (outcome.messageId != null) sent_message_ids.push(outcome.messageId);
+          continue;
         }
 
-        // Fallback 2: reply_to_message_id failure (e.g. message to be replied not found / deleted / synthetic)
-        if ((!telegramRes.ok || telegramJson?.ok !== true) && currentPayload.reply_to_message_id != null) {
-          delete currentPayload.reply_to_message_id;
-          delete currentPayload.allow_sending_without_reply;
-          telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(currentPayload),
-            signal: AbortSignal.timeout(8000),
-          });
-          telegramJson = await telegramRes.json().catch(() => ({}));
+        if (outcome.ambiguous) {
+          return {
+            delivered: false,
+            channel: 'telegram',
+            chunks_sent,
+            total_chunks,
+            partial: chunks_sent > 0,
+            sent_message_ids,
+            unknown_ambiguous_index: index,
+            error: outcome.error || 'ambiguous_delivery_failure',
+          };
         }
 
-        // Fallback 3: message_thread_id failure (e.g. message thread not found)
-        if ((!telegramRes.ok || telegramJson?.ok !== true) && currentPayload.message_thread_id != null) {
-          delete currentPayload.message_thread_id;
-          telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(currentPayload),
-            signal: AbortSignal.timeout(8000),
-          });
-          telegramJson = await telegramRes.json().catch(() => ({}));
+        let recovery_notice_sent;
+        if (chunks_sent > 0) {
+          recovery_notice_sent = false;
+          try {
+            const noticeText = `[Bridge] Partial reply: sent ${chunks_sent}/${total_chunks} parts; part ${index + 1} failed (${String(outcome.error || 'delivery_failed').slice(0, 100)}).`;
+            const noticePayload = {
+              chat_id: chatId,
+              text: noticeText,
+              disable_web_page_preview: true,
+              ...(effectiveThreadId ? { message_thread_id: Number(effectiveThreadId) } : {}),
+            };
+            const noticeRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(noticePayload),
+              signal: AbortSignal.timeout(5000),
+            });
+            const noticeJson = await noticeRes.json().catch(() => ({}));
+            recovery_notice_sent = Boolean(noticeRes.ok && noticeJson?.ok === true);
+          } catch {
+            recovery_notice_sent = false;
+          }
         }
 
-        if (!telegramRes.ok || telegramJson?.ok !== true) {
-          return { delivered: false, channel: 'telegram', chunks_sent: index };
-        }
+        return {
+          delivered: false,
+          channel: 'telegram',
+          chunks_sent,
+          total_chunks,
+          partial: chunks_sent > 0,
+          sent_message_ids,
+          unknown_ambiguous_index: null,
+          error: outcome.error || 'delivery_failed',
+          ...(recovery_notice_sent !== undefined ? { recovery_notice_sent } : {}),
+        };
       }
-      return { delivered: true, channel: 'telegram' };
+
+      return attachTelegramDeliveryMeta(
+        { delivered: true, channel: 'telegram' },
+        {
+          chunks_sent,
+          total_chunks,
+          partial: false,
+          sent_message_ids,
+          unknown_ambiguous_index: null,
+        }
+      );
     } catch {
-      return { delivered: false, channel: 'telegram' };
+      return {
+        delivered: false,
+        channel: 'telegram',
+        chunks_sent: 0,
+        total_chunks: 1,
+        partial: false,
+        sent_message_ids: [],
+        unknown_ambiguous_index: 0,
+        error: 'delivery_failed',
+      };
     }
   }
-  if (env.SLACK_BOT_TOKEN && (ok || replyTarget?.startsWith('slack:') || /^\d+\.\d+$/.test(replyTarget ?? ''))) {
+  const isExplicitSlack = /^slack:/i.test(trimmedTarget) || /^\d+\.\d+$/.test(trimmedTarget);
+  if (isExplicitSlack && !env.SLACK_BOT_TOKEN) {
+    return { delivered: false, channel: 'slack', error: 'missing_token' };
+  }
+  if (env.SLACK_BOT_TOKEN && (isExplicitSlack || !trimmedTarget)) {
     let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
     let threadTs;
-    if (replyTarget?.startsWith('slack:')) {
-      const [, ch, ts] = replyTarget.split(':');
+    if (/^slack:/i.test(trimmedTarget)) {
+      const [, ch, ts] = trimmedTarget.split(':');
       if (ch) channel = ch;
       if (ts) threadTs = ts;
-    } else if (replyTarget && /^\d+\.\d+$/.test(replyTarget)) {
-      threadTs = replyTarget;
+    } else if (trimmedTarget && /^\d+\.\d+$/.test(trimmedTarget)) {
+      threadTs = trimmedTarget;
     }
+    const fullText = ok
+      ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
+      : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}`;
+    const slackChunks = splitSlackReply(fullText);
     try {
-      const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          channel,
-          ...(threadTs ? { thread_ts: threadTs } : {}),
-          text: ok
-            ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
-            : `[Bridge ${jobStatus === 'retry_wait' ? 'retry scheduled' : 'failed'}] ${taskSummary}\n${resultSummary}`,
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-      const slackJson = await slackRes.json().catch(() => ({}));
-      return { delivered: Boolean(slackRes.ok && slackJson?.ok === true), channel: 'slack' };
+      for (let index = 0; index < slackChunks.length; index++) {
+        const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            channel,
+            ...(threadTs ? { thread_ts: threadTs } : {}),
+            text: slackChunks[index],
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const slackJson = await slackRes.json().catch(() => ({}));
+        if (!slackRes.ok || slackJson?.ok !== true) {
+          const errReason = slackJson?.error || (!slackRes.ok ? `http_${slackRes.status}` : null);
+          if (errReason) {
+            return {
+              delivered: false,
+              channel: 'slack',
+              error: errReason,
+              ...(index > 0 ? { chunks_sent: index, total_chunks: slackChunks.length } : {}),
+            };
+          }
+          return { delivered: false, channel: 'slack' };
+        }
+      }
+      return { delivered: true, channel: 'slack' };
     } catch {
-      return { delivered: false, channel: 'slack' };
+      return { delivered: false, channel: 'slack', error: 'delivery_failed' };
     }
   }
   return { delivered: false, channel: null };
 }
 
 export async function sendTelegramMedia(env, chatId, mediaResult, threadId = null, replyToMessageId = null, caption = '') {
-  const methods = { photo: 'sendPhoto', sticker: 'sendSticker', voice: 'sendVoice', video: 'sendVideo', document: 'sendDocument' };
   const kind = mediaResult?.kind;
-  if (!methods[kind] || !env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId))) return { delivered: false, error: 'invalid_media' };
+  const method = MEDIA_METHODS[kind];
+  if (!method || !env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId))) return { delivered: false, error: 'invalid_media' };
   const field = kind === 'photo' ? 'photo' : kind;
-  const payload = { chat_id: String(chatId), ...(threadId ? { message_thread_id: Number(threadId) } : {}), ...(replyToMessageId ? { reply_to_message_id: Number(replyToMessageId), allow_sending_without_reply: true } : {}) };
-  let init;
+  const maxBytes = MEDIA_MAX_BYTES[kind] ?? (20 * 1024 * 1024);
+
+  let resolvedBytes = null;
+  let resolvedContentType = mediaResult.contentType || 'application/octet-stream';
+  let resolvedUrl = null;
+
   if (mediaResult.bytes instanceof Uint8Array || mediaResult.bytes instanceof ArrayBuffer) {
     const bytes = mediaResult.bytes instanceof Uint8Array ? mediaResult.bytes : new Uint8Array(mediaResult.bytes);
-    if (bytes.byteLength > 20 * 1024 * 1024) return { delivered: false, error: 'media_too_large' };
-    const form = new FormData();
-    for (const [key, value] of Object.entries(payload)) form.append(key, String(value));
-    if (kind !== 'sticker' && caption) form.append('caption', String(caption).slice(0, 900));
-    const filename = String(mediaResult.filename || `${kind}.${kind === 'photo' ? 'jpg' : kind === 'voice' ? 'ogg' : kind === 'video' ? 'mp4' : 'bin'}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
-    form.append(field, new Blob([bytes], { type: String(mediaResult.contentType || 'application/octet-stream').slice(0,100) }), filename);
-    init = { method: 'POST', body: form, signal: AbortSignal.timeout(15000) };
+    if (bytes.byteLength > maxBytes) return { delivered: false, error: 'media_too_large' };
+    resolvedBytes = bytes;
   } else {
     let url;
     try { url = assertPublicUrl(mediaResult.url); } catch { return { delivered: false, error: 'invalid_media_url' }; }
     const host = new URL(url).hostname.toLowerCase();
     if (host === 'api.telegram.org' || host.endsWith('.telegram.org') || host === 't.me' || host.endsWith('.t.me') || host === 'telegram.me' || host.endsWith('.telegram.me')) return { delivered: false, error: 'invalid_media_url' };
     let current = url;
-    let mediaBytes = null;
     let fallbackToValidatedUrl = false;
     try {
       for (let hop = 0; hop <= 3; hop += 1) {
@@ -281,11 +484,12 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
         }
         if (!mediaResponse.ok) return { delivered: false, error: 'media_fetch_failed' };
         const declared = Number(mediaResponse.headers.get('content-length'));
-        if (Number.isFinite(declared) && declared > 20 * 1024 * 1024) return { delivered: false, error: 'media_too_large' };
+        if (Number.isFinite(declared) && declared > maxBytes) return { delivered: false, error: 'media_too_large' };
         const reader = mediaResponse.body?.getReader?.();
         if (!reader) {
-          mediaBytes = new Uint8Array(await mediaResponse.arrayBuffer());
-          if (mediaBytes.byteLength > 20 * 1024 * 1024) return { delivered: false, error: 'media_too_large' };
+          const arrBytes = new Uint8Array(await mediaResponse.arrayBuffer());
+          if (arrBytes.byteLength > maxBytes) return { delivered: false, error: 'media_too_large' };
+          resolvedBytes = arrBytes;
         } else {
           const chunks = [];
           let size = 0;
@@ -294,41 +498,111 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
               const { done, value } = await reader.read();
               if (done) break;
               size += value.byteLength;
-              if (size > 20 * 1024 * 1024) {
+              if (size > maxBytes) {
                 await reader.cancel('media_too_large').catch(() => {});
                 return { delivered: false, error: 'media_too_large' };
               }
               chunks.push(value);
             }
           } finally { reader.releaseLock?.(); }
-          mediaBytes = new Uint8Array(size);
+          const merged = new Uint8Array(size);
           let offset = 0;
-          for (const chunk of chunks) { mediaBytes.set(chunk, offset); offset += chunk.byteLength; }
+          for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+          resolvedBytes = merged;
         }
-        const responseType = mediaResponse.headers.get('content-type') || 'application/octet-stream';
-        return sendTelegramMedia(env, chatId, { ...mediaResult, url: undefined, bytes: mediaBytes, contentType: responseType }, threadId, replyToMessageId, caption);
+        resolvedContentType = mediaResponse.headers.get('content-type') || 'application/octet-stream';
+        break;
       }
     } catch (error) {
       if (/SSRF_BLOCKED|invalid URL/i.test(String(error?.message || error)) || current !== url || !/^https:\/\//i.test(current)) return { delivered: false, error: 'invalid_media_url' };
       fallbackToValidatedUrl = true;
     }
-    if (fallbackToValidatedUrl) {
-      payload[field] = current;
-      if (kind !== 'sticker' && caption) payload.caption = String(caption).slice(0, 900);
-      init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000) };
-    } else {
-      return { delivered: false, error: 'invalid_media_url' };
+    if (!resolvedBytes) {
+      if (fallbackToValidatedUrl) {
+        resolvedUrl = current;
+      } else {
+        return { delivered: false, error: 'invalid_media_url' };
+      }
     }
   }
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${methods[kind]}`, init);
+
+  const ext = kind === 'photo' ? 'jpg' : kind === 'voice' ? 'ogg' : kind === 'audio' ? 'mp3' : kind === 'video' ? 'mp4' : 'bin';
+  const filename = String(mediaResult.filename || `${kind}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+
+  const buildRequestInit = (useThreadId, useReplyToId) => {
+    const payload = {
+      chat_id: String(chatId),
+      ...(useThreadId != null ? { message_thread_id: Number(useThreadId) } : {}),
+      ...(useReplyToId != null ? { reply_to_message_id: Number(useReplyToId), allow_sending_without_reply: true } : {}),
+    };
+    if (resolvedBytes) {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(payload)) form.append(key, String(value));
+      if (kind !== 'sticker' && caption) form.append('caption', String(caption).slice(0, 900));
+      form.append(field, new Blob([resolvedBytes], { type: String(resolvedContentType).slice(0, 100) }), filename);
+      return { method: 'POST', body: form, signal: AbortSignal.timeout(15000) };
+    }
+    const jsonPayload = {
+      ...payload,
+      [field]: resolvedUrl,
+      ...(kind !== 'sticker' && caption ? { caption: String(caption).slice(0, 900) } : {}),
+    };
+    return { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(jsonPayload), signal: AbortSignal.timeout(15000) };
+  };
+
+  let useThreadId = threadId != null && threadId !== '' ? Number(threadId) : null;
+  let useReplyToId = replyToMessageId != null && replyToMessageId !== '' ? Number(replyToMessageId) : null;
+  let transientRetries = 0;
+  const budget = { remainingMs: TELEGRAM_RETRY_BUDGET_MS };
+
+  while (true) {
+    let response;
+    try {
+      response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, buildRequestInit(useThreadId, useReplyToId));
+    } catch {
+      return { delivered: false, error: 'delivery_failed' };
+    }
     const result = await response.json().catch(() => ({}));
     if (response.ok && result.ok === true) return { delivered: true };
-    if (replyToMessageId != null) {
-      return sendTelegramMedia(env, chatId, mediaResult, threadId, null, caption);
+
+    if (response.status === 429) {
+      const waitMs = parseTelegramRetryAfterMs(response, result);
+      if (transientRetries < TELEGRAM_MAX_TRANSIENT_RETRIES && waitMs <= budget.remainingMs) {
+        budget.remainingMs -= waitMs;
+        transientRetries += 1;
+        await sleep(waitMs);
+        continue;
+      }
+      return { delivered: false, error: result?.description || 'rate_limited' };
     }
+
+    if (response.status >= 500 && response.status <= 599) {
+      const waitMs = Math.min(150 * (transientRetries + 1), budget.remainingMs);
+      if (transientRetries < TELEGRAM_MAX_TRANSIENT_RETRIES && budget.remainingMs > 0) {
+        budget.remainingMs -= waitMs;
+        transientRetries += 1;
+        await sleep(waitMs);
+        continue;
+      }
+      return { delivered: false, error: result?.description || 'delivery_failed' };
+    }
+
+    if (useReplyToId != null && isTelegramReplyNotFoundError(response, result)) {
+      useReplyToId = null;
+      continue;
+    }
+
+    if (useThreadId != null && isTelegramThreadNotFoundError(response, result)) {
+      useThreadId = null;
+      continue;
+    }
+
     return { delivered: false, error: result?.description || 'delivery_failed' };
-  } catch { return { delivered: false, error: 'delivery_failed' }; }
+  }
+}
+
+export function splitSlackReply(text, maxChars = SLACK_MAX_CHARS, maxChunks = 6) {
+  return splitTelegramReply(text, Math.min(maxChars, 40000), maxChunks);
 }
 
 export function splitTelegramReply(text, maxChars = 3500, maxChunks = 6) {
