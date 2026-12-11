@@ -17,6 +17,8 @@ const HTTP_FALLBACKS = Object.freeze({
   gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', envKey: 'GEMINI_API_KEY', model: 'gemini-3.1-flash-lite-preview' },
   ovh: { baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', envKey: '', model: 'DeepSeek-V4.1-Flash-1017' },
   llm7: { baseUrl: 'https://api.llm7.io/v1', envKey: '', model: 'default' },
+  zai: { baseUrl: 'https://api.z.ai/api/paas/v4', envKey: 'ZAI_API_KEY', model: 'glm-4.7-flash' },
+  groq: { baseUrl: 'https://api.groq.com/openai/v1', envKey: 'GROQ_API_KEY', model: 'openai/gpt-oss-120b' },
 });
 const FALLBACK_OPT_INS = Object.freeze({ ovh: 'BRIDGE_ENABLE_OVH_FALLBACK', llm7: 'BRIDGE_ENABLE_LLM7_FALLBACK' });
 
@@ -27,6 +29,8 @@ export function getHttpFallbackProviders(env = process.env) {
   for (const name of ['ovh', 'llm7']) {
     if (env[FALLBACK_OPT_INS[name]] === '1') providers.push(name);
   }
+  if (String(env.ZAI_API_KEY ?? '').trim()) providers.push('zai');
+  if (String(env.GROQ_API_KEY ?? '').trim()) providers.push('groq');
   return providers;
 }
 
@@ -53,17 +57,30 @@ export async function runHttpFallback(task, { provider, env = process.env, fetch
 
 const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
-export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, ...options } = {}) {
+export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, overallTimeoutMs = 240_000, _deadlineAt, ...options } = {}) {
   if (typeof task !== 'string' || !task.trim()) throw new Error('task is required');
   if (task.length > 20_000) task = `${task.slice(0, 19_985)}\n[truncated]`;
+  const deadlineAt = _deadlineAt ?? (Date.now() + Math.max(1, Number(overallTimeoutMs) || 240_000));
+  const remainingTimeoutMs = () => Math.max(0, deadlineAt - Date.now());
+  const runWithinBudget = async (operation, label) => {
+    const remaining = remainingTimeoutMs();
+    if (remaining <= 0) throw new Error(`Local routing overall timeout exceeded during ${label}`);
+    let timer;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(operation),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Local routing overall timeout exceeded during ${label}`)), remaining); }),
+      ]);
+    } finally { clearTimeout(timer); }
+  };
   const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
     for (const candidate of ['chatgpt', 'goose', 'dsh']) {
       try {
         const result = executeProvider
-          ? await executeProvider(candidate, task, { mode, ...options })
-          : await routeLocalTask(task, { provider: candidate, mode, runner, ...options });
+          ? await runWithinBudget(() => executeProvider(candidate, task, { mode, ...options, timeoutMs: remainingTimeoutMs() }), candidate)
+          : await runWithinBudget(() => routeLocalTask(task, { provider: candidate, mode, runner, ...options, timeoutMs: remainingTimeoutMs(), overallTimeoutMs, _deadlineAt: deadlineAt }), candidate);
         if (result.status === 'succeeded') return result;
         if (result.status === 'blocked' && mode !== 'builder-reviewer') return result;
         if (result.status === 'blocked' && (candidate === 'chatgpt' || candidate === 'codex')) return result;
@@ -76,14 +93,14 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       for (const fallback of getHttpFallbackProviders(options.env ?? process.env)) {
         try {
           const result = options.executeHttpFallback
-            ? await options.executeHttpFallback(fallback, task, options)
-            : await runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: options.timeoutMs });
+            ? await runWithinBudget(() => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingTimeoutMs() }), fallback)
+            : await runWithinBudget(() => runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: remainingTimeoutMs() }), fallback);
           if (result?.status === 'succeeded') return result;
           failures.push(`${fallback}: ${result?.error ?? result?.reason ?? 'failed'}`);
         } catch (error) {
           failures.push(`${fallback}: ${sanitizeProviderError(error?.message ?? error, [
-            options.env?.BRIDGE_SECRET, options.env?.BRIDGE_MASTER_TOKEN, options.env?.FREELLMAPI_UNIFIED_KEY, options.env?.GEMINI_API_KEY,
-            process.env.BRIDGE_SECRET, process.env.BRIDGE_MASTER_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.GEMINI_API_KEY,
+            options.env?.BRIDGE_SECRET, options.env?.BRIDGE_MASTER_TOKEN, options.env?.FREELLMAPI_UNIFIED_KEY, options.env?.GEMINI_API_KEY, options.env?.ZAI_API_KEY, options.env?.GROQ_API_KEY,
+            process.env.BRIDGE_SECRET, process.env.BRIDGE_MASTER_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.GROQ_API_KEY,
           ])}`);
         }
       }
@@ -102,7 +119,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
     if (canonical === 'muse') {
       if (typeof options.executeMuse === 'function') {
-        const res = await options.executeMuse(task, { mode, readOnly: isReadOnly, ...options });
+        const res = await runWithinBudget(() => options.executeMuse(task, { mode, readOnly: isReadOnly, ...options, timeoutMs: remainingTimeoutMs() }), 'muse');
         if (res?.status === 'succeeded') return { ...res, provider: res.provider ?? 'muse' };
         const err = new Error(res?.error ?? 'muse execution failed');
         err.cloudFailoverEligible = mode !== 'builder-reviewer';
@@ -130,8 +147,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       if (String(museEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim()) {
         try {
           const res = options.executeHttpFallback
-            ? await options.executeHttpFallback('freellmapi', task, { ...options, env: museEnv })
-            : await runHttpFallback(task, { provider: 'freellmapi', env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: options.timeoutMs });
+            ? await runWithinBudget(() => options.executeHttpFallback('freellmapi', task, { ...options, env: museEnv, timeoutMs: remainingTimeoutMs() }), 'freellmapi')
+            : await runWithinBudget(() => runHttpFallback(task, { provider: 'freellmapi', env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingTimeoutMs() }), 'freellmapi');
           if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
           museFailures.push(`freellmapi: ${res?.error ?? 'failed'}`);
         } catch (err) {
@@ -140,9 +157,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
       for (const localRunner of ['dsh', 'claude-code']) {
         try {
-          const res = localRunner === 'dsh'
-            ? await runDshHarness(task, { mode, ...options, env: museEnv })
-            : await runClaudeCode(task, { mode, ...options, env: museEnv });
+          const res = await runWithinBudget(() => localRunner === 'dsh'
+            ? runDshHarness(task, { mode, ...options, timeoutMs: remainingTimeoutMs(), env: museEnv })
+            : runClaudeCode(task, { mode, ...options, timeoutMs: remainingTimeoutMs(), env: museEnv }), localRunner);
           if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
           museFailures.push(`${localRunner}: ${res?.error ?? 'failed'}`);
         } catch (err) {
@@ -152,8 +169,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       for (const fallback of getHttpFallbackProviders(museEnv).filter(name => name !== 'freellmapi')) {
         try {
           const res = options.executeHttpFallback
-            ? await options.executeHttpFallback(fallback, task, { ...options, env: museEnv })
-            : await runHttpFallback(task, { provider: fallback, env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: options.timeoutMs });
+            ? await runWithinBudget(() => options.executeHttpFallback(fallback, task, { ...options, env: museEnv, timeoutMs: remainingTimeoutMs() }), fallback)
+            : await runWithinBudget(() => runHttpFallback(task, { provider: fallback, env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingTimeoutMs() }), fallback);
           if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
           museFailures.push(`${fallback}: ${res?.error ?? 'failed'}`);
         } catch (err) {

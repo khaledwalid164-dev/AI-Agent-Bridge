@@ -17,7 +17,7 @@ const DEFAULT_WORKTREE_DIR = process.env.BRIDGE_WORKTREE_DIR ?? 'E:\\AI-Workspac
 const DEFAULT_TEMP_DIR = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
 const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
 
-export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b/im;
+export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^\s*CRITICAL(?:[_ -]+)FAILURE\s*:|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b/im;
 const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|local execution helper exited|before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
 
 function assertValidOutput(providerName, stdout, stderr = '') {
@@ -32,7 +32,8 @@ function assertValidOutput(providerName, stdout, stderr = '') {
 }
 
 export function codexArgs(_task, mode = 'ask') {
-  if (mode === 'builder-reviewer' || (process.env.BRIDGE_ALLOW_WRITE === '1' && !['ask', 'solo', 'router', 'parallel-research'].includes(mode))) {
+  const readOnlyModes = new Set(['ask', 'solo', 'router', 'parallel-research', 'plan', 'review', 'council', 'autonomous-pipeline']);
+  if (!readOnlyModes.has(mode) && (mode === 'builder-reviewer' || process.env.BRIDGE_ALLOW_WRITE === '1')) {
     return [...CODEX_CAP_ARGS, 'exec', '--skip-git-repo-check', '-'];
   }
   return [...CODEX_CAP_ARGS, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];

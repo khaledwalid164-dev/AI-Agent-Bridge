@@ -21,7 +21,7 @@ const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khale
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
-const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
+const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL(?:[_ -]+)FAILURE|ERROR_CODE)\s*:\s*\S/im;
 const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'plan', 'review']);
 
 const INTERNAL_BANNER_PREFIX_RE = /^(?:\s*\[(?:Cloud fallback|Local fallback|Bridge fallback|Fallback|Bridge|Router|Provider|Route|System|Internal|Debug)\s*:[^\]]*\]\s*)+/i;
