@@ -1,4 +1,72 @@
 const MAX_REPAIR_ATTEMPTS = 3;
+export const DEFAULT_LOCK_TTL_MS = 30 * 60 * 1000;
+
+function parseTimestampMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  if (typeof value === 'string' && value.trim()) return Date.parse(value);
+  return NaN;
+}
+
+/**
+ * Return true only when an ACTIVE_LOCKS entry is definitively stale:
+ * `expiresAt`/`expires_at` is in the past and (when anchored) older than TTL.
+ */
+export function isActiveLockStale(lock, { nowMs = Date.now(), ttlMs = DEFAULT_LOCK_TTL_MS } = {}) {
+  if (!lock || typeof lock !== 'object') return false;
+  const expMs = parseTimestampMs(lock.expiresAt ?? lock.expires_at);
+  const baseMs = parseTimestampMs(lock.updatedAt ?? lock.updated_at ?? lock.createdAt ?? lock.created_at);
+
+  if (Number.isFinite(expMs)) {
+    if (expMs >= nowMs) return false;
+    return Number.isFinite(baseMs) ? (nowMs - baseMs) > ttlMs : true;
+  }
+  if (Number.isFinite(baseMs)) return (nowMs - baseMs) > ttlMs;
+  return false;
+}
+
+/**
+ * Partition ACTIVE_LOCKS.json into active and stale entries without mutating files.
+ */
+export function inspectActiveLocks(rawJson, { nowMs = Date.now(), ttlMs = DEFAULT_LOCK_TTL_MS } = {}) {
+  if (!String(rawJson ?? '').trim()) {
+    return { valid: true, empty: true, isArrayWrapper: false, parsed: null, totalCount: 0, activeCount: 0, staleCount: 0, kept: [], expired: [] };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { valid: false, error: 'corrupt_active_locks_json', totalCount: 0, activeCount: 0, staleCount: 0, kept: [], expired: [] };
+  }
+
+  const isArrayWrapper = Array.isArray(parsed);
+  const locks = isArrayWrapper ? parsed : (parsed && typeof parsed === 'object' && Array.isArray(parsed.locks) ? parsed.locks : null);
+  if (!locks) {
+    return { valid: false, error: 'invalid_active_locks_shape', totalCount: 0, activeCount: 0, staleCount: 0, kept: [], expired: [] };
+  }
+
+  const kept = [];
+  const expired = [];
+  for (const lock of locks) {
+    if (isActiveLockStale(lock, { nowMs, ttlMs })) expired.push(lock);
+    else kept.push(lock);
+  }
+  return { valid: true, empty: false, isArrayWrapper, parsed, totalCount: locks.length, activeCount: kept.length, staleCount: expired.length, kept, expired };
+}
+
+/**
+ * Classify local FreeLLMAPI loopback health and whether safe detached restart is allowed.
+ */
+export function classifyFreeLlmApiHealth({ healthy, status = 'offline', scriptExists = false, canRestart = process.platform === 'win32' } = {}) {
+  if (healthy) return null;
+  const repairable = Boolean(scriptExists && canRestart);
+  return {
+    id: 'freellmapi_stopped',
+    repairable,
+    detail: repairable
+      ? `FreeLLMAPI loopback health probe failed (${status}); safe detached restart available`
+      : `FreeLLMAPI loopback health probe failed (${status}); restart script unavailable or disabled`,
+  };
+}
 
 export function buildBridgeStatusRequest(secret) {
   if (typeof secret !== 'string' || !secret) throw new Error('Bridge credential is required');
@@ -59,6 +127,7 @@ export async function runSelfHeal({ mode = 'check', probe, repairs = {}, maxAtte
     status: snapshot.ok ? (actions.length ? 'repaired' : 'pass') : 'needs_action',
     attempts: actions.length ? Math.max(...actions.map(action => action.attempt)) : 0,
     failures: snapshot.failures ?? [],
+    ...(Array.isArray(snapshot.warnings) ? { warnings: snapshot.warnings } : {}),
     data: snapshot.data ?? null,
     actions,
   };
