@@ -53,11 +53,15 @@ function safeJsonParse(raw, fallback = null) {
   try {
     return JSON.parse(raw);
   } catch {
-    return raw;
+    return fallback;
   }
 }
 
+const PROTOTYPE_POISON_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const ONBOARDING_STAGES = new Set(['new', 'awaiting_name', 'named', 'active']);
+
 function clampInt(value, fallback, min, max) {
+  if (value === null || value === undefined || value === '') return fallback;
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(n)));
@@ -769,7 +773,9 @@ export class BridgeState extends OAuthState {
 
   async fetch(request) {
     const url = new URL(request.url);
-    const internalAuth = Boolean(this.env.CF_WEBHOOK_SHARED_SECRET) && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`);
+    const authHeader = request.headers.get('authorization') || '';
+    const internalAuth = [this.env.CF_WEBHOOK_SHARED_SECRET, this.env.BRIDGE_MASTER_TOKEN]
+      .some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(authHeader, `Bearer ${secret.trim()}`));
     if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report'].includes(url.pathname)) {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readJsonBody = async () => { try { return await request.json(); } catch { return {}; } };
@@ -783,13 +789,61 @@ export class BridgeState extends OAuthState {
       }
       if (url.pathname === '/clients/profile') {
         if (request.method === 'GET') return Response.json(this.getClientProfile(url.searchParams.get('user_id'), url.searchParams.get('chat_id')) ?? {});
-        if (request.method === 'POST') return Response.json(this.upsertClientProfile(await readJsonBody()));
+        if (request.method === 'POST') {
+          try {
+            return Response.json(this.upsertClientProfile(await readJsonBody()));
+          } catch (err) {
+            return Response.json({ error: err?.message || 'invalid_client_profile' }, { status: 400 });
+          }
+        }
       }
       if (url.pathname === '/clients/plans') {
-        if (request.method === 'GET') return Response.json(this.listClientPlans(url.searchParams.get('user_id'), url.searchParams.get('chat_id')));
-        if (request.method === 'POST') return Response.json(this.addClientPlan(await readJsonBody()));
+        if (request.method === 'GET') {
+          return Response.json({
+            plans: this.listClientPlans({
+              user_id: url.searchParams.get('user_id'),
+              chat_id: url.searchParams.get('chat_id'),
+              status: url.searchParams.get('status'),
+              limit: url.searchParams.get('limit'),
+            }),
+          });
+        }
+        if (request.method === 'POST') {
+          try {
+            return Response.json(this.addClientPlan(await readJsonBody()), { status: 201 });
+          } catch (err) {
+            return Response.json({ error: err?.message || 'invalid_client_plan' }, { status: 400 });
+          }
+        }
       }
-      if (url.pathname === '/analytics/report' && request.method === 'GET') return Response.json(renderClientAnalyticsReport(this.getTelegramUserAnalytics({ activity_status: url.searchParams.get('activity_status'), topic: url.searchParams.get('topic'), limit: url.searchParams.get('limit') })));
+      if (url.pathname === '/analytics/report' && request.method === 'GET') {
+        const format = String(url.searchParams.get('format') || 'json').toLowerCase();
+        const report = this.getAnalyticsReport({
+          activity_status: url.searchParams.get('activity_status'),
+          topic: url.searchParams.get('topic'),
+          limit: url.searchParams.get('limit'),
+          user_id: url.searchParams.get('user_id'),
+        });
+        if (format === 'svg') {
+          return new Response(report?.svg_chart || '', {
+            status: 200,
+            headers: {
+              'content-type': 'image/svg+xml; charset=utf-8',
+              'content-security-policy': "default-src 'none'; sandbox",
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'no-store',
+            },
+          });
+        }
+        if (format === 'mermaid') {
+          const mermaid = [report?.mermaid_pie, report?.mermaid_activity_bar].filter(Boolean).join('\n\n');
+          return new Response(mermaid, {
+            status: 200,
+            headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+          });
+        }
+        return Response.json(report, { headers: { 'cache-control': 'no-store' } });
+      }
     }
     if (url.pathname.startsWith('/analytics/') && !['/analytics/users', '/analytics/report'].includes(url.pathname) && !/^\/analytics\/users\/[^/]+$/.test(url.pathname)) {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
@@ -814,7 +868,8 @@ export class BridgeState extends OAuthState {
         if (!userId) return Response.json({ error: 'invalid_user_or_channel' }, { status: 400 });
         const merged = { ...(body.preferences && typeof body.preferences === 'object' ? body.preferences : {}), ...body };
         if (typeof body.mute === 'string' && body.mute.trim()) {
-          const existingMuted = safeJsonParse(this.ctx.storage.sql.exec('SELECT muted_topics_json FROM user_preferences WHERE channel=? AND user_id=?', channel, userId).toArray()[0]?.muted_topics_json, []);
+          const parsedExistingMuted = safeJsonParse(this.ctx.storage.sql.exec('SELECT muted_topics_json FROM user_preferences WHERE channel=? AND user_id=?', channel, userId).toArray()[0]?.muted_topics_json, []);
+          const existingMuted = Array.isArray(parsedExistingMuted) ? [...parsedExistingMuted] : [];
           const muteTopic = body.mute.trim().toLowerCase().slice(0, 120);
           if (!existingMuted.includes(muteTopic)) existingMuted.push(muteTopic);
           merged.muted_topics_json = JSON.stringify(existingMuted);
@@ -822,7 +877,14 @@ export class BridgeState extends OAuthState {
         const values = PREFERENCE_FIELDS.map(field => merged[field] ?? null);
         if (values[2] != null && !['concise','detailed','bullets','audio'].includes(values[2])) return Response.json({ error: 'invalid_preferred_format' }, { status: 400 });
         if (values[3] != null) values[3] = Number(Boolean(values[3]));
-        if (values[5] != null && typeof values[5] !== 'string') values[5] = JSON.stringify(values[5]);
+        if (values[5] != null) {
+          const parsedMuted = typeof values[5] === 'string' ? safeJsonParse(values[5], null) : values[5];
+          if (!Array.isArray(parsedMuted) || !parsedMuted.every(item => typeof item === 'string')) {
+            return Response.json({ error: 'invalid_muted_topics' }, { status: 400 });
+          }
+          const normalizedMuted = [...new Set(parsedMuted.map(item => item.trim().toLowerCase().slice(0, 120)).filter(Boolean))];
+          values[5] = JSON.stringify(normalizedMuted);
+        }
         this.ctx.storage.sql.exec(`INSERT INTO user_preferences(channel,user_id,language,preferred_channel,preferred_format,proactive_opt_in,quiet_hours_utc,muted_topics_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(excluded.language,user_preferences.language),preferred_channel=COALESCE(excluded.preferred_channel,user_preferences.preferred_channel),preferred_format=COALESCE(excluded.preferred_format,user_preferences.preferred_format),proactive_opt_in=COALESCE(excluded.proactive_opt_in,user_preferences.proactive_opt_in),quiet_hours_utc=COALESCE(excluded.quiet_hours_utc,user_preferences.quiet_hours_utc),muted_topics_json=COALESCE(excluded.muted_topics_json,user_preferences.muted_topics_json),updated_at=excluded.updated_at`, channel, userId, ...values, new Date().toISOString());
         if (body.feedback) {
           const fb = typeof body.feedback === 'string' ? { action: body.feedback } : body.feedback;
@@ -848,7 +910,8 @@ export class BridgeState extends OAuthState {
           if (!rec) return Response.json({ error: 'not_found' }, { status: 404 });
           if (action === 'mute') {
             const row = this.ctx.storage.sql.exec('SELECT muted_topics_json FROM user_preferences WHERE channel=? AND user_id=?', channel,userId).toArray()[0];
-            const muted = safeJsonParse(row?.muted_topics_json, []);
+            const parsedMuted = safeJsonParse(row?.muted_topics_json, []);
+            const muted = Array.isArray(parsedMuted) ? [...parsedMuted] : [];
             if (!muted.includes(rec.topic)) muted.push(rec.topic);
             this.ctx.storage.sql.exec('INSERT INTO user_preferences(channel,user_id,muted_topics_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET muted_topics_json=excluded.muted_topics_json,updated_at=excluded.updated_at', channel,userId,JSON.stringify(muted),new Date().toISOString());
           }
@@ -873,7 +936,7 @@ export class BridgeState extends OAuthState {
       }
     }
     if (url.pathname === '/analytics/users' && request.method === 'GET') {
-      if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
+      if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const activity_status = url.searchParams.get('activity_status');
       const topic = url.searchParams.get('topic');
       const limit = url.searchParams.get('limit');
@@ -881,11 +944,18 @@ export class BridgeState extends OAuthState {
     }
     const profileMatch = url.pathname.match(/^\/analytics\/users\/([^/]+)$/);
     if (profileMatch && request.method === 'GET') {
-      if (!this.env.CF_WEBHOOK_SHARED_SECRET || !timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${this.env.CF_WEBHOOK_SHARED_SECRET}`)) return new Response('Unauthorized', { status: 401 });
-      const profile = this.getTelegramUserProfile(decodeURIComponent(profileMatch[1]));
+      if (!internalAuth) return new Response('Unauthorized', { status: 401 });
+      let decodedUserId;
+      try {
+        decodedUserId = decodeURIComponent(profileMatch[1]);
+      } catch {
+        return Response.json({ error: 'invalid_user_id' }, { status: 400 });
+      }
+      const profile = this.getTelegramUserProfile(decodedUserId);
       return profile ? Response.json(profile) : Response.json({ error: 'not_found' }, { status: 404 });
     }
     if (url.pathname === '/ws/daemon' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const active = this.activeDaemonSockets();
       while (active.length >= MAX_DAEMON_WS) {
         const oldest = active.shift();
@@ -926,27 +996,117 @@ export class BridgeState extends OAuthState {
   getClientProfile(userId, chatId) { return this.ctx.storage.sql.exec('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', String(userId || '').slice(0,128), String(chatId || '').slice(0,128)).toArray()[0] ?? null; }
 
   upsertClientProfile(profile = {}) {
-    const userId = String(profile.user_id || '').slice(0,128), chatId = String(profile.chat_id || '').slice(0,128);
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('invalid client profile');
+    const userId = String(profile.user_id || '').trim().slice(0, 128);
+    const chatId = String(profile.chat_id || '').trim().slice(0, 128);
     if (!userId || !chatId) throw new Error('user_id and chat_id are required');
     const now = Date.now();
     const current = this.getClientProfile(userId, chatId);
-    const fields = ['preferred_name','preferred_model','first_use_notified_at','onboarding_stage','digest_enabled','digest_cadence_hours','timezone_offset_min','last_digest_at'];
-    const values = fields.map(key => profile[key] ?? current?.[key] ?? (key === 'onboarding_stage' ? 'new' : key === 'digest_enabled' ? 1 : key === 'digest_cadence_hours' ? 24 : key === 'timezone_offset_min' ? 0 : null));
+
+    let preferredName = current?.preferred_name ?? null;
+    if (profile.preferred_name !== undefined) {
+      if (profile.preferred_name === null || profile.preferred_name === '') preferredName = null;
+      else if (typeof profile.preferred_name !== 'string') throw new Error('invalid preferred_name');
+      else {
+        const cleanedName = sanitizeExtractedMemory(profile.preferred_name, 80)
+          .replace(/[\u0000-\u001F\u007F]/g, '')
+          .trim()
+          .slice(0, 80);
+        preferredName = cleanedName || null;
+      }
+    }
+
+    let preferredModel = current?.preferred_model ?? null;
+    if (profile.preferred_model !== undefined) {
+      if (profile.preferred_model === null || profile.preferred_model === '') preferredModel = null;
+      else {
+        const modelStr = typeof profile.preferred_model === 'string' ? profile.preferred_model.trim() : '';
+        if (!modelStr || modelStr.length > 120 || PROTOTYPE_POISON_KEYS.has(modelStr) || !/^[A-Za-z0-9._:/@-]{1,120}$/.test(modelStr)) {
+          throw new Error('invalid preferred_model');
+        }
+        preferredModel = modelStr;
+      }
+    }
+
+    const firstUseNotifiedAt = profile.first_use_notified_at !== undefined
+      ? (profile.first_use_notified_at === null ? null : clampInt(profile.first_use_notified_at, now, 0, Number.MAX_SAFE_INTEGER))
+      : (current?.first_use_notified_at ?? null);
+
+    let onboardingStage = current?.onboarding_stage ?? 'new';
+    if (profile.onboarding_stage !== undefined && profile.onboarding_stage !== null) {
+      const stage = String(profile.onboarding_stage).trim();
+      if (!ONBOARDING_STAGES.has(stage)) throw new Error('invalid onboarding_stage');
+      onboardingStage = stage;
+    }
+
+    const digestEnabled = profile.digest_enabled !== undefined && profile.digest_enabled !== null
+      ? (Number(profile.digest_enabled) ? 1 : 0)
+      : (Number(current?.digest_enabled ?? 1) ? 1 : 0);
+
+    const digestCadenceHours = clampInt(
+      profile.digest_cadence_hours !== undefined ? profile.digest_cadence_hours : (current?.digest_cadence_hours ?? 24),
+      24, 1, 720,
+    );
+
+    const timezoneOffsetMin = clampInt(
+      profile.timezone_offset_min !== undefined ? profile.timezone_offset_min : (current?.timezone_offset_min ?? 0),
+      0, -720, 840,
+    );
+
+    const lastDigestAt = profile.last_digest_at !== undefined
+      ? (profile.last_digest_at === null ? null : clampInt(profile.last_digest_at, now, 0, Number.MAX_SAFE_INTEGER))
+      : (current?.last_digest_at ?? null);
+
+    const values = [preferredName, preferredModel, firstUseNotifiedAt, onboardingStage, digestEnabled, digestCadenceHours, timezoneOffsetMin, lastDigestAt];
     this.ctx.storage.sql.exec('INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,digest_enabled,digest_cadence_hours,timezone_offset_min,last_digest_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET preferred_name=excluded.preferred_name,preferred_model=excluded.preferred_model,first_use_notified_at=excluded.first_use_notified_at,onboarding_stage=excluded.onboarding_stage,digest_enabled=excluded.digest_enabled,digest_cadence_hours=excluded.digest_cadence_hours,timezone_offset_min=excluded.timezone_offset_min,last_digest_at=excluded.last_digest_at,updated_at=excluded.updated_at', userId, chatId, ...values, now);
     return this.getClientProfile(userId, chatId);
   }
 
   addClientPlan({ id = crypto.randomUUID(), user_id, chat_id, title, task_prompt, cadence_minutes = 0, next_run_at } = {}) {
-    if (!user_id || !chat_id || !title || !task_prompt || !Number.isFinite(Number(next_run_at))) throw new Error('plan fields are required');
+    const safeUserId = String(user_id ?? '').trim().slice(0, 128);
+    const safeChatId = String(chat_id ?? '').trim().slice(0, 128);
+    const safeTitle = String(title ?? '').trim().slice(0, 160);
+    const safePrompt = String(task_prompt ?? '').trim().slice(0, 4000);
+    if (!safeUserId || !safeChatId || !safeTitle || !safePrompt || !Number.isFinite(Number(next_run_at))) throw new Error('plan fields are required');
+    if (!/^-?\d+$/.test(safeChatId)) throw new Error('invalid chat_id');
     const now = Date.now();
-    this.ctx.storage.sql.exec('INSERT INTO client_plans(id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,\'active\',?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,task_prompt=excluded.task_prompt,cadence_minutes=excluded.cadence_minutes,next_run_at=excluded.next_run_at,updated_at=excluded.updated_at', String(id).slice(0,160), String(user_id).slice(0,128), String(chat_id).slice(0,128), String(title).slice(0,160), String(task_prompt).slice(0,4000), clampInt(cadence_minutes, 0, 0, 525600), Math.max(0, Number(next_run_at)), now, now);
-    this.ctx.storage.setAlarm?.(Math.min(Number(next_run_at), now + MAINTENANCE_ALARM_MS));
-    return this.ctx.storage.sql.exec('SELECT * FROM client_plans WHERE id=?', String(id).slice(0,160)).toArray()[0];
+    const safeId = String(id).trim().slice(0, 160);
+    if (!safeId) throw new Error('invalid plan id');
+    const nextRunAt = Math.max(0, Math.trunc(Number(next_run_at)));
+    this.ctx.storage.sql.exec('INSERT INTO client_plans(id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,\'active\',?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,task_prompt=excluded.task_prompt,cadence_minutes=excluded.cadence_minutes,next_run_at=excluded.next_run_at,updated_at=excluded.updated_at', safeId, safeUserId, safeChatId, safeTitle, safePrompt, clampInt(cadence_minutes, 0, 0, 525600), nextRunAt, now, now);
+    this.ctx.storage.setAlarm?.(Math.min(nextRunAt, now + MAINTENANCE_ALARM_MS));
+    return this.ctx.storage.sql.exec('SELECT * FROM client_plans WHERE id=?', safeId).toArray()[0];
   }
 
-  listClientPlans(userId, chatId) { return this.ctx.storage.sql.exec('SELECT * FROM client_plans WHERE user_id=? AND chat_id=? ORDER BY next_run_at LIMIT 200', String(userId || '').slice(0,128), String(chatId || '').slice(0,128)).toArray(); }
+  listClientPlans(userIdOrFilter = null, chatIdArg = null) {
+    const opts = userIdOrFilter && typeof userIdOrFilter === 'object' && !Array.isArray(userIdOrFilter)
+      ? userIdOrFilter
+      : { user_id: userIdOrFilter, chat_id: chatIdArg };
+    const clauses = [];
+    const params = [];
+    if (opts.user_id != null && String(opts.user_id).trim()) {
+      clauses.push('user_id=?');
+      params.push(String(opts.user_id).trim().slice(0, 128));
+    }
+    if (opts.chat_id != null && String(opts.chat_id).trim()) {
+      clauses.push('chat_id=?');
+      params.push(String(opts.chat_id).trim().slice(0, 128));
+    }
+    if (opts.status != null && ['active', 'paused', 'completed', 'cancelled'].includes(String(opts.status).trim())) {
+      clauses.push('status=?');
+      params.push(String(opts.status).trim());
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = clampInt(opts.limit, 200, 1, 200);
+    return this.ctx.storage.sql.exec(`SELECT * FROM client_plans ${where} ORDER BY next_run_at LIMIT ?`, ...params, safeLimit).toArray();
+  }
 
-  getAnalyticsReport(filter = {}) { return renderClientAnalyticsReport(this.getTelegramUserAnalytics(filter)); }
+  getAnalyticsReport({ activity_status = null, topic = null, limit = 100, user_id = null } = {}) {
+    const rows = user_id
+      ? [this.getTelegramUserProfile(user_id)].filter(Boolean)
+      : this.getTelegramUserAnalytics({ activity_status, topic, limit });
+    return renderClientAnalyticsReport(rows);
+  }
 
   webSocketMessage(ws, message) {
     if (message === 'ping') {
@@ -1030,7 +1190,7 @@ export class BridgeState extends OAuthState {
     const cloudOnlySql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
     const earliestUnclaimedLocal = this.controlMode() === 'RUNNING'
       ? this.ctx.storage.sql.exec(
-          `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0`,
+          `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
         ).toArray()[0]?.oldest_queued ?? null
       : null;
     const candidates = [now + MAINTENANCE_ALARM_MS];
@@ -1119,10 +1279,18 @@ export class BridgeState extends OAuthState {
   }
 
   async resumeCloudJobs(now = Date.now()) {
+    this.ctx.storage.transactionSync(() => this.sweepExpiredLeases(now));
     if (this.controlMode() !== 'RUNNING') return { scheduled: 0 };
     const connected = this.activeDaemonSockets(now).length;
+    const recentDaemonActivityAt = connected > 0
+      ? (this.ctx.storage.sql.exec(
+          "SELECT MAX(COALESCE(heartbeat_at, updated_at)) AS last_active FROM jobs WHERE status='running' AND execution_plane='local-daemon' AND (lease_until IS NULL OR lease_until>?)",
+          now,
+        ).toArray()[0]?.last_active ?? 0)
+      : 0;
+    const daemonBusyRecently = connected > 0 && recentDaemonActivityAt > 0 && (now - Number(recentDaemonActivityAt)) < UNCLAIMED_LOCAL_FAILOVER_MS;
     const rows = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0)))) ORDER BY updated_at,idempotency_key LIMIT 100`,
+      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at,heartbeat_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1))))) ORDER BY updated_at,idempotency_key LIMIT 100`,
       now, connected,
     ).toArray();
     let scheduled = 0;
@@ -1130,18 +1298,27 @@ export class BridgeState extends OAuthState {
     for (const row of rows) {
       if (scheduled >= 8) break;
       const decision = { ...safeJsonParse(row.decision_json, {}), control_mode: 'RUNNING' };
-      const stalledLocalRetry = row.status === 'retry_wait' && row.execution_plane === 'local-daemon' && connected === 0 && decision.fallback !== false;
-      if (row.status === 'retry_wait' && Number(row.next_run_at || 0) > now && !stalledLocalRetry) continue;
       const isCloudOnlyTarget = Boolean(row.target_agent && CLOUD_ONLY_TARGET_AGENTS.includes(row.target_agent));
+      const fallbackAllowed = decision.untrusted_source ? decision.fallback === true : decision.fallback !== false;
+      if (!isCloudOnlyTarget && decision.fallback === false && (decision.untrusted_source || (row.target_agent && row.target_agent !== 'auto'))) continue;
+      if (!isCloudOnlyTarget && decision.untrusted_source && decision.fallback !== true) continue;
+      const stalledLocalRetry = row.status === 'retry_wait' && row.execution_plane === 'local-daemon' && connected === 0 && fallbackAllowed;
+      if (row.status === 'retry_wait' && Number(row.next_run_at || 0) > now && !stalledLocalRetry) continue;
+      const elapsedQueued = now - Number(row.updated_at || 0);
+      const recentJobHeartbeat = row.heartbeat_at != null && (now - Number(row.heartbeat_at)) < UNCLAIMED_LOCAL_FAILOVER_MS;
+      const failoverThreshold = daemonBusyRecently ? DEFAULT_JOB_LEASE_MS : UNCLAIMED_LOCAL_FAILOVER_MS;
       const unclaimedLocalFailover = row.status === 'queued'
         && row.execution_plane === 'local-daemon'
         && !isCloudOnlyTarget
         && row.target_agent !== 'muse'
-        && decision.fallback !== false
-        && (now - Number(row.updated_at || 0)) >= UNCLAIMED_LOCAL_FAILOVER_MS;
+        && fallbackAllowed
+        && !recentJobHeartbeat
+        && elapsedQueued >= failoverThreshold;
       if (row.target_agent === 'muse' || (!isCloudOnlyTarget && row.execution_plane === 'local-daemon' && connected > 0 && !unclaimedLocalFailover)) continue;
       const effectiveConnected = unclaimedLocalFailover ? 0 : connected;
-      const effectiveDecision = unclaimedLocalFailover ? { ...decision, fallback: decision.fallback ?? true } : decision;
+      const effectiveDecision = unclaimedLocalFailover
+        ? { ...decision, fallback: decision.fallback !== false }
+        : decision;
       if (!isCloudEligible({ targetAgent: effectiveDecision.target_agent || row.target_agent || 'auto', daemonsConnected: effectiveConnected, env: this.env, fallback: Boolean(effectiveDecision.fallback), forceCloudFallback: unclaimedLocalFailover })) continue;
       tasks.push(runCloudExecutionForJob({
         env: this.env,
@@ -1150,6 +1327,7 @@ export class BridgeState extends OAuthState {
         decision: effectiveDecision,
         daemonsConnected: connected,
         forceCloudFallback: unclaimedLocalFailover,
+        options: stalledLocalRetry ? { allowEarlyRetry: true } : {},
       }));
       scheduled += 1;
     }
@@ -1270,7 +1448,8 @@ export class BridgeState extends OAuthState {
     if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full) {
       if (targetAgent !== 'muse') this.broadcastJobAvailable(key, targetAgent);
       const isCloudOnlyTarget = Boolean(targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent));
-      const failoverAt = (executionPlane === 'local-daemon' && !isCloudOnlyTarget && decision?.fallback !== false)
+      const allowFailover = decision?.untrusted_source ? decision?.fallback === true : decision?.fallback !== false;
+      const failoverAt = (executionPlane === 'local-daemon' && !isCloudOnlyTarget && allowFailover)
         ? timestamp + UNCLAIMED_LOCAL_FAILOVER_MS
         : null;
       this.ctx.waitUntil?.(this.scheduleMaintenance(timestamp, handoffExpiresAt ? handoffExpiresAt + 1000 : failoverAt).catch(() => {}));
@@ -1278,14 +1457,19 @@ export class BridgeState extends OAuthState {
     return outcome;
   }
 
-  claimJobForCloud(key, executionPlane = 'cloudflare-edge') {
+  claimJobForCloud(key, executionPlane = 'cloudflare-edge', { allowEarlyRetry = false } = {}) {
     const now = Date.now();
     const claimed = this.ctx.storage.transactionSync(() => {
       if (this.controlMode() !== 'RUNNING') return null;
-      const rows = this.ctx.storage.sql.exec(
-        "UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,updated_at=? WHERE idempotency_key=? AND (status='queued' OR (status='retry_wait' AND next_run_at<=?)) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target,execution_plane",
-        executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key, now,
-      ).toArray();
+      const rows = allowEarlyRetry
+        ? this.ctx.storage.sql.exec(
+            "UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target,execution_plane",
+            executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key,
+          ).toArray()
+        : this.ctx.storage.sql.exec(
+            "UPDATE jobs SET status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,updated_at=? WHERE idempotency_key=? AND attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_until,target_agent,reply_target,execution_plane",
+            executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key, now,
+          ).toArray();
       const row = rows[0];
       if (!row) return null;
       this.recordHopTelemetry(row.idempotency_key, 'claimed_cloud', { agent: row.target_agent ?? 'auto', status: 'running', source: executionPlane }, now);
@@ -1424,7 +1608,7 @@ export class BridgeState extends OAuthState {
           });
       for (const row of matched) {
         this.ctx.storage.sql.exec('DELETE FROM jobs WHERE idempotency_key=?', row.idempotency_key);
-        this.ctx.storage.sql.exec("DELETE FROM inbound_events WHERE event_id=? OR ('notion:' || event_id)=?", row.idempotency_key, row.idempotency_key);
+        this.ctx.storage.sql.exec("DELETE FROM inbound_events WHERE event_id=? OR ('notion:' || event_id)=? OR event_id=('email:' || ?)", row.idempotency_key, row.idempotency_key, row.idempotency_key);
       }
       this.recordHopTelemetry(null, 'admin_purge', {
         agent: actor,
@@ -1589,11 +1773,16 @@ export class BridgeState extends OAuthState {
         const tgMatch = /^telegram:([^:]+)/.exec(replyTargetStr);
         const turnChatId = String(storedPayload?.chat_id ?? storedPayload?.media?.chat_id ?? storedDecision?.chat_id ?? tgMatch?.[1] ?? '').trim().slice(0, 128);
         let turnUserId = String(storedPayload?.user_id ?? storedPayload?.media?.user_id ?? storedDecision?.user_id ?? '').trim().slice(0, 128);
-        if (!turnUserId && turnChatId) {
-          turnUserId = this.ctx.storage.sql.exec(
-            'SELECT user_id FROM telegram_users WHERE chat_id=? ORDER BY last_seen_at DESC LIMIT 1',
+        if (!turnUserId && turnChatId && !turnChatId.startsWith('-')) {
+          const distinctUsers = this.ctx.storage.sql.exec(
+            'SELECT DISTINCT user_id FROM telegram_users WHERE chat_id=? LIMIT 2',
             turnChatId,
-          ).toArray()[0]?.user_id ?? (tgMatch ? turnChatId : '');
+          ).toArray();
+          if (distinctUsers.length === 1) {
+            turnUserId = distinctUsers[0].user_id;
+          } else if (distinctUsers.length === 0 && tgMatch) {
+            turnUserId = turnChatId;
+          }
         }
         if (turnUserId && turnChatId && output.trim()) {
           this.recordConversationTurn({
@@ -1789,13 +1978,18 @@ export class BridgeState extends OAuthState {
   }
 
   storeNotionVerification(token, ttlMs = 600_000) {
-    if (typeof token !== 'string' || !token.trim() || token.length > 512) return { stored: false };
+    if (typeof token !== 'string') return { stored: false };
+    const trimmed = token.trim();
+    if (!trimmed || trimmed.length > 512 || /[\u0000-\u001F\u007F]/.test(trimmed)) return { stored: false };
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      'INSERT INTO notion_verification (id, token, expires_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET token=excluded.token, expires_at=excluded.expires_at',
-      token.trim(), now + Math.max(60_000, Math.min(900_000, ttlMs)),
-    );
-    return { stored: true };
+    return this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM notion_verification WHERE id=1 AND expires_at <= ?', now);
+      const inserted = this.ctx.storage.sql.exec(
+        'INSERT OR IGNORE INTO notion_verification (id, token, expires_at) VALUES (1, ?, ?)',
+        trimmed, now + Math.max(60_000, Math.min(900_000, ttlMs)),
+      );
+      return { stored: inserted.rowsWritten === 1 };
+    });
   }
 
   consumeNotionVerification(now = Date.now()) {
@@ -1876,10 +2070,21 @@ export class BridgeState extends OAuthState {
       const digest = buildProactiveDigestMessage({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
       const text = typeof digest === 'string' ? digest : String(digest?.text ?? '');
       const id = `digest-${profile.user_id}-${profile.chat_id}-${now}`;
-      this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);
-      this.ctx.storage.sql.exec('UPDATE client_profiles SET last_digest_at=?,updated_at=? WHERE user_id=? AND chat_id=?', now, now, profile.user_id, profile.chat_id);
-      if (this.env.TELEGRAM_BOT_TOKEN) {
-        try { const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: profile.chat_id, text: String(text).slice(0,4000), disable_web_page_preview: true }), signal: AbortSignal.timeout(8000) }); if (response.ok) digests++; } catch {}
+      if (!this.env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') continue;
+      let sentOk = false;
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chat_id: profile.chat_id, text: String(text).slice(0, 4000), disable_web_page_preview: true }),
+          signal: AbortSignal.timeout(8000),
+        });
+        sentOk = Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+      } catch {}
+      if (sentOk) {
+        this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);
+        this.ctx.storage.sql.exec('UPDATE client_profiles SET last_digest_at=?,updated_at=? WHERE user_id=? AND chat_id=?', now, now, profile.user_id, profile.chat_id);
+        digests++;
       }
     }
     return { plans: duePlans.length, digests };
