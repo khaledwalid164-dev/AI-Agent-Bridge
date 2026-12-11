@@ -21,3 +21,7 @@ Chronological record of verified milestones, releases, security audits, and oper
 - **Metadata:** Timestamp: `2026-12-11T04:09:24.228Z` | Commit: `f767262`
 - **Summary:** Merged PR #140 (deadline-bounded mesh retries/timeouts, chunked Telegram & proactive digest replies) and PR #141 (live-verified Gemini flash-lite-preview, LLM7 default, Kilo :free, and OVH DeepSeek defaults); verified 388/389 tests + evals + fuzz + mutation + chemeng + drift + gitleaks + self-heal; deployed Worker e411077a.
 - **Verification:** 388 pass / 0 fail / 1 skip; evals/fuzz/mutation/chemeng/drift/gitleaks/self-heal PASS
+## 2026-12-11 — Multi-Agent Wave Complete: EWMA Health, Gemini PDF UX, Self-Heal & OpenClaw Fix
+- **Metadata:** Timestamp: `2026-12-11T04:37:23.342Z` | Commit: `f1b95fa`
+- **Summary:** Merged PRs #142-#148 across Codex, Claude, DSH, Muse, Research, and Subagents: stale mutex reclamation + betterleaks=0, 14s interactive mesh budget, native Gemini PDF + sendChatAction + 1-tap callback_query onboarding, bridge-doctor --skills + FreeLLMAPI/lock self-heal, local resilience parity, EWMA provider_health routing + Gemini systemInstruction cache, and OpenClaw waitUntil race fix. Verified 411/412 tests (0 fail) + all gates PASS; deployed Worker 84f607c9.
+- **Verification:** 411 pass / 0 fail / 1 skip; skills=14/14; evals=5/5; fuzz=810/810; mutation=17/17; chemeng=8/8; drift/gitleaks/betterleaks/self-heal PASS
