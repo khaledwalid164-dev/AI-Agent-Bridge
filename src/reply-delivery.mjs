@@ -295,8 +295,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, body.media_reply.caption ?? resultSummary);
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
       }
-      // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
-      const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${resultSummary}`);
+      const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
+      const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${safeSummary}`);
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;
@@ -610,12 +610,29 @@ export function splitTelegramReply(text, maxChars = 3500, maxChunks = 6) {
   if (remaining.length <= maxChars) return [remaining];
 
   const chunks = [];
+  let inCodeBlock = false;
+  let codeBlockFence = '```';
+
   while (remaining.length > maxChars && chunks.length < maxChunks - 1) {
     const newline = remaining.lastIndexOf('\n', maxChars - 1);
     const space = remaining.lastIndexOf(' ', maxChars - 1);
     const boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : maxChars);
-    chunks.push(remaining.slice(0, boundary));
+    let chunk = remaining.slice(0, boundary);
     remaining = remaining.slice(boundary);
+
+    const codeBlockMatches = chunk.match(/```[a-zA-Z0-9_-]*/g) || [];
+    for (const match of codeBlockMatches) {
+      inCodeBlock = !inCodeBlock;
+      if (inCodeBlock && match.length > 3) codeBlockFence = match;
+      else if (!inCodeBlock) codeBlockFence = '```';
+    }
+
+    if (inCodeBlock) {
+      chunk = `${chunk}\n\`\`\``;
+      remaining = `${codeBlockFence}\n${remaining}`;
+    }
+
+    chunks.push(chunk);
   }
   if (remaining.length > maxChars) {
     const limit = Math.max(1, maxChars - 1);

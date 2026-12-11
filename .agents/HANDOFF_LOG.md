@@ -318,3 +318,5 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-11T07:45:00.861Z] (muse) branch `feat/telegram-multimodal-ux`: modified .gitleaksignore.
 - [2026-12-11T07:45:23.587Z] (muse) branch `feat/telegram-multimodal-ux`: modified .gitleaksignore.
 - [2026-12-11T07:46:02.826Z] (muse) branch `feat/telegram-multimodal-ux`: modified .gitleaksignore.
+- [2026-12-11T08:02:34.802Z] (muse) branch `feat/telegram-unlimited-ux`: modified src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs, test/telegram-unlimited-ux.test.mjs.
+- [2026-12-11T08:04:05.561Z] (muse) branch `feat/telegram-unlimited-ux`: modified src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs, test/telegram-unlimited-ux.test.mjs.

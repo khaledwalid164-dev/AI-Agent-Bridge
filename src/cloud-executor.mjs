@@ -510,7 +510,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     }
   }
 
-  if (target === 'muse' || ['chat', 'research', 'ask', 'router', 'multimodal'].includes(String(target).toLowerCase())) {
+  if (target === 'muse' || ['chat', 'research', 'ask', 'router', 'multimodal', 'llm-mesh'].includes(String(target).toLowerCase())) {
     const route = classifyTaskRoute({ task: job.task, mode: job.mode }, job.media ?? null);
     const errors = [];
     if (route.preferMultiAgent && job.forceSingle !== true) {
