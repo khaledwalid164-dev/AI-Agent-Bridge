@@ -23,6 +23,7 @@ const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
 const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const MAINTENANCE_ALARM_MS = 6 * 60 * 60 * 1000;
 const MAX_AUDIT_ROWS = 1000;
+const MAX_OAUTH_AUDIT_ROWS = 500;
 const MAX_OAUTH_CLIENTS = 100;
 const OAUTH_REG_WINDOW_MS = 10 * 60 * 1000;
 const OAUTH_REG_BUCKET_LIMIT = 20;
@@ -247,13 +248,24 @@ export class OAuthState extends DurableObject {
 
   recordHopTelemetry(jobId, event, { agent = 'oauth', status = 'ok', latencyMs = null, source = 'oauth', extra = null } = {}, now = Date.now()) {
     const detail = JSON.stringify({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) });
+    if (this._oauthAuditRowCount == null) {
+      this._oauthAuditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_audit_events').toArray()[0]?.c ?? 0;
+    }
     this.ctx.storage.sql.exec(
       'INSERT INTO oauth_audit_events (event_type, source, detail, recorded_at) VALUES (?, ?, ?, ?)',
       event, source, detail, now,
     );
-    this.ctx.storage.sql.exec(
-      'DELETE FROM oauth_audit_events WHERE seq <= (SELECT seq FROM oauth_audit_events ORDER BY seq DESC LIMIT 1 OFFSET 500)',
-    );
+    this._oauthAuditRowCount += 1;
+    const excess = this._oauthAuditRowCount - MAX_OAUTH_AUDIT_ROWS;
+    if (excess > 0) {
+      const deleted = this.ctx.storage.sql.exec(
+        'DELETE FROM oauth_audit_events WHERE seq IN (SELECT seq FROM oauth_audit_events ORDER BY seq ASC LIMIT ?)',
+        excess,
+      ).rowsWritten;
+      this._oauthAuditRowCount = deleted < excess
+        ? (this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_audit_events').toArray()[0]?.c ?? 0)
+        : this._oauthAuditRowCount - deleted;
+    }
   }
 
   registerOAuthClient({ clientId, clientName, redirectUris, tokenEndpointAuthMethod = 'none', jwks = null, jwksUri = null, rateLimitBucket = 'global' }) {
@@ -485,6 +497,7 @@ export class OAuthState extends DurableObject {
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       pruneOAuthStorage(this.ctx.storage.sql, now, new Date(now).toISOString());
+      this._oauthAuditRowCount = null;
     });
     await this.ctx.storage.setAlarm?.(now + MAINTENANCE_ALARM_MS);
   }
@@ -500,6 +513,10 @@ export class BridgeState extends OAuthState {
       this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     }
     this.ctx.storage.sql.exec(migrations);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    const streamEpoch = crypto.randomUUID();
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
+    this.getStreamEpoch = () => this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch;
     this.ctx.storage.sql.exec(slackInbox);
     this.ctx.storage.sql.exec(telegramUserAnalytics);
     this.ctx.storage.sql.exec(decentralizedMeshSync);
@@ -523,6 +540,8 @@ export class BridgeState extends OAuthState {
       CREATE TABLE IF NOT EXISTS hitl_approvals (approval_id TEXT PRIMARY KEY, job_key TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, message_ts TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
       CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS notion_verification (id INTEGER PRIMARY KEY CHECK (id=1), token TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS scheduled_timers (kind TEXT NOT NULL, timer_key TEXT NOT NULL, due_ms INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, timer_key));
+      CREATE INDEX IF NOT EXISTS idx_scheduled_timers_due_ms ON scheduled_timers (due_ms);
       INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
       UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever';
     `);
@@ -534,6 +553,7 @@ export class BridgeState extends OAuthState {
     if (!hasColumn('lease_until')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_until INTEGER');
     if (!hasColumn('lease_token')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0');
     if (!hasColumn('lease_generation')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0');
+    if (!hasColumn('legacy_fence_mode')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN legacy_fence_mode INTEGER NOT NULL DEFAULT 1');
     if (!hasColumn('target_agent')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN target_agent TEXT');
     if (!hasColumn('reply_target')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN reply_target TEXT');
     if (!hasColumn('correlation_id')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN correlation_id TEXT');
@@ -591,7 +611,9 @@ export class BridgeState extends OAuthState {
         LOWER(NEW.result_json) LIKE '%before node started%' OR
         LOWER(NEW.result_json) LIKE '%no command stderr was captured%' OR
         LOWER(NEW.result_json) LIKE '%createprocesswithlogonw failed%' OR
-        LOWER(NEW.result_json) LIKE '%provisioning service is unavailable%'
+        LOWER(NEW.result_json) LIKE '%provisioning service is unavailable%' OR
+        LOWER(NEW.result_json) LIKE '%"error":{%' OR LOWER(NEW.result_json) LIKE '%"error": {%' OR
+        LOWER(NEW.result_json) LIKE '%"error":true%' OR LOWER(NEW.result_json) LIKE '%"error": true%'
         OR (NEW.exit_code IS NOT NULL AND NEW.exit_code <> 0)
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved": false%'
@@ -609,6 +631,10 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%status: rejected%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": "%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":{%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": {%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": true%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"failed"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status": "failed"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"failure"%'
@@ -866,7 +892,17 @@ export class BridgeState extends OAuthState {
     if (activity_status && ['always_active', 'regular', 'occasional', 'dormant'].includes(activity_status)) { clauses.push('u.activity_status=?'); args.push(activity_status); }
     if (topic) { clauses.push('EXISTS (SELECT 1 FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id AND i.topic=?)'); args.push(String(topic).slice(0, 80).toLowerCase()); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return this.ctx.storage.sql.exec(`SELECT u.user_id,u.chat_id,u.handle_masked,u.display_name,u.telegram_number,u.phone_number,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,(SELECT json_group_array(json_object('topic',i.topic,'category',i.category,'score',i.score,'hit_count',i.hit_count)) FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id) AS interests_json FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?`, ...args, safeLimit).toArray().map(row => ({ ...row, has_phone: Boolean(row.phone_number), phone_number: maskPhone(row.phone_number), preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
+    return this.ctx.storage.sql.exec(
+      `SELECT u.user_id,u.chat_id,u.handle_masked,u.display_name,u.telegram_number,u.phone_number,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,COALESCE(agg.interests_json, '[]') AS interests_json
+       FROM telegram_users u
+       LEFT JOIN (
+         SELECT user_id, chat_id, json_group_array(json_object('topic', topic, 'category', category, 'score', score, 'hit_count', hit_count)) AS interests_json
+         FROM telegram_user_interests
+         GROUP BY user_id, chat_id
+       ) agg ON agg.user_id=u.user_id AND agg.chat_id=u.chat_id
+       ${where} ORDER BY u.last_seen_at DESC LIMIT ?`,
+      ...args, safeLimit,
+    ).toArray().map(row => ({ ...row, has_phone: Boolean(row.phone_number), phone_number: maskPhone(row.phone_number), preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
   }
 
   getTelegramUserProfile(userId) {
@@ -897,7 +933,7 @@ export class BridgeState extends OAuthState {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readJsonBody = async () => { try { return await request.json(); } catch { return {}; } };
       if (url.pathname === '/chat/sync') {
-        if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit') }));
+        if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode') }));
         if (request.method === 'POST') return Response.json(this.postLiveChat(await readJsonBody()));
       }
       if (url.pathname === '/provider-health') {
@@ -1092,7 +1128,19 @@ export class BridgeState extends OAuthState {
     return this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
   }
 
-  getLiveChat({ since_seq = 0, limit = 100 } = {}) {
+  getLiveChat({ since_seq = 0, limit = 100, mode = null } = {}) {
+    if (mode === 'catchup') {
+      const safeSince = Math.max(0, Math.trunc(Number(since_seq) || 0));
+      const safeLimit = clampInt(limit, 100, 1, 500);
+      const rows = this.ctx.storage.sql.exec(
+        'SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq ASC LIMIT ?',
+        safeSince, safeLimit + 1,
+      ).toArray();
+      const hasMore = rows.length > safeLimit;
+      const messages = hasMore ? rows.slice(0, safeLimit) : rows;
+      const nextSinceSeq = messages.length ? messages[messages.length - 1].seq : safeSince;
+      return { messages, next_since_seq: nextSinceSeq, has_more: hasMore, stream_epoch: this.getStreamEpoch() };
+    }
     const rows = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', Math.max(0, Math.trunc(Number(since_seq) || 0)), clampInt(limit, 100, 1, 200)).toArray();
     return rows.reverse();
   }
@@ -1191,7 +1239,13 @@ export class BridgeState extends OAuthState {
     if (!safeId) throw new Error('invalid plan id');
     const nextRunAt = Math.max(0, Math.trunc(Number(next_run_at)));
     this.ctx.storage.sql.exec('INSERT INTO client_plans(id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,\'active\',?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,task_prompt=excluded.task_prompt,cadence_minutes=excluded.cadence_minutes,next_run_at=excluded.next_run_at,updated_at=excluded.updated_at', safeId, safeUserId, safeChatId, safeTitle, safePrompt, clampInt(cadence_minutes, 0, 0, 525600), nextRunAt, now, now);
-    this.ctx.storage.setAlarm?.(Math.min(nextRunAt, now + MAINTENANCE_ALARM_MS));
+    this.upsertScheduledTimer('client_plan', safeId, nextRunAt);
+    if (typeof this.ctx.storage.getAlarm === 'function' && typeof this.ctx.storage.setAlarm === 'function') {
+      const alarmPromise = this.reconcileAlarm(now, nextRunAt).catch(() => {});
+      this.ctx.waitUntil?.(alarmPromise);
+    } else {
+      this.ctx.storage.setAlarm?.(Math.min(nextRunAt, now + MAINTENANCE_ALARM_MS));
+    }
     return this.ctx.storage.sql.exec('SELECT * FROM client_plans WHERE id=?', safeId).toArray()[0];
   }
 
@@ -1267,6 +1321,9 @@ export class BridgeState extends OAuthState {
 
   recordHopTelemetry(jobId, event, { agent = 'auto', status = 'ok', latencyMs = null, source = 'bridge', extra = null } = {}, now = Date.now()) {
     const detail = JSON.stringify({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) });
+    if (this._auditRowCount == null) {
+      this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+    }
     this.ctx.storage.sql.exec(
       'INSERT INTO audit_events (task_id, event_type, source, detail, recorded_at) VALUES (NULL, ?, ?, ?, ?)',
       event, source, detail, now,
@@ -1274,12 +1331,18 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.sql.exec(
       "INSERT INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 1) ON CONFLICT(name) DO UPDATE SET value = value + 1",
     );
-    // Keep the enforced rolling window exact on every write; alarm pruning is
-    // only a secondary cleanup path and can be hours away under burst load.
-    this.ctx.storage.sql.exec(
-      'DELETE FROM audit_events WHERE seq <= (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?)',
-      MAX_AUDIT_ROWS,
-    );
+    this._auditRowCount += 1;
+    const excess = this._auditRowCount - MAX_AUDIT_ROWS;
+    if (excess > 0) {
+      // Indexed PK B-tree head-trim keeps the rolling window exact without per-insert OFFSET scans.
+      const deleted = this.ctx.storage.sql.exec(
+        'DELETE FROM audit_events WHERE seq IN (SELECT seq FROM audit_events ORDER BY seq ASC LIMIT ?)',
+        excess,
+      ).rowsWritten;
+      this._auditRowCount = deleted < excess
+        ? (this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0)
+        : this._auditRowCount - deleted;
+    }
   }
 
   recordSecurityEvent(event, source, details = {}) {
@@ -1287,9 +1350,47 @@ export class BridgeState extends OAuthState {
     return { recorded: true, event };
   }
 
-  async scheduleMaintenance(now = Date.now(), targetAt = null) {
+  upsertScheduledTimer(kind, timerKey, dueMs) {
+    const safeKind = String(kind || '').trim().slice(0, 64);
+    const safeKey = String(timerKey || '').trim().slice(0, 200);
+    const safeDue = Math.max(0, Math.trunc(Number(dueMs) || 0));
+    if (!safeKind || !safeKey || !Number.isFinite(safeDue)) return null;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO scheduled_timers(kind, timer_key, due_ms, revision) VALUES(?, ?, ?, 1)
+       ON CONFLICT(kind, timer_key) DO UPDATE SET due_ms=excluded.due_ms, revision=scheduled_timers.revision+1`,
+      safeKind, safeKey, safeDue,
+    );
+    return { kind: safeKind, timer_key: safeKey, due_ms: safeDue };
+  }
+
+  deleteScheduledTimer(kind, timerKey) {
+    const safeKind = String(kind || '').trim().slice(0, 64);
+    const safeKey = String(timerKey || '').trim().slice(0, 200);
+    if (!safeKind || !safeKey) return 0;
+    return this.ctx.storage.sql.exec(
+      'DELETE FROM scheduled_timers WHERE kind=? AND timer_key=?',
+      safeKind, safeKey,
+    ).rowsWritten;
+  }
+
+  listDueScheduledTimers(now = Date.now(), limit = 50) {
+    const safeLimit = clampInt(limit, 50, 1, 500);
+    return this.ctx.storage.sql.exec(
+      'SELECT kind, timer_key, due_ms, revision FROM scheduled_timers WHERE due_ms<=? ORDER BY due_ms ASC LIMIT ?',
+      now, safeLimit,
+    ).toArray();
+  }
+
+  scheduleMaintenance(now = Date.now(), targetAt = null, opts = {}) {
+    return this.reconcileAlarm(now, targetAt, opts);
+  }
+
+  async reconcileAlarm(now = Date.now(), targetAt = null, { force = false } = {}) {
     if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
     // Read SQLite synchronously before any await so short-lived test harnesses cannot close DB mid-schedule.
+    const earliestTimer = this.ctx.storage.sql.exec(
+      'SELECT MIN(due_ms) AS next_timer FROM scheduled_timers',
+    ).toArray()[0]?.next_timer ?? null;
     const earliestLease = this.ctx.storage.sql.exec(
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
@@ -1312,19 +1413,28 @@ export class BridgeState extends OAuthState {
           `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
         ).toArray()[0]?.oldest_queued ?? null
       : null;
+    const earliestPlan = this.ctx.storage.sql.exec(
+      "SELECT MIN(next_run_at) AS next_plan FROM client_plans WHERE status='active' AND next_run_at IS NOT NULL",
+    ).toArray()[0]?.next_plan ?? null;
+    const earliestDigest = this.ctx.storage.sql.exec(
+      'SELECT MIN(last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000) AS next_digest FROM client_profiles WHERE digest_enabled=1 AND last_digest_at IS NOT NULL',
+    ).toArray()[0]?.next_digest ?? null;
     const candidates = [now + MAINTENANCE_ALARM_MS];
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
+    if (earliestTimer != null) candidates.push(Math.max(now + 1000, Number(earliestTimer)));
     if (earliestLease != null) candidates.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) candidates.push(Math.max(now + 1000, earliestMuse + 1000));
     if (earliestOffline != null) candidates.push(Math.max(now + 1000, Number(earliestOffline)));
     if (earliestNotice != null) candidates.push(Math.max(now + 1000, Number(earliestNotice)));
     if (earliestCloudRetry != null) candidates.push(Math.max(now + 1000, earliestCloudRetry));
     if (earliestUnclaimedLocal != null) candidates.push(Math.max(now + 1000, Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS));
+    if (earliestPlan != null) candidates.push(Math.max(now + 1000, Number(earliestPlan)));
+    if (earliestDigest != null) candidates.push(Math.max(now + 1000, Number(earliestDigest)));
     const desired = Math.min(...candidates);
     const prev = this._alarmChain ?? Promise.resolve();
     const next = prev.catch(() => {}).then(async () => {
       const current = await this.ctx.storage.getAlarm();
-      if (!current || desired < current) await this.ctx.storage.setAlarm(desired);
+      if (force || !current || current <= now || desired < current) await this.ctx.storage.setAlarm(desired);
     });
     this._alarmChain = next;
     await next;
@@ -1607,18 +1717,33 @@ export class BridgeState extends OAuthState {
     return outcome;
   }
 
-  claimJobForCloud(key, executionPlane = 'cloudflare-edge', { allowEarlyRetry = false } = {}) {
+  _checkLeaseGenerationFence(row, providedLeaseGeneration) {
+    const hasProvided = providedLeaseGeneration !== null && providedLeaseGeneration !== undefined;
+    const expectedGen = Number(row.lease_generation ?? 0);
+    if (hasProvided) {
+      const num = Number(providedLeaseGeneration);
+      if (!Number.isFinite(num) || num !== expectedGen) {
+        return { ok: false, updated: false, fenced: true, stale_lease: true, reason: 'stale_lease_generation', error: 'STALE_LEASE_GENERATION', expected_lease_generation: expectedGen, expected_lease_token: row.lease_token };
+      }
+    } else if (Number(row.legacy_fence_mode ?? 1) === 0) {
+      return { ok: false, updated: false, fenced: true, stale_lease: true, reason: 'stale_lease_generation', error: 'STALE_LEASE_GENERATION', expected_lease_generation: expectedGen, expected_lease_token: row.lease_token };
+    }
+    return null;
+  }
+
+  claimJobForCloud(key, executionPlane = 'cloudflare-edge', { allowEarlyRetry = false, legacyFenceMode = true } = {}) {
     const now = Date.now();
+    const fenceModeVal = legacyFenceMode === false ? 0 : 1;
     const claimed = this.ctx.storage.transactionSync(() => {
       if (this.controlMode() !== 'RUNNING') return null;
       const rows = allowEarlyRetry
         ? this.ctx.storage.sql.exec(
-            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane",
-            executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key,
+            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
+            executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key,
           ).toArray()
         : this.ctx.storage.sql.exec(
-            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,updated_at=? WHERE idempotency_key=? AND attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane",
-            executionPlane, now + DEFAULT_JOB_LEASE_MS, now, key, now,
+            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
+            executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key, now,
           ).toArray();
       const row = rows[0];
       if (!row) return null;
@@ -1635,6 +1760,7 @@ export class BridgeState extends OAuthState {
         target_agent: row.target_agent ?? null,
         reply_target: row.reply_target ?? null,
         execution_plane: row.execution_plane ?? executionPlane,
+        legacy_fence_mode: Boolean(row.legacy_fence_mode ?? 1),
       };
     });
     if (claimed) {
@@ -1643,16 +1769,28 @@ export class BridgeState extends OAuthState {
     return claimed;
   }
 
-  markCloudDispatched(key, { leaseToken, provider = 'github-runner', executionPlane = 'github-cloud', leaseMs = 600_000 } = {}) {
+  markCloudDispatched(key, { leaseToken, leaseGeneration = null, lease_generation = null, provider = 'github-runner', executionPlane = 'github-cloud', leaseMs = 600_000 } = {}) {
     const now = Date.now();
     const leaseUntil = now + leaseMs;
-    const result = this.ctx.storage.sql.exec(
-      "UPDATE jobs SET provider=?,execution_plane=?,lease_until=MAX(lease_until,?),updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>?",
-      provider, executionPlane, leaseUntil, now, key, leaseToken ?? 0, now,
-    );
-    if (!result.rowsWritten) return { updated: false };
-    this.ctx.waitUntil?.(this.scheduleMaintenance(now, leaseUntil + 1000).catch(() => {}));
-    return { updated: true, status: 'running', provider, execution_plane: executionPlane };
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec(
+        'SELECT status, lease_token, lease_generation, lease_until, legacy_fence_mode FROM jobs WHERE idempotency_key=?',
+        key,
+      ).toArray()[0];
+      if (!row) return { updated: false };
+      const fenced = this._checkLeaseGenerationFence(row, lease_generation ?? leaseGeneration);
+      if (fenced) return fenced;
+      const result = this.ctx.storage.sql.exec(
+        "UPDATE jobs SET provider=?,execution_plane=?,lease_until=MAX(lease_until,?),updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>?",
+        provider, executionPlane, leaseUntil, now, key, leaseToken ?? 0, now,
+      );
+      if (!result.rowsWritten) return { updated: false };
+      return { updated: true, status: 'running', provider, execution_plane: executionPlane, lease_generation: row.lease_generation ?? 0 };
+    });
+    if (outcome?.updated) {
+      this.ctx.waitUntil?.(this.scheduleMaintenance(now, leaseUntil + 1000).catch(() => {}));
+    }
+    return outcome;
   }
 
   jobStatus(key) {
@@ -1818,6 +1956,7 @@ export class BridgeState extends OAuthState {
     const now = Date.now();
     if (this.controlMode() !== 'RUNNING') return null;
     const leaseMs = Math.max(30_000, Number(options.leaseMs) || DEFAULT_JOB_LEASE_MS);
+    const legacyFenceMode = (options.legacyFenceMode === false || options.strictLeaseGeneration === true) ? 0 : 1;
     const targetAgent = typeof options.targetAgent === 'string' && options.targetAgent && options.targetAgent !== 'auto' ? options.targetAgent : null;
     if (targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent)) return null;
     const cloudListSql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
@@ -1827,8 +1966,8 @@ export class BridgeState extends OAuthState {
         ? "SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?) ORDER BY updated_at,idempotency_key LIMIT 1"
         : `SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`;
       const rows = targetAgent
-        ? this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target`, now + leaseMs, now, now, targetAgent).toArray()
-        : this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target`, now + leaseMs, now, now).toArray();
+        ? this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, now + leaseMs, legacyFenceMode, now, now, targetAgent).toArray()
+        : this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, now + leaseMs, legacyFenceMode, now, now).toArray();
       const row = rows[0];
       if (!row) return null;
       this.recordHopTelemetry(row.idempotency_key, 'claimed', { agent: row.target_agent ?? targetAgent ?? 'auto', status: 'running', source: 'daemon' }, now);
@@ -1843,6 +1982,7 @@ export class BridgeState extends OAuthState {
         lease_until: row.lease_until,
         target_agent: row.target_agent ?? null,
         reply_target: row.reply_target ?? null,
+        legacy_fence_mode: Boolean(row.legacy_fence_mode ?? legacyFenceMode),
       };
     });
     if (claimed) {
@@ -1851,19 +1991,28 @@ export class BridgeState extends OAuthState {
     return claimed;
   }
 
-  heartbeatJob(key, { lease_token, extend_seconds = 180 } = {}) {
+  heartbeatJob(key, { lease_token, lease_generation = null, leaseGeneration = null, extend_seconds = 180 } = {}) {
     const now = Date.now();
     const safeExtend = Math.min(300, Math.max(30, Number(extend_seconds) || 180));
     const newLeaseUntil = now + safeExtend * 1000;
     return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec(
+        'SELECT status, lease_token, lease_generation, lease_until, legacy_fence_mode FROM jobs WHERE idempotency_key=?',
+        key,
+      ).toArray()[0];
+      if (!row) {
+        return { ok: false, updated: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
+      }
+      const fenced = this._checkLeaseGenerationFence(row, lease_generation ?? leaseGeneration);
+      if (fenced) return fenced;
       const lease = this.ctx.storage.sql.exec(
         "UPDATE jobs SET lease_until=MAX(lease_until,?), heartbeat_at=?, updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>? RETURNING lease_until",
         newLeaseUntil, now, now, key, Number(lease_token), now,
       ).toArray()[0];
       if (!lease) {
-        return { ok: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
+        return { ok: false, updated: false, error: 'STALE_LEASE_OR_NOT_RUNNING' };
       }
-      return { ok: true, job_id: key, lease_token: Number(lease_token), extended_by: safeExtend, lease_until: lease.lease_until };
+      return { ok: true, job_id: key, lease_token: Number(lease_token), lease_generation: row.lease_generation ?? 0, extended_by: safeExtend, lease_until: lease.lease_until };
     });
   }
 
@@ -1871,18 +2020,10 @@ export class BridgeState extends OAuthState {
     const now = Date.now();
     const result = this.ctx.storage.transactionSync(() => {
       this.sweepExpiredLeases(now);
-      const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,lease_generation,lease_until,attempts_summary,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,lease_generation,lease_until,legacy_fence_mode,attempts_summary,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
       if (!row) return { updated: false };
-      if (lease_generation !== null && lease_generation !== undefined && Number(lease_generation) !== Number(row.lease_generation ?? 0)) {
-        return {
-          updated: false,
-          fenced: true,
-          stale_lease: true,
-          reason: 'stale_lease_generation',
-          expected_lease_generation: row.lease_generation ?? 0,
-          expected_lease_token: row.lease_token,
-        };
-      }
+      const fenced = this._checkLeaseGenerationFence(row, lease_generation);
+      if (fenced) return fenced;
       const isMatchingLease = row.lease_token > 0 && lease_token != null && Number(lease_token) === Number(row.lease_token);
       if (row.status !== 'running') {
         if (isMatchingLease && !ok && (row.status === 'dead_letter' || row.status === 'blocked')) {
@@ -2179,12 +2320,20 @@ export class BridgeState extends OAuthState {
     });
   }
 
-  failJob(key, error, details = null, terminal = false) {
+  failJob(key, error, details = null, terminal = false, options = {}) {
     const now = Date.now();
-    return this.ctx.storage.transactionSync(() => {
+    const outcome = this.ctx.storage.transactionSync(() => {
       this.sweepExpiredLeases(now);
-      const row = this.ctx.storage.sql.exec('SELECT attempts,status,attempts_summary,execution_plane,provider,target_agent FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      const row = this.ctx.storage.sql.exec(
+        'SELECT attempts,status,lease_token,lease_generation,legacy_fence_mode,attempts_summary,execution_plane,provider,target_agent FROM jobs WHERE idempotency_key=?',
+        key,
+      ).toArray()[0];
       if (!row || row.status === 'succeeded') return null;
+      const fenced = this._checkLeaseGenerationFence(row, options?.lease_generation ?? options?.leaseGeneration);
+      if (fenced) return fenced;
+      if (options?.lease_token !== undefined && options?.lease_token !== null && Number(options.lease_token) !== Number(row.lease_token)) {
+        return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
+      }
       const attempts = row.attempts + 1;
       const classification = classifyJobFailure({ error, error_details: details, terminal });
       const terminalFailure = isTerminalFailure({ error, error_details: details, terminal }) || classification.deterministic;
@@ -2199,12 +2348,21 @@ export class BridgeState extends OAuthState {
         status,
       });
       const sanitized = sanitizeDiagnosticError(error, details, this.sensitiveValues);
+      const nextRunAt = status === 'retry_wait' ? now + attempts * 60000 : null;
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET attempts=?,status=?,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
-        attempts, status, sanitized.error, sanitized.error_details, errorCode, nextSummary, status === 'retry_wait' ? now + attempts * 60000 : null, now, key,
+        attempts, status, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextRunAt, now, key,
       );
-      return { attempts, status, is_terminal_failure: terminalFailure, last_error_code: errorCode };
+      return { updated: true, attempts, status, is_terminal_failure: terminalFailure, last_error_code: errorCode, _nextRunAt: nextRunAt };
     });
+    if (outcome?.updated && outcome.status === 'retry_wait') {
+      this.ctx.waitUntil?.(this.reconcileAlarm(now, outcome._nextRunAt).catch(() => {}));
+    }
+    if (outcome && Object.prototype.hasOwnProperty.call(outcome, '_nextRunAt')) {
+      const { _nextRunAt, ...rest } = outcome;
+      return rest;
+    }
+    return outcome;
   }
 
   storeNotionVerification(token, ttlMs = 600_000) {
@@ -2244,21 +2402,77 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
       const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq NOT IN (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT ?)', MAX_AUDIT_ROWS).rowsWritten;
       const { oauthCodes, oauthTokens } = pruneOAuthStorage(this.ctx.storage.sql, now, nowIso);
+      this._auditRowCount = null;
+      this._oauthAuditRowCount = null;
       return { inbound, slack, emailLogs, jobs, audits, oauthCodes, oauthTokens };
     });
   }
 
   async alarm() {
     const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.sweepExpiredLeases(now);
-    });
-    await this.expireOfflineTelegramJobs(now);
-    if (this.controlMode() === 'RUNNING') await this.resumeCloudJobs(now);
-    this.generateDueRecommendations(now);
-    try { await this.processClientAlarms(now); } catch { /* Client alarms must not interfere with job recovery. */ }
-    this.pruneExpired(now);
-    await this.scheduleMaintenance(now);
+    const runIsolated = async (label, fn) => {
+      try {
+        return await fn();
+      } catch (err) {
+        try {
+          this.recordHopTelemetry(null, 'alarm_handler_error', {
+            agent: 'bridge',
+            status: 'error',
+            source: 'alarm',
+            extra: { handler: label, message: String(err?.message ?? err).slice(0, 200) },
+          }, Date.now());
+        } catch {}
+        return null;
+      }
+    };
+    try {
+      await runIsolated('sweepExpiredLeases', () => {
+        this.ctx.storage.transactionSync(() => {
+          this.sweepExpiredLeases(now);
+        });
+      });
+      await runIsolated('expireOfflineTelegramJobs', () => this.expireOfflineTelegramJobs(now));
+      if (this.controlMode() === 'RUNNING') {
+        await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));
+      }
+      await runIsolated('generateDueRecommendations', () => this.generateDueRecommendations(now));
+      await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
+      await runIsolated('scheduledTimers', async () => {
+        const dueTimers = this.listDueScheduledTimers(now, 50);
+        for (const timer of dueTimers) {
+          try {
+            if (typeof this.onScheduledTimer === 'function') {
+              await this.onScheduledTimer(timer, now);
+            }
+            this.ctx.storage.sql.exec(
+              'DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?',
+              timer.kind, timer.timer_key, timer.revision,
+            );
+          } catch (timerErr) {
+            try {
+              this.recordHopTelemetry(null, 'scheduled_timer_error', {
+                agent: 'bridge',
+                status: 'error',
+                source: 'alarm',
+                extra: { kind: timer.kind, timer_key: timer.timer_key, message: String(timerErr?.message ?? timerErr).slice(0, 200) },
+              }, Date.now());
+            } catch {}
+          }
+        }
+      });
+      await runIsolated('pruneExpired', () => this.pruneExpired(now));
+    } catch (err) {
+      try {
+        this.recordHopTelemetry(null, 'alarm_error', {
+          agent: 'bridge',
+          status: 'error',
+          source: 'alarm',
+          extra: { message: String(err?.message ?? err).slice(0, 200) },
+        }, Date.now());
+      } catch {}
+    } finally {
+      await this.reconcileAlarm(Date.now(), null, { force: true }).catch(() => {});
+    }
   }
 
   generateDueRecommendations(now = Date.now()) {
@@ -2286,6 +2500,7 @@ export class BridgeState extends OAuthState {
       const cadence = Math.max(0, Number(plan.cadence_minutes) || 0);
       const next = cadence ? now + cadence * 60000 : now + MAINTENANCE_ALARM_MS;
       this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=? AND status='active'", now, next, now, plan.id);
+      this.upsertScheduledTimer('client_plan', plan.id, next);
       if (this.controlMode() === 'RUNNING' && plan.task_prompt && plan.task_prompt.length <= 4000) {
         try { await this.dispatchEvent(`plan-${plan.id}-${now}`, 'client-plan', { task: plan.task_prompt, reply_target: `telegram:${plan.chat_id}` }, { task: plan.task_prompt, target_agent: 'auto', fallback: true, reply_target: `telegram:${plan.chat_id}` }, { maxQueued: 100 }); } catch {}
       }
