@@ -2,12 +2,12 @@ import { verifySlackEvent } from './slack-ingress.mjs';
 import { hmacSha256Hex, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
-import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
+import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { hasAnyMeshKey } from './cloud-executor.mjs';
-export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, validateReplyTarget, workerVersionMetadata };
+export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
 const completionMaxBytes = 262144;
@@ -220,15 +220,25 @@ function sharedTelegramPhone(message, chatId, userId) {
   return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
 }
 
-async function sendTelegramReply(env, chatId, text, threadId = null) {
+async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null) {
   if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return false;
   try {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true, ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
-      signal: AbortSignal.timeout(8000),
-    });
-    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+    const chunks = splitTelegramReply(text);
+    for (let index = 0; index < chunks.length; index += 1) {
+      const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: chunks[index],
+          disable_web_page_preview: true,
+          ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+          ...(index === 0 && replyToMessageId != null ? { reply_to_message_id: Number(replyToMessageId) } : {}),
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok || (await response.json().catch(() => ({}))).ok !== true) return false;
+    }
+    return true;
   } catch { return false; }
 }
 
