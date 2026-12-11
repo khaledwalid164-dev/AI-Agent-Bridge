@@ -16,6 +16,7 @@ import {
   collectLocalMaintenanceChecks,
   pruneStaleActiveLocks,
   restartFreeLlmApi,
+  writeAtomicReport,
 } from '../scripts/self-heal.mjs';
 
 test('parseSkillFrontmatter parses inline, quoted, and folded YAML frontmatter cleanly', () => {
@@ -256,4 +257,32 @@ test('FreeLLMAPI loopback check and gated detached restart use mocks without spa
   assert.equal(result.actions[0].ok, true);
   assert.equal(result.data.freellmapi.ok, true);
   assert.equal(result.data.freellmapi.status, 200);
+});
+
+test('nested self-heal skips recursive tests and preserves the outer latest report', async t => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'self-heal-nested-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const reportPath = path.join(tmp, 'latest.json');
+  const outerReport = { session: 'outer' };
+  await writeAtomicReport(reportPath, outerReport);
+
+  const script = `
+    import assert from 'node:assert/strict';
+    import { runSelfHealCommand } from ${JSON.stringify(new URL('../scripts/self-heal.mjs', import.meta.url).href)};
+    const spawned = [];
+    process.env.AI_BRIDGE_WORKSPACE = ${JSON.stringify(tmp)};
+    process.env.BRIDGE_SELF_HEAL_DEPTH = '1';
+    const result = await runSelfHealCommand({ mode: 'check', ci: true });
+    assert.equal(result.data.tests_skipped_nested, true);
+    console.log(JSON.stringify({ skipped: result.data.tests_skipped_nested, spawned }));
+  `;
+  const proc = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    env: { ...process.env, AI_BRIDGE_WORKSPACE: tmp, BRIDGE_SELF_HEAL_DEPTH: '1' },
+  });
+  assert.equal(proc.status, 0, proc.stderr || proc.stdout);
+  assert.match(proc.stdout, /"skipped":true/);
+  assert.deepEqual(JSON.parse(await readFile(reportPath, 'utf8')), outerReport);
 });
