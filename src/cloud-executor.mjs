@@ -53,6 +53,14 @@ export const HELPER_FAILURE_RE = /The local execution helper exited with status|
 
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
+export const ERROR_TRIGGER_RE = /^\s*(?:\[\s*)?(?:err(?:or)?[ _-]?trigger|trigger[ _-]?error|false[ _-]?(?:success|error)[ _-]?trigger)(?:\s*\])?(?:\s*[:=-]|\s+|$)/im;
+
+function errorTriggerInProse(text) {
+  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
+  if (!prose) return false;
+  if (prose.length > 600) return false;
+  return ERROR_TRIGGER_RE.test(prose);
+}
 export const SIMULATED_EXECUTION_RE = /\b(?:simulated|simulating)\s+(?:command\s+)?(?:execution|output|run)\b|\b(?:here is|this is)\s+(?:a\s+)?simulated\s+(?:execution|output|command run)\b|\bsimulated\s+(?:command\s+)?output\s*:|\b(?:cannot|unable to)\s+(?:actually\s+)?(?:run|execute)\s+(?:commands?|shell|terminal|scripts?)[^.\n]*,?\s+(?:so|here|i am simulating)\b/i;
 export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to))\s+(?:complete|fulfill|perform|execute|run|access|assist)/i;
 export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+(?:i\s+)?(?:cannot|can't|am unable to|do not have the ability to))\s+(?:execute|run|perform|access)\s+(?:commands?|scripts?|code|tools?|terminal|system)|\bi\s+(?:do not|don't)\s+have (?:the (?:ability|capability) to|access to)\s+(?:execute|run|perform)\s+(?:commands?|scripts?|code|terminal|shell))\b/i;
@@ -77,6 +85,7 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
   if (explicitErrorIndicatorInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
+  if (errorTriggerInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
   const prose = text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
   if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
     return { invalid: true, reason: 'model_refusal' };
@@ -93,8 +102,61 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (/"(?:approved|ok)"\s*:\s*false\b/i.test(text) || /"(?:approved|ok)"\s*:\s*"false"/i.test(text)) {
     return { invalid: true, reason: 'rejected_or_not_ok' };
   }
+  if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(text)) {
+    return { invalid: true, reason: 'rejected_or_not_ok' };
+  }
   if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(text)) {
     return { invalid: true, reason: 'nonzero_exit_code' };
+  }
+  const isExampleLabel = /^\s*(?:example\s+response|reference\s+example)\s*:\s*$/im.test(prose);
+  if (!isExampleLabel) {
+    const fencedRegex = /```(?:[a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
+    let match;
+    while ((match = fencedRegex.exec(text)) !== null) {
+      const block = match[1];
+      const blockTrimmed = block.trim();
+      if (!blockTrimmed) continue;
+      try {
+        const parsedBlock = JSON.parse(blockTrimmed);
+        if (parsedBlock && typeof parsedBlock === 'object') {
+          const bci = Object.fromEntries(Object.entries(parsedBlock).map(([k, v]) => [k.toLowerCase(), v]));
+          if (isFalseLikeFlag(bci.approved) || isFalseLikeFlag(bci.ok) || isFalseLikeFlag(bci.success)) {
+            return { invalid: true, reason: 'rejected_or_not_ok' };
+          }
+          if (bci.error != null && bci.error !== false && String(bci.error).trim() !== '') {
+            return { invalid: true, reason: 'provider_error' };
+          }
+          if (typeof bci.exit_code === 'number' && bci.exit_code !== 0) {
+            return { invalid: true, reason: 'nonzero_exit_code' };
+          }
+          const bVerdict = String(bci.verdict ?? bci.status ?? '').toLowerCase();
+          if (['rejected', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled'].includes(bVerdict)) {
+            return { invalid: true, reason: `verdict_${bVerdict}` };
+          }
+        }
+      } catch {}
+      if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(block)) {
+        return { invalid: true, reason: 'rejected_or_not_ok' };
+      }
+      if (/"(?:approved|ok)"\s*:\s*false\b/i.test(block) || /"(?:approved|ok)"\s*:\s*"false"/i.test(block)) {
+        return { invalid: true, reason: 'rejected_or_not_ok' };
+      }
+      if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(block)) {
+        return { invalid: true, reason: 'nonzero_exit_code' };
+      }
+      if (/\b(?:VERDICT|STATUS)\s*:\s*(?:REJECTED|FAILED|FAILURE|ERROR)\b/i.test(block)) {
+        return { invalid: true, reason: 'review_rejected' };
+      }
+      if (HELPER_FAILURE_RE.test(block)) {
+        return { invalid: true, reason: 'helper_failure' };
+      }
+      if (PROSE_RUNTIME_FAILURE_RE.test(block)) {
+        return { invalid: true, reason: 'runtime_error_in_output' };
+      }
+      if (EXPLICIT_ERROR_INDICATOR_RE.test(block) || ERROR_TRIGGER_RE.test(block)) {
+        return { invalid: true, reason: 'explicit_error_indicator' };
+      }
+    }
   }
   if (/\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(text)) {
     return { invalid: true, reason: 'review_rejected' };
@@ -110,6 +172,7 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
       if (entries.length === 0) return { invalid: true, reason: 'empty_json_output' };
       const ci = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
       if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (isFalseLikeFlag(ci.success)) return { invalid: true, reason: 'rejected_or_not_ok' };
       if (ci.error != null && ci.error !== false && String(ci.error).trim() !== '') return { invalid: true, reason: 'provider_error' };
       if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
       const verdict = String(ci.verdict ?? ci.status ?? '').toLowerCase();
