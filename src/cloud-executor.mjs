@@ -3,6 +3,17 @@ import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetch
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
+export const TELEGRAM_OFFLINE_DEADLINE_MS = 10 * 60 * 1000;
+export function cloudRetryDelayMs(attempts, key = '') {
+  const exponent = Math.min(3, Math.max(0, Number(attempts) - 1));
+  const jitter = [...String(key)].reduce((hash, ch) => (hash * 33 + ch.charCodeAt(0)) >>> 0, 5381) % 5000;
+  return Math.min(120_000, 30_000 * (2 ** exponent)) + jitter;
+}
+export function isTransientFreeProviderError(error) {
+  const message = String(error?.message ?? error ?? '');
+  return /\b(?:429|502|503|504)\b|rate.?limit|temporar(?:y|ily)|timeout|timed out|quota exhausted|free.?tier.*(?:limit|quota)/i.test(message)
+    && !/invalid[_ ]?(?:api[_ ]?key|token|credentials)|unauthorized|forbidden|billing required/i.test(message);
+}
 export const MUSE_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
 const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 
