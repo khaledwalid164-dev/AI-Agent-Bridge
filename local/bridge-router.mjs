@@ -14,8 +14,8 @@ export const circuitBreaker = new ProviderCircuitBreaker();
 
 const HTTP_FALLBACKS = Object.freeze({
   freellmapi: { baseUrl: 'http://127.0.0.1:3131/v1', envKey: 'FREELLMAPI_UNIFIED_KEY', model: 'auto' },
-  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', envKey: 'GEMINI_API_KEY', model: 'gemini-3.1-flash-lite' },
-  ovh: { baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', envKey: '', model: 'Meta-Llama-3_3-70B-Instruct' },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', envKey: 'GEMINI_API_KEY', model: 'gemini-3.1-flash-lite-preview' },
+  ovh: { baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', envKey: '', model: 'DeepSeek-V4.1-Flash-1017' },
   llm7: { baseUrl: 'https://api.llm7.io/v1', envKey: '', model: 'default' },
 });
 const FALLBACK_OPT_INS = Object.freeze({ ovh: 'BRIDGE_ENABLE_OVH_FALLBACK', llm7: 'BRIDGE_ENABLE_LLM7_FALLBACK' });

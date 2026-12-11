@@ -99,8 +99,8 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     modelsUrl: 'https://api.llm7.io/v1/models',
     defaultModels: Object.freeze({
       text: Object.freeze(['default', 'Qwen3.8-Flash', 'XiaomiMiMo/MiMo-V2.6-Flash']),
-      coding: Object.freeze(['XiaomiMiMo/MiMo-V2.6-Flash', 'Qwen3.8-Flash', 'default']),
-      reasoning: Object.freeze(['XiaomiMiMo/MiMo-V2.6-Pro', 'Qwen3.8-Flash', 'default']),
+      coding: Object.freeze(['default', 'XiaomiMiMo/MiMo-V2.6-Flash', 'Qwen3.8-Flash']),
+      reasoning: Object.freeze(['default', 'XiaomiMiMo/MiMo-V2.6-Pro', 'Qwen3.8-Flash']),
     }),
     timeoutMs: 45_000,
   }),
@@ -140,7 +140,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
   agnes: Object.freeze({ id: 'agnes', envKey: 'AGNES_API_KEY', allowedHost: 'apihub.agnes-ai.com', endpoint: 'https://apihub.agnes-ai.com/v1/chat/completions', modelsUrl: 'https://apihub.agnes-ai.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
   longcat: Object.freeze({ id: 'longcat', envKey: 'LONGCAT_API_KEY', allowedHost: 'api.longcat.chat', endpoint: 'https://api.longcat.chat/openai/v1/chat/completions', modelsUrl: 'https://api.longcat.chat/openai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['LongCat-Flash-Chat']), coding: Object.freeze(['LongCat-Flash-Thinking']), reasoning: Object.freeze(['LongCat-Flash-Thinking']) }), timeoutMs: 60_000 }),
   cheapllm: Object.freeze({ id: 'cheapllm', envKey: 'CHEAPLLM_API_KEY', allowedHost: 'cheapllm.shop', endpoint: 'https://cheapllm.shop/v1/chat/completions', modelsUrl: 'https://cheapllm.shop/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  kilo: Object.freeze({ id: 'kilo', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  kilo: Object.freeze({ id: 'kilo', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free']), coding: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free']), reasoning: Object.freeze(['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free']) }), timeoutMs: 45_000 }),
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
