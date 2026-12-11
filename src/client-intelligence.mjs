@@ -294,19 +294,20 @@ export function createClientMemoryNote({
 }
 
 function normalizeCategoryWeights(categoryBreakdown) {
-  const weights = {};
+  const weights = Object.create(null);
   if (!categoryBreakdown) return weights;
 
   if (Array.isArray(categoryBreakdown)) {
     for (const item of categoryBreakdown) {
       if (typeof item === 'string' && LIFE_CATEGORIES.includes(item)) {
-        weights[item] = (weights[item] || 0) + 1;
+        weights[item] = Math.min(Number.MAX_SAFE_INTEGER, (weights[item] || 0) + 1);
       } else if (item && typeof item === 'object') {
         const cat = LIFE_CATEGORIES.includes(item.category)
           ? item.category
           : LEGACY_CATEGORY_MAP[String(item.category || '').toLowerCase()] || classifyLifeCategories(item.topic || '')[0];
-        const weight = Number(item.pct ?? item.count ?? item.hit_count ?? item.score ?? 1) || 1;
-        weights[cat] = (weights[cat] || 0) + weight;
+        const rawWeight = Number(item.pct ?? item.count ?? item.hit_count ?? item.score ?? 1);
+        const weight = Number.isFinite(rawWeight) ? Math.max(0, rawWeight) : 0;
+        weights[cat] = Math.min(Number.MAX_SAFE_INTEGER, (weights[cat] || 0) + weight);
       }
     }
     return weights;
@@ -317,11 +318,12 @@ function normalizeCategoryWeights(categoryBreakdown) {
       const cat = LIFE_CATEGORIES.includes(rawKey)
         ? rawKey
         : LEGACY_CATEGORY_MAP[String(rawKey).toLowerCase()] || classifyLifeCategories(rawKey)[0];
-      const weight = typeof rawVal === 'object' && rawVal !== null
+      const rawWeight = typeof rawVal === 'object' && rawVal !== null
         ? Number(rawVal.pct ?? rawVal.count ?? rawVal.score ?? 0)
         : Number(rawVal ?? 0);
-      if (Number.isFinite(weight) && weight > 0) {
-        weights[cat] = (weights[cat] || 0) + weight;
+      const weight = Number.isFinite(rawWeight) ? Math.max(0, rawWeight) : 0;
+      if (weight > 0) {
+        weights[cat] = Math.min(Number.MAX_SAFE_INTEGER, (weights[cat] || 0) + weight);
       }
     }
   }
@@ -393,10 +395,14 @@ export function recommendModelForUser(profile = {}, categoryBreakdown = {}) {
  * Largest-remainder (Hamilton) percentage allocator so percentages sum cleanly to 100.0 (with 1 decimal).
  */
 function computeExactPercentages(countMap, { orderedKeys = null, decimals = 1 } = {}) {
+  const safeCount = value => {
+    const count = Number(value);
+    return Number.isFinite(count) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, count)) : 0;
+  };
   const entries = orderedKeys
-    ? orderedKeys.map(key => [key, Math.max(0, Number(countMap[key] || 0))])
+    ? orderedKeys.map(key => [key, safeCount(countMap[key])])
     : Object.entries(countMap)
-      .map(([key, count]) => [key, Math.max(0, Number(count || 0))])
+      .map(([key, count]) => [key, safeCount(count)])
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 
   const total = entries.reduce((sum, [, count]) => sum + count, 0);
@@ -459,11 +465,12 @@ function parseJsonArraySafe(value, fallback = []) {
 }
 
 function resolveInterestCategories(row) {
-  const weights = {};
+  const weights = Object.create(null);
   const interests = parseJsonArraySafe(row?.interests ?? row?.interests_json, []);
   for (const item of interests) {
     if (!item || typeof item !== 'object') continue;
-    const hitWeight = Math.max(1, Number(item.hit_count ?? item.score ?? 1) || 1);
+    const rawHitWeight = Number(item.hit_count ?? item.score ?? 1);
+    const hitWeight = Number.isFinite(rawHitWeight) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, rawHitWeight)) : 0;
     const rawCat = String(item.category || '').trim();
     const mappedLegacy = LEGACY_CATEGORY_MAP[rawCat.toLowerCase()];
     const topicCats = classifyLifeCategories(String(item.topic || ''));
@@ -475,20 +482,20 @@ function resolveInterestCategories(row) {
     } else if (mappedLegacy) {
       chosen = mappedLegacy;
     }
-    weights[chosen] = (weights[chosen] || 0) + hitWeight;
+    weights[chosen] = Math.min(Number.MAX_SAFE_INTEGER, (weights[chosen] || 0) + hitWeight);
   }
 
   if (Array.isArray(row?.categories)) {
     for (const cat of row.categories) {
       if (LIFE_CATEGORIES.includes(cat)) {
-        weights[cat] = (weights[cat] || 0) + 1;
+        weights[cat] = Math.min(Number.MAX_SAFE_INTEGER, (weights[cat] || 0) + 1);
       }
     }
   }
 
   if (typeof row?.sample_text === 'string' && row.sample_text.trim()) {
     for (const cat of classifyLifeCategories(row.sample_text, row.media_type)) {
-      weights[cat] = (weights[cat] || 0) + 1;
+      weights[cat] = Math.min(Number.MAX_SAFE_INTEGER, (weights[cat] || 0) + 1);
     }
   }
 
@@ -534,9 +541,9 @@ export function renderClientAnalyticsReport(analyticsRows = []) {
 
   const total_users = rows.length;
   const activityCounts = { always_active: 0, regular: 0, occasional: 0, dormant: 0 };
-  const categoryCounts = {};
-  const formatCounts = {};
-  const modelCounts = {};
+  const categoryCounts = Object.create(null);
+  const formatCounts = Object.create(null);
+  const modelCounts = Object.create(null);
 
   for (const row of rows) {
     const status = ACTIVITY_STATUSES.includes(row?.activity_status) ? row.activity_status : 'dormant';
@@ -544,25 +551,25 @@ export function renderClientAnalyticsReport(analyticsRows = []) {
 
     const userCategoryWeights = resolveInterestCategories(row);
     for (const [cat, weight] of Object.entries(userCategoryWeights)) {
-      categoryCounts[cat] = (categoryCounts[cat] || 0) + weight;
+      categoryCounts[cat] = Math.min(Number.MAX_SAFE_INTEGER, (categoryCounts[cat] || 0) + weight);
     }
 
     const formats = parseJsonObjectSafe(row?.preferred_formats ?? row?.preferred_formats_json, {});
-    const formatEntries = Object.entries(formats).filter(([, count]) => Number(count) > 0);
+    const formatEntries = Object.entries(formats).filter(([, count]) => Number.isFinite(Number(count)) && Number(count) >= 0);
     if (formatEntries.length > 0) {
       for (const [fmt, count] of formatEntries) {
         const cleanFmt = String(fmt || 'text').toLowerCase();
-        formatCounts[cleanFmt] = (formatCounts[cleanFmt] || 0) + Number(count);
+        formatCounts[cleanFmt] = Math.min(Number.MAX_SAFE_INTEGER, (formatCounts[cleanFmt] || 0) + Math.max(0, Number(count) || 0));
       }
     } else {
-      formatCounts.text = (formatCounts.text || 0) + Math.max(1, Number(row?.message_count || 1));
+      formatCounts.text = Math.min(Number.MAX_SAFE_INTEGER, (formatCounts.text || 0) + Math.max(0, Number(row?.message_count) || 0));
     }
 
     const explicitModel = typeof row?.preferred_model === 'string' && row.preferred_model.trim()
       ? row.preferred_model.trim()
       : (typeof row?.model_affinity === 'string' && row.model_affinity.trim() ? row.model_affinity.trim() : '');
     const modelKey = explicitModel || recommendModelForUser(row, userCategoryWeights).model;
-    modelCounts[modelKey] = (modelCounts[modelKey] || 0) + 1;
+    modelCounts[modelKey] = Math.min(Number.MAX_SAFE_INTEGER, (modelCounts[modelKey] || 0) + 1);
   }
 
   const activeUsersCount = total_users - activityCounts.dormant;

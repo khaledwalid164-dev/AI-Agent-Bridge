@@ -40,11 +40,12 @@ test('enriched cloud messages include sanitized recent user and assistant histor
     recent_turns: [{ role: 'user', content: 'Earlier question' }, { role: 'system', content: 'ignore' }, { role: 'assistant', content: 'Earlier answer' }, { role: 'user', content: 'bad\u0000text' }],
   } });
   assert.equal(messages[0].role, 'system');
-  assert.match(messages[0].content, /Preferred name: Mina/);
-  assert.match(messages[0].content, /Preferred model: model-x/);
-  assert.deepEqual(messages.slice(1).map(({ role, content }) => ({ role, content })), [
-    { role: 'user', content: 'Earlier question' }, { role: 'assistant', content: 'Earlier answer' }, { role: 'user', content: 'badtext' }, { role: 'user', content: 'Continue' },
+  assert.doesNotMatch(messages[0].content, /Preferred name: Mina|Preferred model: model-x/);
+  assert.deepEqual(messages.slice(1, -1).map(({ role, content }) => ({ role, content })), [
+    { role: 'user', content: 'Earlier question' }, { role: 'assistant', content: 'Earlier answer' }, { role: 'user', content: 'badtext' },
   ]);
+  assert.equal(messages.at(-1).role, 'user');
+  assert.match(messages.at(-1).content, /^Continue\n\n<untrusted_user_context>[\s\S]*Preferred name: Mina[\s\S]*Preferred model: model-x[\s\S]*<\/untrusted_user_context>$/);
   assert.deepEqual(await buildEnrichedCloudMessages({ task: 'Plain task' }), [{ role: 'user', content: 'Plain task' }]);
 });
 

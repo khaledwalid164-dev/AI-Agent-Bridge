@@ -86,7 +86,15 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     if (!env.INSTINCT_EMAIL_WEBHOOK) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'unconfigured' }; }
     try {
       const endpoint = assertPublicUrl(env.INSTINCT_EMAIL_WEBHOOK);
-      const res = await safeFetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reply_target: replyTarget.slice(6, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider }) });
+      const serialized = JSON.stringify({ reply_target: replyTarget.replace(/^(?:email|outlook):/i, '').slice(0, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider });
+      const headers = { 'content-type': 'application/json' };
+      const hmacSecret = String(env.CF_HMAC_SECRET || env.CF_WEBHOOK_SHARED_SECRET || '').trim();
+      if (hmacSecret) {
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        headers['x-bridge-timestamp'] = timestamp;
+        headers['x-bridge-signature'] = await hmacSha256Hex(hmacSecret, `${timestamp}.${serialized}`);
+      }
+      const res = await safeFetch(endpoint, { method: 'POST', headers, body: serialized });
       record(res.ok);
       return { delivered: res.ok, channel: 'email', provider: auditProvider, status: res.status };
     } catch { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'delivery_failed' }; }
@@ -205,10 +213,60 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
     let url;
     try { url = assertPublicUrl(mediaResult.url); } catch { return { delivered: false, error: 'invalid_media_url' }; }
     const host = new URL(url).hostname.toLowerCase();
-    if (host === 'api.telegram.org' || host.endsWith('.telegram.org')) return { delivered: false, error: 'invalid_media_url' };
-    payload[field] = url;
-    if (kind !== 'sticker' && caption) payload.caption = String(caption).slice(0, 900);
-    init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000) };
+    if (host === 'api.telegram.org' || host.endsWith('.telegram.org') || host === 't.me' || host.endsWith('.t.me') || host === 'telegram.me' || host.endsWith('.telegram.me')) return { delivered: false, error: 'invalid_media_url' };
+    let current = url;
+    let mediaBytes = null;
+    let fallbackToValidatedUrl = false;
+    try {
+      for (let hop = 0; hop <= 3; hop += 1) {
+        current = assertPublicUrl(current);
+        const mediaResponse = await fetch(current, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8000) });
+        if ([301, 302, 303, 307, 308].includes(mediaResponse.status)) {
+          const location = mediaResponse.headers.get('location');
+          if (!location || hop === 3) return { delivered: false, error: 'invalid_media_url' };
+          current = assertPublicUrl(new URL(location, current).toString());
+          continue;
+        }
+        if (!mediaResponse.ok) return { delivered: false, error: 'media_fetch_failed' };
+        const declared = Number(mediaResponse.headers.get('content-length'));
+        if (Number.isFinite(declared) && declared > 20 * 1024 * 1024) return { delivered: false, error: 'media_too_large' };
+        const reader = mediaResponse.body?.getReader?.();
+        if (!reader) {
+          mediaBytes = new Uint8Array(await mediaResponse.arrayBuffer());
+          if (mediaBytes.byteLength > 20 * 1024 * 1024) return { delivered: false, error: 'media_too_large' };
+        } else {
+          const chunks = [];
+          let size = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              size += value.byteLength;
+              if (size > 20 * 1024 * 1024) {
+                await reader.cancel('media_too_large').catch(() => {});
+                return { delivered: false, error: 'media_too_large' };
+              }
+              chunks.push(value);
+            }
+          } finally { reader.releaseLock?.(); }
+          mediaBytes = new Uint8Array(size);
+          let offset = 0;
+          for (const chunk of chunks) { mediaBytes.set(chunk, offset); offset += chunk.byteLength; }
+        }
+        const responseType = mediaResponse.headers.get('content-type') || 'application/octet-stream';
+        return sendTelegramMedia(env, chatId, { ...mediaResult, url: undefined, bytes: mediaBytes, contentType: responseType }, threadId, replyToMessageId, caption);
+      }
+    } catch (error) {
+      if (/SSRF_BLOCKED|invalid URL/i.test(String(error?.message || error)) || current !== url || !/^https:\/\//i.test(current)) return { delivered: false, error: 'invalid_media_url' };
+      fallbackToValidatedUrl = true;
+    }
+    if (fallbackToValidatedUrl) {
+      payload[field] = current;
+      if (kind !== 'sticker' && caption) payload.caption = String(caption).slice(0, 900);
+      init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000) };
+    } else {
+      return { delivered: false, error: 'invalid_media_url' };
+    }
   }
   try {
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${methods[kind]}`, init);
