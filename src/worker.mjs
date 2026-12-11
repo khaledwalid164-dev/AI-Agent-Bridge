@@ -14,6 +14,7 @@ import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePer
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, renderClientAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
+import { splitTelegramReply } from './reply-delivery.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
@@ -2048,7 +2049,7 @@ export class BridgeState extends OAuthState {
     return generated;
   }
 
-  async processClientAlarms(now = Date.now()) {
+  async processClientAlarms(now = Date.now(), buildDigest = buildProactiveDigestMessage) {
     const duePlans = this.ctx.storage.sql.exec("SELECT * FROM client_plans WHERE status='active' AND next_run_at<=? ORDER BY next_run_at LIMIT 20", now).toArray();
     for (const plan of duePlans) {
       const cadence = Math.max(0, Number(plan.cadence_minutes) || 0);
@@ -2067,20 +2068,26 @@ export class BridgeState extends OAuthState {
       if (profile.last_digest_at != null && dueAt > now) continue;
       const interests = this.ctx.storage.sql.exec('SELECT topic,category,score FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC,last_seen_at DESC LIMIT 5', profile.user_id, profile.chat_id).toArray();
       if (!interests.length) continue;
-      const digest = buildProactiveDigestMessage({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
+      const digest = buildDigest({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
       const text = typeof digest === 'string' ? digest : String(digest?.text ?? '');
       const id = `digest-${profile.user_id}-${profile.chat_id}-${now}`;
       if (!this.env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') continue;
-      let sentOk = false;
+      let sentOk = true;
       try {
-        const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ chat_id: profile.chat_id, text: String(text).slice(0, 4000), disable_web_page_preview: true }),
-          signal: AbortSignal.timeout(8000),
-        });
-        sentOk = Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
-      } catch {}
+        for (const chunk of splitTelegramReply(text)) {
+          const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ chat_id: profile.chat_id, text: chunk, disable_web_page_preview: true }),
+            signal: AbortSignal.timeout(8000),
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || result?.ok !== true) {
+            sentOk = false;
+            break;
+          }
+        }
+      } catch { sentOk = false; }
       if (sentOk) {
         this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);
         this.ctx.storage.sql.exec('UPDATE client_profiles SET last_digest_at=?,updated_at=? WHERE user_id=? AND chat_id=?', now, now, profile.user_id, profile.chat_id);

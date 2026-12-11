@@ -389,6 +389,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   taskClass = 'high-volume',
   fetchImpl = fetch,
   timeoutMs = null,
+  deadline = null,
   max429Retries = 2,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   random = Math.random,
@@ -413,7 +414,19 @@ export async function invokeOpenAiMeshProvider(providerId, {
     throw createMeshError(`${cfg.envKey} is not configured`, { provider: providerId, isProviderFault: true });
   }
   const effectiveUrl = assertMeshProviderUrl(cfg.endpoint, cfg.allowedHost);
-  const resolvedTimeout = Math.max(1000, Number(timeoutMs ?? cfg.timeoutMs));
+  const configuredTimeout = Math.max(1, Number(timeoutMs ?? cfg.timeoutMs));
+  const remainingBudget = () => Number.isFinite(deadline) ? deadline - Date.now() : Infinity;
+  const resolveTimeout = () => {
+    const remaining = remainingBudget();
+    if (remaining <= 50) return 0;
+    return Number.isFinite(deadline)
+      ? Math.max(1, Math.min(configuredTimeout, remaining - 50))
+      : Math.max(1000, configuredTimeout);
+  };
+  const resolvedTimeout = resolveTimeout();
+  if (resolvedTimeout <= 0) {
+    throw createMeshError(`${providerId} deadline exhausted`, { provider: providerId, isProviderFault: true });
+  }
   const candidateModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl, timeoutMs: resolvedTimeout });
   if (candidateModels.length === 0) {
     throw createMeshError(`${providerId} has no candidate models`, { provider: providerId, isProviderFault: true });
@@ -432,6 +445,8 @@ export async function invokeOpenAiMeshProvider(providerId, {
 
   for (const selectedModel of candidateModels) {
     for (let attempt = 0; attempt <= max429Retries; attempt += 1) {
+      const attemptTimeout = resolveTimeout();
+      if (attemptTimeout <= 0) break;
       let res;
       try {
         res = await fetchImpl(effectiveUrl, {
@@ -441,7 +456,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
             ...(rawKey ? { authorization: `Bearer ${rawKey}` } : {}),
           },
           redirect: 'manual',
-          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(resolvedTimeout)]) : AbortSignal.timeout(resolvedTimeout),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeout)]) : AbortSignal.timeout(attemptTimeout),
           body: JSON.stringify({
             model: selectedModel,
             messages: chatMessages,
@@ -457,7 +472,11 @@ export async function invokeOpenAiMeshProvider(providerId, {
           isProviderFault: true,
         });
         if (attempt < max429Retries) {
-          await sleep(computeBackoffMs(attempt, null, 300, 2000, random));
+          const remaining = remainingBudget();
+          if (remaining <= 50) break;
+          const waitMs = Math.min(computeBackoffMs(attempt, null, 300, 2000, random), Math.max(0, remaining - 50));
+          if (waitMs <= 0) break;
+          await sleep(waitMs);
           continue;
         }
         break;
@@ -501,7 +520,11 @@ export async function invokeOpenAiMeshProvider(providerId, {
         throw lastError;
       }
       if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < max429Retries) {
-        const delayMs = computeBackoffMs(attempt, res.headers?.get?.('retry-after'), 400, 3500, random);
+        const remaining = remainingBudget();
+        if (remaining <= 50) break;
+        const waitMs = computeBackoffMs(attempt, res.headers?.get?.('retry-after'), 400, 3500, random);
+        const delayMs = Math.min(waitMs, Math.max(0, remaining - 50));
+        if (delayMs <= 0) break;
         await sleep(delayMs);
         continue;
       }
@@ -567,7 +590,8 @@ export async function executeLlmMeshCascade({
         model,
         taskClass,
         fetchImpl,
-        timeoutMs: Math.max(1000, Math.min(Number(timeoutMs ?? MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs ?? 8000), deadline - Date.now(), 8000)),
+        timeoutMs: Math.min(Number(timeoutMs ?? MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs ?? 8000), deadline - Date.now() - 50, 8000),
+        deadline,
         max429Retries,
         signal,
         sleep,

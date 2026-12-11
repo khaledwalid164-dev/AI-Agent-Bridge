@@ -275,19 +275,25 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
   } catch { return { delivered: false, error: 'delivery_failed' }; }
 }
 
-function splitTelegramReply(text, maxChars = 3500) {
+export function splitTelegramReply(text, maxChars = 3500, maxChunks = 6) {
   let remaining = String(text ?? '').replace(/\r\n?/g, '\n');
   if (remaining.length <= maxChars) return [remaining];
 
   const chunks = [];
-  while (remaining.length > maxChars) {
+  while (remaining.length > maxChars && chunks.length < maxChunks - 1) {
     const newline = remaining.lastIndexOf('\n', maxChars - 1);
     const space = remaining.lastIndexOf(' ', maxChars - 1);
     const boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : maxChars);
     chunks.push(remaining.slice(0, boundary));
     remaining = remaining.slice(boundary);
   }
-  if (remaining) chunks.push(remaining);
+  if (remaining.length > maxChars) {
+    const limit = Math.max(1, maxChars - 1);
+    const newline = remaining.lastIndexOf('\n', limit - 1);
+    const space = remaining.lastIndexOf(' ', limit - 1);
+    const boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : limit);
+    chunks.push(`${remaining.slice(0, boundary).trimEnd()}…`);
+  } else if (remaining) chunks.push(remaining);
   return chunks;
 }
 
