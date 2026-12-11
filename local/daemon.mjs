@@ -209,6 +209,46 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     }
     return { idempotency_key: key, status: 'skipped_cloud_only', skipped: true, target_agent: job.target_agent };
   }
+  const payloadMedia = job.payload?.media;
+  const isTelegramJob = Boolean(
+    (typeof job.reply_target === 'string' && job.reply_target.startsWith('telegram:')) ||
+    String(job.source ?? job.payload?.source ?? job.decision?.source ?? '').toLowerCase() === 'telegram'
+  );
+  const hasAttachedMedia = (payloadMedia && typeof payloadMedia === 'object' && payloadMedia.type && payloadMedia.type !== 'text') ||
+    (job.payload?.media_type && job.payload.media_type !== 'text');
+  const hasMediaContent = Boolean(
+    job.payload?.transcript ||
+    job.payload?.image_description ||
+    job.payload?.document_excerpt ||
+    payloadMedia?.transcript ||
+    payloadMedia?.image_description ||
+    payloadMedia?.document_excerpt
+  );
+  if (isTelegramJob && hasAttachedMedia && !hasMediaContent) {
+    if (job.lease_token != null) {
+      await request('/jobs/complete', secret, {
+        idempotency_key: key,
+        lease_token: job.lease_token,
+        ok: false,
+        terminal: false,
+        error: 'Telegram media requires multimodal cloud processing',
+        error_details: {
+          stage: 'media-guard',
+          rootCause: 'Telegram media missing downloaded content/description on local daemon',
+          cloud_failover_eligible: true,
+          retry_on_cloud: true,
+        },
+        provider: 'multimodal',
+        execution_plane: 'local-daemon',
+      }).catch(() => {});
+    }
+    return {
+      idempotency_key: key,
+      status: 'failed_to_cloud',
+      cloudFailoverEligible: true,
+      error: 'Telegram media requires multimodal cloud processing',
+    };
+  }
   const lease = job.lease_token;
   const task = formatBridgeJobTask(job);
   const requestedMode = String(job.decision?.mode ?? 'ask').toLowerCase();

@@ -26,6 +26,7 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'antigravity-runner',
   'chemeng-cloud',
   'muse',
+  'multimodal',
   'zai',
   'cohere',
   'nvidia-nim',
@@ -110,10 +111,10 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   }
   // Text and fenced/prose output are common from model runners. Check semantic
   // rejection markers anywhere, while avoiding matching ordinary words.
-  if (/"(?:success|approved|ok)"\s*:\s*(?:false|"false")/i.test(text)) {
+  if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(text)) {
     return { invalid: true, reason: 'rejected_or_not_ok' };
   }
-  if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(text)) {
+  if (/"(?:approved|ok)"\s*:\s*false\b/i.test(text) || /"(?:approved|ok)"\s*:\s*"false"/i.test(text)) {
     return { invalid: true, reason: 'rejected_or_not_ok' };
   }
   if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(text)) {
@@ -182,7 +183,8 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
       const entries = Object.entries(parsed);
       if (entries.length === 0) return { invalid: true, reason: 'empty_json_output' };
       const ci = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
-      if (isFalseLikeFlag(ci.success) || isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (isFalseLikeFlag(ci.success)) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
       if (ci.error != null && ci.error !== false && String(ci.error).trim() !== '') return { invalid: true, reason: 'provider_error' };
       if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
       const verdict = String(ci.verdict ?? ci.status ?? '').toLowerCase();
@@ -324,8 +326,9 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
     return Boolean(hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
   }
   const hasOfflineFallback = Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
+  if (String(target).toLowerCase() === 'multimodal') return Boolean(hasOfflineFallback);
   if (String(target).toLowerCase() === 'muse') return Boolean(forceCloudFallback || (daemonsConnected === 0 && hasOfflineFallback));
-  if (['chat', 'research', 'ask', 'router', 'multimodal'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
+  if (['chat', 'research', 'ask', 'router'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
   if (target === 'goose') {
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
@@ -376,7 +379,14 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
-  const staticSystem = 'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.';
+  const isTelegram = String(job?.reply_target || '').startsWith('telegram:') || String(job?.source || '').toLowerCase() === 'telegram' || Boolean(userContext?.telegram_number || userContext?.channel === 'telegram');
+  const telegramInstruction = isTelegram
+    ? 'Telegram Channel Context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If media is unreadable or >6MB, politely ask the user in their language to re-send or compress it directly in Telegram. Keep replies fast, natural, concise, and tailored to their language and interests.'
+    : '';
+  const staticSystem = [
+    'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.',
+    telegramInstruction,
+  ].filter(Boolean).join(' ');
   const systemContent = buildCacheStablePrompt({ staticSystem });
   const history = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12).flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];

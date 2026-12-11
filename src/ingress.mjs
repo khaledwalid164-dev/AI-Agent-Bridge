@@ -376,6 +376,8 @@ function telegramFirstUseNotice(from, displayName, { hasRealName = true } = {}) 
   return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
 }
 
+export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If attached media is unreadable or exceeds 6MB, politely ask the user in their language to re-send or compress it directly in Telegram. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests.';
+
 function naturalMediaPrompt(mediaType, displayName, from) {
   const arabic = isArabicTelegramUser(from, displayName);
   return arabic
@@ -385,6 +387,7 @@ function naturalMediaPrompt(mediaType, displayName, from) {
 
 function telegramMedia(message) {
   const candidates = [
+    ['animation', message.animation],
     ['photo', message.photo?.at(-1)], ['voice', message.voice], ['audio', message.audio],
     ['video', message.video], ['video_note', message.video_note], ['document', message.document], ['sticker', message.sticker],
   ];
@@ -420,19 +423,41 @@ function uint8ToBase64(bytes) {
   return btoa(binary);
 }
 
-async function callGeminiInline(env, bytes, mimeType, prompt) {
+export const GEMINI_INLINE_MIME_TYPES = Object.freeze(new Set([
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+  'video/mp4', 'video/webm', 'video/quicktime',
+  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/webm',
+  'application/pdf',
+]));
+
+export function normalizeGeminiMimeType(mimeType, mediaType = 'photo') {
+  const clean = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (GEMINI_INLINE_MIME_TYPES.has(clean)) return clean;
+  if (clean === 'image/jpg') return 'image/jpeg';
+  if (mediaType === 'photo' || mediaType === 'sticker') return 'image/jpeg';
+  if (mediaType === 'video' || mediaType === 'video_note' || mediaType === 'animation') return 'video/mp4';
+  if (mediaType === 'voice') return 'audio/ogg';
+  if (mediaType === 'audio') return 'audio/mpeg';
+  if (clean.startsWith('image/')) return 'image/jpeg';
+  if (clean.startsWith('video/')) return 'video/mp4';
+  if (clean.startsWith('audio/')) return 'audio/ogg';
+  return 'application/pdf';
+}
+
+export async function callGeminiInline(env, bytes, mimeType, prompt) {
   if (!env.GEMINI_API_KEY || !bytes?.byteLength || typeof fetch !== 'function') return null;
   try {
     const model = 'gemini-2.5-flash';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const cleanMime = normalizeGeminiMimeType(mimeType);
     const res = await fetch(url, {
       method: 'POST',
       redirect: 'manual',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType, data: uint8ToBase64(bytes) } }] }],
+        contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: cleanMime, data: uint8ToBase64(bytes) } }] }],
       }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(12000),
     });
     if (!res.ok || res.status >= 300) return null;
     const json = await res.json().catch(() => null);
@@ -441,18 +466,19 @@ async function callGeminiInline(env, bytes, mimeType, prompt) {
   } catch { return null; }
 }
 
-async function describeMediaWithFreeVision(bytes, media, env) {
-  const canUseImageVision = media.type === 'photo' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
+async function describeMediaWithFreeVision(bytes, media, env, prompt = null) {
+  const canUseImageVision = media.type === 'photo' || media.type === 'animation' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
+  const defaultPrompt = prompt || 'Describe this image briefly.';
   if (env.AI?.run && canUseImageVision) {
     try {
-      const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...bytes], prompt: 'Describe this image briefly.' });
+      const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: [...bytes], prompt: defaultPrompt });
       const text = String(vision?.description ?? vision?.response ?? '').trim();
       if (text) return text.slice(0, 4000);
     } catch {}
   }
   if (!bytes?.byteLength || typeof fetch !== 'function') return '';
-  const mimeType = media.mime_type || (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' ? 'video/mp4' : 'image/jpeg');
-  const geminiText = await callGeminiInline(env, bytes, mimeType, 'Describe this image briefly.');
+  const mimeType = media.mime_type || (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' || media.type === 'animation' ? 'video/mp4' : 'image/jpeg');
+  const geminiText = await callGeminiInline(env, bytes, mimeType, defaultPrompt);
   if (geminiText) return geminiText;
   if (env.ZAI_API_KEY && canUseImageVision) {
     try {
@@ -463,7 +489,7 @@ async function describeMediaWithFreeVision(bytes, media, env) {
         headers: { 'content-type': 'application/json', authorization: `Bearer ${env.ZAI_API_KEY}` },
         body: JSON.stringify({
           model: 'glm-4.6v-flash',
-          messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe this image concisely and accurately.' }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }] }],
+          messages: [{ role: 'user', content: [{ type: 'text', text: defaultPrompt }, { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }] }],
           max_tokens: 512,
         }),
         signal: AbortSignal.timeout(12000),
@@ -542,16 +568,25 @@ function formatStickerDescription(media) {
   return parts.join(' ');
 }
 
-async function processTelegramMedia(media, env) {
+async function processTelegramMedia(media, env, userPrompt = null, from = null) {
   const result = { media };
   if (media.type === 'sticker') {
     result.sticker_description = formatStickerDescription(media);
   }
   const bytes = await getTelegramMediaBytes(media, env).catch(() => null);
   if (!bytes) {
+    if (media.file_size && media.file_size > 6 * 1024 * 1024) {
+      result.media_oversized = true;
+    } else {
+      result.media_unreadable = true;
+    }
     if (media.type === 'sticker') result.image_description = result.sticker_description;
     return result;
   }
+  const isArabic = isArabicTelegramUser(from ?? {});
+  const effectivePrompt = userPrompt?.trim() || (isArabic
+    ? 'حلّل هذه الصورة/الملف وأجب المستخدم بوضوح.'
+    : 'Analyze this image/file and answer clearly.');
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
     let transcript = null;
@@ -569,38 +604,47 @@ async function processTelegramMedia(media, env) {
       } catch {}
     }
     if (!transcript && env.GEMINI_API_KEY) {
-      const t = await callGeminiInline(env, bytes, media.mime_type || 'audio/ogg', 'Transcribe this audio.');
+      const audioMime = normalizeGeminiMimeType(media.mime_type, media.type);
+      const audioPrompt = userPrompt?.trim() ? `${userPrompt.trim()}\n\nTranscribe and respond to this audio.` : 'Transcribe this audio.';
+      const t = await callGeminiInline(env, bytes, audioMime, audioPrompt);
       if (t) transcript = t;
     }
     if (transcript) result.transcript = transcript;
   } else if (media.type === 'photo') {
-    const desc = await describeMediaWithFreeVision(bytes, media, env);
+    const desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt);
     if (desc) result.image_description = desc;
-  } else if (media.type === 'video' || media.type === 'video_note') {
+  } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation') {
     if (env.GEMINI_API_KEY) {
-      const d = await callGeminiInline(env, bytes, media.mime_type || 'video/mp4', 'Summarize this video.');
+      const videoMime = normalizeGeminiMimeType(media.mime_type, media.type);
+      const d = await callGeminiInline(env, bytes, videoMime, effectivePrompt || 'Summarize this video.');
       if (d) result.image_description = d;
     }
     if (!result.image_description && (media.thumbnail_file_id || media.thumb?.file_id || media.thumbnail?.file_id)) {
       const thumbId = media.thumbnail_file_id ?? media.thumb?.file_id ?? media.thumbnail?.file_id;
       const thumbBytes = await getTelegramMediaBytes({ file_id: thumbId, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
-        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env);
+        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt);
         if (desc) result.image_description = desc;
       }
     }
   } else if (media.type === 'sticker') {
     const isStatic = !media.is_animated && !media.is_video && (!media.mime_type || /webp|png|jpeg|jpg/i.test(media.mime_type));
-    const visionDesc = isStatic ? await describeMediaWithFreeVision(bytes, media, env) : '';
+    const visionDesc = isStatic ? await describeMediaWithFreeVision(bytes, media, env, effectivePrompt) : '';
     result.image_description = visionDesc ? `${result.sticker_description} — ${visionDesc}`.slice(0, 4000) : result.sticker_description;
   } else if (media.type === 'document') {
     const type = String(media.mime_type ?? '').toLowerCase();
-    if (/^(text\/|application\/(json|csv|xml))/.test(type) || /\.(txt|json|csv|md|markdown)$/i.test(media.file_name ?? '')) {
+    const fileName = String(media.file_name ?? '').toLowerCase();
+    const isTextOrCode = /^(text\/|application\/(json|csv|xml|javascript|x-javascript|x-sh|x-yaml|yaml))/.test(type)
+      || /\.(txt|json|csv|md|markdown|py|ts|tsx|js|jsx|mjs|sh|ps1|sql|yaml|yml|xml|html|css|cpp|c|h|java|rs|go|log|ini|toml)$/i.test(fileName);
+    if (isTextOrCode) {
       result.document_excerpt = new TextDecoder().decode(bytes).slice(0, 12000);
-    } else if (type === 'application/pdf' || /\.pdf$/i.test(media.file_name ?? '')) {
+    } else if (type === 'application/pdf' || /\.pdf$/i.test(fileName)) {
       const pdfLimit = 8 * 1024 * 1024;
       if (bytes.byteLength <= pdfLimit) {
-        const geminiText = await callGeminiInline(env, bytes, 'application/pdf', 'Extract readable text and concise key summary from this PDF document verbatim in its original language (Arabic/English).');
+        const pdfPrompt = userPrompt?.trim()
+          ? `${userPrompt.trim()}\n\nExtract readable text and answer user request based on this PDF document in its original language.`
+          : 'Extract readable text and concise key summary from this PDF document verbatim in its original language (Arabic/English).';
+        const geminiText = await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt);
         if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       }
       if (!result.document_excerpt) {
@@ -608,6 +652,10 @@ async function processTelegramMedia(media, env) {
         const strings = [...raw.matchAll(/\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
         if (strings.length) result.document_excerpt = redactSensitiveText(strings.join(' ').slice(0, 12000), envSecrets(env), 12000);
       }
+    } else if (/^image\//.test(type) || /\.(jpe?g|png|webp|gif)$/i.test(fileName)) {
+      const imgMime = type.startsWith('image/') ? type : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : 'image/jpeg');
+      const desc = await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt);
+      if (desc) result.image_description = desc;
     }
   }
   return result;
@@ -839,20 +887,20 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const allowlist = String(env.TELEGRAM_ALLOWED_CHAT_ID ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (!message || !chatId || !(allowlist.includes(chatId) || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'))) return;
   const media = telegramMedia(message);
-  if (media.type !== 'text' || /^\/(?:interests|preferences|recommend|mute)\b/i.test(String(message.text ?? ''))) {
-    const action = media.type === 'text' ? 'typing' : ['voice', 'audio'].includes(media.type) ? 'upload_voice' : ['photo', 'sticker'].includes(media.type) ? 'upload_photo' : 'typing';
-    const pendingAction = sendTelegramChatAction(env, chatId, action, message.message_thread_id);
+  const text = String(message.text ?? message.caption ?? '').trim();
+  const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
+  const phoneNumber = sharedTelegramPhone(message, chatId, userId);
+  const isImmediateOnboarding = startCommand || (phoneNumber && !text && media.type === 'text');
+  if (!isImmediateOnboarding) {
+    const pendingAction = sendTelegramChatAction(env, chatId, 'typing', message.message_thread_id);
     if (ctx?.waitUntil) ctx.waitUntil(pendingAction);
     else void pendingAction;
   }
-  const text = String(message.text ?? message.caption ?? '').trim();
   const displayName = telegramDisplayName(message.from);
   const realName = [message.from?.first_name, message.from?.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
-  const phoneNumber = sharedTelegramPhone(message, chatId, userId);
   const identity = { display_name: displayName, telegram_number: userId, ...(phoneNumber ? { phone_number: phoneNumber } : {}) };
   const eventId = `tg-${update.update_id ?? message.message_id}`;
   const threadId = message.message_thread_id == null ? null : String(message.message_thread_id);
-  const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
   const cmdInterests = /^\/interests(?:\s|$)/i.test(text);
   const cmdPreferences = /^\/preferences(?:\s|$)/i.test(text);
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
@@ -1020,14 +1068,25 @@ async function processTelegramUpdate(update, env, ctx, state) {
     return;
   }
 
-  const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
+  const understood = media.file_id ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env) : [];
+  const oversizeNotice = understood.media_oversized
+    ? (arabicUser
+        ? '[ملاحظة: حجم الملف المرفق يتجاوز 6 ميغابايت. يرجى إرساله مضغوطاً أو مقطعاً عبر تيليجرام مباشرة ليتم تحليله بالكامل.]'
+        : '[Note: The attached file exceeds 6MB. Please re-send or compress it directly in Telegram so it can be analyzed.]')
+    : (understood.media_unreadable && media.type !== 'text'
+        ? (arabicUser
+            ? '[ملاحظة: تعذر تحميل الملف المرفق. يرجى إعادة إرساله عبر تيليجرام مباشرة.]'
+            : '[Note: Could not read the attached file. Please re-send it directly in Telegram.]')
+        : null);
   const rawTask = [
     !effectiveText && media.type !== 'text' && naturalMediaPrompt(media.type, telegramPromptName(message.from ?? {}), message.from ?? {}),
     effectiveText,
     understood.transcript && `Transcript: ${understood.transcript}`,
     understood.image_description && `Image description: ${understood.image_description}`,
     understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`,
+    oversizeNotice,
+    TELEGRAM_CHANNEL_INSTRUCTION,
     ...urlExcerpts.map(item => item.text),
   ].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
   const task = truncateUtf8(rawTask, maxBytes);
@@ -1036,7 +1095,19 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const replyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
   const safePromptDisplayName = nameIntent?.name || existingProfile?.preferred_name || (realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128)));
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
-  const mediaPayload = { ...understood, display_name: safePromptDisplayName, telegram_number: userId.slice(0, 128), ...(languageCode ? { language_code: languageCode } : {}), user_id: userId, chat_id: chatId, handle_masked: maskTelegramHandle(message.from?.username), message_thread_id: threadId };
+  const isMultimodal = media.type !== 'text';
+  const mediaPayload = {
+    ...understood,
+    type: media.type,
+    display_name: safePromptDisplayName,
+    telegram_number: userId.slice(0, 128),
+    ...(languageCode ? { language_code: languageCode } : {}),
+    user_id: userId,
+    chat_id: chatId,
+    handle_masked: maskTelegramHandle(message.from?.username),
+    message_thread_id: threadId,
+    channel_instruction: TELEGRAM_CHANNEL_INSTRUCTION,
+  };
   const user_text = [text, understood.transcript, understood.image_description, understood.document_excerpt].filter(Boolean).join('\n');
   await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, event_id: eventId });
   await doState.recordCrossChannelActivity?.({
@@ -1054,6 +1125,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
     task,
     untrusted_source: true,
     fallback: true,
+    ...(isMultimodal ? { target_agent: 'multimodal', execution_plane: 'cloudflare-edge' } : {}),
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
     reply_target: replyTarget,
   };
@@ -1073,8 +1145,10 @@ async function processTelegramUpdate(update, env, ctx, state) {
       ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title }) => ({ url: u, title })) } : {}),
       ...(genResult.generated_media ? { generated_media: genResult.generated_media } : {}),
       reply_target: replyTarget,
+      ...(isMultimodal ? { target_agent: 'multimodal', execution_plane: 'cloudflare-edge' } : {}),
     },
     decision,
+    isMultimodal ? { executionPlane: 'cloudflare-edge' } : {},
   );
   const pendingTelegram = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
   if (!ctx?.waitUntil) await pendingTelegram;

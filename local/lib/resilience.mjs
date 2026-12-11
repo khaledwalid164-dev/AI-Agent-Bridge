@@ -8,6 +8,7 @@ export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'github-runner',
   'antigravity-runner',
   'chemeng-cloud',
+  'multimodal',
   'zai',
   'nvidia-nim',
   'sambanova',
@@ -112,6 +113,7 @@ function formatTelegramUserContext(job, payload, decision) {
   if (topCategories.length) lines.push(`top_categories: ${topCategories.slice(0, 4).map(value => safeScalarText(value)).filter(Boolean).join(', ')}`);
   if (preferredFormat) lines.push(`preferred_format: ${preferredFormat}`);
   lines.push('tone: Reply directly in a natural, helpful tone without login/auth jargon or echoing internal technical notes.');
+  lines.push('channel_instruction: The user is messaging from Telegram on mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (e.g. C:, E:, /home, or server drives). The experience is fully OS-agnostic. If attached media is unreadable or over 6MB, politely ask the user in their language to re-send or compress it directly inside Telegram. Keep replies fast, natural, concise, and tailored to the user\'s language and interests.');
   return `Telegram user context:\n${lines.join('\n')}`;
 }
 

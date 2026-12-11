@@ -6,3 +6,6 @@
 9c5ee45aaff11c821f29e5e0928a02f685248b06:test/local-daemon.test.mjs:jwt:127
 # Synthetic redaction fixture in PR #136 history (unit test only)
 9501b6afb294f4a7b4648ba710b98790c61f0a7f:test/ops-sync-automation.test.mjs:generic-api-key:198
+# Wave3 idempotency test keys in PR #156 history (unit test only)
+8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:126
+8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:151
