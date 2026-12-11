@@ -1,10 +1,19 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { access, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildBridgeStatusRequest, classifyDaemonHealth, normalizeBridgeDaemonStatus, runSelfHeal } from './lib/self-heal-controller.mjs';
+import {
+  DEFAULT_LOCK_TTL_MS,
+  buildBridgeStatusRequest,
+  classifyDaemonHealth,
+  classifyFreeLlmApiHealth,
+  inspectActiveLocks,
+  normalizeBridgeDaemonStatus,
+  runSelfHeal,
+} from './lib/self-heal-controller.mjs';
+import { lintSkillsDirectory } from './bridge-doctor.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
@@ -101,6 +110,183 @@ async function probeHttp(pathname) {
   } catch { return { ok: false, status: 'offline' }; }
 }
 
+export function resolveActiveLocksPath(baseRepo = repoRoot) {
+  const localLocks = path.join(baseRepo, '.agents', 'ACTIVE_LOCKS.json');
+  const common = spawnSync('git', ['-C', baseRepo, 'rev-parse', '--git-common-dir'], {
+    encoding: 'utf8', shell: false, windowsHide: true, timeout: 5000,
+  });
+  if (common.status === 0 && common.stdout.trim()) {
+    const commonDir = path.resolve(baseRepo, common.stdout.trim());
+    const primaryRepo = path.basename(commonDir).toLowerCase() === '.git' ? path.dirname(commonDir) : null;
+    if (primaryRepo && primaryRepo !== path.resolve(baseRepo)) {
+      return { localLocks, sharedLocks: path.join(primaryRepo, '.agents', 'ACTIVE_LOCKS.json') };
+    }
+  }
+  return { localLocks, sharedLocks: null };
+}
+
+async function pickExistingLocksPath(locksPath) {
+  if (locksPath) return locksPath;
+  const { localLocks, sharedLocks } = resolveActiveLocksPath(repoRoot);
+  if (await access(localLocks).then(() => true).catch(() => false)) return localLocks;
+  if (sharedLocks && await access(sharedLocks).then(() => true).catch(() => false)) return sharedLocks;
+  return localLocks;
+}
+
+export async function probeFreeLlmApiHealth({ url = 'http://127.0.0.1:3131/health', fetchImpl = globalThis.fetch, timeoutMs = 2500 } = {}) {
+  try {
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+    return { ok: response.ok, status: response.status };
+  } catch {
+    return { ok: false, status: 'offline' };
+  }
+}
+
+export async function collectLocalMaintenanceChecks({
+  skillsDir = path.join(repoRoot, '.agents', 'skills'),
+  locksPath = null,
+  nowMs = Date.now(),
+  lockTtlMs = DEFAULT_LOCK_TTL_MS,
+  checkFreeLlmApi = true,
+  fetchImpl = globalThis.fetch,
+  freeLlmApiHealthUrl = 'http://127.0.0.1:3131/health',
+  freeLlmApiScriptPath = path.join(repoRoot, 'scripts', 'start-freellmapi-dpapi.ps1'),
+  allowFreeLlmApiRestart = (!process.env.NODE_TEST_CONTEXT && process.env.CI !== 'true' && process.env.AI_BRIDGE_SELF_HEAL_ALLOW_DAEMON_SPAWN !== '0'),
+  platform = process.platform,
+} = {}) {
+  const failures = [];
+  const warnings = [];
+
+  const skillsLint = await lintSkillsDirectory(skillsDir);
+  for (const item of skillsLint.items) {
+    for (const warning of item.warnings) {
+      warnings.push({ id: 'skill_lint_warning', skill: item.skill, detail: `${item.skill}: ${warning}` });
+    }
+    for (const error of item.errors) {
+      warnings.push({ id: 'skill_lint_error', skill: item.skill, detail: `${item.skill}: ${error}` });
+    }
+  }
+
+  const targetLocksPath = await pickExistingLocksPath(locksPath);
+  let activeLocksData = { path: targetLocksPath, exists: false, total: 0, active: 0, stale: 0 };
+  const rawLocks = await readFile(targetLocksPath, 'utf8').catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
+  if (rawLocks !== null) {
+    const inspection = inspectActiveLocks(rawLocks, { nowMs, ttlMs: lockTtlMs });
+    if (!inspection.valid) {
+      failures.push({ id: 'active_locks_corrupt', repairable: false, detail: `ACTIVE_LOCKS.json invalid (${inspection.error})` });
+      activeLocksData = { path: targetLocksPath, exists: true, valid: false, error: inspection.error };
+    } else {
+      activeLocksData = {
+        path: targetLocksPath,
+        exists: true,
+        valid: true,
+        total: inspection.totalCount,
+        active: inspection.activeCount,
+        stale: inspection.staleCount,
+      };
+      if (inspection.staleCount > 0) {
+        failures.push({
+          id: 'stale_active_locks',
+          repairable: true,
+          detail: `${inspection.staleCount} stale ACTIVE_LOCKS.json entry/entries expired`,
+        });
+      }
+    }
+  }
+
+  let freellmapiData = { skipped: !checkFreeLlmApi, url: freeLlmApiHealthUrl };
+  if (checkFreeLlmApi) {
+    const probe = await probeFreeLlmApiHealth({ url: freeLlmApiHealthUrl, fetchImpl });
+    const scriptExists = await access(freeLlmApiScriptPath).then(() => true).catch(() => false);
+    const classified = classifyFreeLlmApiHealth({
+      healthy: probe.ok,
+      status: probe.status,
+      scriptExists,
+      canRestart: allowFreeLlmApiRestart && platform === 'win32',
+    });
+    if (classified) failures.push(classified);
+    freellmapiData = { ok: probe.ok, status: probe.status, url: freeLlmApiHealthUrl, script_exists: scriptExists };
+  }
+
+  return {
+    failures,
+    warnings,
+    data: {
+      skills_lint: {
+        exists: skillsLint.exists,
+        total: skillsLint.total,
+        passed: skillsLint.passed,
+        warnings: skillsLint.warnings,
+        errors: skillsLint.errors,
+        ok: skillsLint.ok,
+        skills: skillsLint.items.map(item => ({
+          skill: item.skill,
+          status: item.status,
+          descriptionLength: item.descriptionLength,
+          bodyLines: item.bodyLines,
+          warnings: item.warnings,
+          errors: item.errors,
+        })),
+      },
+      active_locks: activeLocksData,
+      freellmapi: freellmapiData,
+    },
+  };
+}
+
+export async function pruneStaleActiveLocks({ locksPath = null, nowMs = Date.now(), ttlMs = DEFAULT_LOCK_TTL_MS } = {}) {
+  const targetPath = await pickExistingLocksPath(locksPath);
+  const exists = await access(targetPath).then(() => true).catch(() => false);
+  if (!exists) return { ok: true, skipped: true, reason: 'missing', pruned: 0, active: 0 };
+
+  return withReportLock(`${targetPath}.lock`, async () => {
+    const raw = await readFile(targetPath, 'utf8').catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
+    if (raw === null) return { ok: true, skipped: true, reason: 'missing', pruned: 0, active: 0 };
+    const inspection = inspectActiveLocks(raw, { nowMs, ttlMs });
+    if (!inspection.valid) return { ok: false, reason: inspection.error, pruned: 0 };
+    if (inspection.staleCount === 0) return { ok: true, pruned: 0, active: inspection.activeCount, changed: false };
+
+    const nextPayload = inspection.isArrayWrapper
+      ? inspection.kept
+      : { ...inspection.parsed, updated_at: new Date(nowMs).toISOString(), locks: inspection.kept };
+    await writeAtomicJson(targetPath, nextPayload);
+    return { ok: true, pruned: inspection.staleCount, active: inspection.activeCount, changed: true };
+  });
+}
+
+export async function restartFreeLlmApi({
+  scriptPath = path.join(repoRoot, 'scripts', 'start-freellmapi-dpapi.ps1'),
+  allowRestart = (!process.env.NODE_TEST_CONTEXT && process.env.CI !== 'true' && process.env.AI_BRIDGE_SELF_HEAL_ALLOW_DAEMON_SPAWN !== '0'),
+  platform = process.platform,
+  runPowershellFile = null,
+  fetchImpl = globalThis.fetch,
+  healthUrl = 'http://127.0.0.1:3131/health',
+} = {}) {
+  if (platform !== 'win32') return { ok: false, reason: 'windows_only' };
+  const scriptExists = await access(scriptPath).then(() => true).catch(() => false);
+  if (!scriptExists) return { ok: false, reason: 'start_script_missing' };
+  if (!allowRestart) return { ok: false, reason: 'restart_disabled_in_env' };
+
+  const runner = runPowershellFile ?? (file => {
+    const exe = process.env.PWSH_EXE || 'powershell.exe';
+    const res = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, '-Detached'], {
+      cwd: repoRoot,
+      env: safeChildEnv(),
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: 30_000,
+      maxBuffer: 64 * 1024,
+    });
+    return { ok: res.status === 0 && !res.error };
+  });
+
+  const started = await runner(scriptPath);
+  if (!started?.ok) return { ok: false, reason: started?.reason || 'freellmapi_restart_failed' };
+  const probe = await probeFreeLlmApiHealth({ url: healthUrl, fetchImpl });
+  return probe.ok ? { ok: true } : { ok: false, reason: 'freellmapi_health_timeout' };
+}
+
 async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   const failures = [];
   if (!ci) {
@@ -110,6 +296,9 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
     }
     if (dirsMissing.length) failures.push({ id: 'workspace_dirs', repairable: true, detail: `${dirsMissing.length} E workspace directory/directories missing` });
   }
+
+  const maintenance = await collectLocalMaintenanceChecks({ checkFreeLlmApi: !ci });
+  failures.push(...maintenance.failures);
 
   const daemonState = await getDaemonTaskState();
   if (daemonState === 'NOT_REGISTERED' || daemonState === 'Disabled' || daemonState === 'UNKNOWN') {
@@ -158,7 +347,13 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   return {
     ok: failures.length === 0,
     failures,
-    data: { daemon_task_state: daemonState, bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null, control_mode: bridgeDaemon.status?.control_mode ?? null },
+    warnings: maintenance.warnings,
+    data: {
+      daemon_task_state: daemonState,
+      bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null,
+      control_mode: bridgeDaemon.status?.control_mode ?? null,
+      ...maintenance.data,
+    },
   };
 }
 
@@ -211,26 +406,27 @@ export async function withReportLock(lockPath, fn, timeoutMs = 15_000) {
   }
 }
 
-export async function writeAtomicReport(reportPath, report) {
-  const dir = path.dirname(reportPath);
-  const lockPath = `${reportPath}.lock`;
-  const tmpPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
+async function writeAtomicJson(targetPath, payload) {
+  const dir = path.dirname(targetPath);
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
   await mkdir(dir, { recursive: true });
-  return withReportLock(lockPath, async () => {
-    try {
-      await writeFile(tmpPath, `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      for (let attempt = 0; ; attempt += 1) {
-        try { await rename(tmpPath, reportPath); break; }
-        catch (err) {
-          if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || attempt >= 3) throw err;
-          await delay(40 * (attempt + 1));
-        }
+  try {
+    await writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    for (let attempt = 0; ; attempt += 1) {
+      try { await rename(tmpPath, targetPath); break; }
+      catch (err) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || attempt >= 3) throw err;
+        await delay(40 * (attempt + 1));
       }
-    } catch (err) {
-      await unlink(tmpPath).catch(() => {});
-      throw err;
     }
-  });
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+export async function writeAtomicReport(reportPath, report) {
+  return withReportLock(`${reportPath}.lock`, () => writeAtomicJson(reportPath, report));
 }
 
 function parseArgs(argv) {
@@ -261,13 +457,19 @@ export async function runSelfHealCommand({ mode = 'check', json = false, ci = pr
     mode,
     maxAttempts: 2,
     probe: () => collectFailures({ ci }),
-    repairs: { workspace_dirs: createWorkspaceDirs, daemon_stopped: restartDaemonTask },
+    repairs: {
+      workspace_dirs: createWorkspaceDirs,
+      daemon_stopped: restartDaemonTask,
+      stale_active_locks: () => pruneStaleActiveLocks(),
+      freellmapi_stopped: () => restartFreeLlmApi(),
+    },
   });
-  const report = { schema_version: 1, checked_at: new Date().toISOString(), mode, ...result };
+  const warnings = result.warnings ?? [];
+  const report = { schema_version: 1, checked_at: new Date().toISOString(), mode, ...result, warnings };
   const reportPath = path.join(workspaceRoot, 'logs', 'self-heal', 'latest.json');
   await writeAtomicReport(reportPath, report);
   if (json) process.stdout.write(`${JSON.stringify({ ...report, report_path: reportPath })}\n`);
-  else process.stdout.write(`[self-heal] ${report.status}; failures=${report.failures.length}; repairs=${report.actions.filter(action => action.ok).length}; report=${reportPath}\n`);
+  else process.stdout.write(`[self-heal] ${report.status}; failures=${report.failures.length}; repairs=${report.actions.filter(action => action.ok).length}; warnings=${warnings.length}; report=${reportPath}\n`);
   return report;
 }
 
