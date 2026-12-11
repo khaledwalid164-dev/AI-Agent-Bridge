@@ -5,3 +5,11 @@ useDefault = true
 description = "Synthetic GitHub token in historical CI canary fixture only"
 paths = ['^\.github/workflows/test\.yml$']
 regexes = ['ghp_1234567890abcdef1234567890abcdef1234']
+
+[[allowlists]]
+description = "Synthetic test fixtures and historical commits"
+paths = ['^test/(?:ops-sync-automation|wave3-reply-delivery)\.test\.mjs$']
+commits = [
+  "9501b6afb294f4a7b4648ba710b98790c61f0a7f",
+  "8833e2cc38ce622d0e32365cabc3fd109a6a4b3b",
+]

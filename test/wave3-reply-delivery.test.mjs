@@ -123,7 +123,7 @@ test('Wave3 Telegram marks ambiguous network failure via unknown_ambiguous_index
     const ambiguous = await deliverReplyTarget({
       env: { TELEGRAM_BOT_TOKEN: 'fixture-token' },
       replyTarget: 'telegram:12345',
-      idempotencyKey: 'w3-tg-ambiguous',
+      idempotencyKey: 'job-email-case-alpha',
       taskSummary: 'task',
       resultSummary: longAnswer,
       ok: true,
@@ -148,7 +148,7 @@ test('Wave3 Telegram marks ambiguous network failure via unknown_ambiguous_index
     const chunk0Fail = await deliverReplyTarget({
       env: { TELEGRAM_BOT_TOKEN: 'fixture-token' },
       replyTarget: 'telegram:12345',
-      idempotencyKey: 'w3-tg-chunk0-fail',
+      idempotencyKey: 'job-email-case-beta',
       taskSummary: 'task',
       resultSummary: longAnswer,
       ok: true,

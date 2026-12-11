@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { handleIngress } from '../src/ingress.mjs';
 import { handleMcpRequest } from '../src/mcp.mjs';
 import { sha256Hex } from '../src/oauth-mcp.mjs';
-import { executeGatewayTool, loadCatalog } from '../scripts/mcp-dynamic-gateway.mjs';
+import { executeGatewayTool, loadCatalog, GATEWAY_BRIDGE_ALLOWLIST } from '../scripts/mcp-dynamic-gateway.mjs';
 import { classifyInstinctAlert, forwardOutlookAlert, resolveOutlookWebhookSecret, selfCheckOutlookForwarder, signOutlookAlert } from '../scripts/outlook-instinct-forwarder.mjs';
 import { verifyBridgeHmac } from '../src/security.mjs';
 
@@ -75,7 +75,7 @@ test('OAuth refresh omission is bound to the MCP resource audience', async () =>
 });
 
 test('gateway catalog and allowlist include all requested Bridge tools', async () => {
-  const expected = ['bridge_telegram_user_analytics', 'bridge_telegram_user_profile', 'bridge_muse_handoff', 'bridge_user_preferences', 'bridge_user_recommendations', 'bridge_record_feedback'];
+  const expected = ['bridge_telegram_user_analytics', 'bridge_telegram_user_profile', 'bridge_muse_handoff', 'bridge_user_preferences', 'bridge_user_recommendations', 'bridge_record_feedback', 'bridge_chat_read', 'bridge_chat_post'];
   const catalog = await loadCatalog('E:\\AI-Workspace\\state\\missing-registry-for-test.json');
   for (const name of expected) {
     assert.ok(catalog.some(tool => tool.name === name), `${name} catalog`);
@@ -118,4 +118,33 @@ test('new MCP tool scopes are listed independently of their endpoints', async ()
   f.tokenScopes.set(await sha256Hex(token), 'mcp:read');
   const response = await handleIngress(mcpRequest({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'bridge_record_feedback', arguments: { feedback: { rating: 1 } } } }, token), { ...f.env, CF_WEBHOOK_SHARED_SECRET: undefined });
   assert.equal(response.status, 403);
+});
+
+test('bridge_chat_read and bridge_chat_post are allowlisted, registered in tools/list, route to /chat/sync, and enforce scope', async () => {
+  assert.ok(GATEWAY_BRIDGE_ALLOWLIST.has('bridge_chat_read'));
+  assert.ok(GATEWAY_BRIDGE_ALLOWLIST.has('bridge_chat_post'));
+
+  const f = fixture();
+  const listResponse = await handleIngress(mcpRequest({ jsonrpc: '2.0', id: 10, method: 'tools/list' }), f.env);
+  const names = (await listResponse.json()).result.tools.map(tool => tool.name);
+  assert.ok(names.includes('bridge_chat_read'));
+  assert.ok(names.includes('bridge_chat_post'));
+
+  const readRes = await callTool(f.env, 'bridge_chat_read', { limit: 20, since_seq: 1, topic: 'wave5' });
+  assert.equal(readRes.value.value, '/chat/sync');
+
+  const postRes = await callTool(f.env, 'bridge_chat_post', { message: 'wave5 mcp chat verified', harness: 'antigravity', topic: 'wave5', status: 'agree' });
+  assert.equal(postRes.value.value, '/chat/sync');
+  assert.equal(postRes.value.method, 'POST');
+  assert.deepEqual(postRes.value.body, {
+    harness: 'antigravity',
+    message: 'wave5 mcp chat verified',
+    topic: 'wave5',
+    status: 'agree',
+  });
+
+  const readOnlyToken = 'ab_oauth_read_only_token_chat';
+  f.tokenScopes.set(await sha256Hex(readOnlyToken), 'mcp:read');
+  const denied = await callTool({ ...f.env, CF_WEBHOOK_SHARED_SECRET: undefined }, 'bridge_chat_post', { message: 'unauthorized post' }, readOnlyToken);
+  assert.equal(denied.response.status, 403);
 });
