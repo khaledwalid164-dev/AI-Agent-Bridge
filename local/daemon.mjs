@@ -179,7 +179,12 @@ export async function bridgeRequest(route, secret, body = {}, request = fetch) {
     signal: AbortSignal.timeout(20_000),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(`${route} HTTP ${response.status}`);
+  if (!response.ok) {
+    const err = new Error(`${route} HTTP ${response.status}`);
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -188,11 +193,13 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const job = suppliedJob ?? (await request('/jobs/claim-next', secret)).job;
   if (!job) return null;
   const key = job.idempotency_key;
+  const leaseGeneration = job.lease_generation ?? null;
   if (job.target_agent !== 'muse' && CLOUD_ONLY_TARGET_AGENTS.has(job.target_agent)) {
     if (job.lease_token != null) {
       await request('/jobs/complete', secret, {
         idempotency_key: key,
         lease_token: job.lease_token,
+        ...(leaseGeneration != null ? { lease_generation: leaseGeneration } : {}),
         ok: false,
         terminal: true,
         error: `Cloud-only target_agent ${job.target_agent} cannot run on local daemon`,
@@ -216,12 +223,19 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     if (heartbeatInFlight || leaseLost || lease == null) return;
     heartbeatInFlight = true;
     try {
-      const renewed = await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180 });
-      if (renewed?.ok !== true) throw new Error(`Lease renewal rejected${renewed?.error ? `: ${renewed.error}` : ''}`);
+      const renewed = await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180, ...(leaseGeneration != null ? { lease_generation: leaseGeneration } : {}) });
+      if (renewed?.ok !== true) {
+        const msg = String(renewed?.error || renewed?.reason || '');
+        if (msg.includes('stale_lease_generation') || renewed?.fenced === true || renewed?.updated === false) {
+          leaseLost = true;
+          abortController.abort();
+        }
+        throw new Error(`Lease renewal rejected${renewed?.error ? `: ${renewed.error}` : ''}`);
+      }
       heartbeatFailures = 0;
     } catch (err) {
       heartbeatFailures += 1;
-      const explicitInvalid = /\b(?:404|409|410)\b|lease_mismatch|expired/i.test(String(err?.message || ''));
+      const explicitInvalid = /\b(?:404|409|410)\b|lease_mismatch|expired|stale_lease_generation/i.test(String(err?.message || ''));
       if (explicitInvalid || heartbeatFailures >= 2) {
         leaseLost = true;
         abortController.abort();
@@ -380,6 +394,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     completed = await request('/jobs/complete', secret, {
       idempotency_key: key,
       lease_token: lease,
+      ...(leaseGeneration != null ? { lease_generation: leaseGeneration } : {}),
       ok: succeeded,
       blocked: result.status === 'blocked',
       terminal: isTerminal,
@@ -390,6 +405,10 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       provider: result.provider ?? provider,
       latency_ms: Date.now() - started,
     });
+    if (completed?.reason === 'stale_lease_generation' || completed?.fenced === true) {
+      if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
+      return { idempotency_key: key, status: 'stale_lease' };
+    }
     const expectedStatuses = succeeded ? ['succeeded'] : result.status === 'blocked' ? ['blocked'] : ['retry_wait', 'dead_letter'];
     if (completed?.updated !== true || !expectedStatuses.includes(completed.status)) {
       throw new Error('Bridge did not acknowledge the expected job completion');
@@ -399,6 +418,10 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     const status = Number(error?.status ?? /HTTP\s+(\d{3})\b/i.exec(message)?.[1]);
     const rejected = (status >= 400 && status < 500) || message.includes('Bridge did not acknowledge the expected job completion');
     if (rejected && pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
+    if (error?.data?.reason === 'stale_lease_generation' || error?.data?.fenced === true || /stale_lease_generation/i.test(message)) {
+      if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
+      return { idempotency_key: key, status: 'stale_lease' };
+    }
     return { idempotency_key: key, status: rejected ? 'completion_rejected' : 'completion_unconfirmed', error: sanitizeProviderError(message, [secret]) };
   }
   if (pendingFile) {
