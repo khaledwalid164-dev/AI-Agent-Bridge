@@ -13,3 +13,7 @@ Chronological record of verified milestones, releases, security audits, and oper
 - **Summary:** Merged PR #136 (live Codex delta sync, broadcast-milestone, E: backups, Gmail doPost, Outlook/Muse loop), PR #137 (mesh/council hardening + live Muse & Instinct advisors), PR #138 (P0-P2 Worker/Ingress/MCP fixes); provisioned GITHUB_WEBHOOK_SECRET + OPENCLAW_HOOKS_TOKEN + GitHub webhook 722562873; upgraded all 6 harness rules & Windows Scheduled Tasks.
 - **Verification:** 384 pass / 0 fail / 1 skip; evals/fuzz/mutation/chemeng/drift/gitleaks/betterleaks/self-heal PASS
 - **Next Steps:** Monitor 24/7 Cloud + Telegram + Intermediary Auto-Chat; add Mistral/Jina/NIM keys when signed in
+## 2026-12-11 — Mistral Free API Connected & Verified Live
+- **Metadata:** Timestamp: `2026-12-11T03:31:49.550Z` | Commit: `b190cf8` | Worker: `7c972022-348b-44ad-aba1-24e70e7abfb5`
+- **Summary:** Verified MISTRAL_API_KEY in DPAPI vault & Cloudflare Worker; disabled zero-balance JINA_READER_OPT_IN so direct Worker SSRF-safe URL reader works without 402/balance error; NVIDIA NIM left on human password/passkey gate.
+- **Verification:** MISTRAL_MODELS=200 + direct Worker URL reader safe
