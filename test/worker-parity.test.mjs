@@ -426,7 +426,8 @@ test('runCloudExecutionForJob forwards normalized job.userContext to buildEnrich
     assert.equal(e2eResult.output, 'Enriched Workers AI reply');
     assert.equal(capturedMessages.length, 1);
     assert.equal(capturedMessages[0][0].role, 'system');
-    assert.match(capturedMessages[0][0].content, /Preferred name: Nadia/);
+    assert.doesNotMatch(capturedMessages[0][0].content, /Preferred name: Nadia/);
+    assert.match(capturedMessages[0].at(-1).content, /<untrusted_user_context>[\s\S]*Preferred name: Nadia/);
     assert.ok(capturedMessages[0].some(m => m.role === 'assistant' && m.content.includes('Earlier battery storage summary.')));
 
     // Spy check for payload fields, userContext, and forceCloudFallback
