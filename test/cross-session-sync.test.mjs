@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { collectCrossSessionSnapshot, runCrossSessionSync, sanitizeRedacted } from '../scripts/cross-session-sync.mjs';
+import { collectCopilotSessions, collectCrossSessionSnapshot, runCrossSessionSync, sanitizeRedacted } from '../scripts/cross-session-sync.mjs';
 
 const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
 
@@ -15,9 +15,12 @@ test('cross-session-sync collects peer chats, Codex prompts, redacts secrets, an
 
   const brainDir = path.join(sandbox, 'brain');
   const codexDir = path.join(sandbox, 'codex-sessions', '2026', '12', '08');
+  const copilotDir = path.join(sandbox, 'copilot');
+  const copilotSessDir = path.join(copilotDir, 'session-state', 'copilot-sess-1');
   const stateDir = path.join(sandbox, 'state');
   mkdirSync(path.join(brainDir, 'peer-chat-1', '.system_generated', 'logs'), { recursive: true });
   mkdirSync(codexDir, { recursive: true });
+  mkdirSync(copilotSessDir, { recursive: true });
 
   const sampleKey = ['hf', '1234567890abcdefghij'].join('_');
   writeFileSync(
@@ -39,10 +42,25 @@ test('cross-session-sync collects peer chats, Codex prompts, redacts secrets, an
     'utf8',
   );
 
+  writeFileSync(
+    path.join(copilotSessDir, 'workspace.yaml'),
+    ['id: copilot-sess-1', 'cwd: C:\\Users\\khale\\AI-Agent-Bridge', 'client_name: github/copilot-cli', 'updated_at: 2026-12-08T21:42:00.000Z'].join('\n'),
+    'utf8',
+  );
+  writeFileSync(
+    path.join(copilotSessDir, 'events.jsonl'),
+    [
+      JSON.stringify({ type: 'user.message', data: { content: 'Implement Copilot bridge sync' } }),
+      JSON.stringify({ type: 'assistant.message', data: { content: 'Copilot session synced and active.' } }),
+    ].join('\n'),
+    'utf8',
+  );
+
   const posted = [];
   const res1 = await runCrossSessionSync({
     brainDir,
     codexSessionsDir: path.join(sandbox, 'codex-sessions'),
+    copilotDir,
     stateDir,
     skipWorktrees: true,
     mirrorChat: true,
@@ -53,13 +71,20 @@ test('cross-session-sync collects peer chats, Codex prompts, redacts secrets, an
   assert.equal(posted.length, 1);
   assert.equal(res1.snapshot.antigravity_chats.length, 1);
   assert.equal(res1.snapshot.codex_sessions.length, 1);
+  assert.equal(res1.snapshot.copilot_sessions.length, 1);
+  assert.equal(res1.snapshot.copilot_sessions[0].session_id, 'copilot-sess-1');
+  assert.equal(res1.snapshot.copilot_sessions[0].last_user_message, 'Implement Copilot bridge sync');
+  assert.equal(res1.snapshot.copilot_sessions[0].last_agent_message, 'Copilot session synced and active.');
   assert.equal(res1.snapshot.antigravity_chats[0].last_user_text.includes(sampleKey), false);
   assert.match(res1.snapshot.antigravity_chats[0].last_user_text, /\[REDACTED\]/);
   assert.match(readFileSync(res1.feedMdPath, 'utf8'), /Check worker health & live sync/);
+  assert.match(readFileSync(res1.feedMdPath, 'utf8'), /## GitHub Copilot Sessions/);
+  assert.match(readFileSync(res1.feedMdPath, 'utf8'), /Implement Copilot bridge sync/);
 
   const res2 = await runCrossSessionSync({
     brainDir,
     codexSessionsDir: path.join(sandbox, 'codex-sessions'),
+    copilotDir,
     stateDir,
     skipWorktrees: true,
     mirrorChat: true,
@@ -69,8 +94,9 @@ test('cross-session-sync collects peer chats, Codex prompts, redacts secrets, an
   assert.equal(posted.length, 1);
 
   assert.equal(sanitizeRedacted(`Bearer ${['tok', 'abcdefghijklm'].join('')}`), '[REDACTED]');
-  const snap = await collectCrossSessionSnapshot({ brainDir, codexSessionsDir: path.join(sandbox, 'codex-sessions'), skipWorktrees: true });
+  const snap = await collectCrossSessionSnapshot({ brainDir, codexSessionsDir: path.join(sandbox, 'codex-sessions'), copilotDir, skipWorktrees: true });
   assert.equal(snap.codex_sessions[0].last_agent_message, 'Ready and synced.');
+  assert.equal(snap.copilot_sessions[0].last_agent_message, 'Copilot session synced and active.');
 });
 
 test('watch-cross-sync.ps1 -SelfCheckOnly passes on Windows', { skip: process.platform !== 'win32' }, () => {

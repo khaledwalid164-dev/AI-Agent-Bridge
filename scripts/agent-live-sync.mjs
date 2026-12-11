@@ -15,8 +15,8 @@ const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
 let cachedDpapiEdgeToken = null;
 let cachedDpapiEdgeAttempted = false;
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
-const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'cli', 'ci']);
-const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'powershell']);
+const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'cli', 'ci']);
+const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'powershell']);
 const LOCK_TTL_MS = 30 * 60 * 1000;
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const STDIN_TIMEOUT_MS = 40;
@@ -408,7 +408,7 @@ function buildCompactSummary(state) {
     ? state.locks.map(l => `${l.owner}@${path.basename(l.target)}`).join(', ')
     : 'none';
   return [
-    '[LIVE-SYNC team] Antigravity/Codex/Claude/DeepSeek/Goose/Muse/PowerShell',
+    '[LIVE-SYNC team] Antigravity/Codex/Claude/DeepSeek/Goose/Muse/Copilot/PowerShell',
     `[LIVE-SYNC ${state.harness}] branch=${state.git.branch || 'detached'}`,
     `partner_latest="${state.partner.latest_commit}"`,
     `dirty=${state.git.status.length}`,
@@ -503,8 +503,8 @@ export async function withFileMutex(mutexPath, fn, { harness = 'cli' } = {}) {
       handle = await open(mutexPath, 'wx');
       await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now(), harness }), 'utf8');
     } catch (err) {
-      if (err?.code === 'EPERM' && process.platform === 'win32') {
-        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING; retry cleanly up to deadline.
+      if ((err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY') && process.platform === 'win32') {
+        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING or locked by scanners; retry cleanly up to deadline.
       } else if (err?.code !== 'EEXIST') {
         throw err;
       }
@@ -1237,7 +1237,7 @@ async function appendLiveHandoffNote(repoRoot, harness, rawMessage) {
     const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
     await mkdir(path.dirname(handoffPath), { recursive: true });
     await atomicWriteAndRename(handoffPath, `${existing}${prefix}${entry}\n`);
-  });
+  }, { harness });
   const refreshed = await runLiveSync({ repo: repoRoot, mode: 'brief', harness });
   return { recorded: entry, summary: refreshed.summary };
 }

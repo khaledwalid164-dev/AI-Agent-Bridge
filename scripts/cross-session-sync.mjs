@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_BRAIN_DIR = process.env.ANTIGRAVITY_BRAIN_DIR ?? path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
 const DEFAULT_CODEX_SESSIONS_DIR = process.env.CODEX_SESSIONS_DIR ?? 'E:\\AI-Workspace\\codex-home\\sessions';
+const DEFAULT_COPILOT_DIR = process.env.COPILOT_HOME ?? path.join(os.homedir(), '.copilot');
 const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -195,6 +196,152 @@ export async function collectCodexSessions({ codexSessionsDir = DEFAULT_CODEX_SE
   return sessions;
 }
 
+function parseWorkspaceYaml(raw) {
+  const res = {};
+  for (const line of String(raw ?? '').split(/\r?\n/)) {
+    const m = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    if (m) {
+      let val = m[2].trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      res[m[1].trim()] = val;
+    }
+  }
+  return res;
+}
+
+export async function collectCopilotSessions({
+  copilotDir = DEFAULT_COPILOT_DIR,
+  sessionStateDir = path.join(copilotDir, 'session-state'),
+  dataDbPath = path.join(copilotDir, 'data.db'),
+  nowMs = Date.now(),
+  maxSessions = 8,
+} = {}) {
+  const dbSessions = new Map();
+  if (dataDbPath && existsSync(dataDbPath)) {
+    try {
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(dataDbPath, { readOnly: true });
+      try {
+        const rows = db.prepare('SELECT id, title, model, is_running, created_at, updated_at, agent FROM sessions ORDER BY updated_at DESC LIMIT 30').all();
+        for (const r of rows) {
+          if (r?.id) dbSessions.set(String(r.id), r);
+        }
+      } finally {
+        db.close();
+      }
+    } catch {}
+  }
+
+  const rawDirs = [];
+  if (sessionStateDir && existsSync(sessionStateDir)) {
+    try {
+      const entries = await readdir(sessionStateDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+        const full = path.join(sessionStateDir, ent.name);
+        try {
+          const st = await stat(full);
+          rawDirs.push({ id: ent.name, full, mtimeMs: st.mtimeMs, mtimeIso: st.mtime.toISOString() });
+        } catch {}
+      }
+    } catch {}
+  }
+
+  const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
+  const recent = rawDirs
+    .filter(item => nowMs - item.mtimeMs <= Math.max(TWELVE_HOURS_MS, FORTY_EIGHT_HOURS_MS))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, maxSessions);
+  const selectedDirs = recent.length > 0 ? recent : rawDirs.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxSessions);
+
+  const sessions = [];
+  for (const item of selectedDirs) {
+    let cwd = '';
+    let updatedAt = item.mtimeIso;
+    let title = '';
+    let model = '';
+    let lastUserMsg = '';
+    let lastAgentMsg = '';
+
+    const wsPath = path.join(item.full, 'workspace.yaml');
+    if (existsSync(wsPath)) {
+      try {
+        const wsRaw = await readFile(wsPath, 'utf8');
+        const wsMeta = parseWorkspaceYaml(wsRaw);
+        if (wsMeta.cwd) cwd = String(wsMeta.cwd).replace(/^\\\\\?\\/, '');
+        if (wsMeta.updated_at) updatedAt = String(wsMeta.updated_at);
+        if (wsMeta.client_name) model = String(wsMeta.client_name);
+      } catch {}
+    }
+
+    const eventsPath = path.join(item.full, 'events.jsonl');
+    if (existsSync(eventsPath)) {
+      const lines = await safeReadTailLines(eventsPath, 96_000, 60);
+      for (const line of lines) {
+        let ev;
+        try { ev = JSON.parse(line); } catch { continue; }
+        const eventType = String(ev.type || ev.event || '').toLowerCase();
+        const content = ev.data?.content || ev.data?.deltaContent || ev.data?.text || ev.data?.message || ev.content || ev.message || '';
+        if (eventType.includes('user') || ev.source === 'USER' || ev.role === 'user') {
+          if (typeof content === 'string' && content.trim()) {
+            lastUserMsg = sanitizeRedacted(content, 240);
+          }
+        } else if (eventType.includes('assistant') || eventType.includes('model') || ev.source === 'MODEL' || ev.role === 'assistant') {
+          if (typeof content === 'string' && content.trim()) {
+            lastAgentMsg = sanitizeRedacted(content, 240);
+          }
+        }
+      }
+    }
+
+    const planPath = path.join(item.full, 'plan.md');
+    if (!lastUserMsg && !lastAgentMsg && existsSync(planPath)) {
+      try {
+        const planText = await readFile(planPath, 'utf8');
+        const firstLine = planText.split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || '';
+        if (firstLine) lastAgentMsg = sanitizeRedacted(firstLine, 240);
+      } catch {}
+    }
+
+    const dbRow = dbSessions.get(item.id);
+    if (dbRow) {
+      if (dbRow.title && !title) title = String(dbRow.title);
+      if (dbRow.model) model = String(dbRow.model);
+      if (dbRow.updated_at && (!updatedAt || updatedAt === item.mtimeIso)) updatedAt = String(dbRow.updated_at);
+      if (!lastUserMsg && dbRow.title) lastUserMsg = sanitizeRedacted(dbRow.title, 240);
+      if (!lastAgentMsg && dbRow.model) lastAgentMsg = sanitizeRedacted(`${dbRow.model}${dbRow.is_running ? ' (running)' : ' (idle)'}`, 240);
+    }
+
+    sessions.push({
+      session_id: item.id,
+      updated_at: updatedAt,
+      cwd,
+      title,
+      model,
+      last_user_message: lastUserMsg,
+      last_agent_message: lastAgentMsg,
+    });
+  }
+
+  for (const [id, r] of dbSessions) {
+    if (!sessions.some(s => s.session_id === id)) {
+      sessions.push({
+        session_id: id,
+        updated_at: String(r.updated_at || new Date(nowMs).toISOString()),
+        cwd: '',
+        title: String(r.title || ''),
+        model: String(r.model || ''),
+        last_user_message: sanitizeRedacted(r.title || '', 240),
+        last_agent_message: sanitizeRedacted(`${r.model || 'copilot'}${r.is_running ? ' (running)' : ' (idle)'}`, 240),
+      });
+    }
+  }
+
+  return sessions.slice(0, maxSessions);
+}
+
 export async function collectWorktreeOwnership(repoRoot = DEFAULT_REPO) {
   const porcelain = await safeGit(repoRoot, ['worktree', 'list', '--porcelain']);
   if (!porcelain) return [];
@@ -247,6 +394,12 @@ function renderMarkdownFeed(snapshot) {
   }
   if (snapshot.codex_sessions.length === 0) lines.push('- (none active in last 12h)');
 
+  lines.push('', '## GitHub Copilot Sessions');
+  for (const s of snapshot.copilot_sessions ?? []) {
+    lines.push(`- \`${s.session_id.slice(0, 12)}\` (${s.updated_at}, cwd=\`${s.cwd || '?'}\`): user="${s.last_user_message || s.title || 'none'}" | copilot="${s.last_agent_message || s.model || 'running/idle'}"`);
+  }
+  if (!snapshot.copilot_sessions || snapshot.copilot_sessions.length === 0) lines.push('- (none active in last 12h)');
+
   lines.push('', '## Active Worktrees & File Ownership (Do Not Collide)');
   for (const wt of snapshot.worktrees) {
     const dirty = wt.dirty_files?.length ? wt.dirty_files.join(', ') : 'clean';
@@ -258,9 +411,10 @@ function renderMarkdownFeed(snapshot) {
 export async function collectCrossSessionSnapshot(options = {}) {
   const repoRoot = options.repoRoot ?? DEFAULT_REPO;
   const nowMs = options.nowMs ?? Date.now();
-  const [antigravity_chats, codex_sessions, worktrees] = await Promise.all([
+  const [antigravity_chats, codex_sessions, copilot_sessions, worktrees] = await Promise.all([
     collectAntigravityChats({ brainDir: options.brainDir, nowMs }),
     collectCodexSessions({ codexSessionsDir: options.codexSessionsDir, nowMs }),
+    collectCopilotSessions({ copilotDir: options.copilotDir, nowMs }),
     options.skipWorktrees ? Promise.resolve([]) : collectWorktreeOwnership(repoRoot),
   ]);
   return {
@@ -269,6 +423,7 @@ export async function collectCrossSessionSnapshot(options = {}) {
     self_conversation_id: options.selfConversationId ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? '',
     antigravity_chats,
     codex_sessions,
+    copilot_sessions,
     worktrees,
   };
 }
@@ -293,12 +448,14 @@ export async function runCrossSessionSync(options = {}) {
     const structuralInput = JSON.stringify({
       peers: snapshot.antigravity_chats.map(c => c.id).sort(),
       codex: snapshot.codex_sessions.map(s => s.session_id).sort(),
+      copilot: (snapshot.copilot_sessions ?? []).map(s => s.session_id).sort(),
       wt: snapshot.worktrees.map(w => ({ p: w.path, b: w.branch })).sort((a, b) => String(a.p).localeCompare(String(b.p))),
     });
     const structuralDigest = createHash('sha256').update(structuralInput).digest('hex').slice(0, 16);
     const digestInput = JSON.stringify({
       chats: snapshot.antigravity_chats.map(c => ({ id: c.id, u: c.last_user_text, m: c.last_model_text, s: c.step_count })),
       codex: snapshot.codex_sessions.map(s => ({ id: s.session_id, u: s.last_user_instruction, a: s.last_agent_message })),
+      copilot: (snapshot.copilot_sessions ?? []).map(s => ({ id: s.session_id, u: s.last_user_message, a: s.last_agent_message })),
       wt: snapshot.worktrees.map(w => ({ b: w.branch, h: w.head, d: w.dirty_files })),
     });
     const digest = createHash('sha256').update(digestInput).digest('hex').slice(0, 16);
@@ -316,10 +473,12 @@ export async function runCrossSessionSync(options = {}) {
       await atomicWriteAndRename(cursorPath, `${JSON.stringify({ digest, structural_digest: structuralDigest, last_mirrored_at: snapshot.updated_at, updated_at: snapshot.updated_at }, null, 2)}\n`);
       const peerChats = snapshot.antigravity_chats.filter(c => !snapshot.self_conversation_id || c.id !== snapshot.self_conversation_id).slice(0, 2);
       const topCodex = snapshot.codex_sessions[0];
+      const topCopilot = (snapshot.copilot_sessions ?? [])[0];
       const activeDirtyWts = snapshot.worktrees.filter(w => w.dirty_files?.length > 0).map(w => `${path.basename(w.path)}(${w.dirty_files.length})`);
       const summaryParts = [
         `peers=[${peerChats.map(c => `${c.id.slice(0, 8)}@step${c.step_count}`).join(', ') || 'none'}]`,
         topCodex ? `codex=${topCodex.session_id.slice(0, 8)}:${sanitizeRedacted(topCodex.last_user_instruction || topCodex.last_agent_message, 120)}` : 'codex=none',
+        topCopilot ? `copilot=${topCopilot.session_id.slice(0, 8)}:${sanitizeRedacted(topCopilot.last_user_message || topCopilot.last_agent_message || topCopilot.title, 120)}` : 'copilot=none',
         `dirty_wt=[${activeDirtyWts.join(', ') || 'clean'}]`,
       ];
       const msg = sanitizeRedacted(`Cross-session sync (${digest}): ${summaryParts.join(' | ')}`, 750);
@@ -355,5 +514,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const mirrorCooldownSec = cooldownIdx >= 0 && args[cooldownIdx + 1] ? Number(args[cooldownIdx + 1]) : 300;
   const mirrorCooldownMs = Number.isFinite(mirrorCooldownSec) && mirrorCooldownSec >= 0 ? mirrorCooldownSec * 1000 : 300_000;
   const res = await runCrossSessionSync({ repoRoot, mirrorChat, mirrorCooldownMs });
-  console.log(`CROSS_SESSION_SYNC chats=${res.snapshot.antigravity_chats.length} codex=${res.snapshot.codex_sessions.length} worktrees=${res.snapshot.worktrees.length} mirrored=${res.mirrored}`);
+  console.log(`CROSS_SESSION_SYNC chats=${res.snapshot.antigravity_chats.length} codex=${res.snapshot.codex_sessions.length} copilot=${(res.snapshot.copilot_sessions ?? []).length} worktrees=${res.snapshot.worktrees.length} mirrored=${res.mirrored}`);
 }

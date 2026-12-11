@@ -341,6 +341,19 @@ test('resolveDefaultRepo ignores non-git stray .dsh profiles directories', async
   assert.equal(res.state.git.branch !== 'detached' || existsSyncLikeRepo(res.state.active_repo), true);
 });
 
+test('agent-live-sync recognizes copilot and github-copilot harnesses and partners with antigravity', async t => {
+  const repo = createFixtureRepo();
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const resCopilot = await runLiveSync({ repo, mode: 'session-start', harness: 'copilot', workspaceRoot: tempRoot });
+  assert.equal(resCopilot.state.harness, 'copilot');
+  assert.match(resCopilot.summary, /\[LIVE-SYNC copilot\]/);
+  assert.match(resCopilot.summary, /Copilot/);
+
+  const resGithub = await runLiveSync({ repo, mode: 'brief', harness: 'github-copilot', workspaceRoot: tempRoot });
+  assert.equal(resGithub.state.harness, 'github-copilot');
+  assert.match(resGithub.summary, /\[LIVE-SYNC github-copilot\]/);
+});
+
 function existsSyncLikeRepo(dir) {
   return readFileSync(path.join(dir, '.agents', 'PROJECT_MEMORY.md'), 'utf8').length > 0;
 }
