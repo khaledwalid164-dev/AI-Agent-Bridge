@@ -18,3 +18,6 @@ __pycache__/
 .agents/LIVE_WORKSPACE_STATE.md
 .agents/ACTIVE_LOCKS.json
 .agents/vault-manifest.json
+.agents/.sync-cursor-*.json
+.agents/*.lock
+.claude/worktrees/
