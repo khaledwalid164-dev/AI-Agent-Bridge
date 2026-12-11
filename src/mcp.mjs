@@ -235,7 +235,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       });
       const resultTelemetry = execResult?.telemetry ?? (execResult?.provider ? [{ provider: execResult.provider, ok: execResult.ok !== false, latency_ms: execResult.latency_ms ?? execResult.latencyMs ?? 0 }] : []);
       const finalTelemetry = Array.isArray(resultTelemetry) ? resultTelemetry : [resultTelemetry];
-      await recordHealth([...providerAttempts, ...finalTelemetry.filter(item => !providerAttempts.some(attempt => attempt.provider === item?.provider && Boolean(attempt.ok) === Boolean(item?.ok)))]);
+      const healthRecords = [...providerAttempts, ...finalTelemetry.filter(item => !providerAttempts.some(attempt => attempt.provider === item?.provider && Boolean(attempt.ok) === Boolean(item?.ok)))];
       if (!execResult) {
         await doState.completeJob(key, {
           ok: false,
@@ -244,6 +244,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           lease_token: claimed.lease_token,
           execution_plane: 'cloudflare-edge',
         });
+        await recordHealth(healthRecords);
         return null;
       }
       if (execResult.asyncDispatched) {
@@ -307,6 +308,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider);
         }
       }
+      await recordHealth(healthRecords);
       return execResult;
     } catch (err) {
       await recordHealth([...providerAttempts, ...(Array.isArray(err?.telemetry) ? err.telemetry : err?.provider ? [{ provider: err.provider, ok: false, latency_ms: err.latency_ms ?? 0, last_error: err?.message }] : [])]);

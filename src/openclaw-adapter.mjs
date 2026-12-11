@@ -45,7 +45,11 @@ export async function handleOpenClawHookAgent(request, env = {}, ctx = null, sta
     if (result?.blocked || result?.status === 'blocked') return json({ error: 'blocked', idempotency_key: idempotencyKey }, 403);
     if (result?.queue_full || result?.status === 'queue_full') return json({ error: 'queue_full', idempotency_key: idempotencyKey }, 429);
     if (result?.conflict || result?.status === 'conflict') return json({ error: 'conflict', idempotency_key: idempotencyKey }, 409);
-    if (typeof scheduleCloudExecutionIfEligible === 'function') scheduleCloudExecutionIfEligible({ env, ctx, state: () => accessor, key: `openclaw:${idempotencyKey}`, decision: { mode, task, target_agent: 'llm-mesh', fallback: true }, dispatchResult: result });
+    if (typeof scheduleCloudExecutionIfEligible === 'function') {
+      const pending = scheduleCloudExecutionIfEligible({ env, ctx, state: () => accessor, key: `openclaw:${idempotencyKey}`, decision: { mode, task, target_agent: 'llm-mesh', fallback: true }, dispatchResult: result });
+      if (ctx?.waitUntil) ctx.waitUntil(Promise.resolve(pending));
+      else await Promise.resolve(pending);
+    }
     return json({ ok: true, idempotency_key: idempotencyKey, mode, result: result ?? null }, 202);
   } catch (error) { return json({ error: String(error?.message || 'dispatch_failed').slice(0, 256) }, 503); }
 }
