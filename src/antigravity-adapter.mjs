@@ -3,7 +3,7 @@ import { redactSensitiveText } from './security.mjs';
 const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite', 'gemma-4-31b-it', 'gemini-3.6-flash'];
 const ALLOWED_STANDALONE_MODES = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'ask', 'review', 'code', 'ops', 'linear', 'research']);
 
-export async function executeAntigravityCloud({ prompt, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
+export async function executeAntigravityCloud({ prompt, messages = null, systemInstruction = null, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
   if (!env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is not configured for antigravity-cloud');
   }
@@ -26,9 +26,13 @@ export async function executeAntigravityCloud({ prompt, mode = 'router', model =
         },
         body: JSON.stringify({
           systemInstruction: {
-            parts: [{ text: `You are Antigravity Cloud Engine (mode=${safeMode}). Give a direct, helpful, accurate response in the user's language. Follow requested formatting and use clear, thoughtful reasoning without reciting rules.` }],
+            parts: [{ text: typeof systemInstruction === 'string' && systemInstruction
+              ? systemInstruction
+              : `You are Antigravity Cloud Engine (mode=${safeMode}). Give a direct, helpful, accurate response in the user's language. Follow requested formatting and use clear, thoughtful reasoning without reciting rules.` }],
           },
-          contents: [{ parts: [{ text: String(prompt) }] }],
+          contents: Array.isArray(messages) && messages.length
+            ? messages.filter(message => message && ['user', 'assistant'].includes(message.role)).map(message => ({ role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(message.content ?? '') }] }))
+            : [{ parts: [{ text: String(prompt ?? '') }] }],
           generationConfig: { maxOutputTokens: 4096, temperature: 0.3 },
         }),
         signal: AbortSignal.timeout(25_000),

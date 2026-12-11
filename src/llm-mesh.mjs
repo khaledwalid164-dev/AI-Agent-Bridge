@@ -194,7 +194,16 @@ export function classifyTaskRoute(task, media = null) {
 }
 
 export function selectHealthyProviders(candidates, healthMap = {}, now = Date.now()) {
-  return (Array.isArray(candidates) ? candidates : []).filter(id => Number(healthMap instanceof Map ? healthMap.get(id)?.cooldown_until : healthMap?.[id]?.cooldown_until || 0) <= now);
+  const healthFor = id => healthMap instanceof Map ? healthMap.get(id) : healthMap?.[id];
+  return (Array.isArray(candidates) ? candidates : [])
+    .map((id, index) => ({ id, index, health: healthFor(id) }))
+    .filter(({ health }) => Number(health?.cooldown_until || 0) <= now)
+    .sort((a, b) => {
+      const latencyA = Number(a.health?.avg_latency_ms) > 0 ? Number(a.health.avg_latency_ms) : Number.POSITIVE_INFINITY;
+      const latencyB = Number(b.health?.avg_latency_ms) > 0 ? Number(b.health.avg_latency_ms) : Number.POSITIVE_INFINITY;
+      return latencyA - latencyB || a.index - b.index;
+    })
+    .map(({ id }) => id);
 }
 
 export function updateLatencyEwma(prevMs, sampleMs) {
@@ -557,12 +566,14 @@ export async function executeLlmMeshCascade({
   messages = null,
   totalBudgetMs = 22_000,
   healthMap = {},
+  onProviderAttempt = null,
 } = {}) {
   const route = classifyTaskRoute(task, hasImages ? { type: 'image' } : null);
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
+  const allowedOrder = TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume'];
   const order = Array.isArray(preferredProviders) && preferredProviders.length > 0
-    ? preferredProviders
-    : (TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume']);
+    ? [...preferredProviders.filter(id => allowedOrder.includes(id)), ...allowedOrder.filter(id => !preferredProviders.includes(id))]
+    : allowedOrder;
 
   const secrets = getMeshSecrets(env);
   const failures = [];
@@ -581,6 +592,7 @@ export async function executeLlmMeshCascade({
     if (!cfg || (!hasKey && !hasKeyless)) {
       continue;
     }
+    const attemptStartedAt = Date.now();
     try {
       const result = await invokeOpenAiMeshProvider(providerId, {
         task,
@@ -597,8 +609,10 @@ export async function executeLlmMeshCascade({
         sleep,
         random,
       });
+      try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch {}
       return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
     } catch (err) {
+      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + 30_000, last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch {}
       failures.push(redactSensitiveText(err?.message ?? String(err), secrets, 240));
     }
   }

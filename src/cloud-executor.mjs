@@ -1,5 +1,5 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
-import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetchOpenAlexContext, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
+import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetchOpenAlexContext, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
@@ -239,9 +239,8 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
-  const research = cleanContextValue(userContext.openalex_research ?? await fetchOpenAlexContext({ query: task, env }), 1600);
   const staticSystem = 'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.';
-  const systemContent = buildCacheStablePrompt({ staticSystem, retrievedDocs: research ? `Verified research references:\n${research}` : '' });
+  const systemContent = buildCacheStablePrompt({ staticSystem });
   const history = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12).flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];
     const content = cleanContextValue(turn.content, 3000);
@@ -249,7 +248,8 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   });
   const volatileContext = cleanContextValue(userContext.preferred_model, 120) ? `Preferred model: ${cleanContextValue(userContext.preferred_model, 120)}` : '';
   const untrustedContext = [profile, volatileContext].filter(Boolean).join('\n');
-  const userContent = untrustedContext ? `${task}\n\n<untrusted_user_context>\n${untrustedContext}\n</untrusted_user_context>` : task;
+  const research = cleanContextValue(userContext.openalex_research ?? await fetchOpenAlexContext({ query: task, env }), 1600);
+  const userContent = [task, research ? `Verified research references:\n${research}` : '', untrustedContext ? `<untrusted_user_context>\n${untrustedContext}\n</untrusted_user_context>` : ''].filter(Boolean).join('\n\n');
   return [{ role: 'system', content: systemContent }, ...history, { role: 'user', content: userContent }];
 }
 
@@ -261,7 +261,7 @@ function configuredCouncilProviders(env = {}) {
   return providers;
 }
 
-async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages = null, signal = null }) {
+async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages = null, signal = null, healthMap = {}, onProviderAttempt = null }) {
   const configured = configuredCouncilProviders(env);
   if (configured.length < 2) return null;
   const providers = configured.slice(0, 2);
@@ -277,7 +277,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     try {
       const operation = (async () => {
         if (provider === 'gemini') return { ...(await executeAntigravityCloud({ prompt: advisorMessages.map(m => `${m.role}: ${m.content}`).join('\n\n'), mode: job.mode || 'council', env, fetchImpl: councilFetch })), provider: 'gemini' };
-        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages: advisorMessages, totalBudgetMs: 7000, timeoutMs: 7000, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal });
+        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages: advisorMessages, totalBudgetMs: 7000, timeoutMs: 7000, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal, healthMap, onProviderAttempt });
         return runWorkersAiDirect({ env, task: job.task, startedAt, messages: advisorMessages, signal: controller.signal });
       })();
       return await Promise.race([operation, new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason || new Error('Council provider timed out')), { once: true }))]);
@@ -322,7 +322,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
   return { ...uniqueDrafts[0], contributors: uniqueDrafts.map(draft => draft.provider) };
 }
 
-export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch }) {
+export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null }) {
   if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const target = job.target_agent || 'auto';
   const startedAt = Date.now();
@@ -335,13 +335,13 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
     try {
       const messages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
-      return await invokeOpenAiMeshProvider(target, { task: job.task, mode: job.mode || 'router', env, messages, fetchImpl });
+      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: [target], messages, healthMap, onProviderAttempt, fetchImpl });
     } catch (meshErr) {
       if (job.fallback && hasAnyMeshKey(env)) {
         const remaining = Object.keys(MESH_PROVIDER_CONFIGS).filter(id => id !== target && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env));
         if (remaining.length > 0) {
           try {
-            return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: remaining, fetchImpl });
+            return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: remaining, healthMap, onProviderAttempt, fetchImpl });
           } catch {}
         }
       }
@@ -355,7 +355,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     const messages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
     if (route.preferMultiAgent && job.forceSingle !== true) {
       try {
-        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages });
+        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages, healthMap, onProviderAttempt });
         if (council) return council;
       } catch {}
     }
@@ -363,7 +363,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     try {
       const mode = route.taskClass === 'council' ? 'council' : job.mode || 'router';
       const interactive = !['research', 'council'].includes(String(mode).toLowerCase()) && route.taskClass !== 'council';
-      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages, totalBudgetMs: interactive ? 14_000 : 22_000, fetchImpl });
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
       return mesh;
     } catch (error) { meshError = error; }
     if (env.GEMINI_API_KEY) {
@@ -378,7 +378,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     let meshErr = null;
     if (hasAnyMeshKey(env)) {
       try {
-        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
         return {
           ...res,
           output: `[Cloud fallback: local ${label} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
@@ -412,7 +412,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
 
   if (target === 'llm-mesh') {
     try {
-      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
     } catch (meshErr) {
       if (env.GEMINI_API_KEY) {
         try {
@@ -513,7 +513,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
         geminiErrSummary = `${geminiErr?.message ?? geminiErr}; ${fallbackErr?.message ?? fallbackErr}`;
         if (hasAnyMeshKey(env)) {
           try {
-            const meshRes = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+            const meshRes = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
             return {
               ...meshRes,
               output: `[Cloud fallback: local ${target} runtime was offline; ${meshRes.provider} handled this task.]\n\n${meshRes.output}`,
@@ -544,7 +544,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
 
   if (offlineLocalTarget && hasAnyMeshKey(env)) {
     try {
-      const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, fetchImpl });
+      const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
       return {
         ...res,
         output: `[Cloud fallback: local ${target} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
