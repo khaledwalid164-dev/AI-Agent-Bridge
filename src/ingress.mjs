@@ -220,7 +220,7 @@ function sharedTelegramPhone(message, chatId, userId) {
   return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
 }
 
-async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null) {
+async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null) {
   if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return false;
   try {
     const chunks = splitTelegramReply(text);
@@ -231,6 +231,7 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
           chat_id: chatId,
           text: chunks[index],
           disable_web_page_preview: true,
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
           ...(threadId ? { message_thread_id: Number(threadId) } : {}),
           ...(index === 0 && replyToMessageId != null ? { reply_to_message_id: Number(replyToMessageId) } : {}),
         }),
@@ -240,6 +241,37 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
     }
     return true;
   } catch { return false; }
+}
+
+export async function sendTelegramChatAction(env, chatId, action = 'typing', threadId = null) {
+  if (!env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId)) || !['typing', 'upload_voice', 'upload_photo'].includes(action) || typeof fetch !== 'function') return false;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendChatAction`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: String(chatId), action, ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
+      signal: AbortSignal.timeout(2500),
+    });
+    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+  } catch { return false; }
+}
+
+async function answerTelegramCallback(env, callbackId, text = '') {
+  if (!env?.TELEGRAM_BOT_TOKEN || !callbackId || typeof fetch !== 'function') return false;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ callback_query_id: String(callbackId).slice(0, 200), ...(text ? { text: String(text).slice(0, 180) } : {}) }),
+      signal: AbortSignal.timeout(2500),
+    });
+    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+  } catch { return false; }
+}
+
+function telegramWelcomeKeyboard() {
+  return { inline_keyboard: [
+    [{ text: 'العربية', callback_data: 'lang:ar' }, { text: 'English', callback_data: 'lang:en' }],
+    [{ text: '✨ Recommendations', callback_data: 'rec:run' }],
+  ] };
 }
 
 function isArabicTelegramUser(from = {}, sample = '') {
@@ -353,7 +385,7 @@ async function callGeminiInline(env, bytes, mimeType, prompt) {
     if (!res.ok || res.status >= 300) return null;
     const json = await res.json().catch(() => null);
     const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
-    return text || null;
+    return text ? redactSensitiveText(text, envSecrets(env), 4000) : null;
   } catch { return null; }
 }
 
@@ -491,9 +523,16 @@ async function processTelegramMedia(media, env) {
     if (/^(text\/|application\/(json|csv|xml))/.test(type) || /\.(txt|json|csv|md|markdown)$/i.test(media.file_name ?? '')) {
       result.document_excerpt = new TextDecoder().decode(bytes).slice(0, 12000);
     } else if (type === 'application/pdf' || /\.pdf$/i.test(media.file_name ?? '')) {
-      const raw = new TextDecoder('latin1').decode(bytes);
-      const strings = [...raw.matchAll(/\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
-      if (strings.length) result.document_excerpt = strings.join(' ').slice(0, 12000);
+      const pdfLimit = 8 * 1024 * 1024;
+      if (bytes.byteLength <= pdfLimit) {
+        const geminiText = await callGeminiInline(env, bytes, 'application/pdf', 'Extract readable text and concise key summary from this PDF document verbatim in its original language (Arabic/English).');
+        if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
+      }
+      if (!result.document_excerpt) {
+        const raw = new TextDecoder('latin1').decode(bytes);
+        const strings = [...raw.matchAll(/\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
+        if (strings.length) result.document_excerpt = redactSensitiveText(strings.join(' ').slice(0, 12000), envSecrets(env), 12000);
+      }
     }
   }
   return result;
@@ -664,12 +703,58 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
 
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
+  const callback = update?.callback_query;
+  if (callback) {
+    const callbackChatId = String(callback.message?.chat?.id ?? '');
+    const userId = String(callback.from?.id ?? 'unknown');
+    const allowlist = String(env.TELEGRAM_ALLOWED_CHAT_ID ?? '').split(',').map(v => v.trim()).filter(Boolean);
+    const authorized = callbackChatId && (allowlist.includes(callbackChatId) || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'));
+    if (!authorized) {
+      await answerTelegramCallback(env, callback.id, 'Unauthorized');
+      return;
+    }
+    const payload = String(callback.data ?? '');
+    const language = payload === 'lang:ar' ? 'ar' : payload === 'lang:en' ? 'en' : null;
+    const action = ['digest:pause', 'digest:resume', 'rec:run'].includes(payload) ? payload : null;
+    if (!language && !action) {
+      await answerTelegramCallback(env, callback.id, 'Unknown action');
+      return;
+    }
+    // Stop Telegram's button spinner before any profile or recommendation work.
+    await answerTelegramCallback(env, callback.id);
+    const threadId = callback.message?.message_thread_id ?? null;
+    const profile = { user_id: userId, chat_id: callbackChatId, updated_at: Date.now() };
+    let confirmation;
+    if (language) {
+      await doState.upsertClientProfile?.({ ...profile, onboarding_stage: 'active' });
+      await callDoAnalytics(env, doState, '/analytics/preferences', 'POST', { user_id: userId, channel: 'telegram', language });
+      confirmation = language === 'ar' ? 'تم ضبط اللغة على العربية.' : 'Language set to English.';
+    } else if (payload.startsWith('digest:')) {
+      const enabled = payload === 'digest:resume';
+      await doState.upsertClientProfile?.({ ...profile, digest_enabled: enabled ? 1 : 0 });
+      confirmation = enabled ? 'Your digest is resumed.' : 'Your digest is paused.';
+    } else {
+      const recs = await callDoAnalytics(env, doState, '/analytics/recommendations', 'POST', { user_id: userId, channel: 'telegram', generate: true });
+      const list = Array.isArray(recs) && recs.length
+        ? recs.slice(0, 3).map((r, i) => `${i + 1}. ${r.title || r.topic}: ${r.suggestion_text || r.reason || ''}`).join('\n')
+        : 'No new recommendations right now.';
+      confirmation = `Recommendations:\n${list}`;
+    }
+    await sendTelegramReply(env, callbackChatId, confirmation, threadId);
+    return;
+  }
   const message = update?.message;
   const chatId = String(message?.chat?.id ?? '');
   const userId = String(message?.from?.id ?? 'unknown');
   const allowlist = String(env.TELEGRAM_ALLOWED_CHAT_ID ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (!message || !chatId || !(allowlist.includes(chatId) || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'))) return;
   const media = telegramMedia(message);
+  if (media.type !== 'text' || /^\/(?:interests|preferences|recommend|mute)\b/i.test(String(message.text ?? ''))) {
+    const action = media.type === 'text' ? 'typing' : ['voice', 'audio'].includes(media.type) ? 'upload_voice' : ['photo', 'sticker'].includes(media.type) ? 'upload_photo' : 'typing';
+    const pendingAction = sendTelegramChatAction(env, chatId, action, message.message_thread_id);
+    if (ctx?.waitUntil) ctx.waitUntil(pendingAction);
+    else void pendingAction;
+  }
   const text = String(message.text ?? message.caption ?? '').trim();
   const displayName = telegramDisplayName(message.from);
   const realName = [message.from?.first_name, message.from?.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
@@ -696,7 +781,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
     const replyText = startCommand
       ? telegramWelcome(message.from ?? {}, displayName, { hasRealName: Boolean(realName) })
       : telegramContactSavedReply(message.from ?? {}, displayName);
-    await sendTelegramReply(env, chatId, replyText, message.message_thread_id);
+    await sendTelegramReply(env, chatId, replyText, message.message_thread_id, null, startCommand ? telegramWelcomeKeyboard() : null);
     return;
   }
   if (cmdInterests) {
