@@ -45,3 +45,4 @@ Deliver a dependable, private-by-default, zero-incremental-cost ($0) 24/7 agent 
 - **Muse, Rotating FreeAudit & Instinct:** `run-muse-dpapi.ps1` & `run-continuous-free-audit.ps1` (`-Slice auto`) push to Edge `/chat/sync` + optional `-Broadcast`; `gmail-instinct-apps-script.gs` adds HMAC-verified `doPost(e)` replies and `poll-outlook-instinct.ps1` safely polls Outlook MAPI COM.
 
 ## Recent Milestones
+- [2026-12-11T03:11:28.905Z] **Security Hardening, Live Codex Sync & Muse/Instinct Council Deployed**: Merged PR #136 (live Codex delta sync, broadcast-milestone, E: backups, Gmail doPost, Outlook/Muse loop), PR #137 (mesh/council hardening + live Muse & Instinct advisors), PR #138 (P0-P2 Worker/Ingress/MCP fixes); provis (commit `76abe6f`) (worker `7c972022-348b-44ad-aba1-24e70e7abfb5`)
