@@ -1719,12 +1719,17 @@ export class BridgeState extends OAuthState {
       this.sweepExpiredLeases(now);
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,lease_until,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
       if (!row) return { updated: false };
+      const isMatchingLease = row.lease_token > 0 && lease_token != null && Number(lease_token) === Number(row.lease_token);
       if (row.status !== 'running') {
-        return row.lease_token > 0 || row.status === 'retry_wait'
-          ? { updated: false, stale_lease: true, expected_lease_token: row.lease_token }
-          : { updated: false };
+        if (isMatchingLease && !ok && (row.status === 'dead_letter' || row.status === 'blocked')) {
+          // Allow active lease holder to finalize failure details on a transitioned false-success job
+        } else {
+          return row.lease_token > 0 || row.status === 'retry_wait'
+            ? { updated: false, stale_lease: true, expected_lease_token: row.lease_token }
+            : { updated: false };
+        }
       }
-      if ((row.lease_until != null && row.lease_until <= now) || (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token)))) {
+      if ((row.lease_until != null && row.lease_until <= now && !isMatchingLease) || (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token)))) {
         return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
       }
       const storedPayload = safeJsonParse(row.payload_json, {});
@@ -1753,6 +1758,17 @@ export class BridgeState extends OAuthState {
             agent: provider ?? row.target_agent ?? 'auto', status: 'rejected', source: plane,
             extra: { reason },
           }, now);
+          if (falseSuccess.invalid) {
+            const isTerminal = terminal || isTerminalFailure({ error: reason, output, terminal });
+            const dead = row.attempts >= 3 || isTerminal || falseSuccess.invalid;
+            const nextStatus = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
+            const failError = `Rejected false-success cloud output (${reason})`;
+            const sanitized = sanitizeDiagnosticError(failError, { stage: 'cloud-executor-verdict', reason, false_success: true }, this.sensitiveValues);
+            this.ctx.storage.sql.exec(
+              'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
+              nextStatus, exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
+            );
+          }
           return { updated: false, invalid_success: true, reason };
         }
         const serializedOutput = JSON.stringify(output);

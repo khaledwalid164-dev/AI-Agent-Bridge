@@ -80,6 +80,7 @@ const TERMINAL_FALSE_SUCCESS_REASONS = new Set([
   'nonzero_exit_code',
   'review_rejected',
   'model_refusal',
+  'simulated_execution',
   'helper_failure',
   'runtime_error_in_output',
   'explicit_error_indicator',

@@ -42,6 +42,9 @@ export const HELPER_FAILURE_RE = /The local execution helper exited with status|
 
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
+export const SIMULATED_EXECUTION_RE = /\b(?:simulated|simulating)\s+(?:command\s+)?(?:execution|output|run)\b|\b(?:here is|this is)\s+(?:a\s+)?simulated\s+(?:execution|output|command run)\b|\bsimulated\s+(?:command\s+)?output\s*:|\b(?:cannot|unable to)\s+(?:actually\s+)?(?:run|execute)\s+(?:commands?|shell|terminal|scripts?)[^.\n]*,?\s+(?:so|here|i am simulating)\b/i;
+export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to))\s+(?:complete|fulfill|perform|execute|run|access|assist)/i;
+export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+(?:i\s+)?(?:cannot|can't|am unable to|do not have the ability to))\s+(?:execute|run|perform|access)\s+(?:commands?|scripts?|code|tools?|terminal|system)|\bi\s+(?:do not|don't)\s+have (?:the (?:ability|capability) to|access to)\s+(?:execute|run|perform)\s+(?:commands?|scripts?|code|terminal|shell))\b/i;
 
 function explicitErrorIndicatorInProse(text) {
   const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
@@ -63,8 +66,16 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
   if (explicitErrorIndicatorInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
-  if (text.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(text)) {
+  const prose = text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
+  if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
     return { invalid: true, reason: 'model_refusal' };
+  }
+  if (SIMULATED_EXECUTION_RE.test(prose)) {
+    return { invalid: true, reason: 'simulated_execution' };
+  }
+  const isExecutionMode = ['ops', 'code', 'builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
+  if (isExecutionMode && /\b(?:cannot|unable to)\s+(?:directly\s+)?(?:execute|run)\s+(?:commands?|shell|terminal|scripts?)\b/i.test(prose)) {
+    return { invalid: true, reason: 'simulated_execution' };
   }
   // Text and fenced/prose output are common from model runners. Check semantic
   // rejection markers anywhere, while avoiding matching ordinary words.
