@@ -64,7 +64,7 @@ test('OpenClaw /v1/chat/completions and /hooks/agent routes authenticate and del
   assert.equal(hookRes.status, 202);
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0].id, 'openclaw:hook-1');
-  assert.equal(dispatched[0].decision.mode, 'research');
+  assert.equal(dispatched[0].decision.mode, 'parallel-research');
   assert.equal(dispatched[0].decision.allowRequestSessionKey, false);
 });
 
