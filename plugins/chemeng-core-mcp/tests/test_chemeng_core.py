@@ -79,6 +79,12 @@ class ChemEngClosureTests(unittest.TestCase):
         self.assertTrue(Path(p1).exists() and Path(p2).exists())
         self.assertEqual(list(self.tmp.glob("*.tmp")), [])
 
+    def test_default_runs_dir_is_platform_appropriate(self):
+        if SERVER.os.name == "nt":
+            self.assertEqual(SERVER._default_runs_dir(), Path(r"E:\AI-Workspace\chemeng-runs"))
+        else:
+            self.assertEqual(SERVER._default_runs_dir(), Path(tempfile.gettempdir()) / "chemeng-runs")
+
     def test_live_scientific_packages_and_mcp_server_when_installed(self):
         import importlib.util
         if importlib.util.find_spec("CoolProp"):

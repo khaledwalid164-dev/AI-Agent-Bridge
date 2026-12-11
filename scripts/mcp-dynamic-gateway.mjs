@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,7 +13,9 @@ const DEFAULT_CHEMENG_PYTHON = process.platform === 'win32' ? 'E:\\AI-Workspace\
 const DEFAULT_CHEMENG_SERVER = path.join(REPO_ROOT, 'plugins', 'chemeng-core-mcp', 'server.py');
 
 const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
-const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? 'E:\\AI-Workspace\\state\\mcp-registry.json';
+const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? (process.platform === 'win32'
+  ? 'E:\\AI-Workspace\\state\\mcp-registry.json'
+  : path.join(os.tmpdir(), 'ai-agent-bridge', 'mcp-registry.json'));
 const DEFAULT_CHEMENG_TIMEOUT_MS = Math.max(5000, Number(process.env.CHEMENG_TIMEOUT_MS ?? 60_000));
 const ALLOWED_GATEWAY_HOSTS = new Set(
   String(process.env.BRIDGE_ALLOWED_HOSTS ?? 'ai-agent-bridge.khaledwalid164.workers.dev,127.0.0.1,localhost,::1,[::1]')
@@ -127,7 +130,7 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
     }
     const defaultHost = new URL(DEFAULT_ENDPOINT).hostname.toLowerCase();
-    if (!isLoopback && hostLower !== defaultHost && !ALLOWED_GATEWAY_HOSTS.has(hostLower) && !hostLower.endsWith('.workers.dev')) {
+    if (!isLoopback && hostLower !== defaultHost && !ALLOWED_GATEWAY_HOSTS.has(hostLower)) {
       throw new Error(`Gateway bridge endpoint host is not allowlisted: ${hostLower}`);
     }
     const response = await requestFn(`${endpoint}/mcp`, {

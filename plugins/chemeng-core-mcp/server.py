@@ -4,12 +4,19 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-RUNS_DIR = Path(os.environ.get("CHEMENG_RUNS_DIR", r"E:\AI-Workspace\chemeng-runs"))
+def _default_runs_dir() -> Path:
+    if os.name == "nt":
+        return Path(r"E:\AI-Workspace\chemeng-runs")
+    return Path(tempfile.gettempdir()) / "chemeng-runs"
+
+
+RUNS_DIR = Path(os.environ["CHEMENG_RUNS_DIR"]) if os.environ.get("CHEMENG_RUNS_DIR") else _default_runs_dir()
 CLOSURE_TOLERANCE = 1e-6
 
 
