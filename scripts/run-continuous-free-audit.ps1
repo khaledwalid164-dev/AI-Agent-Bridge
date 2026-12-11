@@ -56,31 +56,47 @@ if ($boundedContext.Length -gt 24000) { $boundedContext = $boundedContext.Substr
 $claudePrompt = "Read-only continuous `$0 audit ($effectiveSlice): inspect the supplied real file excerpts for verified bugs, security issues, or stale models. Reply with <=5 terse bullet findings citing file:line. Do not invent symbols or boilerplate findings.`n`n$boundedContext"
 $dshPrompt = "Read-only continuous `$0 audit ($effectiveSlice): cross-check the supplied real file excerpts and tests for edge-case gaps or regressions. Reply with <=5 terse bullet findings citing file:line. Do not invent symbols or boilerplate findings.`n`n$boundedContext"
 
+$stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+
 $claudeScript = Join-Path $repoRoot 'scripts\run-claude-dpapi.ps1'
 $dshScript = Join-Path $repoRoot 'scripts\run-dsh-dpapi.ps1'
 
+$claudePromptFile = Join-Path $logDir "claude-prompt-$stamp.txt"
+$dshPromptFile = Join-Path $logDir "dsh-prompt-$stamp.txt"
+[System.IO.File]::WriteAllText($claudePromptFile, $claudePrompt, [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText($dshPromptFile, $dshPrompt, [System.Text.UTF8Encoding]::new($false))
+
 $claudeJob = Start-Job -ScriptBlock {
-  param($s, $p, $r)
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Model claude-haiku-4-5 -BridgeRepo $r 2>&1
+  param($s, $promptFile, $r)
+  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+  $promptText = Get-Content -LiteralPath $promptFile -Raw
+  & $s -Prompt $promptText -PermissionMode read-only -Model claude-haiku-4-5 -BridgeRepo $r 2>&1
   if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
-} -ArgumentList $claudeScript, $claudePrompt, $repoRoot
+} -ArgumentList $claudeScript, $claudePromptFile, $repoRoot
 
 $dshJob = Start-Job -ScriptBlock {
-  param($s, $p, $r)
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Provider freellmapi -Model auto -BridgeRepo $r 2>&1
+  param($s, $promptFile, $r)
+  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+  $promptText = Get-Content -LiteralPath $promptFile -Raw
+  & $s -Prompt $promptText -PermissionMode read-only -Provider freellmapi -Model auto -BridgeRepo $r 2>&1
   if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
-} -ArgumentList $dshScript, $dshPrompt, $repoRoot
+} -ArgumentList $dshScript, $dshPromptFile, $repoRoot
 
-$null = Wait-Job -Job @($claudeJob, $dshJob) -Timeout $AuditTimeoutSeconds
-$claudeTimedOut = ($claudeJob.State -eq 'Running')
-$dshTimedOut = ($dshJob.State -eq 'Running')
-$claudeOut = (Receive-Job -Job $claudeJob -ErrorAction SilentlyContinue | Out-String).Trim()
-$dshOut = (Receive-Job -Job $dshJob -ErrorAction SilentlyContinue | Out-String).Trim()
-if ($claudeTimedOut) { $claudeOut += "`n[Claude audit timed out after $AuditTimeoutSeconds seconds; partial output retained.]" }
-if ($dshTimedOut) { $dshOut += "`n[DSH audit timed out after $AuditTimeoutSeconds seconds; partial output retained.]" }
-$pendingAuditJobs = @(@($claudeJob, $dshJob) | Where-Object { $_.State -eq 'Running' })
-if ($pendingAuditJobs.Count -gt 0) { Stop-Job -Job $pendingAuditJobs -ErrorAction SilentlyContinue }
-Remove-Job -Job @($claudeJob, $dshJob) -Force -ErrorAction SilentlyContinue
+try {
+  $null = Wait-Job -Job @($claudeJob, $dshJob) -Timeout $AuditTimeoutSeconds
+  $claudeTimedOut = ($claudeJob.State -eq 'Running')
+  $dshTimedOut = ($dshJob.State -eq 'Running')
+  $claudeOut = (Receive-Job -Job $claudeJob -ErrorAction SilentlyContinue | Out-String).Trim()
+  $dshOut = (Receive-Job -Job $dshJob -ErrorAction SilentlyContinue | Out-String).Trim()
+  if ($claudeTimedOut) { $claudeOut += "`n[Claude audit timed out after $AuditTimeoutSeconds seconds; partial output retained.]" }
+  if ($dshTimedOut) { $dshOut += "`n[DSH audit timed out after $AuditTimeoutSeconds seconds; partial output retained.]" }
+  $pendingAuditJobs = @(@($claudeJob, $dshJob) | Where-Object { $_.State -eq 'Running' })
+  if ($pendingAuditJobs.Count -gt 0) { Stop-Job -Job $pendingAuditJobs -ErrorAction SilentlyContinue }
+} finally {
+  Remove-Job -Job @($claudeJob, $dshJob) -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $claudePromptFile) { Remove-Item -LiteralPath $claudePromptFile -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $dshPromptFile) { Remove-Item -LiteralPath $dshPromptFile -Force -ErrorAction SilentlyContinue }
+}
 
 $museOut = ''
 $museScript = Join-Path $repoRoot 'scripts\run-muse-dpapi.ps1'
@@ -98,20 +114,27 @@ $claudeOut
 ## DSH output
 $dshOut
 "@
+  $musePromptFile = Join-Path $logDir "muse-prompt-$stamp.txt"
+  [System.IO.File]::WriteAllText($musePromptFile, $musePrompt, [System.Text.UTF8Encoding]::new($false))
   $museJob = Start-Job -ScriptBlock {
-    param($s, $p, $sl, $r)
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1
+    param($s, $promptFile, $sl, $r)
+    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+    $promptText = Get-Content -LiteralPath $promptFile -Raw
+    & $s -Prompt $promptText -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1
     if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
-  } -ArgumentList $museScript, $musePrompt, $effectiveSlice, $repoRoot
-  $null = Wait-Job -Job $museJob -Timeout ([Math]::Min(120, $AuditTimeoutSeconds))
-  $museTimedOut = ($museJob.State -eq 'Running')
-  $museOut = (Receive-Job -Job $museJob -ErrorAction SilentlyContinue | Out-String).Trim()
-  if ($museTimedOut) { $museOut += "`n[Muse synthesis timed out; partial output retained.]" }
-  if ($museJob.State -eq 'Running') { Stop-Job -Job $museJob -ErrorAction SilentlyContinue }
-  Remove-Job -Job $museJob -Force -ErrorAction SilentlyContinue
+  } -ArgumentList $museScript, $musePromptFile, $effectiveSlice, $repoRoot
+  try {
+    $null = Wait-Job -Job $museJob -Timeout ([Math]::Min(120, $AuditTimeoutSeconds))
+    $museTimedOut = ($museJob.State -eq 'Running')
+    $museOut = (Receive-Job -Job $museJob -ErrorAction SilentlyContinue | Out-String).Trim()
+    if ($museTimedOut) { $museOut += "`n[Muse synthesis timed out; partial output retained.]" }
+    if ($museJob.State -eq 'Running') { Stop-Job -Job $museJob -ErrorAction SilentlyContinue }
+  } finally {
+    Remove-Job -Job $museJob -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $musePromptFile) { Remove-Item -LiteralPath $musePromptFile -Force -ErrorAction SilentlyContinue }
+  }
 }
 
-$stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $reportPath = Join-Path $logDir "audit-$stamp-$effectiveSlice.md"
 $latestPath = Join-Path $logDir 'latest.md'
 $report = @"
