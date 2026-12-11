@@ -105,7 +105,7 @@ function sanitizePublicJob(job) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-const VALID_TARGET_AGENTS = ['auto', 'codex', 'dsh', 'claude', 'claude-code', 'gemini', 'gemini-api', 'goose', 'workers-ai', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'chatgpt', 'zai', 'cohere', 'nvidia-nim', 'sambanova', 'groq', 'llm-mesh'];
+const VALID_TARGET_AGENTS = Object.freeze([...new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt', ...CLOUD_ONLY_TARGET_AGENTS])]);
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   if (!value || targetAgent !== 'muse') return value;
@@ -124,8 +124,12 @@ function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
 }
 
 export async function runCloudExecutionForJob({ env, state, key, decision, daemonsConnected = null, forceCloudFallback = false, options = {} }) {
+  let doState = null;
+  let claimed = null;
+  let innerCompleted = false;
+  let targetAgent = decision?.target_agent || 'auto';
   try {
-    const doState = state();
+    doState = state();
     let mode = decision?.control_mode;
     let connected = daemonsConnected;
     if (mode === undefined || connected === null) {
@@ -141,7 +145,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
     if (mode !== 'RUNNING') return null;
 
     const isForcedCloudFallback = Boolean(forceCloudFallback || options?.forceCloudFallback);
-    const targetAgent = decision?.target_agent || 'auto';
+    targetAgent = decision?.target_agent || 'auto';
     const isCloudOnlyTarget = CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent);
     if (!isCloudOnlyTarget && decision?.fallback === false && (decision?.untrusted_source || isForcedCloudFallback || (targetAgent && targetAgent !== 'auto'))) {
       return null;
@@ -151,7 +155,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
     if (!isCloudEligible({ targetAgent, daemonsConnected: effectiveDaemonsConnected, env, fallback, forceCloudFallback: isForcedCloudFallback })) return null;
     if (typeof doState.claimJobForCloud !== 'function') return null;
 
-    const claimed = options?.allowEarlyRetry
+    claimed = options?.allowEarlyRetry
       ? await doState.claimJobForCloud(key, 'cloudflare-edge', { allowEarlyRetry: true })
       : await doState.claimJobForCloud(key, 'cloudflare-edge');
     if (!claimed) return null;
@@ -249,6 +253,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),
           execution_plane: 'cloudflare-edge',
         });
+        innerCompleted = true;
         await recordHealth(healthRecords);
         return null;
       }
@@ -258,6 +263,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           provider: execResult.provider,
           executionPlane: execResult.executionPlane || 'github-cloud',
         });
+        innerCompleted = true;
         return execResult;
       }
       let deliveryPayload = {
@@ -273,6 +279,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       };
       let completeResult = await doState.completeJob(key, deliveryPayload);
       if (completeResult?.fenced) {
+        innerCompleted = true;
         await recordHealth(healthRecords);
         return null;
       }
@@ -298,10 +305,12 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         };
         completeResult = await doState.completeJob(key, deliveryPayload);
         if (completeResult?.fenced) {
+          innerCompleted = true;
           await recordHealth(healthRecords);
           return null;
         }
       }
+      innerCompleted = true;
       if (completeResult?.updated && (completeResult.status === 'succeeded' || completeResult.status === 'blocked' || completeResult.status === 'dead_letter')) {
         const replyTarget = completeResult.reply_target ?? decision?.reply_target ?? null;
         if (replyTarget) {
@@ -352,6 +361,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         execution_plane: 'cloudflare-edge',
       };
       const completeResult = await doState.completeJob(key, failPayload);
+      innerCompleted = true;
       if (completeResult?.fenced) {
         return null;
       }
@@ -380,7 +390,53 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       }
       return null;
     }
-  } catch {
+  } catch (err) {
+    const secrets = envSecrets(env);
+    const redactedMessage = redactSensitiveText(err?.message ?? String(err), secrets);
+    console.error(`[runCloudExecutionForJob] key=${key} target=${targetAgent} error=${redactedMessage}`);
+    if (claimed && !innerCompleted && doState && typeof doState.completeJob === 'function') {
+      try {
+        const failPayload = {
+          ok: false,
+          error: redactedMessage || 'Cloud execution failed',
+          error_details: {
+            provider: targetAgent,
+            stage: 'cloud-executor-outer',
+            root_cause: redactedMessage || 'Cloud execution failed',
+          },
+          provider: targetAgent,
+          lease_token: claimed.lease_token,
+          ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),
+          execution_plane: 'cloudflare-edge',
+        };
+        const completeResult = await doState.completeJob(key, failPayload);
+        if (!completeResult?.fenced && completeResult?.updated && (completeResult.status === 'dead_letter' || completeResult.status === 'blocked')) {
+          const replyTarget = completeResult.reply_target ?? claimed?.reply_target ?? decision?.reply_target ?? null;
+          if (replyTarget) {
+            const rawTask = completeResult.task ?? decision?.task ?? key;
+            const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
+            const resultSummary = completionReplySummary(failPayload, replyTarget, secrets);
+            const replyStatus = await deliverReplyTarget({
+              env,
+              replyTarget,
+              idempotencyKey: key,
+              taskSummary,
+              resultSummary,
+              ok: false,
+              provider: failPayload.provider,
+              jobStatus: completeResult.status,
+              body: failPayload,
+              secrets,
+              state: doState,
+            });
+            await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);
+          }
+        }
+      } catch (recoveryErr) {
+        const redactedRecovery = redactSensitiveText(recoveryErr?.message ?? String(recoveryErr), secrets);
+        console.error(`[runCloudExecutionForJob] recovery failed key=${key}: ${redactedRecovery}`);
+      }
+    }
     return null;
   }
 }

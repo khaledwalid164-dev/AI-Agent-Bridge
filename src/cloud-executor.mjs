@@ -49,6 +49,11 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'llm-mesh',
 ]);
 
+export const VALID_TARGET_AGENTS = Object.freeze([...new Set([
+  'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt',
+  ...CLOUD_ONLY_TARGET_AGENTS
+])]);
+
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
@@ -337,7 +342,7 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (target === 'auto' && env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
   if (target === 'chatgpt') {
-    return daemonsConnected === 0 && Boolean(fallback) && hasOfflineFallback;
+    return daemonsConnected === 0 && hasOfflineFallback;
   }
   return false;
 }
@@ -346,6 +351,21 @@ function cleanContextValue(value, maxLength = 2400) {
   if (typeof value === 'string') return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, maxLength);
   if (Array.isArray(value)) return value.filter(item => typeof item === 'string').map(item => cleanContextValue(item, 500)).filter(Boolean).slice(0, 12).join('\n');
   return '';
+}
+
+function formatChainedError(prefix, errors = [], secrets = []) {
+  const rawCombined = errors.map(e => e?.message ?? e).filter(Boolean).join(' | ');
+  if (!rawCombined) return prefix;
+  const maxDetailChars = Math.max(256, MAX_ERROR_CHARS - prefix.length - 2);
+  const combined = sanitizeText(rawCombined, secrets, maxDetailChars);
+  return `${prefix}: ${combined}`;
+}
+
+function messagesToPrompt(messages, fallbackTask) {
+  if (!Array.isArray(messages) || messages.length === 0) return String(fallbackTask ?? '');
+  const filtered = messages.filter(m => m && typeof m === 'object' && typeof m.content === 'string' && m.content.trim());
+  if (filtered.length === 0) return String(fallbackTask ?? '');
+  return filtered.map(m => `${m.role}: ${m.content}`).join('\n\n');
 }
 
 export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
@@ -437,7 +457,9 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
       const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), councilTimeoutMs);
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
-  } catch {}
+  } catch (err) {
+    console.warn('Cloud council synthesis failed; returning primary draft:', sanitizeText(err?.message ?? err, [env.GEMINI_API_KEY]));
+  }
   return { ...uniqueDrafts[0], contributors: uniqueDrafts.map(draft => draft.provider) };
 }
 
@@ -445,102 +467,140 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const target = job.target_agent || 'auto';
   const startedAt = Date.now();
+  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
 
   if (target === 'workers-ai' && env.AI) {
-    const messages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
-    return runWorkersAiDirect({ env, task: job.task, startedAt, messages });
+    return runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
   }
 
   if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
+    const errors = [];
     try {
-      const messages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
-      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: [target], messages, healthMap, onProviderAttempt, fetchImpl });
+      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: [target], messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
     } catch (meshErr) {
+      errors.push(meshErr);
       if (job.fallback && hasAnyMeshKey(env)) {
         const remaining = Object.keys(MESH_PROVIDER_CONFIGS).filter(id => id !== target && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env));
         if (remaining.length > 0) {
           try {
-            return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: remaining, healthMap, onProviderAttempt, fetchImpl });
-          } catch {}
+            return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, preferredProviders: remaining, messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
+          } catch (fallbackErr) {
+            errors.push(fallbackErr);
+          }
         }
       }
-      if (env.AI && job.fallback) return runWorkersAiDirect({ env, task: job.task, startedAt });
-      throw meshErr;
+      if (env.AI && job.fallback) {
+        try {
+          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        } catch (aiErr) {
+          errors.push(aiErr);
+        }
+      }
+      throw new Error(formatChainedError(`Mesh provider ${target} failed`, errors));
     }
   }
 
   if (target === 'muse' || ['chat', 'research', 'ask', 'router', 'multimodal'].includes(String(target).toLowerCase())) {
     const route = classifyTaskRoute({ task: job.task, mode: job.mode }, job.media ?? null);
-    const messages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
+    const errors = [];
     if (route.preferMultiAgent && job.forceSingle !== true) {
       try {
-        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages, healthMap, onProviderAttempt });
+        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages: enrichedMessages, healthMap, onProviderAttempt });
         if (council) return council;
-      } catch {}
+      } catch (err) {
+        errors.push(err);
+      }
     }
     let meshError = null;
     try {
       const mode = route.taskClass === 'council' ? 'council' : job.mode || 'router';
       const interactive = !['research', 'council'].includes(String(mode).toLowerCase()) && route.taskClass !== 'council';
-      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
       return mesh;
-    } catch (error) { meshError = error; }
-    if (env.GEMINI_API_KEY) {
-      try { return { ...(await executeAntigravityCloud({ prompt: messages?.length ? messages.map(m => `${m.role}: ${m.content}`).join('\n\n') : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' }; } catch {}
+    } catch (error) {
+      meshError = error;
+      errors.push(error);
     }
-    if (env.AI) return runWorkersAiDirect({ env, task: job.task, startedAt, messages });
-    throw meshError || new Error('No cloud fallback is configured.');
+    if (env.GEMINI_API_KEY) {
+      try {
+        return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (env.AI) {
+      try {
+        return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+      } catch (aiErr) {
+        errors.push(aiErr);
+      }
+    }
+    if (meshError && errors.length <= 1) throw meshError;
+    throw new Error(formatChainedError('No cloud fallback is configured', errors, [env.GEMINI_API_KEY]));
   }
 
   if ((target === 'dsh' || target === 'claude' || target === 'claude-code') && daemonsConnected === 0) {
     const label = target === 'dsh' ? 'DSH' : 'Claude Code';
-    let meshErr = null;
+    const errors = [];
     if (hasAnyMeshKey(env)) {
       try {
-        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl, messages: enrichedMessages });
         return {
           ...res,
           output: `[Cloud fallback: local ${label} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
         };
       } catch (err) {
-        meshErr = err;
+        errors.push(err);
       }
     }
     if (env.GEMINI_API_KEY) {
       try {
-        const geminiRes = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl });
+        const geminiRes = await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl });
         return {
           ...geminiRes,
           provider: 'gemini',
           output: `[Cloud fallback: local ${label} runtime was offline; Gemini handled this task.]\n\n${geminiRes.output}`,
         };
       } catch (err) {
-        if (!env.AI) throw err;
+        errors.push(err);
       }
     }
     if (env.AI) {
-      const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt });
-      return {
-        ...workersResult,
-        output: `[Cloud fallback: local ${label} runtime was offline; Workers AI handled this task.]\n\n${workersResult.output}`,
-      };
+      try {
+        const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        return {
+          ...workersResult,
+          output: `[Cloud fallback: local ${label} runtime was offline; Workers AI handled this task.]\n\n${workersResult.output}`,
+        };
+      } catch (aiErr) {
+        errors.push(aiErr);
+      }
     }
-    if (meshErr) throw meshErr;
-    throw new Error(`Local ${target} runtime was offline and no $0 Mesh, Gemini, or Workers AI fallback is configured.`);
+    throw new Error(formatChainedError(`Local ${target} runtime was offline and no $0 Mesh, Gemini, or Workers AI fallback is configured`, errors, [env.GEMINI_API_KEY]));
   }
 
   if (target === 'llm-mesh') {
+    const errors = [];
     try {
-      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
+      return await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl, messages: enrichedMessages });
     } catch (meshErr) {
+      errors.push(meshErr);
       if (env.GEMINI_API_KEY) {
         try {
-          const geminiRes = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl });
+          const geminiRes = await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl });
           return { ...geminiRes, provider: 'gemini' };
-        } catch {}
+        } catch (geminiErr) {
+          errors.push(geminiErr);
+        }
       }
-      if (env.AI) return runWorkersAiDirect({ env, task: job.task, startedAt });
-      throw meshErr;
+      if (env.AI) {
+        try {
+          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        } catch (aiErr) {
+          errors.push(aiErr);
+        }
+      }
+      throw new Error(formatChainedError('LLM mesh failed', errors, [env.GEMINI_API_KEY]));
     }
   }
 
@@ -552,17 +612,19 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   }
 
   if (target === 'goose' && daemonsConnected === 0) {
+    const errors = [];
     let dispatchError = null;
     if (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO) {
       try {
         return await dispatchGitHubCloudRunner({ job, leaseToken, env, fetchImpl });
       } catch (error) {
         dispatchError = error;
+        errors.push(error);
       }
     }
     if (env.GEMINI_API_KEY) {
       try {
-        const gemini = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', env, fetchImpl });
+        const gemini = await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl });
         return {
           ...gemini,
           provider: 'gemini',
@@ -570,19 +632,25 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
           fallbackNote: dispatchError ? 'GitHub Actions Goose dispatch failed; Gemini handled the task.' : 'GitHub Actions Goose runner is not configured; Gemini handled the task.',
         };
       } catch (error) {
-        if (!env.AI) throw error;
+        errors.push(error);
       }
     }
     if (env.AI) {
-      const result = await runWorkersAiDirect({ env, task: job.task, startedAt });
-      return {
-        ...result,
-        output: `[Cloud fallback: GitHub Actions Goose and Gemini were unavailable; Workers AI handled this task.]\n\n${result.output}`,
-        fallbackNote: 'GitHub Actions Goose and Gemini were unavailable; Workers AI handled the task.',
-      };
+      try {
+        const result = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        return {
+          ...result,
+          output: `[Cloud fallback: GitHub Actions Goose and Gemini were unavailable; Workers AI handled this task.]\n\n${result.output}`,
+          fallbackNote: 'GitHub Actions Goose and Gemini were unavailable; Workers AI handled the task.',
+        };
+      } catch (aiErr) {
+        errors.push(aiErr);
+      }
     }
-    if (dispatchError) throw new Error(`Goose cloud dispatch failed and no Gemini or Workers AI fallback is configured: ${dispatchError.message}`);
-    throw new Error('Local Goose was offline and no GitHub runner, Gemini, or Workers AI fallback is configured.');
+    if (dispatchError) {
+      throw new Error(formatChainedError('Goose cloud dispatch failed and no Gemini or Workers AI fallback is configured', errors, [env.GEMINI_API_KEY, env.GITHUB_DISPATCH_TOKEN]));
+    }
+    throw new Error(formatChainedError('Local Goose was offline and no GitHub runner, Gemini, or Workers AI fallback is configured', errors, [env.GEMINI_API_KEY, env.GITHUB_DISPATCH_TOKEN]));
   }
 
   const wantsCloudGemini =
@@ -591,19 +659,21 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     target === 'antigravity-cloud' ||
     (target === 'antigravity' && daemonsConnected === 0) ||
     ((target === 'auto' || target === 'codex') && daemonsConnected === 0) ||
-    (target === 'chatgpt' && job.fallback && daemonsConnected === 0);
+    (target === 'chatgpt' && daemonsConnected === 0);
 
   if (!wantsCloudGemini) {
     return null;
   }
 
   const offlineLocalTarget = target === 'codex' || target === 'auto' || target === 'chatgpt';
-  let offlineMeshErr = null;
-  let geminiErrSummary = null;
+  const canAutoGithubDispatch = target === 'auto' && daemonsConnected === 0 && Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO && Number.isSafeInteger(leaseToken) && leaseToken >= 1);
+  const promptText = enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task;
+  const errors = [];
+
   if (env.GEMINI_API_KEY && offlineLocalTarget) {
     try {
       const agyRes = await executeAntigravityCloud({
-        prompt: job.task,
+        prompt: promptText,
         mode: job.mode || 'router',
         models: [env.ANTIGRAVITY_MODEL || 'gemini-3-flash-preview'],
         env,
@@ -615,9 +685,10 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
         output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Antigravity Cloud completed this task.]\n\n${agyRes.output}`,
       };
     } catch (geminiErr) {
+      errors.push(geminiErr);
       try {
         const geminiRes = await executeAntigravityCloud({
-          prompt: job.task,
+          prompt: promptText,
           mode: job.mode || 'router',
           models: [env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'],
           env,
@@ -629,67 +700,93 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
           output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Gemini handled this task after the Antigravity Cloud attempt.]\n\n${geminiRes.output}`,
         };
       } catch (fallbackErr) {
-        geminiErrSummary = `${geminiErr?.message ?? geminiErr}; ${fallbackErr?.message ?? fallbackErr}`;
+        errors.push(fallbackErr);
         if (hasAnyMeshKey(env)) {
           try {
-            const meshRes = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
+            const meshRes = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
             return {
               ...meshRes,
               output: `[Cloud fallback: local ${target} runtime was offline; ${meshRes.provider} handled this task.]\n\n${meshRes.output}`,
             };
           } catch (mErr) {
-            offlineMeshErr = mErr;
+            errors.push(mErr);
           }
         }
-        if (!env.AI) throw new Error(`Local ${target} runtime was offline; Antigravity Cloud and Gemini fallbacks failed: ${geminiErrSummary}${offlineMeshErr ? `; mesh: ${offlineMeshErr.message}` : ''}`);
-        const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt });
+        if (env.AI) {
+          try {
+            const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+            return {
+              ...workersResult,
+              output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task after Antigravity Cloud and Gemini fallback attempts.]\n\n${workersResult.output}`,
+            };
+          } catch (aiErr) {
+            errors.push(aiErr);
+          }
+        }
+        if (!canAutoGithubDispatch) {
+          throw new Error(formatChainedError(`Local ${target} runtime was offline; Antigravity Cloud and Gemini fallbacks failed`, errors, [env.GEMINI_API_KEY]));
+        }
+      }
+    }
+  } else if (env.GEMINI_API_KEY) {
+    try {
+      const agyRes = await executeAntigravityCloud({ prompt: promptText, mode: job.mode || 'router', model: env.GEMINI_MODEL || null, env, fetchImpl });
+      return { ...agyRes, provider: target === 'gemini' || target === 'gemini-api' ? 'gemini' : 'antigravity-cloud' };
+    } catch (geminiErr) {
+      errors.push(geminiErr);
+      if (env.AI) {
+        try {
+          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        } catch (aiErr) {
+          errors.push(aiErr);
+          throw new Error(formatChainedError(`Cloud ${target} execution failed`, errors, [env.GEMINI_API_KEY]));
+        }
+      }
+      throw geminiErr;
+    }
+  } else {
+    if (offlineLocalTarget && hasAnyMeshKey(env)) {
+      try {
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
         return {
-          ...workersResult,
-          output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task after Antigravity Cloud and Gemini fallback attempts.]\n\n${workersResult.output}`,
+          ...res,
+          output: `[Cloud fallback: local ${target} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
         };
+      } catch (mErr) {
+        errors.push(mErr);
+      }
+    }
+
+    if (env.AI) {
+      try {
+        const result = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        if (offlineLocalTarget) {
+          return {
+            ...result,
+            output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task.]\n\n${result.output}`,
+          };
+        }
+        return result;
+      } catch (aiErr) {
+        errors.push(aiErr);
       }
     }
   }
 
-  if (env.GEMINI_API_KEY) {
+  if (canAutoGithubDispatch) {
     try {
-      const agyRes = await executeAntigravityCloud({ prompt: job.task, mode: job.mode || 'router', model: env.GEMINI_MODEL || null, env, fetchImpl });
-      return { ...agyRes, provider: target === 'gemini' || target === 'gemini-api' ? 'gemini' : 'antigravity-cloud' };
-    } catch (geminiErr) {
-      if (!env.AI) throw geminiErr;
-      return runWorkersAiDirect({ env, task: job.task, startedAt });
+      return await dispatchGitHubCloudRunner({ job: { ...job, target_agent: 'antigravity-runner' }, leaseToken, env, fetchImpl });
+    } catch (dispatchErr) {
+      errors.push(dispatchErr);
     }
-  }
-
-  if (offlineLocalTarget && hasAnyMeshKey(env)) {
-    try {
-      const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, healthMap, onProviderAttempt, fetchImpl });
-      return {
-        ...res,
-        output: `[Cloud fallback: local ${target} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
-      };
-    } catch (mErr) {
-      offlineMeshErr = mErr;
-    }
-  }
-
-  if (env.AI) {
-    const result = await runWorkersAiDirect({ env, task: job.task, startedAt });
-    if (offlineLocalTarget) {
-      return {
-        ...result,
-        output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task.]\n\n${result.output}`,
-      };
-    }
-    return result;
-  }
-
-  if (target === 'auto' && daemonsConnected === 0 && env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO && Number.isSafeInteger(leaseToken) && leaseToken >= 1) {
-    return dispatchGitHubCloudRunner({ job, leaseToken, env, fetchImpl });
   }
 
   if (offlineLocalTarget) {
-    throw new Error(`Local ${target === 'codex' ? 'Codex' : 'agent'} was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured${offlineMeshErr ? `: ${offlineMeshErr.message}` : '.'}`);
+    throw new Error(formatChainedError(`Local ${target === 'codex' ? 'Codex' : 'agent'} was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured`, errors, [env.GEMINI_API_KEY, env.GITHUB_DISPATCH_TOKEN]));
+  }
+
+  if (errors.length > 0) {
+    throw new Error(formatChainedError(`Cloud ${target} execution failed`, errors, [env.GEMINI_API_KEY, env.GITHUB_DISPATCH_TOKEN]));
   }
 
   return null;
