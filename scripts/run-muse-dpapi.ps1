@@ -22,9 +22,13 @@ $repoRoot = Resolve-DshBridgeRepoRoot -ScriptRoot $PSScriptRoot -PreferredPath $
 $logDir = 'E:\AI-Workspace\logs\muse-tasks'
 
 if ($SelfCheckOnly) {
-  $null = & node (Join-Path $repoRoot 'scripts\agent-live-sync.mjs') --harness=muse --mode=brief --repo $repoRoot 2>&1 | Out-String
-  $syncOk = ($LASTEXITCODE -eq 0)
-  $vaultExists = Test-Path -LiteralPath $vaultPath
+  $prevCheckEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $null = & node (Join-Path $repoRoot 'scripts\agent-live-sync.mjs') --harness=muse --mode=brief --repo $repoRoot 2>&1 | Out-String
+    $syncOk = ($LASTEXITCODE -eq 0)
+  } catch { $syncOk = $false } finally { $ErrorActionPreference = $prevCheckEap }
+  try { $vaultExists = [bool](Test-Path -LiteralPath $vaultPath -ErrorAction Stop) } catch { $vaultExists = $false }
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
   $dirOk = (Test-Path -LiteralPath $logDir)
   $okAll = ($syncOk -and $vaultExists -and $dirOk)

@@ -274,10 +274,18 @@ export async function runProvider(provider, task, options = {}) {
       searchDirs.unshift(root, path.win32.join(root, 'resources', 'app', 'bin'));
     }
     if (provider.name === 'goose') {
-      const cliGooseDir = 'E:\\Downloads\\Goose\\resources\\bin';
+      const cliGooseDirs = [
+        'E:\\Downloads\\Goose\\resources\\bin',
+        path.win32.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Goose', 'resources', 'bin'),
+        path.win32.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Goose', 'resources', 'bin'),
+      ].filter(Boolean);
       const localGooseDir = path.win32.join(process.env.USERPROFILE ?? '', '.local', 'bin');
       if (process.env.GOOSE_BIN_DIR) searchDirs.unshift(process.env.GOOSE_BIN_DIR);
-      else if ((options.exists ?? existsSync)(path.win32.join(cliGooseDir, 'goose.exe'))) searchDirs.unshift(cliGooseDir);
+      else {
+        const exists = options.exists ?? existsSync;
+        const cliGooseDir = cliGooseDirs.find(dir => exists(path.win32.join(dir, 'goose.exe')));
+        if (cliGooseDir) searchDirs.unshift(cliGooseDir);
+      }
       if (localGooseDir) searchDirs.push(localGooseDir);
     }
     for (const dir of searchDirs) {

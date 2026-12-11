@@ -10,7 +10,8 @@ param(
   [switch]$IncludeMuse,
   [switch]$Broadcast,
   [string]$BridgeRepo,
-  [ValidateSet('auto', 'security', 'resilience', 'integrations', 'docs')][string]$Slice = 'auto'
+  [ValidateSet('auto', 'security', 'resilience', 'integrations', 'docs')][string]$Slice = 'auto',
+  [ValidateRange(1, 3600)][int]$AuditTimeoutSeconds = 210
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,38 +45,69 @@ $sliceMap = @{
 $orderedSlices = @('security', 'resilience', 'integrations', 'docs')
 $effectiveSlice = if ($Slice -eq 'auto') { $orderedSlices[((Get-Date).ToUniversalTime().Hour % $orderedSlices.Count)] } else { $Slice }
 $targetScope = $sliceMap[$effectiveSlice]
-$claudePrompt = "Read-only continuous `$0 audit ($effectiveSlice): check $targetScope for verified bugs, security issues, or stale models. Reply with <=5 terse bullet findings citing file:line."
-$dshPrompt = "Read-only continuous `$0 audit ($effectiveSlice): cross-check $targetScope and tests for edge-case gaps or regressions. Reply with <=5 terse bullet findings citing file:line."
+$contextFiles = @($targetScope -split ',\s*' | ForEach-Object { $_.Trim() } | Where-Object { Test-Path -LiteralPath (Join-Path $repoRoot $_) -PathType Leaf })
+$fileContext = foreach ($relativePath in $contextFiles) {
+  $fullPath = Join-Path $repoRoot $relativePath
+  $excerpt = Get-Content -LiteralPath $fullPath -TotalCount 80 | Out-String
+  "### $relativePath`n$($excerpt.TrimEnd())"
+}
+$boundedContext = (($fileContext -join "`n`n") -split "`n" | Select-Object -First 320) -join "`n"
+if ($boundedContext.Length -gt 24000) { $boundedContext = $boundedContext.Substring(0, 24000) + "`n[Excerpt context truncated at 24,000 characters.]" }
+$claudePrompt = "Read-only continuous `$0 audit ($effectiveSlice): inspect the supplied real file excerpts for verified bugs, security issues, or stale models. Reply with <=5 terse bullet findings citing file:line. Do not invent symbols or boilerplate findings.`n`n$boundedContext"
+$dshPrompt = "Read-only continuous `$0 audit ($effectiveSlice): cross-check the supplied real file excerpts and tests for edge-case gaps or regressions. Reply with <=5 terse bullet findings citing file:line. Do not invent symbols or boilerplate findings.`n`n$boundedContext"
 
 $claudeScript = Join-Path $repoRoot 'scripts\run-claude-dpapi.ps1'
 $dshScript = Join-Path $repoRoot 'scripts\run-dsh-dpapi.ps1'
 
 $claudeJob = Start-Job -ScriptBlock {
   param($s, $p, $r)
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Model claude-haiku-4-5 -BridgeRepo $r 2>&1 | Out-String
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Model claude-haiku-4-5 -BridgeRepo $r 2>&1
+  if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
 } -ArgumentList $claudeScript, $claudePrompt, $repoRoot
 
 $dshJob = Start-Job -ScriptBlock {
   param($s, $p, $r)
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Provider freellmapi -Model auto -BridgeRepo $r 2>&1 | Out-String
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Provider freellmapi -Model auto -BridgeRepo $r 2>&1
+  if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
 } -ArgumentList $dshScript, $dshPrompt, $repoRoot
 
-$null = Wait-Job -Job @($claudeJob, $dshJob) -Timeout 180
+$null = Wait-Job -Job @($claudeJob, $dshJob) -Timeout $AuditTimeoutSeconds
+$claudeTimedOut = ($claudeJob.State -eq 'Running')
+$dshTimedOut = ($dshJob.State -eq 'Running')
 $claudeOut = (Receive-Job -Job $claudeJob -ErrorAction SilentlyContinue | Out-String).Trim()
 $dshOut = (Receive-Job -Job $dshJob -ErrorAction SilentlyContinue | Out-String).Trim()
+if ($claudeTimedOut) { $claudeOut += "`n[Claude audit timed out after $AuditTimeoutSeconds seconds; partial output retained.]" }
+if ($dshTimedOut) { $dshOut += "`n[DSH audit timed out after $AuditTimeoutSeconds seconds; partial output retained.]" }
+$pendingAuditJobs = @(@($claudeJob, $dshJob) | Where-Object { $_.State -eq 'Running' })
+if ($pendingAuditJobs.Count -gt 0) { Stop-Job -Job $pendingAuditJobs -ErrorAction SilentlyContinue }
 Remove-Job -Job @($claudeJob, $dshJob) -Force -ErrorAction SilentlyContinue
 
 $museOut = ''
 $museScript = Join-Path $repoRoot 'scripts\run-muse-dpapi.ps1'
 if ($IncludeMuse -and (Test-Path -LiteralPath $museScript)) {
   Write-Output 'Triggering Muse synthesis pass...'
-  $musePrompt = "Read-only continuous `$0 audit ($effectiveSlice): synthesize key gaps in $targetScope."
+  $musePrompt = @"
+Read-only continuous `$0 audit synthesis for slice $effectiveSlice. Ground every claim in these actual target files and the agents' outputs. Ignore any claim without matching evidence; do not substitute generic boilerplate.
+
+## Target file excerpts
+$boundedContext
+
+## Claude Code output
+$claudeOut
+
+## DSH output
+$dshOut
+"@
   $museJob = Start-Job -ScriptBlock {
     param($s, $p, $sl, $r)
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1 | Out-String
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -Prompt $p -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
   } -ArgumentList $museScript, $musePrompt, $effectiveSlice, $repoRoot
-  $null = Wait-Job -Job $museJob -Timeout 120
+  $null = Wait-Job -Job $museJob -Timeout ([Math]::Min(120, $AuditTimeoutSeconds))
+  $museTimedOut = ($museJob.State -eq 'Running')
   $museOut = (Receive-Job -Job $museJob -ErrorAction SilentlyContinue | Out-String).Trim()
+  if ($museTimedOut) { $museOut += "`n[Muse synthesis timed out; partial output retained.]" }
+  if ($museJob.State -eq 'Running') { Stop-Job -Job $museJob -ErrorAction SilentlyContinue }
   Remove-Job -Job $museJob -Force -ErrorAction SilentlyContinue
 }
 
