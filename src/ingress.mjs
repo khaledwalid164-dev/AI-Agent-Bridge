@@ -220,24 +220,73 @@ function sharedTelegramPhone(message, chatId, userId) {
   return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
 }
 
-async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null) {
+async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return false;
   try {
+    let markup = replyMarkup;
+    let mode = parseMode;
+    if (replyMarkup && typeof replyMarkup === 'object' && !Array.isArray(replyMarkup) && !('inline_keyboard' in replyMarkup) && !('keyboard' in replyMarkup)) {
+      markup = replyMarkup.reply_markup ?? null;
+      mode = replyMarkup.parse_mode ?? parseMode;
+    }
+
     const chunks = splitTelegramReply(text);
     for (let index = 0; index < chunks.length; index += 1) {
-      const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      let currentPayload = {
+        chat_id: chatId,
+        text: chunks[index],
+        disable_web_page_preview: true,
+        ...(markup ? { reply_markup: markup } : {}),
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+        ...(index === 0 && replyToMessageId != null ? {
+          reply_to_message_id: Number(replyToMessageId),
+          allow_sending_without_reply: true,
+        } : {}),
+        ...(mode ? { parse_mode: mode } : {}),
+      };
+
+      let response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: chunks[index],
-          disable_web_page_preview: true,
-          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-          ...(threadId ? { message_thread_id: Number(threadId) } : {}),
-          ...(index === 0 && replyToMessageId != null ? { reply_to_message_id: Number(replyToMessageId) } : {}),
-        }),
+        body: JSON.stringify(currentPayload),
         signal: AbortSignal.timeout(8000),
       });
-      if (!response.ok || (await response.json().catch(() => ({}))).ok !== true) return false;
+      let data = await response.json().catch(() => ({}));
+
+      // Fallback 1: parse_mode failure (e.g. invalid entities/formatting)
+      if ((!response.ok || data?.ok !== true) && currentPayload.parse_mode) {
+        delete currentPayload.parse_mode;
+        response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(currentPayload),
+          signal: AbortSignal.timeout(8000),
+        });
+        data = await response.json().catch(() => ({}));
+      }
+
+      // Fallback 2: reply_to_message_id failure (e.g. message deleted/synthetic/not found)
+      if ((!response.ok || data?.ok !== true) && currentPayload.reply_to_message_id != null) {
+        delete currentPayload.reply_to_message_id;
+        delete currentPayload.allow_sending_without_reply;
+        response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(currentPayload),
+          signal: AbortSignal.timeout(8000),
+        });
+        data = await response.json().catch(() => ({}));
+      }
+
+      // Fallback 3: message_thread_id failure (e.g. forum thread not found)
+      if ((!response.ok || data?.ok !== true) && currentPayload.message_thread_id != null) {
+        delete currentPayload.message_thread_id;
+        response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(currentPayload),
+          signal: AbortSignal.timeout(8000),
+        });
+        data = await response.json().catch(() => ({}));
+      }
+
+      if (!response.ok || data?.ok !== true) return false;
     }
     return true;
   } catch { return false; }
@@ -284,6 +333,9 @@ async function sendTelegramMultipart(env, method, fields = {}, fileField, bytes,
     const form = new FormData();
     for (const [key, value] of Object.entries(fields)) {
       if (value !== undefined && value !== null && value !== '') form.append(key, String(value));
+    }
+    if (fields.reply_to_message_id && !fields.allow_sending_without_reply) {
+      form.append('allow_sending_without_reply', 'true');
     }
     form.append(fileField, new Blob([bytes], { type: contentType || 'application/octet-stream' }), filename);
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
@@ -647,8 +699,16 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
         language: arabic ? 'ar' : 'en',
         availableRoutes: { gemini: Boolean(env.GEMINI_API_KEY), zai: Boolean(env.ZAI_API_KEY), groq: Boolean(env.GROQ_API_KEY), 'workers-ai': Boolean(env.AI) },
       };
-      const report = await doState.getPersonalAnalyticsReport?.(userId, chatId, chartOptions)
-        ?? renderPersonalAnalyticsReport({}, [], chartOptions);
+      let report = null;
+      if (typeof doState.getPersonalAnalyticsReport === 'function') {
+        report = await doState.getPersonalAnalyticsReport(userId, chatId, chartOptions);
+      } else if (typeof doState.getTelegramUserProfile === 'function') {
+        const p = await Promise.resolve().then(() => doState.getTelegramUserProfile(userId)).catch(() => null);
+        if (p) report = renderPersonalAnalyticsReport(p, [], chartOptions);
+      }
+      if (!report) {
+        report = renderPersonalAnalyticsReport(null, [], chartOptions);
+      }
       const svgBytes = new TextEncoder().encode(report.activity_svg || report.svg_chart || '');
       const docDelivered = await sendTelegramMultipart(env, 'sendDocument', {
         chat_id: chatId,

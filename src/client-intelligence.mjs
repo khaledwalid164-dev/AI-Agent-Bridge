@@ -652,7 +652,8 @@ export function renderClientAnalyticsReport(analyticsRows = []) {
 /** Private seven-day analytics; rendering is deterministic and uses no paid model. */
 export function renderPersonalAnalyticsReport(profile = {}, events = [], { language = 'en', availableRoutes = {}, now = Date.now() } = {}) {
   const arabic = String(language).toLowerCase().startsWith('ar');
-  const base = renderClientAnalyticsReport(profile ? [profile] : []);
+  const validProfile = (profile && (profile.user_id || profile.chat_id)) ? profile : null;
+  const base = renderClientAnalyticsReport(validProfile ? [validProfile] : []);
   const days = Array.from({ length: 7 }, (_, i) => new Date(now - (6 - i) * 86_400_000).toISOString().slice(0, 10));
   const counts = Object.fromEntries(days.map(day => [day, 0]));
   for (const event of Array.isArray(events) ? events : []) {

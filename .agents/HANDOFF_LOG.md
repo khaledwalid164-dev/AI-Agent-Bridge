@@ -301,3 +301,15 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-11T00:23:49.141Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, .agents/.sync-cursor-claude-code.json, .agents/.sync-cursor-codex.json, .agents/.sync-cursor-dsh.json, .agents/.sync-cursor-muse.json (+1 more).
 - [2026-12-11T00:39:13.098Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, .agents/.sync-cursor-claude-code.json, .agents/.sync-cursor-codex.json, .agents/.sync-cursor-dsh.json, .agents/.sync-cursor-muse.json (+1 more).
 - [2026-12-11T00:53:58.480Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, .agents/.sync-cursor-claude-code.json, .agents/.sync-cursor-codex.json, .agents/.sync-cursor-dsh.json, .agents/.sync-cursor-muse.json (+1 more).
+- [2026-12-11T06:00:27.605Z] (dsh) branch `main`: commit b90912f fix(classifier): close OMEGA-12 false-success classifier escapes for success:false, prose+fenced, and errtrigger.
+- [2026-12-11T06:05:39.940Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:06:00.571Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:06:23.127Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:07:13.168Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:07:40.934Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:08:14.897Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:08:47.085Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:09:06.789Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:09:19.062Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:09:47.480Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).
+- [2026-12-11T06:10:23.411Z] (muse) branch `main`: modified .agents/LIVE_CHAT.md, src/client-intelligence.mjs, src/cloud-executor.mjs, src/ingress.mjs, src/reply-delivery.mjs (+2 more).

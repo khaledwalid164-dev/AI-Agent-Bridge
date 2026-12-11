@@ -11,7 +11,7 @@ export function validateReplyTarget(replyTarget) {
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
   if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|(?:email|outlook|gmail):[^\s@]+@[^\s@]+|\d+\.\d+)$/.test(trimmed)) {
+  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|(?:email|outlook|gmail):[^\s@]+@[^\s@]+|\d+\.\d+)$/i.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
@@ -130,12 +130,13 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'linear' };
     }
   }
-  if (replyTarget?.startsWith('telegram:')) {
+  const trimmedTarget = typeof replyTarget === 'string' ? replyTarget.trim() : '';
+  if (/^telegram:/i.test(trimmedTarget)) {
     if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
-    const [, chatId, messagePart, threadPart] = replyTarget.match(/^telegram:(-?\d+)(?::(\d+))?(?::(\d+))?$/) ?? [];
+    const [, chatId, messagePart, threadPart] = trimmedTarget.match(/^telegram:(-?\d+)(?::(\d+))?(?::(\d+))?$/i) ?? [];
     const messageId = messagePart || null;
     const threadId = threadPart || null;
-    if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
+    if (!chatId || !/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
       if (ok && body?.media_reply && ['photo', 'sticker', 'voice', 'video', 'document'].includes(body.media_reply.kind)) {
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, body.media_reply.caption ?? resultSummary);
@@ -143,15 +144,66 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       }
       // Telegram replies contain the outcome and answer, not a repeated copy of the prompt.
       const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${resultSummary}`);
+      const initialParseMode = body?.parse_mode || body?.options?.parse_mode || null;
       for (let index = 0; index < chunks.length; index++) {
         const text = chunks[index];
-        const telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        let currentPayload = {
+          chat_id: chatId,
+          text,
+          disable_web_page_preview: true,
+          ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+          ...(index === 0 && messageId ? {
+            reply_to_message_id: Number(messageId),
+            allow_sending_without_reply: true,
+          } : {}),
+          ...(initialParseMode ? { parse_mode: initialParseMode } : {}),
+        };
+
+        let telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true, ...(messageId ? { reply_to_message_id: Number(messageId) } : {}), ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
+          body: JSON.stringify(currentPayload),
           signal: AbortSignal.timeout(8000),
         });
-        const telegramJson = await telegramRes.json().catch(() => ({}));
+        let telegramJson = await telegramRes.json().catch(() => ({}));
+
+        // Fallback 1: parse_mode failure (e.g. can't parse entities / formatting error)
+        if ((!telegramRes.ok || telegramJson?.ok !== true) && currentPayload.parse_mode) {
+          delete currentPayload.parse_mode;
+          telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(currentPayload),
+            signal: AbortSignal.timeout(8000),
+          });
+          telegramJson = await telegramRes.json().catch(() => ({}));
+        }
+
+        // Fallback 2: reply_to_message_id failure (e.g. message to be replied not found / deleted / synthetic)
+        if ((!telegramRes.ok || telegramJson?.ok !== true) && currentPayload.reply_to_message_id != null) {
+          delete currentPayload.reply_to_message_id;
+          delete currentPayload.allow_sending_without_reply;
+          telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(currentPayload),
+            signal: AbortSignal.timeout(8000),
+          });
+          telegramJson = await telegramRes.json().catch(() => ({}));
+        }
+
+        // Fallback 3: message_thread_id failure (e.g. message thread not found)
+        if ((!telegramRes.ok || telegramJson?.ok !== true) && currentPayload.message_thread_id != null) {
+          delete currentPayload.message_thread_id;
+          telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(currentPayload),
+            signal: AbortSignal.timeout(8000),
+          });
+          telegramJson = await telegramRes.json().catch(() => ({}));
+        }
+
         if (!telegramRes.ok || telegramJson?.ok !== true) {
           return { delivered: false, channel: 'telegram', chunks_sent: index };
         }
@@ -198,7 +250,7 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
   const kind = mediaResult?.kind;
   if (!methods[kind] || !env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId))) return { delivered: false, error: 'invalid_media' };
   const field = kind === 'photo' ? 'photo' : kind;
-  const payload = { chat_id: String(chatId), ...(threadId ? { message_thread_id: Number(threadId) } : {}), ...(replyToMessageId ? { reply_to_message_id: Number(replyToMessageId) } : {}) };
+  const payload = { chat_id: String(chatId), ...(threadId ? { message_thread_id: Number(threadId) } : {}), ...(replyToMessageId ? { reply_to_message_id: Number(replyToMessageId), allow_sending_without_reply: true } : {}) };
   let init;
   if (mediaResult.bytes instanceof Uint8Array || mediaResult.bytes instanceof ArrayBuffer) {
     const bytes = mediaResult.bytes instanceof Uint8Array ? mediaResult.bytes : new Uint8Array(mediaResult.bytes);
@@ -271,7 +323,11 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
   try {
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${methods[kind]}`, init);
     const result = await response.json().catch(() => ({}));
-    return { delivered: Boolean(response.ok && result.ok === true) };
+    if (response.ok && result.ok === true) return { delivered: true };
+    if (replyToMessageId != null) {
+      return sendTelegramMedia(env, chatId, mediaResult, threadId, null, caption);
+    }
+    return { delivered: false, error: result?.description || 'delivery_failed' };
   } catch { return { delivered: false, error: 'delivery_failed' }; }
 }
 
@@ -299,7 +355,7 @@ export function splitTelegramReply(text, maxChars = 3500, maxChunks = 6) {
 
 export function completionReplySummary(body, replyTarget, secrets, jobStatus = null) {
   const retrying = jobStatus === 'retry_wait';
-  const isTelegram = replyTarget?.startsWith('telegram:');
+  const isTelegram = /^telegram:/i.test(replyTarget ?? '');
   const answer = redactSensitiveText(String(retrying
     ? `This attempt failed and the job will be retried. ${body.error ?? ''}`
     : body.ok ? (body.output ?? '') : (body.error ?? '')), secrets, isTelegram ? 16000 : 500);
@@ -309,7 +365,7 @@ export function completionReplySummary(body, replyTarget, secrets, jobStatus = n
 }
 
 export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
-  if (!replyTarget?.startsWith('telegram:')) return;
+  if (!replyTarget || !/^telegram:/i.test(replyTarget)) return;
   await doState.recordHopTelemetry?.(jobKey, 'telegram_reply_delivery', {
     agent: 'telegram',
     status: replyStatus?.delivered === true ? 'delivered' : 'failed',
