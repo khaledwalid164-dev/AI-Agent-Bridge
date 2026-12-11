@@ -66,6 +66,8 @@ const TOOL_REQUIRED_SCOPE = Object.freeze({
   bridge_user_preferences: 'mcp:read',
   bridge_user_recommendations: 'mcp:read',
   bridge_record_feedback: 'mcp:write',
+  bridge_chat_read: 'mcp:read',
+  bridge_chat_post: 'mcp:write',
   search: 'mcp:read',
   fetch: 'mcp:read',
   bridge_dispatch: 'mcp:write',
@@ -643,6 +645,34 @@ export async function handleMcpRequest({
         { name: 'bridge_user_recommendations', description: 'Read personalized user recommendations.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, additionalProperties: false } },
         { name: 'bridge_record_feedback', description: 'Record feedback, mute a recommendation, or update user preferences.', inputSchema: { type: 'object', properties: { user_id: { type: 'string' }, feedback: { type: 'object' }, mute: { type: 'object' }, preferences: { type: 'object' } }, additionalProperties: false } },
         {
+          name: 'bridge_chat_read',
+          description: 'Read recent cross-agent chat log entries from BridgeState.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              limit: { type: 'integer', minimum: 1, maximum: 100 },
+              since_seq: { type: 'integer', minimum: 0 },
+              topic: { type: 'string' },
+            },
+            additionalProperties: false,
+          },
+        },
+        {
+          name: 'bridge_chat_post',
+          description: 'Post a chat message to the live cross-agent bridge chat stream.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              harness: { type: 'string' },
+              message: { type: 'string' },
+              topic: { type: 'string' },
+              status: { type: 'string', enum: ['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved'] },
+            },
+            required: ['message'],
+            additionalProperties: false,
+          },
+        },
+        {
           name: 'bridge_control',
           description: 'Read or update the BridgeState emergency control mode (RUNNING, PAUSED, STOPPED).',
           inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['RUNNING', 'PAUSED', 'STOPPED'] } }, additionalProperties: false },
@@ -793,6 +823,43 @@ export async function handleMcpRequest({
         if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
         if (!args.feedback && !args.mute && !args.preferences) throw new Error('feedback, mute, or preferences is required');
         value = await callBridgeState(env, '/analytics/preferences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) });
+      } else if (name === 'bridge_chat_read') {
+        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) {
+          throw new Error('limit must be an integer from 1 to 100');
+        }
+        if (args.since_seq !== undefined && (!Number.isInteger(args.since_seq) || args.since_seq < 0)) {
+          throw new Error('since_seq must be an integer >= 0');
+        }
+        if (args.topic !== undefined && typeof args.topic !== 'string') {
+          throw new Error('topic must be a string');
+        }
+        const query = new URLSearchParams();
+        if (args.limit !== undefined) query.set('limit', String(args.limit));
+        if (args.since_seq !== undefined) query.set('since_seq', String(args.since_seq));
+        if (args.topic !== undefined && args.topic.trim()) query.set('topic', args.topic.trim());
+        value = await callBridgeState(env, '/chat/sync' + (query.size ? '?' + query : ''));
+      } else if (name === 'bridge_chat_post') {
+        if (typeof args.message !== 'string' || !args.message.trim()) {
+          throw new Error('message must be a non-empty string');
+        }
+        const VALID_CHAT_STATUSES = ['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved'];
+        if (args.status !== undefined && (typeof args.status !== 'string' || !VALID_CHAT_STATUSES.includes(args.status.trim()))) {
+          throw new Error(`status must be one of: ${VALID_CHAT_STATUSES.join(', ')}`);
+        }
+        if (args.topic !== undefined && typeof args.topic !== 'string') {
+          throw new Error('topic must be a string');
+        }
+        const harness = (typeof args.harness === 'string' && args.harness.trim()) ? args.harness.trim() : 'mcp-client';
+        value = await callBridgeState(env, '/chat/sync', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            harness,
+            message: args.message.trim(),
+            ...(args.topic ? { topic: String(args.topic).trim() } : {}),
+            ...(args.status ? { status: String(args.status).trim() } : {}),
+          }),
+        });
       } else if (name === 'bridge_control') {
         if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
         value = args.mode !== undefined ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };

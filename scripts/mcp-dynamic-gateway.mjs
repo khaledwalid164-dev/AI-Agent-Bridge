@@ -64,6 +64,8 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_user_preferences', server: 'ai-agent-bridge', description: 'Read user personalization preferences.', parameters: { user_id: 'string?' } },
   { name: 'bridge_user_recommendations', server: 'ai-agent-bridge', description: 'Read personalized recommendations.', parameters: { user_id: 'string?', limit: 'number?' } },
   { name: 'bridge_record_feedback', server: 'ai-agent-bridge', description: 'Record feedback, mute, or preference updates.', parameters: { user_id: 'string?', feedback: 'object?', mute: 'object?', preferences: 'object?' } },
+  { name: 'bridge_chat_read', server: 'ai-agent-bridge', description: 'Read live cross-agent chat log entries with optional sequence and topic filters.', parameters: { limit: 'number?', since_seq: 'number?', topic: 'string?' } },
+  { name: 'bridge_chat_post', server: 'ai-agent-bridge', description: 'Post a chat message to the live cross-agent bridge chat stream.', parameters: { message: 'string', harness: 'string?', topic: 'string?', status: 'string?' } },
 ];
 
 export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
@@ -89,7 +91,7 @@ async function readBridgeSecret() {
   return readVaultSecret('BRIDGE_MASTER_TOKEN');
 }
 
-const GATEWAY_BRIDGE_ALLOWLIST = new Set([
+export const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'bridge_status',
   'bridge_dispatch',
   'bridge_job_status',
@@ -102,6 +104,8 @@ const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'bridge_user_preferences',
   'bridge_user_recommendations',
   'bridge_record_feedback',
+  'bridge_chat_read',
+  'bridge_chat_post',
   'bridge_email_route',
   'bridge_email_release',
   'search',
