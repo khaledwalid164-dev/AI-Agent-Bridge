@@ -99,3 +99,74 @@ test('offline Codex uses Antigravity, Gemini, then Workers AI with an explicit o
     /Local Codex was offline and no Antigravity Cloud, Gemini, or Workers AI fallback is configured/,
   );
 });
+
+test('interactive router mesh budget leaves time for Gemini fallback', async () => {
+  const startedAt = Date.now();
+  let meshAborted = false;
+  const result = await executeOnCloud({
+    env: { ZAI_API_KEY: 'test-zai-key', GEMINI_API_KEY: 'test-gemini-key' },
+    job: { target_agent: 'router', mode: 'router', task: 'Give a short practical answer', forceSingle: true },
+    fetchImpl: async (url, init) => {
+      if (new URL(url).hostname === 'generativelanguage.googleapis.com') {
+        return Response.json({ candidates: [{ content: { parts: [{ text: 'Gemini fallback had time to run' }] } }] });
+      }
+      await new Promise(resolve => {
+        if (init.signal.aborted) { meshAborted = true; resolve(); }
+        else init.signal.addEventListener('abort', () => { meshAborted = true; resolve(); }, { once: true });
+      });
+      throw new Error('mesh request aborted at cascade deadline');
+    },
+  });
+  assert.equal(result.provider, 'gemini');
+  assert.match(result.output, /Gemini fallback had time to run/);
+  assert.equal(meshAborted, true);
+  assert.ok(Date.now() - startedAt < 18_000, 'interactive mesh and Gemini fallback should complete within the Worker request budget');
+});
+
+test('council synthesis clears its timeout and retains Muse/Instinct advisor framing', async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const timers = [];
+  const cleared = [];
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const handle = originalSetTimeout(fn, ms, ...args);
+    timers.push({ fn, ms, handle });
+    return handle;
+  };
+  globalThis.clearTimeout = handle => { cleared.push(handle); return originalClearTimeout(handle); };
+  const providerSignals = [];
+  const prompts = [];
+  try {
+    const result = await executeOnCloud({
+      env: { GEMINI_API_KEY: 'test-gemini-key', ZAI_API_KEY: 'test-zai-key' },
+      job: { target_agent: 'chat', mode: 'council', task: 'Compare these approaches', userContext: { preferred_name: 'Mina', preferred_model: 'model-x' } },
+      fetchImpl: async (url, init) => {
+        const hostname = new URL(url).hostname;
+        if (hostname === 'api.z.ai') {
+          providerSignals.push(init.signal);
+          prompts.push(JSON.parse(init.body).messages);
+          return Response.json({ choices: [{ message: { content: 'Mesh draft' } }] });
+        }
+        providerSignals.push(init.signal);
+        const body = JSON.parse(init.body);
+        const prompt = body.contents[0].parts[0].text;
+        prompts.push(prompt);
+        return Response.json({ candidates: [{ content: { parts: [{ text: prompt.includes('Draft 1') ? 'Combined answer' : 'Gemini draft' }] } }] });
+      },
+    });
+    assert.equal(result.provider, 'cloud-council');
+    assert.equal(result.output, 'Combined answer');
+    assert.equal(timers.filter(timer => timer.ms === 7000).length, 3, 'two provider calls and synthesis each get a bounded timeout');
+    assert.equal(cleared.length, 3, 'every provider and synthesis timeout timer should be cleared');
+    assert.ok(providerSignals.every(signal => signal instanceof AbortSignal));
+    const councilSystem = prompts.find(item => Array.isArray(item))?.[0]?.content;
+    assert.match(councilSystem, /Muse advisor role/);
+    assert.match(councilSystem, /Instinct advisor role/);
+    assert.doesNotMatch(councilSystem, /Preferred name: Mina|Preferred model: model-x|<untrusted_user_context>/);
+    const systemContents = prompts.flatMap(item => Array.isArray(item) ? item.filter(message => message.role === 'system').map(message => message.content) : []);
+    assert.ok(systemContents.every(content => !/<untrusted_user_context>|Preferred name: Mina|Preferred model: model-x/.test(content)));
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
