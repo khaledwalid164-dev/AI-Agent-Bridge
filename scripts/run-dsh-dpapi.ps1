@@ -12,7 +12,8 @@ param(
   [string]$Model,
   [ValidateSet('auto', 'strongest', 'unlimited')][string]$TaskTier = 'auto',
   [string]$Mode = 'ask',
-  [string]$BridgeRepo
+  [string]$BridgeRepo,
+  [switch]$SelfCheckOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,33 @@ $resolvedRepoRoot = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
 if (($resolvedLocation -ne $resolvedRepoRoot -and -not $resolvedLocation.StartsWith("$resolvedRepoRoot\", [System.StringComparison]::OrdinalIgnoreCase)) -and (Test-Path -LiteralPath $repoRoot)) {
   Push-Location -LiteralPath $repoRoot
   $pushedRepo = $true
+}
+
+if ($SelfCheckOnly) {
+  $prevCheckEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $null = & node (Join-Path $repoRoot 'scripts\agent-live-sync.mjs') --harness=dsh --mode=brief --repo $repoRoot 2>&1 | Out-String
+    $syncOk = ($LASTEXITCODE -eq 0)
+  } catch { $syncOk = $false } finally { $ErrorActionPreference = $prevCheckEap }
+  function Test-RunnerPath {
+    param([string]$LiteralPath, [string]$PathType)
+    try {
+      if ($PathType) { return [bool](Test-Path -LiteralPath $LiteralPath -PathType $PathType -ErrorAction Stop) }
+      return [bool](Test-Path -LiteralPath $LiteralPath -ErrorAction Stop)
+    } catch { return $false }
+  }
+  $checks = [ordered]@{}
+  $checks.dshEntry = Test-RunnerPath $dshEntry
+  $checks.vaultPath = Test-RunnerPath $vaultPath
+  $checks.dshHome = Test-RunnerPath $dshHome 'Container'
+  $checks.sync = $syncOk
+  $ok = -not ($checks.Values -contains $false)
+  $details = ($checks.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value.ToString().ToLowerInvariant())" }) -join ' '
+  Write-Output "DSH_RUNNER_SELFCHECK ok=$($ok.ToString().ToLowerInvariant()) $details"
+  if ($pushedRepo) { Pop-Location }
+  if (-not $ok) { exit 1 }
+  exit 0
 }
 
 if (-not (Test-Path -LiteralPath $dshEntry)) {
