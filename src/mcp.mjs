@@ -93,6 +93,9 @@ const TERMINAL_FALSE_SUCCESS_REASONS = new Set([
   'verdict_errored',
   'verdict_cancelled',
   'verdict_canceled',
+  'missing_test_file',
+  'fatal_provider_error',
+  'schema_rejected',
 ]);
 
 function sanitizePublicJob(job) {
@@ -243,6 +246,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           error: `No cloud executor handled target_agent=${targetAgent}`,
           provider: targetAgent,
           lease_token: claimed.lease_token,
+          ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),
           execution_plane: 'cloudflare-edge',
         });
         await recordHealth(healthRecords);
@@ -262,12 +266,19 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         exit_code: execResult.exitCode ?? 0,
         provider: execResult.provider,
         lease_token: claimed.lease_token,
+        ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),
         latency_ms: execResult.latencyMs,
         execution_plane: execResult.executionPlane || 'cloudflare-edge',
         ...(execResult.media_reply ? { media_reply: execResult.media_reply } : {}),
       };
       let completeResult = await doState.completeJob(key, deliveryPayload);
+      if (completeResult?.fenced) {
+        await recordHealth(healthRecords);
+        return null;
+      }
+      let rejectedVerdict = false;
       if (completeResult?.invalid_success) {
+        rejectedVerdict = true;
         deliveryPayload = {
           ok: false,
           blocked: decision?.mode === 'builder-reviewer',
@@ -281,10 +292,15 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           },
           provider: execResult.provider || targetAgent,
           lease_token: claimed.lease_token,
+          ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),
           latency_ms: execResult.latencyMs,
           execution_plane: execResult.executionPlane || 'cloudflare-edge',
         };
         completeResult = await doState.completeJob(key, deliveryPayload);
+        if (completeResult?.fenced) {
+          await recordHealth(healthRecords);
+          return null;
+        }
       }
       if (completeResult?.updated && (completeResult.status === 'succeeded' || completeResult.status === 'blocked' || completeResult.status === 'dead_letter')) {
         const replyTarget = completeResult.reply_target ?? decision?.reply_target ?? null;
@@ -310,6 +326,15 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         }
       }
       await recordHealth(healthRecords);
+      if (rejectedVerdict) {
+        return {
+          ...execResult,
+          ok: false,
+          rejected: true,
+          reason: deliveryPayload.error,
+          status: completeResult?.status ?? null,
+        };
+      }
       return execResult;
     } catch (err) {
       await recordHealth([...providerAttempts, ...(Array.isArray(err?.telemetry) ? err.telemetry : err?.provider ? [{ provider: err.provider, ok: false, latency_ms: err.latency_ms ?? 0, last_error: err?.message }] : [])]);
@@ -323,9 +348,13 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         },
         provider: targetAgent,
         lease_token: claimed.lease_token,
+        ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),
         execution_plane: 'cloudflare-edge',
       };
       const completeResult = await doState.completeJob(key, failPayload);
+      if (completeResult?.fenced) {
+        return null;
+      }
       if (completeResult?.updated && (completeResult.status === 'dead_letter' || completeResult.status === 'blocked')) {
         const replyTarget = completeResult.reply_target ?? decision?.reply_target ?? null;
         if (replyTarget) {

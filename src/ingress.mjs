@@ -536,20 +536,25 @@ async function processTelegramMedia(media, env) {
   }
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
-    try {
-      if (env.AI?.run) {
+    let transcript = null;
+    if (env.AI?.run) {
+      try {
         const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: [...bytes] });
-        if (typeof transcription?.text === 'string') result.transcript = transcription.text.slice(0, 12000);
-      } else if (env.GROQ_API_KEY) {
+        if (typeof transcription?.text === 'string') transcript = transcription.text.slice(0, 12000);
+      } catch {}
+    }
+    if (!transcript && env.GROQ_API_KEY) {
+      try {
         const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
         const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(15000) });
-        if (res.ok && res.status < 300) result.transcript = String((await res.json().catch(() => ({}))).text ?? '').slice(0, 12000);
-      }
-    } catch {}
-    if (!result.transcript && env.GEMINI_API_KEY) {
-      const t = await callGeminiInline(env, bytes, media.mime_type || 'audio/ogg', 'Transcribe this audio.');
-      if (t) result.transcript = t;
+        if (res.ok && res.status < 300) transcript = String((await res.json().catch(() => ({}))).text ?? '').slice(0, 12000);
+      } catch {}
     }
+    if (!transcript && env.GEMINI_API_KEY) {
+      const t = await callGeminiInline(env, bytes, media.mime_type || 'audio/ogg', 'Transcribe this audio.');
+      if (t) transcript = t;
+    }
+    if (transcript) result.transcript = transcript;
   } else if (media.type === 'photo') {
     const desc = await describeMediaWithFreeVision(bytes, media, env);
     if (desc) result.image_description = desc;

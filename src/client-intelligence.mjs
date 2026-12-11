@@ -3,6 +3,7 @@
  * MINJA memory sanitization, $0 specialty model recommendation, proactive digests,
  * and percentage + Mermaid + SVG analytics reporting.
  */
+import { redactSensitiveText } from './security.mjs';
 
 export const LIFE_CATEGORIES = Object.freeze([
   'AI & Tech',
@@ -209,6 +210,48 @@ export function classifyLifeCategories(text, mediaType = 'text') {
   return ['General'];
 }
 
+const EMAIL_SCRUB_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const PHONE_SCRUB_RE = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\b\d{2,4}[\s.-])\d{3,4}[\s.-]\d{3,4}\b|\+\d[\d\s().-]{6,18}\d(?=\b|\s|$|[,;.)\]])|\b0\d{9,13}\b|\b[2-9]\d{2}[2-9]\d{6}\b/g;
+
+/**
+ * Deterministically scrub emails ([EMAIL_1], ...), phone numbers ([PHONE_1], ...),
+ * and sensitive tokens/keys before building topic or recommendation queries for external LLMs.
+ */
+export function scrubSensitiveUserContext(text) {
+  const raw = typeof text === 'string' ? text : (text == null ? '' : String(text));
+  if (!raw) return '';
+
+  let scrubbed = redactSensitiveText(raw, [], Number.POSITIVE_INFINITY);
+
+  const emailMap = new Map();
+  let emailCount = 0;
+  scrubbed = scrubbed.replace(EMAIL_SCRUB_RE, match => {
+    const key = match.toLowerCase();
+    if (!emailMap.has(key)) {
+      emailCount += 1;
+      emailMap.set(key, `[EMAIL_${emailCount}]`);
+    }
+    return emailMap.get(key);
+  });
+
+  const phoneMap = new Map();
+  let phoneCount = 0;
+  scrubbed = scrubbed.replace(PHONE_SCRUB_RE, (match, offset, full) => {
+    if (offset > 0 && /[A-Za-z0-9._-]/.test(full[offset - 1])) return match;
+    const after = full.slice(offset + match.length);
+    if (/^[.-]\d/.test(after)) return match;
+    const digits = match.replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15) return match;
+    if (!phoneMap.has(digits)) {
+      phoneCount += 1;
+      phoneMap.set(digits, `[PHONE_${phoneCount}]`);
+    }
+    return phoneMap.get(digits);
+  });
+
+  return scrubbed;
+}
+
 /**
  * MINJA defense: strip prompt-injection / role-elevation tags & directives,
  * remove control/zero-width characters, and bound extracted memory notes to 1000 chars.
@@ -345,7 +388,7 @@ export function recommendModelForUser(profile = {}, categoryBreakdown = {}) {
   const baseRec = CATEGORY_MODEL_RECOMMENDATIONS[dominantCategory] || CATEGORY_MODEL_RECOMMENDATIONS.General;
 
   const langHint = String(profile?.preferred_lang || profile?.language || '').toLowerCase();
-  const profileSample = `${profile?.preferred_name || ''} ${profile?.display_name || ''} ${(profile?.interests || []).map(i => i?.topic || '').join(' ')}`;
+  const profileSample = scrubSensitiveUserContext(`${profile?.preferred_name || ''} ${profile?.display_name || ''} ${(profile?.interests || []).map(i => i?.topic || '').join(' ')}`);
   const isArabic = langHint === 'ar' || langHint.startsWith('ar-') || ARABIC_CHAR_RE.test(profileSample);
 
   let selected = { ...baseRec };
@@ -664,7 +707,11 @@ export function renderPersonalAnalyticsReport(profile = {}, events = [], { langu
   }
   const series = days.map(day => ({ day, count: counts[day] }));
   const interests = Array.isArray(profile?.interests) ? profile.interests : [];
-  const topTopics = interests.filter(item => typeof item?.topic === 'string').sort((a, b) => Number(b.score || 0) - Number(a.score || 0)).slice(0, 5).map(item => ({ topic: String(item.topic).slice(0, 60), score: Number(item.score || 0) }));
+  const topTopics = interests
+    .filter(item => typeof item?.topic === 'string')
+    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+    .slice(0, 5)
+    .map(item => ({ topic: scrubSensitiveUserContext(item.topic).slice(0, 60), score: Number(item.score || 0) }));
   const recommendation = recommendModelForUser({ ...profile, preferred_lang: language });
   const route = [recommendation.route, ...recommendation.alternatives, 'gemini', 'zai', 'groq', 'workers-ai'].find(candidate => availableRoutes[candidate] === true) || null;
   const label = arabic ? 'نشاطك خلال 7 أيام' : 'Your activity over 7 days';
@@ -689,15 +736,18 @@ export function buildProactiveDigestMessage({
   preferredLang = null,
   suggestion = null,
 } = {}) {
-  const safeName = sanitizeExtractedMemory(profile?.preferred_name || profile?.display_name || '', 80);
+  const safeName = sanitizeExtractedMemory(
+    scrubSensitiveUserContext(profile?.preferred_name || profile?.display_name || ''),
+    80,
+  );
   const cleanTopics = (Array.isArray(topTopics) ? topTopics : [])
     .map(item => (typeof item === 'string' ? item : item?.topic || item?.category || ''))
-    .map(topic => sanitizeExtractedMemory(topic, 80))
+    .map(topic => sanitizeExtractedMemory(scrubSensitiveUserContext(topic), 80))
     .filter(Boolean)
     .slice(0, 5);
 
   const safeSuggestion = sanitizeExtractedMemory(
-    typeof suggestion === 'string' ? suggestion : (suggestion?.title || suggestion?.summary || ''),
+    scrubSensitiveUserContext(typeof suggestion === 'string' ? suggestion : (suggestion?.title || suggestion?.summary || '')),
     240,
   );
 

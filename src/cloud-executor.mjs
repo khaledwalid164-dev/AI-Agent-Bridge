@@ -61,6 +61,8 @@ function errorTriggerInProse(text) {
   if (prose.length > 600) return false;
   return ERROR_TRIGGER_RE.test(prose);
 }
+const PI_AI_ERROR_MARKER_RE = /(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)/i;
+const SENTINEL_FAILURE_RE = /(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$)))/i;
 export const SIMULATED_EXECUTION_RE = /\b(?:simulated|simulating)\s+(?:command\s+)?(?:execution|output|run)\b|\b(?:here is|this is)\s+(?:a\s+)?simulated\s+(?:execution|output|command run)\b|\bsimulated\s+(?:command\s+)?output\s*:|\b(?:cannot|unable to)\s+(?:actually\s+)?(?:run|execute)\s+(?:commands?|shell|terminal|scripts?)[^.\n]*,?\s+(?:so|here|i am simulating)\b/i;
 export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to))\s+(?:complete|fulfill|perform|execute|run|access|assist)/i;
 export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+(?:i\s+)?(?:cannot|can't|am unable to|do not have the ability to))\s+(?:execute|run|perform|access)\s+(?:commands?|scripts?|code|tools?|terminal|system)|\bi\s+(?:do not|don't)\s+have (?:the (?:ability|capability) to|access to)\s+(?:execute|run|perform)\s+(?:commands?|scripts?|code|terminal|shell))\b/i;
@@ -70,7 +72,7 @@ function explicitErrorIndicatorInProse(text) {
   return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
 }
 
-export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b|\bPI_AI_ERROR\b|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured)/i;
+export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b|(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured|(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$))))/i;
 
 function isFalseLikeFlag(val) {
   return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
@@ -87,6 +89,10 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (explicitErrorIndicatorInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
   if (errorTriggerInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
   const prose = text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
+  if (SENTINEL_FAILURE_RE.test(prose)) return { invalid: true, reason: 'runtime_error_in_output' };
+  if (PI_AI_ERROR_MARKER_RE.test(prose) && !/"error"\s*:/i.test(prose)) {
+    return { invalid: true, reason: 'explicit_error_indicator' };
+  }
   if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
     return { invalid: true, reason: 'model_refusal' };
   }
@@ -99,7 +105,7 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   }
   // Text and fenced/prose output are common from model runners. Check semantic
   // rejection markers anywhere, while avoiding matching ordinary words.
-  if (/"(?:approved|ok)"\s*:\s*false\b/i.test(text) || /"(?:approved|ok)"\s*:\s*"false"/i.test(text)) {
+  if (/"(?:success|approved|ok)"\s*:\s*(?:false|"false")/i.test(text)) {
     return { invalid: true, reason: 'rejected_or_not_ok' };
   }
   if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(text)) {
@@ -171,8 +177,7 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
       const entries = Object.entries(parsed);
       if (entries.length === 0) return { invalid: true, reason: 'empty_json_output' };
       const ci = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
-      if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
-      if (isFalseLikeFlag(ci.success)) return { invalid: true, reason: 'rejected_or_not_ok' };
+      if (isFalseLikeFlag(ci.success) || isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
       if (ci.error != null && ci.error !== false && String(ci.error).trim() !== '') return { invalid: true, reason: 'provider_error' };
       if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
       const verdict = String(ci.verdict ?? ci.status ?? '').toLowerCase();
@@ -191,6 +196,33 @@ export function isTerminalFailure({ error = '', error_details = null, output = '
     .filter(Boolean)
     .join('\n');
   return TERMINAL_FAILURE_RE.test(combined);
+}
+
+export function classifyDeterministicFailure({ error = '', error_details = null, output = '', terminal = false } = {}) {
+  const combined = [error, typeof error_details === 'string' ? error_details : JSON.stringify(error_details ?? ''), output]
+    .filter(Boolean)
+    .join('\n');
+
+  // Missing local binary ENOENT
+  if (/\bError:\s*spawn(?:\s+\S+)?\s+ENOENT\b|\bspawn(?:Sync)?\s+\S+\s+ENOENT\b|\bENOENT:\s*no such file or directory\b|\bENOENT\b[^.\n]{0,60}\b(?:spawn|binary|executable|command)\b|\bcommand not found\b|is not recognized as an internal or external command/i.test(combined)) {
+    return { deterministic: true, code: 'MISSING_BINARY' };
+  }
+
+  // Exhausted credits/quota
+  if (/no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|credits exhausted|credit balance[^.\n]{0,30}(?:low|exhausted|empty)|exceeded your current quota|\bquota exceeded\b/i.test(combined)) {
+    return { deterministic: true, code: 'EXHAUSTED_QUOTA' };
+  }
+
+  // Schema/verdict rejections
+  if (/schema validation failed|verdict rejected|rejected by schema|schema violation|invalid schema|FALSE_SUCCESS_REJECTED|\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b|"(?:verdict|status)"\s*:\s*"rejected"|"(?:success|approved|ok)"\s*:\s*(?:false|"false")/i.test(combined)) {
+    return { deterministic: true, code: 'SCHEMA_REJECTION' };
+  }
+
+  if (terminal === true || (error_details && typeof error_details === 'object' && error_details.terminal === true) || TERMINAL_FAILURE_RE.test(combined)) {
+    return { deterministic: true, code: 'TERMINAL_FAILURE' };
+  }
+
+  return { deterministic: false, code: null };
 }
 
 export function sanitizeText(value, secrets = [], maxLength = MAX_ERROR_CHARS) {
@@ -351,10 +383,12 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
   if (configured.length < 2) return null;
   const providers = configured.slice(0, 2);
   messages ??= await buildEnrichedCloudMessages(job, { env });
+  const isHeavy = Boolean(job?.media) || route?.taskClass === 'research' || String(job?.mode || '').toLowerCase() === 'research';
+  const councilTimeoutMs = Math.min(12000, isHeavy ? 12000 : 7000);
   const advisorMessages = [{ role: 'system', content: 'Cloud Council core model. Produce an accurate answer. Muse advisor role: add creative, proactive strategic insight. Instinct advisor role: preserve continuity, actionable next steps, and relevant cross-app context. Integrate both perspectives when available.' }, ...messages];
   const calls = providers.map(async provider => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(new Error('Council provider timed out')), 7000);
+    const timeout = setTimeout(() => controller.abort(new Error('Council provider timed out')), councilTimeoutMs);
     const relayAbort = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', relayAbort, { once: true });
     if (signal?.aborted) relayAbort();
@@ -362,7 +396,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     try {
       const operation = (async () => {
         if (provider === 'gemini') return { ...(await executeAntigravityCloud({ prompt: advisorMessages.map(m => `${m.role}: ${m.content}`).join('\n\n'), mode: job.mode || 'council', env, fetchImpl: councilFetch })), provider: 'gemini' };
-        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages: advisorMessages, totalBudgetMs: 7000, timeoutMs: 7000, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal, healthMap, onProviderAttempt });
+        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages: advisorMessages, totalBudgetMs: councilTimeoutMs, timeoutMs: councilTimeoutMs, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal, healthMap, onProviderAttempt });
         return runWorkersAiDirect({ env, task: job.task, startedAt, messages: advisorMessages, signal: controller.signal });
       })();
       return await Promise.race([operation, new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason || new Error('Council provider timed out')), { once: true }))]);
@@ -396,11 +430,11 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
   try {
     const synthesizer = uniqueDrafts.find(draft => draft.provider === 'gemini');
     if (synthesizer && env.GEMINI_API_KEY) {
-      const result = await withTimeout(controllerSignal => executeAntigravityCloud({ prompt: synthesisTask, mode: 'council', env, fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal: controllerSignal }) }), 7000);
+      const result = await withTimeout(controllerSignal => executeAntigravityCloud({ prompt: synthesisTask, mode: 'council', env, fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal: controllerSignal }) }), councilTimeoutMs);
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
     if (env.AI) {
-      const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), 7000);
+      const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), councilTimeoutMs);
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
   } catch {}
