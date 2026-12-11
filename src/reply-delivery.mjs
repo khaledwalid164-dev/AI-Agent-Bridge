@@ -11,7 +11,7 @@ export function validateReplyTarget(replyTarget) {
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
   if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
-  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|(?:email|outlook):[^\s@]+@[^\s@]+|\d+\.\d+)$/.test(trimmed)) {
+  if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|(?:email|outlook|gmail):[^\s@]+@[^\s@]+|\d+\.\d+)$/.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
@@ -61,7 +61,7 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
 export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
-  if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook):/i.test(replyTarget)) {
+  if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook|gmail):/i.test(replyTarget)) {
     const emailStatus = await deliverEmailDigestWebhook({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus });
     return { ...emailStatus, channel: 'email' };
   }
@@ -78,7 +78,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       return { delivered: false, channel: 'webhook' };
     }
   }
-  if (/^(?:email|outlook):/i.test(replyTarget ?? '')) {
+  if (/^(?:email|outlook|gmail):/i.test(replyTarget ?? '')) {
     const auditProvider = /outlook/i.test(replyTarget) ? 'outlook' : 'gmail';
     const record = delivered => {
       try { state?.recordHopTelemetry?.(String(idempotencyKey || '').slice(0, 160), 'email_reply_delivery', { agent: auditProvider, status: delivered ? 'delivered' : 'failed', source: 'email', extra: { provider: auditProvider } }); } catch {}
@@ -86,7 +86,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     if (!env.INSTINCT_EMAIL_WEBHOOK) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'unconfigured' }; }
     try {
       const endpoint = assertPublicUrl(env.INSTINCT_EMAIL_WEBHOOK);
-      const serialized = JSON.stringify({ reply_target: replyTarget.replace(/^(?:email|outlook):/i, '').slice(0, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider });
+      const serialized = JSON.stringify({ reply_target: replyTarget.replace(/^(?:email|outlook|gmail):/i, '').slice(0, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider });
       const headers = { 'content-type': 'application/json' };
       const hmacSecret = String(env.CF_HMAC_SECRET || env.CF_WEBHOOK_SHARED_SECRET || '').trim();
       if (hmacSecret) {
@@ -133,8 +133,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   if (replyTarget?.startsWith('telegram:')) {
     if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
     const [, chatId, messagePart, threadPart] = replyTarget.match(/^telegram:(-?\d+)(?::(\d+))?(?::(\d+))?$/) ?? [];
-    const messageId = messagePart && threadPart ? messagePart : null;
-    const threadId = threadPart || (messagePart && !messageId ? messagePart : null);
+    const messageId = messagePart || null;
+    const threadId = threadPart || null;
     if (!/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
       if (ok && body?.media_reply && ['photo', 'sticker', 'voice', 'video', 'document'].includes(body.media_reply.kind)) {

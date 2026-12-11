@@ -916,9 +916,12 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
     // Extended false-success variants + SQLite trigger enforcement
     await rig.postJson('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: 'fs-var-1', task: 'test', target_agent: 'codex' } } }, { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json' });
     const claim1 = await (await rig.postJson('/jobs/claim-next', {}, { authorization: `Bearer ${DAEMON_SECRET}` })).json();
-    for (const variant of ['\u200b', 'null', '{}', '[]', '{"Approved":false}', '{"approved":"false"}', 'Process exited with code 1', 'Error: spawn codex ENOENT', "I'm sorry, I couldn't complete the task"]) {
+    for (const [vIdx, variant] of ['\u200b', 'null', '{}', '[]', '{"Approved":false}', '{"approved":"false"}', 'Process exited with code 1', 'Error: spawn codex ENOENT', "I'm sorry, I couldn't complete the task"].entries()) {
+      const vKey = `fs-var-v${vIdx}`;
+      await rig.postJson('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bridge_dispatch', arguments: { idempotency_key: vKey, task: 'test', target_agent: 'codex' } } }, { authorization: `Bearer ${DAEMON_SECRET}`, accept: 'application/json' });
+      const c = await (await rig.postJson('/jobs/claim-next', {}, { authorization: `Bearer ${DAEMON_SECRET}` })).json();
       const rejectRes = await rig.postJson('/jobs/complete', {
-        idempotency_key: 'fs-var-1', lease_token: claim1.job.lease_token, ok: true, output: variant, provider: 'codex',
+        idempotency_key: vKey, lease_token: c.job.lease_token, ok: true, output: variant, provider: 'codex',
       }, { authorization: `Bearer ${DAEMON_SECRET}` });
       assert.equal(rejectRes.status, 409, `Expected 409 for variant ${variant}`);
       assert.equal((await rejectRes.json()).invalid_success, true);
