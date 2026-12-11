@@ -44,6 +44,7 @@ function safeChildEnv() {
   }
   env.CI = 'true';
   env.AI_BRIDGE_SELF_HEAL_NESTED = '1';
+  env.BRIDGE_SELF_HEAL_DEPTH = String(Number(process.env.BRIDGE_SELF_HEAL_DEPTH || 0) + 1);
   return env;
 }
 
@@ -321,7 +322,7 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
     if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
   }
 
-  const skipNestedTests = ci || Boolean(process.env.NODE_TEST_CONTEXT) || process.env.AI_BRIDGE_SELF_HEAL_NESTED === '1';
+  const skipNestedTests = Number(process.env.BRIDGE_SELF_HEAL_DEPTH || 0) >= 1 || Boolean(process.env.NODE_TEST_CONTEXT);
   const gates = [
     ...(!skipNestedTests ? [['tests', ['--test'], 180_000]] : []),
     ['evals', ['evals/run-zero-cost-evals.mjs'], 90_000],
@@ -352,6 +353,7 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
       daemon_task_state: daemonState,
       bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null,
       control_mode: bridgeDaemon.status?.control_mode ?? null,
+      ...(skipNestedTests ? { tests_skipped_nested: true } : {}),
       ...maintenance.data,
     },
   };
@@ -465,9 +467,17 @@ export async function runSelfHealCommand({ mode = 'check', json = false, ci = pr
     },
   });
   const warnings = result.warnings ?? [];
-  const report = { schema_version: 1, checked_at: new Date().toISOString(), mode, ...result, warnings };
+  const nestedInvocation = Number(process.env.BRIDGE_SELF_HEAL_DEPTH || 0) >= 1;
+  const report = {
+    schema_version: 1,
+    checked_at: new Date().toISOString(),
+    mode,
+    ...result,
+    data: { ...result.data, ...(nestedInvocation ? { tests_skipped_nested: true } : {}) },
+    warnings,
+  };
   const reportPath = path.join(workspaceRoot, 'logs', 'self-heal', 'latest.json');
-  await writeAtomicReport(reportPath, report);
+  if (!nestedInvocation) await writeAtomicReport(reportPath, report);
   if (json) process.stdout.write(`${JSON.stringify({ ...report, report_path: reportPath })}\n`);
   else process.stdout.write(`[self-heal] ${report.status}; failures=${report.failures.length}; repairs=${report.actions.filter(action => action.ok).length}; warnings=${warnings.length}; report=${reportPath}\n`);
   return report;
