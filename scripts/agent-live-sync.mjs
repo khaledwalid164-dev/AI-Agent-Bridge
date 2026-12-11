@@ -463,8 +463,8 @@ async function writeStateFiles(targets, state, md) {
   });
 }
 
-const MUTEX_STALE_MS = 7000;
-const MUTEX_DEADLINE_MS = 10_000;
+const MUTEX_STALE_MS = 15_000;
+const MUTEX_DEADLINE_MS = 20_000;
 
 function isPidDead(pid) {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
@@ -483,36 +483,42 @@ async function isMutexStale(mutexPath, nowMs = Date.now()) {
     let lockPid = null;
     try {
       const parsed = JSON.parse(await readFile(mutexPath, 'utf8'));
-      if (Number.isFinite(parsed?.ts)) lockTs = parsed.ts;
+      if (Number.isFinite(parsed?.createdAt)) lockTs = parsed.createdAt;
+      else if (Number.isFinite(parsed?.ts)) lockTs = parsed.ts;
       if (Number.isInteger(parsed?.pid)) lockPid = parsed.pid;
     } catch {}
-    if (lockPid && isPidDead(lockPid)) return true;
+    if (lockPid !== null && isPidDead(lockPid)) return true;
     return (nowMs - lockTs) > MUTEX_STALE_MS;
   } catch {
     return false;
   }
 }
 
-export async function withFileMutex(mutexPath, fn) {
+export async function withFileMutex(mutexPath, fn, { harness = 'cli' } = {}) {
   await mkdir(path.dirname(mutexPath), { recursive: true });
   const deadline = Date.now() + MUTEX_DEADLINE_MS;
   let handle = null;
   while (!handle) {
     try {
       handle = await open(mutexPath, 'wx');
-      await handle.writeFile(JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8').catch(() => {});
+      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now(), harness }), 'utf8');
     } catch (err) {
       if (err?.code === 'EPERM' && process.platform === 'win32') {
         // NTFS leaves unlinked lockfiles briefly DELETE_PENDING; retry cleanly up to deadline.
       } else if (err?.code !== 'EEXIST') {
         throw err;
       }
-      if (await isMutexStale(mutexPath, Date.now())) {
-        const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.stale`;
-        await rename(mutexPath, stalePath).then(() => unlink(stalePath).catch(() => {})).catch(() => {});
+      if (err?.code === 'EEXIST' && await isMutexStale(mutexPath, Date.now())) {
+        // Rename to a unique path so contenders cannot unlink one another's new lock.
+        const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.stale`;
+        await rename(mutexPath, stalePath).then(async () => {
+          // Re-check the moved inode: it may have been replaced after the stale check.
+          if (await isMutexStale(stalePath, Date.now())) await unlink(stalePath).catch(() => {});
+          else await rename(stalePath, mutexPath).catch(() => {});
+        }).catch(() => {});
       }
       if (Date.now() > deadline) throw new Error(`Timed out acquiring mutex: ${path.basename(mutexPath)}`);
-      await new Promise(r => setTimeout(r, 15));
+      await new Promise(r => setTimeout(r, 30 + Math.floor(Math.random() * 61)));
     }
   }
   try {
@@ -694,7 +700,7 @@ export async function runLiveSync({
           handoffs.push(entry.slice(2));
           handoffAppended = true;
         }
-      });
+      }, { harness });
     }
   }
 

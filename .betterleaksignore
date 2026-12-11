@@ -1,0 +1,5 @@
+# Synthetic GitHub token in the historical CI mutation-test command; workflow line contains no credential.
+546a895e390accce449638a201fb8eb9dd0d9d73:.github/workflows/test.yml:github-pat:24
+# Synthetic JWT fixture in PR #106 history (redaction unit test only)
+0b4d8fb2521247a0e99f31cc604e77956d4a09e3:test/local-daemon.test.mjs:jwt:127
+9c5ee45aaff11c821f29e5e0928a02f685248b06:test/local-daemon.test.mjs:jwt:127
