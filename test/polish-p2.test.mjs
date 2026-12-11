@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { executeLlmMeshCascade } from '../src/llm-mesh.mjs';
+import { executeLlmMeshCascade, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
+import { executeAntigravityCloud } from '../src/antigravity-adapter.mjs';
 import { sendTelegramReply } from '../src/ingress.mjs';
 
 registerHooks({
@@ -54,6 +55,24 @@ function createState(extraEnv = {}) {
   const state = new BridgeState(ctx, { TELEGRAM_BOT_TOKEN: 'fixture-token', ...extraEnv });
   return { state, db };
 }
+
+test('free model defaults use live keyless models and avoid timed-out Gemini model', async () => {
+  const kiloModels = Object.values(MESH_PROVIDER_CONFIGS.kilo.defaultModels).flat();
+  assert.ok(kiloModels.length > 0 && kiloModels.every(model => model.endsWith(':free')));
+  assert.equal(MESH_PROVIDER_CONFIGS.llm7.defaultModels.coding[0], 'default');
+
+  const attempted = [];
+  await executeAntigravityCloud({
+    prompt: 'fallback model check',
+    env: { GEMINI_API_KEY: 'fixture-key' },
+    fetchImpl: async url => {
+      const model = decodeURIComponent(new URL(url).pathname.split('/').at(-1).split(':')[0]);
+      attempted.push(model);
+      return Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] });
+    },
+  });
+  assert.ok(!attempted.includes('gemini-3.1-flash-lite'));
+});
 
 test('LLM mesh 429 retry sleep stays within a tight cascade deadline', async () => {
   const sleeps = [];

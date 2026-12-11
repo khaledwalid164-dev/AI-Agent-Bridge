@@ -87,9 +87,10 @@ test('offline Codex uses Antigravity, Gemini, then Workers AI with an explicit o
   });
   assert.equal(isCloudEligible({ targetAgent: 'codex', daemonsConnected: 0, env: { AI: {} } }), true);
   assert.equal(isCloudEligible({ targetAgent: 'codex', daemonsConnected: 1, env: { AI: {} } }), false);
-  assert.equal(modelCalls.length, 2);
+  assert.equal(modelCalls.length, 3);
   assert.match(modelCalls[0], /gemini-3-flash-preview:generateContent/);
-  assert.match(modelCalls[1], /gemini-3\.1-flash-lite:generateContent/);
+  assert.match(modelCalls[1], /gemini-3\.1-flash-lite-preview:generateContent/);
+  assert.match(modelCalls[2], /gemini-3\.5-flash-lite:generateContent/);
   assert.equal(result.provider, 'workers-ai');
   assert.match(result.output, /local Codex was offline/);
   assert.match(result.output, /WORKERS-AI-LAST-RESORT/);

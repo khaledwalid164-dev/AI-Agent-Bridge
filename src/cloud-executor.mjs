@@ -482,7 +482,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
         const geminiRes = await executeAntigravityCloud({
           prompt: job.task,
           mode: job.mode || 'router',
-          models: [env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite'],
+          models: [env.GEMINI_FALLBACK_MODEL || 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'],
           env,
           fetchImpl,
         });
