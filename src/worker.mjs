@@ -11,10 +11,10 @@ import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations } from './personalization.mjs';
-import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS } from './cloud-executor.mjs';
-import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, renderClientAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
+import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
+import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
-import { splitTelegramReply } from './reply-delivery.mjs';
+import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
@@ -457,6 +457,10 @@ export class BridgeState extends OAuthState {
     if (!hasColumn('heartbeat_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN heartbeat_at INTEGER');
     if (!hasColumn('handoff_expires_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN handoff_expires_at INTEGER');
     if (!hasColumn('created_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN created_at INTEGER');
+    if (!hasColumn('offline_deadline_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN offline_deadline_at INTEGER');
+    if (!hasColumn('offline_notice_attempts')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN offline_notice_attempts INTEGER NOT NULL DEFAULT 0');
+    if (!hasColumn('offline_notice_sent_at')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN offline_notice_sent_at INTEGER');
+    this.ctx.storage.sql.exec("UPDATE jobs SET offline_deadline_at=COALESCE(created_at,updated_at)+? WHERE status IN ('queued','retry_wait') AND reply_target LIKE 'telegram:%' AND offline_deadline_at IS NULL", TELEGRAM_OFFLINE_DEADLINE_MS);
     const hitlColumns = this.ctx.storage.sql.exec('PRAGMA table_info(hitl_approvals)').toArray();
     const hasHitlCol = name => hitlColumns.some(c => c.name === name);
     if (!hasHitlCol('task_hash')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN task_hash TEXT');
@@ -770,6 +774,18 @@ export class BridgeState extends OAuthState {
     if (!row) return null;
     const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC LIMIT 100', row.user_id, row.chat_id).toArray();
     return { ...row, has_phone: Boolean(row.phone_number), phone_number: maskPhone(row.phone_number), preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests };
+  }
+
+  getPersonalAnalyticsReport(userId, chatId, options = {}) {
+    if (String(userId) !== String(chatId)) return null;
+    const profile = this.ctx.storage.sql.exec('SELECT user_id,chat_id,display_name,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status,preferred_formats_json FROM telegram_users WHERE user_id=? AND chat_id=? LIMIT 1', String(userId), String(chatId)).toArray()[0];
+    if (!profile) return null;
+    profile.interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC LIMIT 100', String(userId), String(chatId)).toArray();
+    const since = Date.now() - 7 * 86_400_000;
+    const events = this.ctx.storage.sql.exec('SELECT created_at,media_type FROM telegram_user_events WHERE user_id=? AND chat_id=? AND created_at>=? ORDER BY created_at DESC LIMIT 500', String(userId), String(chatId), since).toArray();
+    const health = this.getProviderHealthMap();
+    const availableRoutes = Object.fromEntries(Object.entries(options.availableRoutes || {}).map(([route, available]) => [route, available === true && Number(health?.[route]?.cooldown_until || 0) <= Date.now()]));
+    return renderPersonalAnalyticsReport(profile, events, { ...options, availableRoutes });
   }
 
   async fetch(request) {
@@ -1180,6 +1196,8 @@ export class BridgeState extends OAuthState {
     const earliestMuse = this.ctx.storage.sql.exec(
       "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
     ).toArray()[0]?.next_handoff ?? null;
+    const earliestOffline = this.ctx.storage.sql.exec("SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL").toArray()[0]?.next_deadline ?? null;
+    const earliestNotice = this.ctx.storage.sql.exec("SELECT MIN(next_run_at) AS next_notice FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3").toArray()[0]?.next_notice ?? null;
     const connected = this.activeDaemonSockets(now).length;
     const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
     const agentFilter = connected === 0
@@ -1189,7 +1207,7 @@ export class BridgeState extends OAuthState {
       ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND ${agentFilter} AND attempts<3`).toArray()[0]?.next_retry ?? null
       : null;
     const cloudOnlySql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
-    const earliestUnclaimedLocal = this.controlMode() === 'RUNNING'
+    const earliestUnclaimedLocal = this.controlMode() === 'RUNNING' && isCloudEligible({ targetAgent: 'auto', daemonsConnected: 0, env: this.env, fallback: true })
       ? this.ctx.storage.sql.exec(
           `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
         ).toArray()[0]?.oldest_queued ?? null
@@ -1198,6 +1216,8 @@ export class BridgeState extends OAuthState {
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
     if (earliestLease != null) candidates.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) candidates.push(Math.max(now + 1000, earliestMuse + 1000));
+    if (earliestOffline != null) candidates.push(Math.max(now + 1000, Number(earliestOffline)));
+    if (earliestNotice != null) candidates.push(Math.max(now + 1000, Number(earliestNotice)));
     if (earliestCloudRetry != null) candidates.push(Math.max(now + 1000, earliestCloudRetry));
     if (earliestUnclaimedLocal != null) candidates.push(Math.max(now + 1000, Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS));
     const desired = Math.min(...candidates);
@@ -1259,6 +1279,25 @@ export class BridgeState extends OAuthState {
       museExpired += 1;
     }
     return { swept, museExpired };
+  }
+
+  async expireOfflineTelegramJobs(now = Date.now()) {
+    if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: 0, notified: 0 };
+    const expired = this.ctx.storage.sql.exec("SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? LIMIT 50", now).toArray();
+    for (const row of expired) {
+      const changed = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=?,last_error='No local daemon or free cloud provider completed this task before its offline deadline',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, now, row.idempotency_key);
+      if (changed.rowsWritten) this.recordHopTelemetry(row.idempotency_key, 'offline_deadline', { agent: 'bridge', status: 'blocked', source: 'bridge-maintenance' }, now);
+    }
+    const pending = this.ctx.storage.sql.exec("SELECT idempotency_key,reply_target,offline_notice_attempts FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at<=? LIMIT 20", now).toArray();
+    let notified = 0;
+    for (const row of pending) {
+      const notice = await deliverReplyTarget({ env: this.env, replyTarget: row.reply_target, idempotencyKey: row.idempotency_key, taskSummary: '', resultSummary: 'Your task could not run while the laptop was offline and all free cloud providers were unavailable. Please try again later.', ok: false, provider: 'bridge', jobStatus: 'blocked', state: this });
+      const sent = notice?.delivered === true;
+      this.ctx.storage.sql.exec('UPDATE jobs SET offline_notice_attempts=offline_notice_attempts+1,offline_notice_sent_at=?,next_run_at=? WHERE idempotency_key=? AND status=\'blocked\' AND offline_notice_sent_at IS NULL', sent ? now : null, sent ? null : now + cloudRetryDelayMs(row.offline_notice_attempts + 1, row.idempotency_key), row.idempotency_key);
+      await recordTelegramReplyDelivery(this, row.idempotency_key, row.reply_target, notice, 'bridge');
+      if (sent) notified++;
+    }
+    return { blocked: expired.length, notified };
   }
 
   controlMode() {
@@ -1432,8 +1471,9 @@ export class BridgeState extends OAuthState {
         replay.source, replay.id, timestamp,
       );
       this.ctx.storage.sql.exec(
-        "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?)",
+        "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)",
         key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
+        source === 'telegram' && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + TELEGRAM_OFFLINE_DEADLINE_MS : null,
       );
       this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: targetAgent === 'muse' ? { handoff_expires_at: handoffExpiresAt } : null }, timestamp);
       return {
@@ -1450,7 +1490,8 @@ export class BridgeState extends OAuthState {
       if (targetAgent !== 'muse') this.broadcastJobAvailable(key, targetAgent);
       const isCloudOnlyTarget = Boolean(targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent));
       const allowFailover = decision?.untrusted_source ? decision?.fallback === true : decision?.fallback !== false;
-      const failoverAt = (executionPlane === 'local-daemon' && !isCloudOnlyTarget && allowFailover)
+      const cloudAvailable = isCloudEligible({ targetAgent: targetAgent ?? 'auto', daemonsConnected: 0, env: this.env, fallback: allowFailover });
+      const failoverAt = (executionPlane === 'local-daemon' && !isCloudOnlyTarget && allowFailover && cloudAvailable)
         ? timestamp + UNCLAIMED_LOCAL_FAILOVER_MS
         : null;
       this.ctx.waitUntil?.(this.scheduleMaintenance(timestamp, handoffExpiresAt ? handoffExpiresAt + 1000 : failoverAt).catch(() => {}));
@@ -1815,16 +1856,18 @@ export class BridgeState extends OAuthState {
         }
         return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
       }
-      const terminalFailure = isTerminalFailure({ error, error_details, output, terminal });
+      const terminalFailure = plane === 'cloudflare-edge' && isTransientFreeProviderError(error)
+        ? false
+        : isTerminalFailure({ error, error_details, output, terminal });
       const dead = row.attempts >= 3 || terminalFailure;
       const status = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
       const sanitized = sanitizeDiagnosticError(error, error_details, this.sensitiveValues);
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
-        status, exit_code, provider, plane, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
+        status, exit_code, provider, plane, sanitized.error, sanitized.error_details, status === 'retry_wait' ? now + (plane === 'cloudflare-edge' ? cloudRetryDelayMs(row.attempts, key) : row.attempts * 60000) : null, now, key,
       );
       this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure } }, now);
-      return { updated: true, status, next_run_at: status === 'retry_wait' ? now + row.attempts * 60000 : null, is_terminal_failure: status === 'dead_letter', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
+      return { updated: true, status, next_run_at: status === 'retry_wait' ? now + (plane === 'cloudflare-edge' ? cloudRetryDelayMs(row.attempts, key) : row.attempts * 60000) : null, is_terminal_failure: status === 'dead_letter', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
     });
     if (result?.updated && result.status === 'retry_wait') {
       this.ctx.waitUntil?.(this.scheduleMaintenance(now, result.next_run_at).catch(() => {}));
@@ -2040,6 +2083,7 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.transactionSync(() => {
       this.sweepExpiredLeases(now);
     });
+    await this.expireOfflineTelegramJobs(now);
     if (this.controlMode() === 'RUNNING') await this.resumeCloudJobs(now);
     this.generateDueRecommendations(now);
     try { await this.processClientAlarms(now); } catch { /* Client alarms must not interfere with job recovery. */ }

@@ -649,6 +649,36 @@ export function renderClientAnalyticsReport(analyticsRows = []) {
   };
 }
 
+/** Private seven-day analytics; rendering is deterministic and uses no paid model. */
+export function renderPersonalAnalyticsReport(profile = {}, events = [], { language = 'en', availableRoutes = {}, now = Date.now() } = {}) {
+  const arabic = String(language).toLowerCase().startsWith('ar');
+  const base = renderClientAnalyticsReport(profile ? [profile] : []);
+  const days = Array.from({ length: 7 }, (_, i) => new Date(now - (6 - i) * 86_400_000).toISOString().slice(0, 10));
+  const counts = Object.fromEntries(days.map(day => [day, 0]));
+  for (const event of Array.isArray(events) ? events : []) {
+    const stamp = Number(event?.created_at);
+    if (!Number.isFinite(stamp) || stamp > now) continue;
+    const day = new Date(stamp).toISOString().slice(0, 10);
+    if (Object.hasOwn(counts, day)) counts[day]++;
+  }
+  const series = days.map(day => ({ day, count: counts[day] }));
+  const interests = Array.isArray(profile?.interests) ? profile.interests : [];
+  const topTopics = interests.filter(item => typeof item?.topic === 'string').sort((a, b) => Number(b.score || 0) - Number(a.score || 0)).slice(0, 5).map(item => ({ topic: String(item.topic).slice(0, 60), score: Number(item.score || 0) }));
+  const recommendation = recommendModelForUser({ ...profile, preferred_lang: language });
+  const route = [recommendation.route, ...recommendation.alternatives, 'gemini', 'zai', 'groq', 'workers-ai'].find(candidate => availableRoutes[candidate] === true) || null;
+  const label = arabic ? 'نشاطك خلال 7 أيام' : 'Your activity over 7 days';
+  const accessibleSummary = arabic
+    ? `${label}: ${series.map(item => `${item.day}: ${item.count}`).join('، ')}. الاهتمامات: ${topTopics.map(item => item.topic).join('، ') || 'لا توجد بعد'}. ${route ? `المسار المجاني المتاح: ${route}` : 'لا يوجد نموذج مجاني متاح حالياً؛ الرسم لا يحتاج نموذجاً.'}`
+    : `${label}: ${series.map(item => `${item.day}: ${item.count}`).join(', ')}. Topics: ${topTopics.map(item => item.topic).join(', ') || 'none yet'}. ${route ? `Available free route: ${route}` : 'No free model is currently available; this chart needs no model.'}`;
+  const maxCount = Math.max(1, ...series.map(item => item.count));
+  const mermaidTimeline = ['xychart-beta', `    title "${label}"`, `    x-axis [${days.map(day => `"${day.slice(5)}"`).join(', ')}]`, `    y-axis "${arabic ? 'رسائل' : 'Messages'}" 0 --> ${maxCount}`, `    bar [${series.map(item => item.count).join(', ')}]`].join('\n');
+  const bars = series.map((item, i) => `<rect x="${50 + i * 82}" y="${135 - item.count * 80 / maxCount}" width="45" height="${item.count * 80 / maxCount}" fill="#2563eb"/><text x="${50 + i * 82}" y="155" font-size="11">${item.day.slice(5)}</text>`).join('');
+  const topicsSvg = topTopics.map((item, i) => `<text x="16" y="${195 + i * 22}" font-size="12">${escapeXml(item.topic)}: ${Math.max(0, item.score)}</text>`).join('');
+  const height = 205 + topTopics.length * 22;
+  const timelineSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="680" height="${height}" viewBox="0 0 680 ${height}" role="img" aria-label="${escapeXml(accessibleSummary)}"><title>${escapeXml(label)}</title><text x="16" y="25" font-size="17">${escapeXml(label)}</text>${bars}${topicsSvg}</svg>`;
+  return { ...base, personal: true, language: arabic ? 'ar' : 'en', activity_series: series, top_topics: topTopics, mermaid_activity_timeline: mermaidTimeline, activity_svg: timelineSvg, accessible_summary: accessibleSummary, recommended_free_route: route };
+}
+
 /**
  * Build a warm Arabic or English proactive digest + suggested next scheduled plan.
  */

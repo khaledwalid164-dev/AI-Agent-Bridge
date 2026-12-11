@@ -5,7 +5,7 @@ import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
-import { renderClientAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
+import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { hasAnyMeshKey } from './cloud-executor.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
@@ -639,10 +639,17 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
     try {
-      const single = typeof doState.getTelegramUserProfile === 'function' ? await Promise.resolve().then(() => doState.getTelegramUserProfile(userId)).catch(() => null) : null;
-      const rows = single ? [single] : [];
-      const report = renderClientAnalyticsReport(rows);
-      const svgBytes = new TextEncoder().encode(report.svg_chart || '');
+      if (String(chatId) !== String(userId)) {
+        const delivered = await sendTelegramReply(env, chatId, arabic ? 'افتح محادثة خاصة مع البوت لعرض تقريرك الشخصي.' : 'Open a private chat with the bot to view your personal report.', threadId);
+        return { handled: true, kind: 'chart', delivered, private_only: true };
+      }
+      const chartOptions = {
+        language: arabic ? 'ar' : 'en',
+        availableRoutes: { gemini: Boolean(env.GEMINI_API_KEY), zai: Boolean(env.ZAI_API_KEY), groq: Boolean(env.GROQ_API_KEY), 'workers-ai': Boolean(env.AI) },
+      };
+      const report = await doState.getPersonalAnalyticsReport?.(userId, chatId, chartOptions)
+        ?? renderPersonalAnalyticsReport({}, [], chartOptions);
+      const svgBytes = new TextEncoder().encode(report.activity_svg || report.svg_chart || '');
       const docDelivered = await sendTelegramMultipart(env, 'sendDocument', {
         chat_id: chatId,
         ...(threadId ? { message_thread_id: Number(threadId) } : {}),
@@ -650,7 +657,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
           ? `تقريرك التحليلي (المستخدمون: ${report.total_users}، النشطون: ${report.active_users_pct}%)`
           : `Analytics report (Users: ${report.total_users}, Active: ${report.active_users_pct}%)`,
       }, 'document', svgBytes, 'analytics-chart.svg', 'image/svg+xml');
-      const msgDelivered = await sendTelegramReply(env, chatId, `${arabic ? 'ملخص الرسم البياني:' : 'Analytics summary:'}\n\`\`\`mermaid\n${report.mermaid_pie}\n\`\`\``, threadId);
+      const msgDelivered = await sendTelegramReply(env, chatId, `${report.accessible_summary}\n\n\`\`\`mermaid\n${report.mermaid_activity_timeline}\n\`\`\``, threadId);
       return { handled: true, kind: 'chart', report, delivered: Boolean(docDelivered || msgDelivered) };
     } catch {
       return { handled: false };
