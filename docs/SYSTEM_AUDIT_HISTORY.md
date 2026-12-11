@@ -17,3 +17,7 @@ Chronological record of verified milestones, releases, security audits, and oper
 - **Metadata:** Timestamp: `2026-12-11T03:31:49.550Z` | Commit: `b190cf8` | Worker: `7c972022-348b-44ad-aba1-24e70e7abfb5`
 - **Summary:** Verified MISTRAL_API_KEY in DPAPI vault & Cloudflare Worker; disabled zero-balance JINA_READER_OPT_IN so direct Worker SSRF-safe URL reader works without 402/balance error; NVIDIA NIM left on human password/passkey gate.
 - **Verification:** MISTRAL_MODELS=200 + direct Worker URL reader safe
+## 2026-12-11 — P2 Polish & Live Model Sync Deployed
+- **Metadata:** Timestamp: `2026-12-11T04:09:24.228Z` | Commit: `f767262`
+- **Summary:** Merged PR #140 (deadline-bounded mesh retries/timeouts, chunked Telegram & proactive digest replies) and PR #141 (live-verified Gemini flash-lite-preview, LLM7 default, Kilo :free, and OVH DeepSeek defaults); verified 388/389 tests + evals + fuzz + mutation + chemeng + drift + gitleaks + self-heal; deployed Worker e411077a.
+- **Verification:** 388 pass / 0 fail / 1 skip; evals/fuzz/mutation/chemeng/drift/gitleaks/self-heal PASS
