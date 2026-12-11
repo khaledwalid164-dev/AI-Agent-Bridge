@@ -8,7 +8,9 @@ param(
   [string]$Prompt,
   [ValidateSet('read-only', 'workspace-write')][string]$PermissionMode = 'read-only',
   [ValidateSet('auto', 'claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-opus-4-5', 'fusion')][string]$Model = 'claude-haiku-4-5',
-  [string]$BridgeRepo
+  [string]$BridgeRepo,
+  [switch]$SelfCheckOnly,
+  [switch]$AllowSubagents
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +20,33 @@ $claudeHome = 'E:\AI-Workspace\claude-home'
 $claudeExe = 'E:\AI-Workspace\npm-global\node_modules\@anthropic-ai\claude-code\bin\claude.exe'
 $freeLlmLauncher = Join-Path $PSScriptRoot 'start-freellmapi-dpapi.ps1'
 $repoRoot = Resolve-DshBridgeRepoRoot -ScriptRoot $PSScriptRoot -PreferredPath $BridgeRepo
+
+if ($SelfCheckOnly) {
+  $prevCheckEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $null = & node (Join-Path $repoRoot 'scripts\agent-live-sync.mjs') --harness=claude-code --mode=brief --repo $repoRoot 2>&1 | Out-String
+    $syncOk = ($LASTEXITCODE -eq 0)
+  } catch { $syncOk = $false } finally { $ErrorActionPreference = $prevCheckEap }
+  function Test-RunnerPath {
+    param([string]$LiteralPath, [string]$PathType)
+    try {
+      if ($PathType) { return [bool](Test-Path -LiteralPath $LiteralPath -PathType $PathType -ErrorAction Stop) }
+      return [bool](Test-Path -LiteralPath $LiteralPath -ErrorAction Stop)
+    } catch { return $false }
+  }
+  $checks = [ordered]@{}
+  $checks.claudeExe = Test-RunnerPath $claudeExe
+  $checks.vaultPath = Test-RunnerPath $vaultPath
+  $checks.claudeHome = Test-RunnerPath $claudeHome 'Container'
+  $checks.freeLlmLauncher = Test-RunnerPath $freeLlmLauncher
+  $checks.sync = $syncOk
+  $ok = -not ($checks.Values -contains $false)
+  $details = ($checks.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value.ToString().ToLowerInvariant())" }) -join ' '
+  Write-Output "CLAUDE_RUNNER_SELFCHECK ok=$($ok.ToString().ToLowerInvariant()) $details"
+  if (-not $ok) { exit 1 }
+  exit 0
+}
 
 if (-not (Test-Path -LiteralPath $claudeExe)) {
   throw "Claude Code executable not found at $claudeExe"
@@ -71,7 +100,9 @@ $cliArgs = if ($interactiveLaunch) {
   @('-p', '--output-format', 'text', '--permission-mode', $permFlag, '--model', $selectedModel)
 }
 if ($PermissionMode -eq 'read-only') {
-  $cliArgs += @('--disallowedTools', 'Edit,Write,NotebookEdit,Bash')
+  $disallowedTools = @('Edit', 'Write', 'NotebookEdit', 'Bash', 'WebFetch', 'WebSearch')
+  if (-not $AllowSubagents) { $disallowedTools += 'Agent' }
+  $cliArgs += @('--disallowedTools', ($disallowedTools -join ','))
 }
 $mcpPath = Join-Path $claudeHome 'mcp.json'
 if (Test-Path -LiteralPath $mcpPath) {
@@ -88,9 +119,11 @@ try {
     $code = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
   } else {
     $taskText = Get-DshTaskInput -Prompt $Prompt -ReadInput { [Console]::In.ReadToEnd() }
-    $out = ($taskText | & $claudeExe @cliArgs 2>&1 | ForEach-Object { "$_" } | Out-String)
+    $taskText | & $claudeExe @cliArgs 2>&1 | ForEach-Object {
+      [Console]::Out.WriteLine("$_")
+      [Console]::Out.Flush()
+    }
     $code = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
-    if ($out) { [Console]::Out.Write($out) }
   }
 } finally {
   $ErrorActionPreference = $prevEap
