@@ -63,12 +63,55 @@ function isEmailSenderAuthorized(payload, env) {
   if (allowedSenders.length === 0 && allowedDomains.length === 0) {
     return { configured: false, authorized: false, sender: null };
   }
-  const rawSender = String(payload?.original_sender || payload?.from || '').trim().toLowerCase();
+  const candidate = payload?.original_sender
+    || payload?.from
+    || (typeof payload?.sender === 'string' && payload.sender.includes('@') ? payload.sender : '')
+    || '';
+  const rawInput = String(candidate).trim();
+  if (!rawInput || /[\r\n]/.test(rawInput)) {
+    return { configured: true, authorized: false, sender: null };
+  }
+  const rfcMatch = /^(?:[^<>@]*<([^<>\s@]+@[^<>\s@]+)>|([^<>\s@]+@[^<>\s@]+))$/.exec(rawInput);
+  const rawSender = (rfcMatch?.[1] || rfcMatch?.[2] || '').trim().toLowerCase();
   const atParts = rawSender.split('@');
-  if (!rawSender || atParts.length !== 2 || !atParts[0] || !atParts[1]) return { configured: true, authorized: false, sender: rawSender || null };
+  if (!rawSender || atParts.length !== 2 || !atParts[0] || !atParts[1]) {
+    return { configured: true, authorized: false, sender: rawSender || null };
+  }
   const domain = atParts[1];
   const ok = allowedSenders.includes(rawSender) || allowedDomains.includes(domain);
   return { configured: true, authorized: ok, sender: rawSender };
+}
+
+function doProxyHeader(env) {
+  const token = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim())
+    || (typeof env?.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim())
+    || '';
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+function truncateUtf8(value, maxByteLength = maxBytes) {
+  const text = String(value ?? '');
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).byteLength <= maxByteLength) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (encoder.encode(text.slice(0, mid)).byteLength <= maxByteLength) low = mid;
+    else high = mid - 1;
+  }
+  let sliced = text.slice(0, low);
+  const lastCode = sliced.charCodeAt(sliced.length - 1);
+  if (lastCode >= 0xD800 && lastCode <= 0xDBFF) sliced = sliced.slice(0, -1);
+  return sliced;
+}
+
+function escapeSlackMrkdwn(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`/g, "'");
 }
 
 function hasMuseBacking(env) {
@@ -447,11 +490,16 @@ async function processTelegramMedia(media, env) {
 }
 
 async function callDoAnalytics(env, doState, path, method = 'GET', body = null) {
-  if (typeof doState?.fetch !== 'function' || !env.CF_WEBHOOK_SHARED_SECRET) return null;
+  const authHeaders = doProxyHeader(env);
+  if (typeof doState?.fetch !== 'function' || !authHeaders.authorization) return null;
   try {
-    const headers = { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`, ...(body !== null ? { 'content-type': 'application/json' } : {}) };
+    const headers = { ...authHeaders, ...(body !== null ? { 'content-type': 'application/json' } : {}) };
     const res = await doState.fetch(new Request(`https://bridge${path}`, { method, headers, ...(body !== null ? { body: JSON.stringify(body) } : {}) }));
-    return res.ok ? await res.json().catch(() => null) : null;
+    if (!res.ok) {
+      console.warn?.('do_analytics_failed', { path, status: res.status });
+      return null;
+    }
+    return await res.json().catch(() => null);
   } catch {
     return null;
   }
@@ -513,16 +561,21 @@ function extractPlanOrDigestIntent(text) {
 }
 
 async function extractTelegramUrlExcerpts(text, env) {
+  if (env?.TELEGRAM_ALLOW_URL_FETCH === '0') return [];
   const matches = String(text || '').match(/https:\/\/[^\s<>()\]"']+/gi) || [];
   const urls = [...new Set(matches.map(item => item.replace(/[.,;!?)]+$/, '')))].slice(0, 2);
   if (urls.length === 0) return [];
   const excerpts = [];
   for (const rawUrl of urls) {
     try {
+      if (!/^https:\/\//i.test(rawUrl)) continue;
       const fetched = await fetchSafeUrlContent({ url: rawUrl, env });
       if (fetched?.ok && fetched.text) {
         const header = `URL (${fetched.url}${fetched.title ? ` — ${fetched.title}` : ''})`;
-        excerpts.push({ url: fetched.url, title: fetched.title || '', text: `${header}:\n${fetched.text.slice(0, 3000)}` });
+        const content = fetched.text.startsWith('[UNTRUSTED WEB CONTENT]')
+          ? fetched.text
+          : `[UNTRUSTED WEB CONTENT]\n${fetched.text}`;
+        excerpts.push({ url: fetched.url, title: fetched.title || '', text: `${header}:\n${content.slice(0, 3000)}` });
       }
     } catch {}
   }
@@ -538,7 +591,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   if (isChart) {
     try {
       const single = typeof doState.getTelegramUserProfile === 'function' ? await Promise.resolve().then(() => doState.getTelegramUserProfile(userId)).catch(() => null) : null;
-      const rows = single ? [single] : (typeof doState.getTelegramUserAnalytics === 'function' ? await Promise.resolve().then(() => doState.getTelegramUserAnalytics({ limit: 50 })).catch(() => []) : []);
+      const rows = single ? [single] : [];
       const report = renderClientAnalyticsReport(rows);
       const svgBytes = new TextEncoder().encode(report.svg_chart || '');
       const docDelivered = await sendTelegramMultipart(env, 'sendDocument', {
@@ -784,7 +837,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
 
   const understood = media.file_id ? await processTelegramMedia(media, env) : { media };
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env) : [];
-  const task = [
+  const rawTask = [
     !effectiveText && media.type !== 'text' && naturalMediaPrompt(media.type, telegramPromptName(message.from ?? {}), message.from ?? {}),
     effectiveText,
     understood.transcript && `Transcript: ${understood.transcript}`,
@@ -792,6 +845,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
     understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`,
     ...urlExcerpts.map(item => item.text),
   ].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
+  const task = truncateUtf8(rawTask, maxBytes);
   const prefix = extractCommandPrefix(task);
   const modeResolution = resolveUntrustedMode(prefix);
   const replyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
@@ -814,6 +868,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
     source: 'telegram',
     task,
     untrusted_source: true,
+    fallback: true,
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
     reply_target: replyTarget,
   };
@@ -845,24 +900,29 @@ export async function handleIngress(request, env, ctx = null) {
   const path = url.pathname;
   const state = () => env.BRIDGE_STATE.getByName('project');
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
-  const daemonAuthorized = () => Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
+  const daemonAuthorized = () => Boolean(typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim() && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET.trim()}`));
   const daemonOrMasterAuthorized = () => {
     const authHeader = request.headers.get('authorization') || '';
     return [env.CF_WEBHOOK_SHARED_SECRET, env.BRIDGE_MASTER_TOKEN]
       .some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(authHeader, `Bearer ${secret.trim()}`));
   };
-  const doProxyHeader = () => {
-    const token = (typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim())
-      || (typeof env.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim())
-      || '';
-    return token ? { authorization: `Bearer ${token}` } : {};
-  };
+  const proxyHeaders = () => doProxyHeader(env);
 
   if (path === '/v1/chat/completions') {
     return handleOpenClawChatCompletions(request, env, ctx, state);
   }
   if (path === '/hooks/agent') {
-    return handleOpenClawHookAgent(request, env, ctx, state);
+    const res = await handleOpenClawHookAgent(request, env, ctx, state);
+    if (res.status === 202) {
+      const data = await res.clone().json().catch(() => null);
+      if (data?.idempotency_key && data?.result) {
+        const key = `openclaw:${data.idempotency_key}`;
+        const decision = { mode: data.mode || 'router', source: 'openclaw', target_agent: 'llm-mesh', fallback: true };
+        const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: data.result });
+        if (!ctx?.waitUntil) await pending;
+      }
+    }
+    return res;
   }
   if (path === '/chat/sync') {
     if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
@@ -876,7 +936,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof doState.fetch === 'function') {
       const proxyReq = new Request(request.url, {
         method: request.method,
-        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...proxyHeaders(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
       });
       const proxyRes = await doState.fetch(proxyReq);
@@ -900,7 +960,7 @@ export async function handleIngress(request, env, ctx = null) {
     const doState = state();
     const format = String(url.searchParams.get('format') || 'json').toLowerCase();
     if (typeof doState.fetch === 'function') {
-      const proxyRes = await doState.fetch(new Request(request.url, { method: 'GET', headers: doProxyHeader() }));
+      const proxyRes = await doState.fetch(new Request(request.url, { method: 'GET', headers: proxyHeaders() }));
       if (proxyRes && proxyRes.status !== 404 && proxyRes.status !== 501) return proxyRes;
     }
     const activity_status = url.searchParams.get('activity_status') || null;
@@ -919,7 +979,15 @@ export async function handleIngress(request, env, ctx = null) {
     if (report instanceof Response) return report;
     if (format === 'svg') {
       const svg = typeof report === 'string' ? report : (report?.svg_chart || '');
-      return new Response(svg, { status: 200, headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store' } });
+      return new Response(svg, {
+        status: 200,
+        headers: {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+          'cache-control': 'no-store',
+        },
+      });
     }
     if (format === 'mermaid') {
       const mermaid = typeof report === 'string' ? report : [report?.mermaid_pie, report?.mermaid_activity_bar].filter(Boolean).join('\n\n');
@@ -939,7 +1007,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof doState.fetch === 'function') {
       const proxyReq = new Request(request.url, {
         method: request.method,
-        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...proxyHeaders(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
       });
       const proxyRes = await doState.fetch(proxyReq);
@@ -947,7 +1015,11 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (request.method === 'POST') {
       if (typeof doState.upsertClientProfile !== 'function') return Response.json({ error: 'client_profile_unavailable' }, { status: 503 });
-      return Response.json(await doState.upsertClientProfile(parsedPost.data));
+      try {
+        return Response.json(await doState.upsertClientProfile(parsedPost.data));
+      } catch (err) {
+        return Response.json({ error: err?.message || 'invalid_client_profile' }, { status: 400 });
+      }
     }
     const userId = url.searchParams.get('user_id');
     const chatId = url.searchParams.get('chat_id');
@@ -967,7 +1039,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof doState.fetch === 'function') {
       const proxyReq = new Request(request.url, {
         method: request.method,
-        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...proxyHeaders(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
       });
       const proxyRes = await doState.fetch(proxyReq);
@@ -975,7 +1047,11 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (request.method === 'POST') {
       if (typeof doState.addClientPlan !== 'function') return Response.json({ error: 'client_plans_unavailable' }, { status: 503 });
-      return Response.json(await doState.addClientPlan(parsedPost.data), { status: 201 });
+      try {
+        return Response.json(await doState.addClientPlan(parsedPost.data), { status: 201 });
+      } catch (err) {
+        return Response.json({ error: err?.message || 'invalid_client_plan' }, { status: 400 });
+      }
     }
     const userId = url.searchParams.get('user_id') || null;
     const chatId = url.searchParams.get('chat_id') || null;
@@ -996,7 +1072,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof doState.fetch === 'function') {
       const proxyReq = new Request(request.url, {
         method: request.method,
-        headers: { ...doProxyHeader(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...proxyHeaders(), ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(request.method === 'POST' ? { body: parsedPost.raw } : {}),
       });
       const proxyRes = await doState.fetch(proxyReq);
@@ -1012,9 +1088,8 @@ export async function handleIngress(request, env, ctx = null) {
     const allowedMethod = (path.startsWith('/analytics/users') ? request.method === 'GET' : ['GET', 'POST'].includes(request.method));
     if (!allowedMethod) return new Response(null, { status: 405, headers: { Allow: path.startsWith('/analytics/users') ? 'GET' : 'GET, POST' } });
     if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
-    const analyticsAuth = env.CF_WEBHOOK_SHARED_SECRET
-      ? `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`
-      : (request.headers.get('authorization') || '');
+    const authHeaders = proxyHeaders();
+    const analyticsAuth = authHeaders.authorization || (request.headers.get('authorization') || '');
     return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: analyticsAuth, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(request.method === 'POST' ? { body: await request.arrayBuffer() } : {}) }));
   }
 
@@ -1274,6 +1349,9 @@ export async function handleIngress(request, env, ctx = null) {
       ok: body.ok,
       provider: body.provider ?? null,
       jobStatus: result.status,
+      body,
+      secrets,
+      state: doState,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -1343,6 +1421,9 @@ export async function handleIngress(request, env, ctx = null) {
       ok: body.ok,
       provider: completionOpts.provider,
       jobStatus: result.status,
+      body,
+      secrets,
+      state: doState,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -1371,7 +1452,9 @@ export async function handleIngress(request, env, ctx = null) {
     const expiresAt = Date.now() + ttlMs;
     const approvalId = crypto.randomUUID();
     const channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
-    const safeSummary = redactSensitiveText(String(summary || action), envSecrets(env)).slice(0, 500);
+    const safeSummary = escapeSlackMrkdwn(redactSensitiveText(String(summary || action), envSecrets(env)).slice(0, 500));
+    const safeJobKey = escapeSlackMrkdwn(job_key);
+    const safeAction = escapeSlackMrkdwn(action);
     const slackRes = await fetch('https://slack.com/api/chat.postMessage', {
       method: 'POST',
       headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
@@ -1379,7 +1462,7 @@ export async function handleIngress(request, env, ctx = null) {
         channel,
         text: `Approval requested for job ${job_key}: ${action}`,
         blocks: [
-          { type: 'section', text: { type: 'mrkdwn', text: `*HITL Approval Needed* (\`${job_key}\`)\nAction: *${action}*\n${safeSummary}` } },
+          { type: 'section', text: { type: 'mrkdwn', text: `*HITL Approval Needed* (\`${safeJobKey}\`)\nAction: *${safeAction}*\n${safeSummary}` } },
           {
             type: 'actions',
             elements: [
@@ -1448,6 +1531,9 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json({ error: resolved.actor_mismatch ? 'Approver does not match bound actor' : 'Approval already resolved' }, { status: 409 });
     }
     if (resolved && env.SLACK_BOT_TOKEN && resolved.channel && resolved.message_ts) {
+      const safeDecidedBy = escapeSlackMrkdwn(decidedBy);
+      const safeResolvedKey = escapeSlackMrkdwn(resolved.job_key);
+      const safeResolvedAction = escapeSlackMrkdwn(resolved.action);
       await fetch('https://slack.com/api/chat.update', {
         method: 'POST',
         headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json' },
@@ -1455,7 +1541,7 @@ export async function handleIngress(request, env, ctx = null) {
           channel: resolved.channel,
           ts: resolved.message_ts,
           text: `HITL ${nextStatus} by ${decidedBy} for job ${resolved.job_key}`,
-          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `*HITL ${nextStatus}* by \`${decidedBy}\` for job \`${resolved.job_key}\` (${resolved.action})` } }],
+          blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `*HITL ${nextStatus}* by \`${safeDecidedBy}\` for job \`${safeResolvedKey}\` (${safeResolvedAction})` } }],
         }),
         signal: AbortSignal.timeout(8000),
       }).catch(() => {});
@@ -1511,11 +1597,11 @@ export async function handleIngress(request, env, ctx = null) {
     const rawText = payload.task !== undefined ? payload.task : payload.text;
     const text = typeof rawText === 'string' ? rawText : '';
     const prefix = extractCommandPrefix(text);
-    const isForwardedEmail = payload.sender === 'instinct' || Boolean(payload.source_authorization) || Boolean(payload.original_sender);
+    const isForwardedEmail = payload.sender === 'instinct' || Boolean(payload.source_authorization) || Boolean(payload.original_sender) || Boolean(payload.from);
     let senderCheck = { configured: false, authorized: false, sender: null };
     if (isForwardedEmail) {
       senderCheck = isEmailSenderAuthorized(payload, env);
-      if (senderCheck.configured && !senderCheck.authorized) {
+      if (!senderCheck.configured || !senderCheck.authorized) {
         return Response.json({ error: 'sender_not_authorized', sender: senderCheck.sender }, { status: 403 });
       }
     }
@@ -1547,10 +1633,10 @@ export async function handleIngress(request, env, ctx = null) {
       source: isForwardedEmail ? 'email-forwarder' : (prefix ? 'prefix-rule' : (payload.mode ? 'explicit-mode' : 'default')),
       correlation_id: correlationId,
       task: text,
+      fallback,
       ...(isForwardedEmail ? { untrusted_source: true } : {}),
       ...(downgraded ? { privilege_downgraded: true } : {}),
       ...(targetAgent ? { target_agent: targetAgent } : {}),
-      ...(fallback ? { fallback: true } : {}),
       ...(replyTarget ? { reply_target: replyTarget } : {}),
       ...(typeof payload.approval_id === 'string' && payload.approval_id ? { approval_id: payload.approval_id } : {}),
     };
@@ -1622,6 +1708,7 @@ export async function handleIngress(request, env, ctx = null) {
         task,
         autonomous_participation: true,
         untrusted_source: true,
+        fallback: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(replyTarget ? { reply_target: replyTarget } : {}),
       };
@@ -1663,13 +1750,19 @@ export async function handleIngress(request, env, ctx = null) {
     const rawBody = rawRes.raw;
     if (!isEmail && !env.NOTION_WEBHOOK_SECRET) {
       if (env.NOTION_ALLOW_VERIFICATION === 'true') {
-        try {
-          const p = JSON.parse(rawBody);
-          if (typeof p?.verification_token === 'string' && p.verification_token.trim()) {
-            await state().storeNotionVerification?.(p.verification_token.trim());
-            return Response.json({ ok: true, verification_received: true });
+        let p = null;
+        try { p = JSON.parse(rawBody); } catch {}
+        if (p && typeof p === 'object' && !Array.isArray(p) && Object.hasOwn(p, 'verification_token')) {
+          const tok = typeof p.verification_token === 'string' ? p.verification_token.trim() : '';
+          if (!tok || tok.length > 512 || /[\u0000-\u001F\u007F]/.test(tok)) {
+            return Response.json({ error: 'invalid_verification_token' }, { status: 400 });
           }
-        } catch {}
+          const stored = await state().storeNotionVerification?.(tok);
+          if (stored && stored.stored === false) {
+            return Response.json({ error: 'verification_window_busy' }, { status: 409 });
+          }
+          return Response.json({ ok: true, verification_received: true });
+        }
       }
       return new Response('Notion webhook secret is not configured', { status: 503 });
     }
@@ -1738,6 +1831,7 @@ export async function handleIngress(request, env, ctx = null) {
         task,
         autonomous_participation: true,
         untrusted_source: true,
+        fallback: !routeMuse,
         ...(routeMuse ? { target_agent: 'muse' } : {}),
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(typeof replyEntityId === 'string' && /^[A-Za-z0-9-]+$/.test(replyEntityId) ? { reply_target: `notion:${replyEntityId}` } : {}),
@@ -1759,8 +1853,9 @@ export async function handleIngress(request, env, ctx = null) {
     }
     let emailSenderCheck = { configured: false, authorized: false, sender: null };
     if (isEmail) {
+      const hasEmailSender = Boolean(payload.original_sender || payload.from || payload.sender);
       emailSenderCheck = isEmailSenderAuthorized(payload, env);
-      if (emailSenderCheck.configured && !emailSenderCheck.authorized) {
+      if ((emailSenderCheck.configured || hasEmailSender) && !emailSenderCheck.authorized) {
         return Response.json({ error: 'sender_not_authorized', sender: emailSenderCheck.sender }, { status: 403 });
       }
     }
@@ -1771,6 +1866,7 @@ export async function handleIngress(request, env, ctx = null) {
       const prefix = extractCommandPrefix(text);
       const modeRes = resolveUntrustedMode(prefix);
       const emailReplyTarget = emailSenderCheck.authorized && emailSenderCheck.sender ? `email:${emailSenderCheck.sender}` : null;
+      const emailReplayKey = eventId.startsWith('email:') ? eventId : `email:${eventId}`;
       const decision = {
         mode: modeRes.mode,
         source: 'email-webhook',
@@ -1778,16 +1874,23 @@ export async function handleIngress(request, env, ctx = null) {
         task: text,
         autonomous_participation: true,
         untrusted_source: true,
+        fallback: false,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(emailReplyTarget ? { reply_target: emailReplyTarget } : {}),
       };
-      const dispatched = await doState.dispatchEvent(eventId, 'email', { ...payload, correlation_id: eventId, task: text }, decision);
+      const dispatched = await doState.dispatchEvent(
+        eventId,
+        'email',
+        { ...payload, correlation_id: eventId, task: text },
+        decision,
+        { replay: { source: 'email', id: emailReplayKey } },
+      );
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
       if (dispatched.queue_full) return Response.json({ error: 'queue_full', retry_after_sec: 30 }, { status: 429, headers: { 'retry-after': '30' } });
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
       const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pending;
-      await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(), source: 'email-webhook', user_id: String(payload.original_sender || payload.sender || payload.from || eventId), text, event_id: eventId });
+      await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(), source: 'email-webhook', user_id: String(payload.original_sender || payload.sender || payload.from || eventId), text, event_id: emailReplayKey });
       return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
     } catch (error) {
       console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
@@ -1809,8 +1912,8 @@ export async function handleIngress(request, env, ctx = null) {
 
     const eventType = String(request.headers.get('x-github-event') || payload.event || '').trim();
     if (eventType === 'ping') return Response.json({ ok: true, pong: true });
-    if (eventType && !['issue_comment', 'pull_request_review_comment', 'issues'].includes(eventType)) {
-      return Response.json({ ok: true, ignored: true, event: eventType });
+    if (!['issue_comment', 'pull_request_review_comment', 'issues', 'pull_request'].includes(eventType)) {
+      return Response.json({ ok: true, ignored: true, event: eventType || null });
     }
     const senderLogin = String(payload.sender?.login || '');
     const isBotSender = payload.sender?.type === 'Bot' ||
@@ -1849,6 +1952,7 @@ export async function handleIngress(request, env, ctx = null) {
       task,
       autonomous_participation: true,
       untrusted_source: true,
+      fallback: true,
       ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
       ...(replyTarget ? { reply_target: replyTarget } : {}),
     };
@@ -1908,6 +2012,7 @@ export async function handleIngress(request, env, ctx = null) {
         task: event.text,
         autonomous_participation: true,
         untrusted_source: true,
+        fallback: true,
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         reply_target: replyTarget,
       };

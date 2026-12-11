@@ -1,4 +1,4 @@
-import { executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
+import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { redactSensitiveText } from './security.mjs';
@@ -15,7 +15,10 @@ async function callBridgeState(env, path, init = {}) {
   const state = namespace.getByName('project');
   if (!state || typeof state.fetch !== 'function') throw new Error('BridgeState analytics endpoint is unavailable');
   const headers = new Headers(init.headers ?? {});
-  if (env?.CF_WEBHOOK_SHARED_SECRET) headers.set('authorization', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`);
+  const internalToken = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim())
+    || (typeof env?.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim())
+    || '';
+  if (internalToken) headers.set('authorization', `Bearer ${internalToken}`);
   const response = await state.fetch(new Request(`https://bridge-state${path}`, {
     ...init,
     method: init.method ?? 'GET',
@@ -135,12 +138,18 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
 
     const isForcedCloudFallback = Boolean(forceCloudFallback || options?.forceCloudFallback);
     const targetAgent = decision?.target_agent || 'auto';
+    const isCloudOnlyTarget = CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent);
+    if (!isCloudOnlyTarget && decision?.fallback === false && (decision?.untrusted_source || isForcedCloudFallback || (targetAgent && targetAgent !== 'auto'))) {
+      return null;
+    }
     const fallback = isForcedCloudFallback ? decision?.fallback !== false : Boolean(decision?.fallback);
     const effectiveDaemonsConnected = isForcedCloudFallback ? 0 : connected;
     if (!isCloudEligible({ targetAgent, daemonsConnected: effectiveDaemonsConnected, env, fallback, forceCloudFallback: isForcedCloudFallback })) return null;
     if (typeof doState.claimJobForCloud !== 'function') return null;
 
-    const claimed = await doState.claimJobForCloud(key, 'cloudflare-edge');
+    const claimed = options?.allowEarlyRetry
+      ? await doState.claimJobForCloud(key, 'cloudflare-edge', { allowEarlyRetry: true })
+      : await doState.claimJobForCloud(key, 'cloudflare-edge');
     if (!claimed) return null;
 
     const claimedPayload = claimed.payload ?? {};
@@ -227,6 +236,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         lease_token: claimed.lease_token,
         latency_ms: execResult.latencyMs,
         execution_plane: execResult.executionPlane || 'cloudflare-edge',
+        ...(execResult.media_reply ? { media_reply: execResult.media_reply } : {}),
       };
       let completeResult = await doState.completeJob(key, deliveryPayload);
       if (completeResult?.invalid_success) {
@@ -263,6 +273,10 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             resultSummary,
             ok: deliveryPayload.ok,
             provider: deliveryPayload.provider,
+            jobStatus: completeResult.status,
+            body: deliveryPayload,
+            secrets,
+            state: doState,
           });
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider);
         }
@@ -297,6 +311,10 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             resultSummary,
             ok: false,
             provider: failPayload.provider,
+            jobStatus: completeResult.status,
+            body: failPayload,
+            secrets,
+            state: doState,
           });
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);
         }
@@ -709,15 +727,15 @@ export async function handleMcpRequest({
           mode,
           source: 'mcp',
           task: rawTask,
+          fallback,
           ...(targetAgent ? { target_agent: targetAgent } : {}),
-          ...(fallback ? { fallback: true } : {}),
           ...(replyTarget ? { reply_target: replyTarget } : {}),
           ...(typeof args.approval_id === 'string' && args.approval_id ? { approval_id: args.approval_id } : {}),
         };
         value = await doState.dispatchEvent(
           args.idempotency_key.trim(),
           'mcp',
-          { task: rawTask, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(fallback ? { fallback: true } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(args.approval_id ? { approval_id: args.approval_id } : {}) },
+          { task: rawTask, fallback, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(args.approval_id ? { approval_id: args.approval_id } : {}) },
           decision,
         );
         if (value?.blocked) value = { error: value.reason === 'approval_required' || value.reason === 'approval_invalid' ? 'HITL approval required or invalid' : 'Bridge control mode is STOPPED', status: value.status, reason: value.reason };
