@@ -1513,7 +1513,9 @@ export class BridgeState extends OAuthState {
     const targetAgent = decision?.target_agent ?? payload?.target_agent ?? null;
     const replyTarget = decision?.reply_target ?? payload?.reply_target ?? null;
     const correlationId = decision?.correlation_id ?? payload?.correlation_id ?? key;
-    const executionPlane = targetAgent === 'muse' ? 'muse-connector' : (options.executionPlane || 'local-daemon');
+    const executionPlane = targetAgent === 'muse'
+      ? 'muse-connector'
+      : (targetAgent === 'multimodal' ? 'cloudflare-edge' : (options.executionPlane || 'local-daemon'));
     const maxQueued = clampInt(options.maxQueued ?? this.env.MAX_QUEUED_JOBS, 50, 1, 10_000);
     const handoffExpiresAt = targetAgent === 'muse'
       ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env.MUSE_HANDOFF_TTL_MS ?? MUSE_HANDOFF_TTL_MS))
