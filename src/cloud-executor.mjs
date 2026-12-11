@@ -291,15 +291,31 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
   const uniqueDrafts = [...new Map(drafts.map(draft => [draft.provider, draft])).values()];
   if (uniqueDrafts.length < 2) return uniqueDrafts[0];
   const synthesisTask = `Synthesize these independent drafts into one accurate, clear answer. Resolve disagreements carefully and preserve useful detail.\n\n${uniqueDrafts.map((draft, index) => `Draft ${index + 1} (${draft.provider}):\n${String(draft.output).slice(0, 6000)}`).join('\n\n')}`;
-  const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Council synthesis timed out')), ms))]);
+  const withTimeout = async (operation, ms) => {
+    const controller = new AbortController();
+    const relayAbort = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', relayAbort, { once: true });
+    if (signal?.aborted) relayAbort();
+    const timeout = setTimeout(() => controller.abort(new Error('Council synthesis timed out')), ms);
+    const abortPromise = new Promise((_, reject) => {
+      if (controller.signal.aborted) reject(controller.signal.reason || new Error('Council synthesis timed out'));
+      else controller.signal.addEventListener('abort', () => reject(controller.signal.reason || new Error('Council synthesis timed out')), { once: true });
+    });
+    try {
+      return await Promise.race([operation(controller.signal), abortPromise]);
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', relayAbort);
+    }
+  };
   try {
     const synthesizer = uniqueDrafts.find(draft => draft.provider === 'gemini');
     if (synthesizer && env.GEMINI_API_KEY) {
-      const result = await withTimeout(executeAntigravityCloud({ prompt: synthesisTask, mode: 'council', env, fetchImpl }), 7000);
+      const result = await withTimeout(controllerSignal => executeAntigravityCloud({ prompt: synthesisTask, mode: 'council', env, fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal: controllerSignal }) }), 7000);
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
     if (env.AI) {
-      const result = await withTimeout(runWorkersAiDirect({ env, task: synthesisTask, startedAt }), 7000);
+      const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), 7000);
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
   } catch {}
@@ -345,7 +361,9 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     }
     let meshError = null;
     try {
-      const mesh = await executeLlmMeshCascade({ task: job.task, mode: route.taskClass === 'council' ? 'council' : job.mode || 'router', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages, totalBudgetMs: 22_000, fetchImpl });
+      const mode = route.taskClass === 'council' ? 'council' : job.mode || 'router';
+      const interactive = !['research', 'council'].includes(String(mode).toLowerCase()) && route.taskClass !== 'council';
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages, totalBudgetMs: interactive ? 14_000 : 22_000, fetchImpl });
       return mesh;
     } catch (error) { meshError = error; }
     if (env.GEMINI_API_KEY) {
