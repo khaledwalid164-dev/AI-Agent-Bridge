@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_EDGE_BRIDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
+const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
 let cachedDpapiEdgeToken = null;
 let cachedDpapiEdgeAttempted = false;
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
@@ -893,6 +894,16 @@ export function clearEdgeChatSyncCache() {
   cachedDpapiEdgeAttempted = false;
 }
 
+export function resolveLiveSyncOutboxPath(repoRoot, env = process.env) {
+  if (env.BRIDGE_LIVE_SYNC_OUTBOX && String(env.BRIDGE_LIVE_SYNC_OUTBOX).trim()) {
+    return path.resolve(env.BRIDGE_LIVE_SYNC_OUTBOX);
+  }
+  if (process.platform === 'win32' && path.resolve(repoRoot) === path.resolve(DEFAULT_ROOT)) {
+    return path.join(DEFAULT_STATE_DIR, 'live-sync-outbox.jsonl');
+  }
+  return path.join(repoRoot, '.agents', 'live-sync-outbox.jsonl');
+}
+
 export function resolveEdgeChatSyncConfig(env = process.env, options = {}) {
   const explicitUrl = String(env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
   const autoDpapi = env?.BRIDGE_AUTO_DPAPI === '1';
@@ -950,15 +961,97 @@ function extractChatLineAuthorAndTs(line) {
   return m ? { ts: m[1], author: m[2].toLowerCase() } : { ts: '', author: '' };
 }
 
-async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new Date()) {
-  if (!lastEntry) return;
+async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new Date(), extra = {}) {
   const cursorPath = path.join(agentsDir, `.sync-cursor-${harness}.json`);
-  const { ts } = extractChatLineAuthorAndTs(lastEntry);
-  const payload = `${JSON.stringify({ updated_at: nowDate.toISOString(), last_entry: lastEntry, last_ts: ts })}\n`;
+  let payload = {};
+
+  try {
+    const existing = await safeReadText(cursorPath, '');
+    if (existing) {
+      payload = JSON.parse(existing);
+    }
+  } catch {}
+
+  if (lastEntry) {
+    const { ts } = extractChatLineAuthorAndTs(lastEntry);
+    payload.updated_at = nowDate.toISOString();
+    payload.last_entry = lastEntry;
+    payload.last_ts = ts;
+  }
+
+  if (Number.isFinite(extra.last_edge_seq) && extra.last_edge_seq >= 0) {
+    payload.last_edge_seq = extra.last_edge_seq;
+  }
+
   try {
     await mkdir(agentsDir, { recursive: true });
-    await writeFile(cursorPath, payload, 'utf8');
+    await writeFile(cursorPath, `${JSON.stringify(payload)}\n`, 'utf8');
   } catch {}
+}
+
+export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchImpl = globalThis.fetch, maxReplay = 25 } = {}) {
+  const outboxPath = resolveLiveSyncOutboxPath(repoRoot, env);
+  const lockPath = `${outboxPath}.lock`;
+
+  let replayed = 0;
+  let remaining = 0;
+  let edgeSynced = false;
+
+  try {
+    await withFileMutex(lockPath, async () => {
+      if (!existsSync(outboxPath)) return;
+
+      const raw = await safeReadText(outboxPath, '');
+      const lines = raw.split(/\r?\n/).filter(line => line.trim());
+      if (lines.length === 0) {
+        await unlink(outboxPath).catch(() => {});
+        return;
+      }
+
+      const edge = resolveEdgeChatSyncConfig(env);
+      if (!edge || !fetchImpl) {
+        remaining = lines.length;
+        return;
+      }
+
+      const toReplay = lines.slice(0, Math.min(maxReplay, lines.length));
+      const failed = [];
+
+      for (const line of toReplay) {
+        try {
+          const payload = JSON.parse(line);
+          const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${edge.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(3000),
+          });
+          if (!res?.ok) {
+            failed.push(line);
+          }
+        } catch {
+          failed.push(line);
+        }
+      }
+
+      replayed = toReplay.length - failed.length;
+      edgeSynced = replayed > 0;
+
+      const untried = lines.slice(toReplay.length);
+      const boundedRemaining = [...failed, ...untried].slice(-200);
+
+      if (boundedRemaining.length === 0) {
+        await unlink(outboxPath).catch(() => {});
+      } else {
+        await mkdir(path.dirname(outboxPath), { recursive: true });
+        await writeFile(outboxPath, boundedRemaining.join('\n') + '\n', 'utf8');
+      }
+
+      remaining = boundedRemaining.length;
+    });
+  } catch {}
+
+  return { replayed, remaining, edge_synced: edgeSynced };
 }
 
 export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRepo, harness = 'cli', nowDate = new Date() } = {}) {
@@ -1089,20 +1182,53 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
   });
 
   let edgeSynced = false;
+  let outboxQueued = false;
   const edge = resolveEdgeChatSyncConfig(env);
   if (edge && typeof fetchImpl === 'function') {
+    try {
+      await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
+    } catch {}
+
+    const payload = {
+      harness,
+      topic: cleanTopic,
+      status: safeStatus,
+      message: cleanMsg,
+      entry,
+      timestamp: ts,
+      client_seq: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    };
+
     try {
       const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
         method: 'POST',
         headers: { authorization: `Bearer ${edge.token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ harness, topic: cleanTopic, status: safeStatus, message: cleanMsg, entry, timestamp: ts }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(3000),
       });
       edgeSynced = Boolean(res?.ok);
     } catch {}
+
+    if (!edgeSynced) {
+      const outboxPath = resolveLiveSyncOutboxPath(repoRoot, env);
+      await withFileMutex(`${outboxPath}.lock`, async () => {
+        await mkdir(path.dirname(outboxPath), { recursive: true });
+        const existing = await safeReadText(outboxPath, '');
+        const lines = existing ? existing.split(/\r?\n/).filter(line => line.trim()) : [];
+        lines.push(JSON.stringify(payload));
+        await writeFile(outboxPath, lines.slice(-200).join('\n') + '\n', 'utf8');
+      });
+      outboxQueued = true;
+    }
   }
 
-  return { posted: entry, total_messages: totalMessages, path: '.agents/LIVE_CHAT.md', ...(edge ? { edge_synced: edgeSynced } : {}) };
+  return {
+    posted: entry,
+    total_messages: totalMessages,
+    path: '.agents/LIVE_CHAT.md',
+    ...(edge ? { edge_synced: edgeSynced } : {}),
+    ...(outboxQueued ? { outbox_queued: true } : {}),
+  };
 }
 
 async function postLiveTeamSplit(repoRoot, coordinator, goal, assignments = [], topic = 'task-split') {
@@ -1182,7 +1308,7 @@ function formatRemoteChatItem(item) {
   return msg ? `[${ts}] [${h}] (${st})${topic}: ${msg}` : '';
 }
 
-export async function readLiveChatMessages(repoRoot, limit = 30, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
+export async function readLiveChatMessages(repoRoot, limit = 30, { env = process.env, fetchImpl = globalThis.fetch, harness = '' } = {}) {
   const chatPath = path.join(repoRoot, '.agents', 'LIVE_CHAT.md');
   const raw = await safeReadText(chatPath, '');
   const chatLines = raw.split(/\r?\n/).filter(l => /^\s*-\s+\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[[^\]]+\]/.test(l));
@@ -1195,7 +1321,25 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   const edge = resolveEdgeChatSyncConfig(env);
   if (edge && typeof fetchImpl === 'function') {
     try {
-      const res = await fetchImpl(`${edge.baseUrl}/chat/sync?limit=${boundedLimit}`, {
+      await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
+    } catch {}
+
+    let url = `${edge.baseUrl}/chat/sync?limit=${boundedLimit}`;
+    const resolvedHarness = String(harness || env?.BRIDGE_HARNESS || '').trim();
+    const cursorPath = resolvedHarness ? path.join(repoRoot, '.agents', `.sync-cursor-${resolvedHarness}.json`) : '';
+    let lastEdgeSeq = -1;
+    if (cursorPath) {
+      try {
+        const cursor = JSON.parse(await safeReadText(cursorPath, ''));
+        if (Number.isFinite(cursor?.last_edge_seq) && cursor.last_edge_seq >= 0) {
+          lastEdgeSeq = cursor.last_edge_seq;
+          url += `&since_seq=${lastEdgeSeq}`;
+        }
+      } catch {}
+    }
+
+    try {
+      const res = await fetchImpl(url, {
         method: 'GET',
         headers: { authorization: `Bearer ${edge.token}` },
         signal: AbortSignal.timeout(3000),
@@ -1203,14 +1347,25 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       if (res?.ok) {
         const data = await res.json().catch(() => null);
         const remoteList = Array.isArray(data) ? data : (Array.isArray(data?.messages) ? data.messages : []);
+        let maxSeq = Number.isFinite(data?.last_seq) ? data.last_seq : (Number.isFinite(data?.seq) ? data.seq : -1);
+
         for (const item of remoteList) {
+          const itemSeq = item?.seq ?? item?.id;
+          if (typeof itemSeq === 'number' && Number.isFinite(itemSeq) && itemSeq > maxSeq) {
+            maxSeq = itemSeq;
+          }
           const formatted = formatRemoteChatItem(item);
           if (formatted && !seen.has(formatted)) {
             seen.add(formatted);
             merged.push(formatted);
           }
         }
+
         edgeSynced = true;
+
+        if (resolvedHarness && maxSeq > lastEdgeSeq) {
+          await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(), { last_edge_seq: maxSeq });
+        }
       }
     } catch {}
   }

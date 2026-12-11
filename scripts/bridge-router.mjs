@@ -251,6 +251,10 @@ export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = f
   if (readOnly && providerName === 'goose') {
     env.GOOSE_MODE = 'chat';
     env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
+  } else if (providerName === 'goose') {
+    if (!extraEnv.GOOSE_MODE && (!env.GOOSE_MODE || /^(?:smart_)?approve$/i.test(env.GOOSE_MODE))) {
+      env.GOOSE_MODE = 'auto';
+    }
   }
   return env;
 }

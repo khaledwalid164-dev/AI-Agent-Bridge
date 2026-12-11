@@ -7,7 +7,7 @@ and credentials loaded strictly in-memory from Windows DPAPI. Zero plaintext sec
 param(
   [string]$Prompt,
   [ValidateSet('read-only', 'workspace-write')][string]$PermissionMode = 'read-only',
-  [string]$Model = 'gpt-oss-120b',
+  [string]$Model = 'glm-4.7-flash',
   [switch]$SelfCheckOnly,
   [string]$BridgeRepo
 )
