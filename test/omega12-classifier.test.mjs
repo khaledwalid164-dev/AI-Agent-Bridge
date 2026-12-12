@@ -81,7 +81,8 @@ test('OMEGA-12 Bug B: prose wrapping or preceding fenced code blocks with failur
 
   // N118: example labels must NOT bypass the fenced scan
   assert.equal(detectFalseSuccessOutput('Example response:\n```json\n{"error":"requested task was not performed"}\n```').invalid, true);
-  assert.equal(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```').invalid, true);
+  assert.equal(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```').invalid, false); // N118 refinement
+  assert.equal(detectFalseSuccessOutput('```text\nERROR_CODE: E_WHOLE\n```').invalid, true);
 
   // Valid fenced output wrapped in prose remains valid
   const validProseFenced = 'Here is the summary of items:\n```json\n{"items": ["a", "b"], "count": 2}\n```\nAll items verified.';

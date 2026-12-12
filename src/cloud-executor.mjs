@@ -177,7 +177,13 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
       if (PROSE_RUNTIME_FAILURE_RE.test(block)) {
         return { invalid: true, reason: 'runtime_error_in_output' };
       }
-      if (EXPLICIT_ERROR_INDICATOR_RE.test(block) || ERROR_TRIGGER_RE.test(block)) {
+      // N118 refinement (Instinct, 2026-12-12): ERROR_CODE is scanned in
+      // prose only — a quoted example inside a fenced block must not fail a
+      // valid answer, unless the block IS the whole answer (no prose).
+      // CRITICAL_FAILURE stays a failure marker anywhere.
+      if (ERROR_TRIGGER_RE.test(block)
+        || /^\s*CRITICAL_FAILURE\s*:\s*\S/im.test(block)
+        || (!prose && EXPLICIT_ERROR_INDICATOR_RE.test(block))) {
         return { invalid: true, reason: 'explicit_error_indicator' };
       }
     }

@@ -131,16 +131,22 @@ test('explicit CRITICAL_FAILURE or ERROR_CODE line markers never complete as suc
   }
 });
 
-test('fenced ERROR_CODE example is a failure marker (N118 parity, no label exemption)', async t => {
+test('quoted fenced ERROR_CODE example passes; whole-answer block fails (N118 refinement parity)', async t => {
   const outputDir = await fixture(t);
   let completion;
-  const result = await processClaimedJob({
-    secret: 'fixture', job: job('documented-error-example'),
-    route: route('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'),
+  const quoted = await processClaimedJob({
+    secret: 'fixture', job: job('documented-error-example'), route: route('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'),
     outputDir,
     request: async (_endpoint, _secret, body) => { completion = body; return { updated: true, status: 'succeeded' }; },
   });
-  assert.notEqual(result.status, 'succeeded');
+  assert.equal(quoted.status, 'succeeded');
+  assert.equal(completion.ok, true);
+  const whole = await processClaimedJob({
+    secret: 'fixture', job: job('fenced-whole-answer'), route: route('```text\nERROR_CODE: E_WHOLE\n```'),
+    outputDir,
+    request: async (_endpoint, _secret, body) => { completion = body; return { updated: true, status: 'retry_wait' }; },
+  });
+  assert.notEqual(whole.status, 'succeeded');
   assert.equal(completion.ok, false);
 });
 

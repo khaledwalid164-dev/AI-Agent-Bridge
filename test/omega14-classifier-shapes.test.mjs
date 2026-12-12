@@ -11,7 +11,7 @@ const ESCAPES = [
   "The file does not exist, so Node returns the following exact output:\n```text\nCould not find 'test/does-not-exist.test.mjs'\n```",
   // N118 label bypasses
   'Example response:\n```json\n{"error":"requested task was not performed"}\n```',
-  'Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```',
+  '```text\nERROR_CODE: E_WHOLE_ANSWER\n```',
   'Example response: ```json\n{"success": false}\n```',
   // Prose + fenced (N69/N107)
   'Here you go:\n```json\n{"error":"boom"}\n```\nDone.',
@@ -42,6 +42,8 @@ const VALID = [
   'Here is the summary:\n```json\n{"items":["a"],"count":1}\n```\nVerified.',
   'The webhook trigger was executed successfully.',
   'Review passed cleanly with no errors found.',
+  // N118 refinement: quoted ERROR_CODE example inside fence stays valid
+  'Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```\nThat is only an example; the task completed.',
 ];
 for (const [i, shape] of VALID.entries()) {
   test(`valid output #${i + 1} stays valid`, () => {

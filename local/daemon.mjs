@@ -48,8 +48,14 @@ function isFalseLikeFlag(val) {
 }
 
 function explicitErrorIndicatorLine(text) {
-  // N108/N118 parity with cloud classifier: fenced/labelled markers count.
-  const m = EXPLICIT_ERROR_INDICATOR_RE.exec(String(text ?? ''));
+  // N118 refinement parity with cloud classifier: markers scanned in prose
+  // only; a quoted fenced example is not a failure unless the fenced block
+  // is the whole answer (no prose outside it).
+  const raw = String(text ?? '');
+  const prose = raw.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
+  // CRITICAL_FAILURE anywhere; ERROR_CODE in prose (or whole-answer block).
+  const m = /^\s*CRITICAL(?:[_ -]+)FAILURE\s*:\s*\S/im.exec(raw)
+    || EXPLICIT_ERROR_INDICATOR_RE.exec(prose || raw);
   return m ? m[0].trim() : null;
 }
 
