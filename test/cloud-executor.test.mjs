@@ -6,11 +6,11 @@ test('cloud rejects a fenced error envelope without rejecting ordinary explanato
   const fencedError = '```json\n{"error":"requested task was not performed"}\n```';
   assert.deepEqual(detectFalseSuccessOutput(fencedError), { invalid: true, reason: 'provider_error' });
   assert.deepEqual(detectFalseSuccessOutput('[Cloud fallback: workers-ai] ' + fencedError), { invalid: true, reason: 'provider_error' });
-  assert.deepEqual(detectFalseSuccessOutput('Example response:\n' + fencedError), { invalid: false });
+  assert.deepEqual(detectFalseSuccessOutput('Example response:\n' + fencedError), { invalid: true, reason: 'provider_error' }); // N118: label must not bypass
   assert.deepEqual(detectFalseSuccessOutput('```json\n{"result":"OK"}\n```'), { invalid: false });
   assert.deepEqual(detectFalseSuccessOutput('CRITICAL_FAILURE: provider refused task'), { invalid: true, reason: 'explicit_error_indicator' });
   assert.deepEqual(detectFalseSuccessOutput('ERROR_CODE: E_REFUSED'), { invalid: true, reason: 'explicit_error_indicator' });
-  assert.deepEqual(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'), { invalid: false });
+  assert.deepEqual(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'), { invalid: true, reason: 'explicit_error_indicator' }); // N118
   assert.deepEqual(detectFalseSuccessOutput('ERROR_CODE: E_REAL\nDetails follow.\n```text\nERROR_CODE: EXAMPLE_ONLY\n```'), { invalid: true, reason: 'explicit_error_indicator' });
   assert.deepEqual(detectFalseSuccessOutput('Review passed cleanly with no errors found.'), { invalid: false });
 });

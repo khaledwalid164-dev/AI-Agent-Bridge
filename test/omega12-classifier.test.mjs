@@ -79,9 +79,9 @@ test('OMEGA-12 Bug B: prose wrapping or preceding fenced code blocks with failur
   const multipleBlocks = 'Setup output:\n```json\n{"result": "OK"}\n```\nExecution output:\n```json\n{"status": "failed"}\n```';
   assert.equal(detectFalseSuccessOutput(multipleBlocks).invalid, true);
 
-  // Explanatory example responses remain valid (regression guard)
-  assert.equal(detectFalseSuccessOutput('Example response:\n```json\n{"error":"requested task was not performed"}\n```').invalid, false);
-  assert.equal(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```').invalid, false);
+  // N118: example labels must NOT bypass the fenced scan
+  assert.equal(detectFalseSuccessOutput('Example response:\n```json\n{"error":"requested task was not performed"}\n```').invalid, true);
+  assert.equal(detectFalseSuccessOutput('Reference example:\n```text\nERROR_CODE: EXAMPLE_ONLY\n```').invalid, true);
 
   // Valid fenced output wrapped in prose remains valid
   const validProseFenced = 'Here is the summary of items:\n```json\n{"items": ["a", "b"], "count": 2}\n```\nAll items verified.';

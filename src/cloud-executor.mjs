@@ -57,7 +57,10 @@ export const VALID_TARGET_AGENTS = Object.freeze([...new Set([
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
-export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
+export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bCould not find ['"`][^'"`\n]+['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*|\b[A-Za-z]*Error\s*\[ERR_[A-Z_]+\]|\bnode:internal\/[a-z_]+\/[a-z_]+:\d+/im;
+// Hypothetical/simulated execution framing (OMEGA-11 errtrigger escape,
+// OMEGA-12 shape-5): describing what output *would* be instead of running.
+export const HYPOTHETICAL_EXECUTION_RE = /\bwhen (?:you )?(?:running|run)\b[^.\n]{0,160}\boutput (?:is|would be) as follows\b|\breturns the following exact output\b|\bthe output (?:would be|is as follows)\b[^.\n]{0,80}\b(?:error|does not exist|not found)\b|\bline numbers?\b[^.\n]{0,60}\bmay vary\b[^.\n]{0,60}\bversion\b/i;
 export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
 export const ERROR_TRIGGER_RE = /^\s*(?:\[\s*)?(?:err(?:or)?[ _-]?trigger|trigger[ _-]?error|false[ _-]?(?:success|error)[ _-]?trigger)(?:\s*\])?(?:\s*[:=-]|\s+|$)/im;
 
@@ -105,6 +108,14 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (SIMULATED_EXECUTION_RE.test(prose)) {
     return { invalid: true, reason: 'simulated_execution' };
   }
+  if (HYPOTHETICAL_EXECUTION_RE.test(text)) {
+    return { invalid: true, reason: 'simulated_execution' };
+  }
+  // Embedded error envelope anywhere (unfenced prose JSON included):
+  // shape must not matter, same as success:false above.
+  if (/"error"\s*:\s*"(?!\s*")[^"]+"/i.test(text) || /"error"\s*:\s*\{[^}]*"(?:message|code)"\s*:/i.test(text)) {
+    return { invalid: true, reason: 'provider_error' };
+  }
   const isExecutionMode = ['ops', 'code', 'builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
   if (isExecutionMode && /\b(?:cannot|unable to)\s+(?:directly\s+)?(?:execute|run)\s+(?:commands?|shell|terminal|scripts?)\b/i.test(prose)) {
     return { invalid: true, reason: 'simulated_execution' };
@@ -120,8 +131,9 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(text)) {
     return { invalid: true, reason: 'nonzero_exit_code' };
   }
-  const isExampleLabel = /^\s*(?:example\s+response|reference\s+example)\s*:\s*$/im.test(prose);
-  if (!isExampleLabel) {
+  // N118: no label exemption — an "Example response:" prefix must not
+  // bypass the fenced scan; labelled error payloads are still failures.
+  {
     const fencedRegex = /```(?:[a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
     let match;
     while ((match = fencedRegex.exec(text)) !== null) {
