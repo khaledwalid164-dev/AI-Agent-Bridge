@@ -2562,10 +2562,18 @@ export class BridgeState extends OAuthState {
         for (const timer of dueTimers) {
           try {
             if (typeof this.onScheduledTimer !== 'function') {
-              // DOT-1: unknown timer kind — retain and defer, never
-              // silently delete work nobody handled.
-              this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_BASE_MS, timer.kind, timer.timer_key, timer.revision);
-              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'deferred', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key } }, Date.now());
+              // No handler is registered for any timer kind (the only
+              // kind ever created, client_plan, is handled by
+              // processClientAlarms reading client_plans.next_run_at,
+              // which reconcileAlarm already tracks as earliestPlan).
+              // Retaining + deferring such a row re-arms the alarm every
+              // 60s forever (Instinct measurement on 806cd88: 1,440
+              // alarm runs/day, ~20k rows read + 3-4k written daily for
+              // zero work). Delete it with an audit event instead;
+              // nothing handled it before, so no work is lost, and a
+              // due client_plan still fires via earliestPlan backoff.
+              this.ctx.storage.sql.exec('DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?', timer.kind, timer.timer_key, timer.revision);
+              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'deleted', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key } }, Date.now());
               continue;
             }
             await this.onScheduledTimer(timer, now);
