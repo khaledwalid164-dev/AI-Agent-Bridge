@@ -14,7 +14,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\b(?:xai-|r8_|hf_|pplx-)[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // N149
-    .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[API_KEY_REDACTED]') // round7 Stripe
+    .replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[API_KEY_REDACTED]') // round7 Stripe
     .replace(/\bwhsec_[A-Za-z0-9]{16,}\b/g, '[API_KEY_REDACTED]') // round7 Stripe webhook
     .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round7 GitLab
     .replace(/\bpypi-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round7 PyPI
@@ -64,7 +64,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bnfp_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Netlify
     .replace(/\bxaat-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Axiom
     .replace(/\bNR(?:AK|JS)-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 New Relic
-    .replace(/\brzp_(?:live|test)_[A-Za-z0-9]{16,}/g, '[API_KEY_REDACTED]') // round10 Razorpay
+    .replace(/\brzp_(?:live|test)_[A-Za-z0-9]{14,}/g, '[API_KEY_REDACTED]') // round10 Razorpay
     .replace(/\bFLWSECK(?:_TEST)?-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round10 Flutterwave
     .replace(/\bAPP_USR-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 MercadoPago
     .replace(/\bsb_secret_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Supabase secret key
@@ -91,7 +91,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bsk-helicone-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Helicone
     .replace(/\bglc_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Grafana Cloud
     .replace(/\bamzn\.mws\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Amazon MWS
-    .replace(/\bamzn1\.application-oa2-client\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Login with Amazon
+    .replace(/\bamzn1\.(?:application-oa2-client|oa2-cs\.v1)\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Login with Amazon
     .replace(/\bsk_[A-Za-z0-9]{16,}/g, '[API_KEY_REDACTED]') // round12 WorkOS/Clerk sk_ secret
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
@@ -312,6 +312,8 @@ export async function readBoundedTextBody(source, limit) {
   const reader = source?.body?.getReader?.();
   if (!reader) {
     if (typeof source?.text !== 'function') return '';
+    const declared = Number(source?.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > limit) throw tooLarge(); // round12 fallback cap precheck
     const text = await source.text();
     if (enc.encode(text).byteLength > limit) throw tooLarge();
     return text;
