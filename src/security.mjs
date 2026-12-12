@@ -55,6 +55,13 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bphc_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9b PostHog project key
     .replace(/\bxkeysib-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round9b Brevo
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[0-9a-f]{32}@/gi, '$1[REDACTED]@') // round9b Sentry-DSN-style key userinfo
+    .replace(/\bnfp_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Netlify
+    .replace(/\bxaat-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Axiom
+    .replace(/\bNR(?:AK|JS)-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 New Relic
+    .replace(/\brzp_(?:live|test)_[A-Za-z0-9]{16,}/g, '[API_KEY_REDACTED]') // round10 Razorpay
+    .replace(/\bFLWSECK(?:_TEST)?-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round10 Flutterwave
+    .replace(/\bAPP_USR-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 MercadoPago
+    .replace(/\bsb_secret_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Supabase secret key
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
