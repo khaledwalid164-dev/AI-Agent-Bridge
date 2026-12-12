@@ -220,7 +220,7 @@ test('same-class future deadline wakes exactly despite overdue sibling', async (
     rig.state.upsertScheduledTimer('test', 'timer-overdue', now - 3_600_000);
     rig.state.upsertScheduledTimer('test', 'timer-future', now + 25_000);
     await rig.state.reconcileAlarm(now, null, { force: true });
-    assert.ok(rig.alarmAt <= now + 20_000 && rig.alarmAt > now, `same-class future hidden: alarm in ${rig.alarmAt - now}ms`);
+    assert.equal(rig.alarmAt, now + 20_000, 'exact 20s future deadline, not an early wake');
   } finally {
     await Promise.allSettled(rig.pending);
     rig.db.close();
@@ -274,6 +274,104 @@ test('throwing timer defers, healthy timer clears, unsupported audited honestly'
     const audit = rig.db.prepare("SELECT detail FROM audit_events WHERE event_type='scheduled_timer_unknown' ORDER BY seq DESC LIMIT 1").get();
     assert.ok(audit && audit.detail.includes('discarded_unsupported'), `honest audit status, got ${audit?.detail}`);
     assert.ok(!audit.detail.includes('wakeup_served'));
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+// dot sign-off gap 1: real webSocketClose callback — rearm failure is
+// audited, not swallowed; successful disconnect re-arms and alarm()
+// drains the offline notice exactly once (stubbed transport).
+test('webSocketClose surfaces rearm failure; disconnect drain dedupes notice', async () => {
+  const rig = createRig();
+  const originalFetch = globalThis.fetch;
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.db.prepare(
+      `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, attempts, next_run_at, updated_at, reply_target, offline_deadline_at, offline_notice_attempts)
+       VALUES ('ws-notice', '{}', '{}', 'blocked', 0, ?, ?, 'telegram:12345', ?, 0)`,
+    ).run(now - 1000, now - 1000, now - 1000);
+    // Connected daemon fixture, then it disconnects.
+    let sockets = [{ close() {} }];
+    rig.ctx.getWebSockets = () => sockets;
+    rig.state.env = { TELEGRAM_BOT_TOKEN: 'test-token' };
+    let sends = 0;
+    globalThis.fetch = async () => { sends += 1; return Response.json({ ok: true, result: { message_id: sends } }); };
+
+    // Rejected setAlarm: failure must land in audit telemetry.
+    const realSetAlarm = rig.ctx.storage.setAlarm;
+    rig.ctx.storage.setAlarm = async () => { throw new Error('setAlarm rejected'); };
+    sockets = [];
+    rig.state.webSocketClose();
+    await Promise.allSettled(rig.pending);
+    const audit = rig.db.prepare("SELECT source, detail FROM audit_events WHERE event_type='alarm_rearm_error' ORDER BY seq DESC LIMIT 1").get();
+    assert.ok(audit && audit.source === 'webSocketClose' && audit.detail.includes('setAlarm rejected'), `rearm failure audited, got ${audit?.source} ${audit?.detail}`);
+
+    // Successful path: disconnect re-arms, alarm drains notice once.
+    rig.ctx.storage.setAlarm = realSetAlarm;
+    rig.state.webSocketClose();
+    await Promise.allSettled(rig.pending);
+    assert.ok(rig.alarmAt > now, 'disconnect re-armed the alarm');
+    await rig.state.alarm();
+    assert.equal(sends, 1, 'notice delivered once through alarm()');
+    await rig.state.alarm();
+    assert.equal(sends, 1, 'notice deduped on second alarm');
+    const row = rig.db.prepare("SELECT offline_notice_attempts, offline_notice_sent_at FROM jobs WHERE idempotency_key='ws-notice'").get();
+    assert.equal(row.offline_notice_attempts, 1);
+    assert.ok(row.offline_notice_sent_at != null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+// dot sign-off gap 2: overdue unclaimed-local row must not mask a newer
+// eligible failover deadline (updated_at + 20s) in the same selector.
+test('unclaimed-local overdue row does not mask newer failover deadline', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.state.env = { AI: { run: async () => ({ response: 'ok' }) } };
+    const insert = rig.db.prepare(
+      `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, attempts, updated_at, execution_plane, target_agent)
+       VALUES (?, '{}', '{"fallback":true}', 'queued', 0, ?, 'local-daemon', 'codex')`,
+    );
+    insert.run('unclaimed-overdue', now - 3_600_000);
+    insert.run('unclaimed-newer', now - 5_000); // failover due exactly now+15s
+    await rig.state.reconcileAlarm(now, null, { force: true });
+    assert.equal(rig.alarmAt, now + 15_000, 'newer failover deadline wakes exactly');
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+// dot sign-off gap 3: throttled client-plan service bound — a due plan
+// skipped by the 60s client-alarms throttle is processed on the next
+// unthrottled alarm; stated bound = throttle 60s + backoff 60s = 120s.
+test('throttled due client plan is served within stated 120s bound', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.db.prepare(`INSERT INTO client_plans (id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at)
+      VALUES ('plan-throttled','u','c','t','',60,?,'active',?,?)`).run(now - 1000, now, now);
+    // Client alarms ran 1s ago: this alarm must skip processing.
+    rig.db.prepare("INSERT INTO bridge_meta(key,value) VALUES('last_client_alarms_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .run(String(now - 1000));
+    await rig.state.alarm();
+    let plan = rig.db.prepare("SELECT last_run_at FROM client_plans WHERE id='plan-throttled'").get();
+    assert.equal(plan.last_run_at, null, 'throttle skips due plan this alarm');
+    // Next alarm after the 60s throttle window serves it (bound 120s
+    // including the 60s past-candidate backoff rearm).
+    rig.db.prepare("UPDATE bridge_meta SET value=? WHERE key='last_client_alarms_at'").run(String(Date.now() - 61_000));
+    await rig.state.alarm();
+    plan = rig.db.prepare("SELECT last_run_at, next_run_at FROM client_plans WHERE id='plan-throttled'").get();
+    assert.ok(plan.last_run_at != null && plan.next_run_at > plan.last_run_at, 'due plan eventually processed');
   } finally {
     await Promise.allSettled(rig.pending);
     rig.db.close();

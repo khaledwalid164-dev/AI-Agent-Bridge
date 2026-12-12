@@ -67,3 +67,19 @@ test('OpenClaw endpoints authenticate, dispatch idempotently, and parse skill ga
   assert.equal(unauth.status, 401);
   assert.deepEqual(parseSkillFrontmatterGating('---\nname: demo\ndescription: Example\nrequires:\n  bins:\n    - git\n  env: [TOKEN, REGION]\n---\nbody'), { name: 'demo', description: 'Example', requires: { bins: ['git'], env: ['TOKEN', 'REGION'] } });
 });
+
+// N110 tightening (Instinct review): OpenClaw chat never accepts the
+// daemon/internal shared secret; dedicated token wins when configured.
+test('OpenClaw chat rejects shared secret; dedicated token is sole credential', async () => {
+  const req = token => new Request('https://edge/v1/chat/completions', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  const env = { BRIDGE_MASTER_TOKEN: 'master-tok', CF_WEBHOOK_SHARED_SECRET: 'shared-tok', AI: { run: async () => ({ response: 'ok' }) } };
+  assert.equal((await handleOpenClawChatCompletions(req('shared-tok'), env)).status, 401, 'shared secret is not an external credential');
+  assert.equal((await handleOpenClawChatCompletions(req('master-tok'), env)).status, 200, 'master still works for existing clients');
+  const dedicatedEnv = { ...env, OPENCLAW_API_TOKEN: 'dedicated-tok' };
+  assert.equal((await handleOpenClawChatCompletions(req('master-tok'), dedicatedEnv)).status, 401, 'dedicated token replaces master');
+  assert.equal((await handleOpenClawChatCompletions(req('dedicated-tok'), dedicatedEnv)).status, 200);
+});

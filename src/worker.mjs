@@ -1313,7 +1313,17 @@ export class BridgeState extends OAuthState {
   webSocketClose() {
     // DOT-1: offline eligibility changes on disconnect; reconcile so
     // durable offline rows become actionable without waiting 6h.
-    this.ctx.waitUntil?.(this.reconcileAlarm(Date.now(), null, { force: true }).catch(() => {}));
+    // Rearm failures are surfaced in audit telemetry, never swallowed
+    // (dot sign-off gap on 8d4af13).
+    const rearm = this.reconcileAlarm(Date.now(), null, { force: true }).catch(err => {
+      try {
+        this.recordHopTelemetry(null, 'alarm_rearm_error', {
+          agent: 'bridge', status: 'error', source: 'webSocketClose',
+          extra: { message: String(err?.message ?? err).slice(0, 200) },
+        }, Date.now());
+      } catch {}
+    });
+    this.ctx.waitUntil?.(rearm);
   }
 
   activeDaemonSockets(now = Date.now()) {
@@ -1481,19 +1491,32 @@ export class BridgeState extends OAuthState {
     // dot checklist 2: same-class masking — a class MIN that is overdue
     // must not hide a future deadline in the SAME class. Query each
     // class's earliest FUTURE deadline separately and wake for it exactly.
-    const futureMin = (sql, ...params) => {
+    // Budget (dot sign-off): the extra future scan runs ONLY when that
+    // class's first MIN is already overdue; a future MIN is exact alone.
+    const futureMin = (classMin, sql, ...params) => {
+      if (classMin == null || Number(classMin) > now) return;
       const v = this.ctx.storage.sql.exec(sql, ...params).toArray()[0]?.v ?? null;
       if (v != null && Number(v) > now) immediate.push(Number(v));
     };
-    futureMin('SELECT MIN(due_ms) AS v FROM scheduled_timers WHERE due_ms>?', now);
-    futureMin("SELECT MIN(next_run_at) AS v FROM client_plans WHERE status='active' AND next_run_at>?", now);
-    futureMin('SELECT MIN(last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000) AS v FROM client_profiles WHERE digest_enabled=1 AND last_digest_at IS NOT NULL AND last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000>?', now);
+    futureMin(earliestTimer, 'SELECT MIN(due_ms) AS v FROM scheduled_timers WHERE due_ms>?', now);
+    futureMin(earliestPlan, "SELECT MIN(next_run_at) AS v FROM client_plans WHERE status='active' AND next_run_at>?", now);
+    futureMin(earliestDigest, 'SELECT MIN(last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000) AS v FROM client_profiles WHERE digest_enabled=1 AND last_digest_at IS NOT NULL AND last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000>?', now);
     if (offlineEligible) {
-      futureMin("SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?", now);
-      futureMin("SELECT MIN(next_run_at) AS v FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at>?", now);
+      futureMin(earliestOffline, "SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?", now);
+      futureMin(earliestNotice, "SELECT MIN(next_run_at) AS v FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at>?", now);
     }
     if (this.controlMode() === 'RUNNING') {
-      futureMin(`SELECT MIN(next_run_at) AS v FROM jobs WHERE status='retry_wait' AND next_run_at>? AND ${agentFilter} AND attempts<3`, now);
+      futureMin(earliestCloudRetry, `SELECT MIN(next_run_at) AS v FROM jobs WHERE status='retry_wait' AND next_run_at>? AND ${agentFilter} AND attempts<3`, now);
+      // Unclaimed-local failover (dot sign-off gap): deadline is
+      // updated_at + UNCLAIMED_LOCAL_FAILOVER_MS, so the future class
+      // minimum is over updated_at > now - failover window.
+      if (earliestUnclaimedLocal != null && Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS <= now) {
+        const v = this.ctx.storage.sql.exec(
+          `SELECT MIN(updated_at) AS v FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1) AND updated_at>?`,
+          now - UNCLAIMED_LOCAL_FAILOVER_MS,
+        ).toArray()[0]?.v ?? null;
+        if (v != null) immediate.push(Number(v) + UNCLAIMED_LOCAL_FAILOVER_MS);
+      }
     }
     let desired = Math.min(...immediate);
     if (backoffCandidates.length) {

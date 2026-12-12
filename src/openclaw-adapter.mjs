@@ -7,7 +7,13 @@ const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authoriza
 export async function handleOpenClawChatCompletions(request, env = {}, ctx = null, state = null) {
   if (request.method !== 'POST') return json({ error: { message: 'Method not allowed', type: 'invalid_request_error' } }, 405);
   const token = bearer(request);
-  if (![env.BRIDGE_MASTER_TOKEN, env.CF_WEBHOOK_SHARED_SECRET].some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(token, secret.trim()))) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
+  // N110 tightening (Instinct review): the daemon/internal shared
+  // secret is never an external API credential. A dedicated
+  // OPENCLAW_API_TOKEN, when configured, is the only accepted token;
+  // otherwise the master token alone (existing clients), never dual.
+  const dedicated = typeof env.OPENCLAW_API_TOKEN === 'string' ? env.OPENCLAW_API_TOKEN.trim() : '';
+  const accepted = dedicated || (typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '');
+  if (!accepted || !timingSafeEqual(token, accepted)) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
   let body;
   try { body = await request.json(); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
   if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.some(m => !m || typeof m.role !== 'string' || typeof m.content !== 'string')) return json({ error: { message: 'messages must be a non-empty array of role/content objects', type: 'invalid_request_error' } }, 400);
