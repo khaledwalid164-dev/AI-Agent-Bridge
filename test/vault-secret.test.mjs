@@ -5,7 +5,7 @@ import { readVaultSecret, readVaultSecrets } from '../scripts/lib/vault-secret.m
 test('DPAPI helper prefers an already injected process value', () => {
   let spawned = false;
   const value = readVaultSecret('BRIDGE_MASTER_TOKEN', {
-    env: { BRIDGE_SECRET: 'test-secret-in-memory' },
+    env: { BRIDGE_MASTER_TOKEN: 'test-secret-in-memory' },
     platform: 'win32',
     spawnSyncImpl: () => { spawned = true; throw new Error('should not spawn'); },
   });
@@ -33,12 +33,11 @@ test('DPAPI helper fails closed off Windows when the key is not injected', () =>
   assert.throws(() => readVaultSecret('BRIDGE_MASTER_TOKEN', { env: {}, platform: 'linux' }), /DPAPI vault access is available on Windows only/);
 });
 
-test('readVaultSecret accepts explicit fallback via BRIDGE_SECRET env without disk plaintext secret files', () => {
-  const value = readVaultSecret('BRIDGE_MASTER_TOKEN', {
+test('N133 readVaultSecret has no BRIDGE_SECRET alias: exact name only, fails closed', () => {
+  assert.throws(() => readVaultSecret('BRIDGE_MASTER_TOKEN', {
     env: { BRIDGE_SECRET: 'memory-only-token' },
     platform: 'linux',
-  });
-  assert.equal(value, 'memory-only-token');
+  }), /BRIDGE_MASTER_TOKEN is not set/);
 });
 
 test('readVaultSecrets returns only configured DPAPI keys and embeds validated keys inside -Command script without trailing args', () => {

@@ -26,7 +26,7 @@ test('mesh provider rejects URL host substitution before making a request', asyn
 test('mesh failure text redacts newly supported provider secrets', async () => {
   const tokenFixture = ['mistral', 'sample', 'key', '000000'].join('-');
   await assert.rejects(invokeOpenAiMeshProvider('mistral', {
-    task: 'hello', env: { MISTRAL_API_KEY: tokenFixture },
+    task: 'hello', env: { MISTRAL_API_KEY: tokenFixture, MESH_ALLOW_UNKNOWN_COST_PROVIDERS: 'mistral' }, // N139 explicit unknown-cost opt-in
     fetchImpl: async () => Response.json({ error: `rejected ${tokenFixture}` }, { status: 401 }),
   }), error => {
     assert.equal(String(error.message).includes(tokenFixture), false);

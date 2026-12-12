@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readVaultSecret } from '../scripts/lib/vault-secret.mjs';
+import { readDaemonSecret } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 
@@ -171,7 +171,7 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
 
 export async function readBridgeSecret({ env = process.env, platform = process.platform } = {}) {
   try {
-    return readVaultSecret('BRIDGE_MASTER_TOKEN', { env, platform });
+    return readDaemonSecret({ env, platform }); // N133 daemon surface
   } catch {
     throw new Error('Bridge secret is unavailable from process environment or DPAPI vault');
   }

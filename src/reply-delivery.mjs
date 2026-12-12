@@ -245,12 +245,13 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const endpoint = assertPublicUrl(env.INSTINCT_EMAIL_WEBHOOK);
       const serialized = JSON.stringify({ reply_target: replyTarget.replace(/^(?:email|outlook|gmail):/i, '').slice(0, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider });
       const headers = { 'content-type': 'application/json' };
-      const hmacSecret = String(env.CF_HMAC_SECRET || env.CF_WEBHOOK_SHARED_SECRET || '').trim();
-      if (hmacSecret) {
-        const timestamp = String(Math.floor(Date.now() / 1000));
-        headers['x-bridge-timestamp'] = timestamp;
-        headers['x-bridge-signature'] = await hmacSha256Hex(hmacSecret, `${timestamp}.${serialized}`);
-      }
+      // N133/N134: sign only with the HMAC-surface secret; the daemon
+      // secret is never a signing key and unsigned delivery is refused.
+      const hmacSecret = String(env.CF_HMAC_SECRET || '').trim();
+      if (!hmacSecret) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'missing_hmac_secret' }; }
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      headers['x-bridge-timestamp'] = timestamp;
+      headers['x-bridge-signature'] = await hmacSha256Hex(hmacSecret, `${timestamp}.${serialized}`);
       const res = await safeFetch(endpoint, { method: 'POST', headers, body: serialized });
       record(res.ok);
       return { delivered: res.ok, channel: 'email', provider: auditProvider, status: res.status };

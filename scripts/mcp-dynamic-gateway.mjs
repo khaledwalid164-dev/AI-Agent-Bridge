@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readVaultSecret } from './lib/vault-secret.mjs';
+import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,7 +88,7 @@ export function searchCatalog(catalog, query = '', limit = 5) {
 }
 
 async function readBridgeSecret() {
-  return readVaultSecret('BRIDGE_MASTER_TOKEN');
+  return readDaemonSecret(); // N133: /mcp accepts daemon/shared or OAuth, never master
 }
 
 export const GATEWAY_BRIDGE_ALLOWLIST = new Set([

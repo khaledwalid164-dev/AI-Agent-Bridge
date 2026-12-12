@@ -108,7 +108,8 @@ test('Outlook forwarder classifies, signs the ingress HMAC, and accepts HTTPS or
   await forwardOutlookAlert(payload, { secret: 'fixture-secret', endpoint: 'http://127.0.0.1:8787/inbox', request: async (url, init) => { forwarded = { url, init }; return Response.json({ deduped: true }); } });
   assert.equal(forwarded.url, 'http://127.0.0.1:8787/inbox');
   await assert.rejects(forwardOutlookAlert(payload, { secret: 'fixture-secret', endpoint: 'http://example.com/inbox' }), /HTTPS or loopback/);
-  assert.equal(await resolveOutlookWebhookSecret({ env: { BRIDGE_SECRET: 'fixture-secret' } }), 'fixture-secret');
+  await assert.rejects(resolveOutlookWebhookSecret({ env: { BRIDGE_SECRET: 'fixture-secret' } }), /CF_HMAC_SECRET/); // N133 no daemon/shared alias
+  assert.equal(await resolveOutlookWebhookSecret({ env: { CF_HMAC_SECRET: 'fixture-secret' } }), 'fixture-secret');
   assert.equal((await resolveOutlookWebhookSecret({ env: { CF_HMAC_SECRET_FILE: 'E:\\vault\\cf-hmac', BRIDGE_SECRET: '', CF_HMAC_SECRET: '' }, read: async () => 'vault-secret' })), 'vault-secret');
 });
 

@@ -9,6 +9,7 @@ import { runCloudExecutionForJob } from '../src/mcp.mjs';
 
 const BRIDGE_SECRET = 'omega-test-secret';
 const HMAC_SECRET = 'omega-independent-hmac-secret';
+const MASTER_SECRET = 'omega-hardening-master-secret'; // N134 admin surface
 
 function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected = 0, extraEnv = {}) {
   const jobs = new Map();
@@ -165,6 +166,7 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
 
   return {
     CF_WEBHOOK_SHARED_SECRET: BRIDGE_SECRET,
+    BRIDGE_MASTER_TOKEN: MASTER_SECRET,
     CF_HMAC_SECRET: HMAC_SECRET,
     MAX_QUEUED_JOBS: '50',
     ...extraEnv,
@@ -337,7 +339,7 @@ test('6. POST /admin/purge-jobs records immutable audit_events entry visible in 
   await callMcp(env, 'bridge_dispatch', { idempotency_key: 'purge-me-1', task: 'temp' });
   const purgeRes = await handleIngress(new Request('https://bridge.test/admin/purge-jobs', {
     method: 'POST',
-    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${MASTER_SECRET}`, 'content-type': 'application/json' },
     body: JSON.stringify({ statuses: ['queued'] }),
   }), env);
   assert.equal(purgeRes.status, 200);
@@ -472,7 +474,7 @@ test('11. purge-jobs supports singular status/prefix filters and ctx.waitUntil d
   await callMcp(env, 'bridge_dispatch', { idempotency_key: 'keep-1', task: 'b', target_agent: 'codex' });
   const purgeRes = await handleIngress(new Request('https://bridge.test/admin/purge-jobs', {
     method: 'POST',
-    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${MASTER_SECRET}`, 'content-type': 'application/json' },
     body: JSON.stringify({ status: 'queued', prefix: 'temp-' }),
   }), env);
   assert.equal(purgeRes.status, 200);
@@ -576,7 +578,7 @@ test('14. bridge_audit_list MCP tool and GET /admin/audits paginate >5 audit_eve
   }
   await handleIngress(new Request('https://bridge.test/admin/purge-jobs', {
     method: 'POST',
-    headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${MASTER_SECRET}`, 'content-type': 'application/json' },
     body: JSON.stringify({ status: 'queued', prefix: 'aud-job-1' }),
   }), env);
 
@@ -584,7 +586,7 @@ test('14. bridge_audit_list MCP tool and GET /admin/audits paginate >5 audit_eve
   assert.equal(unauthRest.status, 401);
 
   const restPage1 = await handleIngress(new Request('https://bridge.test/admin/audits?limit=5&offset=0', {
-    headers: { authorization: `Bearer ${BRIDGE_SECRET}` },
+    headers: { authorization: `Bearer ${MASTER_SECRET}` },
   }), env);
   assert.equal(restPage1.status, 200);
   const rp1 = await restPage1.json();

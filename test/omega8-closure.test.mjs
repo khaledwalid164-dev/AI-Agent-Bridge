@@ -47,7 +47,7 @@ test('OMEGA-8 F33: daemon and Workers AI reject plaintext secret file configurat
 test('OMEGA-8 F33: environment secret can be injected in memory without reading a file', async () => {
   let authorization = '';
   const output = await runWorkersAi('test task', {
-    env: { BRIDGE_SECRET: 'memory-only-test-secret', BRIDGE_SECRET_FILE: 'E:\\legacy\\ignored.txt' },
+    env: { BRIDGE_DAEMON_SECRET: 'memory-only-test-secret', BRIDGE_SECRET_FILE: 'E:\\legacy\\ignored.txt' }, // N133 daemon surface name
     platform: 'linux',
     fetch: async (_url, init) => {
       authorization = init.headers.authorization;

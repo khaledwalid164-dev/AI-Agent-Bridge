@@ -50,6 +50,7 @@ const ORIGIN = 'https://bridge.test';
 const REDIRECT_URI = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const DAEMON_SECRET = 'omega4-daemon-secret-value';
 const HMAC_SECRET = 'omega4-independent-hmac-secret-value';
+const MASTER_SECRET = 'omega4-master-fixture'; // N134 admin surface
 const OWNER_PIN = 'omega4-dedicated-owner-pin';
 
 function createRealDurableObjectEnv(extraEnv = {}) {
@@ -113,6 +114,7 @@ function createRealDurableObjectEnv(extraEnv = {}) {
 
   const env = {
     CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET,
+    BRIDGE_MASTER_TOKEN: MASTER_SECRET,
     CF_HMAC_SECRET: HMAC_SECRET,
     CF_OAUTH_OWNER_PIN: OWNER_PIN,
     ...extraEnv,
@@ -900,7 +902,7 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
     }
 
     // Empty POST /admin/purge-jobs is rejected instead of wiping all jobs
-    const emptyPurge = await rig.postJson('/admin/purge-jobs', {}, { authorization: `Bearer ${DAEMON_SECRET}` });
+    const emptyPurge = await rig.postJson('/admin/purge-jobs', {}, { authorization: `Bearer ${MASTER_SECRET}` });
     assert.equal(emptyPurge.status, 400);
 
     // Fuzz listJobs / listAudits extreme values without SQLITE_MISMATCH or primitive error
@@ -1102,7 +1104,7 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
 
     const emptyPrefixPurge = await callIsolated('/admin/purge-jobs', {
       method: 'POST',
-      headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${MASTER_SECRET}`, 'content-type': 'application/json' },
       body: JSON.stringify({ prefixes: [''] }),
     });
     assert.equal(emptyPrefixPurge.status, 200);
@@ -1145,13 +1147,13 @@ test('Notion verification handshake stores single-use token only during active s
     assert.equal(unauth.status, 401);
     const readOnce = await rig.call('/admin/notion-verification', {
       method: 'POST',
-      headers: { authorization: `Bearer ${DAEMON_SECRET}` },
+      headers: { authorization: `Bearer ${MASTER_SECRET}` },
     });
     assert.equal(readOnce.status, 200);
     assert.equal((await readOnce.json()).verification_token, challengeToken);
     const replay = await rig.call('/admin/notion-verification', {
       method: 'POST',
-      headers: { authorization: `Bearer ${DAEMON_SECRET}` },
+      headers: { authorization: `Bearer ${MASTER_SECRET}` },
     });
     assert.equal(replay.status, 404);
   } finally {

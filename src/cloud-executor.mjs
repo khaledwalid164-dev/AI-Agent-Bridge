@@ -1,5 +1,5 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
-import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetchOpenAlexContext, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
+import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetchOpenAlexContext, isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_ERROR_CHARS = 2048;
@@ -179,6 +179,7 @@ async function runWorkersAiDirect({ env, task, startedAt, messages = null, signa
 
 function isMeshProviderEnabled(cfg, env = {}) {
   if (!cfg) return false;
+  if (!isMeshProviderCostAllowed(cfg.id, env)) return false; // N139
   if (typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim()) return true;
   return Boolean(cfg.allowKeyless && cfg.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
 }
@@ -298,7 +299,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     try {
       const operation = (async () => {
         if (provider === 'gemini') return { ...(await executeAntigravityCloud({ prompt: advisorMessages.map(m => `${m.role}: ${m.content}`).join('\n\n'), mode: job.mode || 'council', env, fetchImpl: councilFetch })), provider: 'gemini' };
-        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), messages: advisorMessages, totalBudgetMs: councilTimeoutMs, timeoutMs: councilTimeoutMs, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal, healthMap, onProviderAttempt });
+        if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), allowFallbackProviders: true, messages: advisorMessages, totalBudgetMs: councilTimeoutMs, timeoutMs: councilTimeoutMs, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal, healthMap, onProviderAttempt });
         return runWorkersAiDirect({ env, task: job.task, startedAt, messages: advisorMessages, signal: controller.signal });
       })();
       return await Promise.race([operation, new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason || new Error('Council provider timed out')), { once: true }))]);
@@ -397,7 +398,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
     try {
       const mode = route.taskClass === 'council' ? 'council' : job.mode || 'router';
       const interactive = !['research', 'council'].includes(String(mode).toLowerCase()) && route.taskClass !== 'council';
-      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), allowFallbackProviders: true, messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
       return mesh;
     } catch (error) {
       meshError = error;

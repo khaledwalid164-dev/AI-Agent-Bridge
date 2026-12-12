@@ -26,6 +26,7 @@ const REDIRECT_URI = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const OWNER_PIN = 'residual-test-owner-pin';
 const DAEMON_SECRET = 'residual-test-daemon-secret';
 const HMAC_SECRET = 'residual-test-hmac-secret';
+const MASTER_SECRET = 'residual-master-fixture'; // N134
 
 function fixture(extraEnv = {}) {
   const db = new DatabaseSync(':memory:');
@@ -39,7 +40,7 @@ function fixture(extraEnv = {}) {
     const result = stmt.run(...params); return { rowsWritten: Number(result.changes ?? 0), toArray: () => [] };
   };
   const ctx = { waitUntil() {}, getWebSockets: () => [], storage: { sql: { exec }, transactionSync(fn) { if (txDepth) return fn(); txDepth++; db.exec('BEGIN IMMEDIATE'); try { const out = fn(); db.exec('COMMIT'); return out; } catch (err) { db.exec('ROLLBACK'); throw err; } finally { txDepth--; } }, async getAlarm() { return alarmAt; }, async setAlarm(value) { alarmAt = value; } } };
-  const env = { CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET, CF_HMAC_SECRET: HMAC_SECRET, CF_OAUTH_OWNER_PIN: OWNER_PIN, ...extraEnv };
+  const env = { CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET, BRIDGE_MASTER_TOKEN: MASTER_SECRET, CF_HMAC_SECRET: HMAC_SECRET, CF_OAUTH_OWNER_PIN: OWNER_PIN, ...extraEnv };
   const state = new BridgeState(ctx, env);
   env.BRIDGE_STATE = { getByName: () => state };
   const call = (path, init = {}) => handleIngress(new Request(/^https?:/.test(path) ? path : `${ORIGIN}${path}`, init), env);
@@ -136,7 +137,9 @@ test('purgeJobs confirmAll purges all statuses while unfiltered admin route is g
       f.state.dispatchEvent(key, 'test', { task: key }, { mode: 'router', task: key });
       if (status !== 'queued') f.db.prepare('UPDATE jobs SET status=? WHERE idempotency_key=?').run(status, key);
     }
-    const denied = await f.postJson('/admin/purge-jobs', {}, { authorization: `Bearer ${DAEMON_SECRET}` });
+    const daemonDenied = await f.postJson('/admin/purge-jobs', {}, { authorization: `Bearer ${DAEMON_SECRET}` });
+    assert.equal(daemonDenied.status, 401); // N134 daemon cannot purge
+    const denied = await f.postJson('/admin/purge-jobs', {}, { authorization: `Bearer ${MASTER_SECRET}` });
     assert.equal(denied.status, 400);
     const result = f.state.purgeJobs({ confirmAll: true, actor: 'residual-test' });
     assert.equal(result.purged, 3);

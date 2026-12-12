@@ -15,7 +15,7 @@ import {
 } from './lib/self-heal-controller.mjs';
 import { lintSkillsDirectory } from './bridge-doctor.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
-import { readVaultSecret } from './lib/vault-secret.mjs';
+import { readDaemonSecret } from './lib/vault-secret.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WINDOWS_ROOT = 'E:\\AI-Workspace';
@@ -80,7 +80,7 @@ async function getDaemonTaskState() {
 async function probeBridgeDaemonStatus() {
   if (process.platform !== 'win32') return { ok: true, skipped: true };
   let secret;
-  try { secret = readVaultSecret('BRIDGE_MASTER_TOKEN'); }
+  try { secret = readDaemonSecret(); } // N133 daemon surface (/mcp)
   catch { return { ok: false, reason: 'dpapi_secret_unavailable' }; }
   try {
     const response = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {

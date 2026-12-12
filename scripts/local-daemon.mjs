@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readVaultSecret } from './lib/vault-secret.mjs';
+import { createHash } from 'node:crypto';
+import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { formatBridgeJobTask, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 
@@ -251,7 +252,9 @@ export async function processOne(secret, options = {}) {
   if (!safeName || safeName === '.' || safeName === '..') safeName = 'job_output';
   const finalFile = path.join(resolvedOutDir, `${safeName}.md`);
   const useAtomicPending = ok && !options.writeFile;
-  const pendingFile = useAtomicPending ? `${finalFile}.${job.lease_token ?? 'none'}.pending` : finalFile;
+  // N135: never write the lease token into an on-disk filename.
+  const pendingTag = createHash('sha256').update(String(job.lease_token ?? 'none')).digest('hex').slice(0, 16);
+  const pendingFile = useAtomicPending ? `${finalFile}.${pendingTag}.pending` : finalFile;
   if (ok) {
     try {
       await makeDir(resolvedOutDir, { recursive: true });
@@ -355,7 +358,7 @@ async function main() {
       return true;
     }).join(path.delimiter);
   }
-  const secret = readVaultSecret('BRIDGE_MASTER_TOKEN');
+  const secret = readDaemonSecret(); // N133 daemon surface
   await log('daemon started (v3.0 hibernating-ws + 60s safety fallback)');
 
   const wsUrl = endpoint.replace(/^http/i, 'ws') + '/ws/daemon';

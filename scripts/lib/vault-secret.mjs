@@ -2,14 +2,25 @@ import { spawnSync } from 'node:child_process';
 
 const VAULT_READER = 'E:\\AI-Workspace\\scripts\\use-vault-secret.ps1';
 
+// N133: one credential per surface, exact names only — no aliases.
+// The daemon/shared credential's Worker env name is
+// CF_WEBHOOK_SHARED_SECRET; its vault/env name on operator machines is
+// BRIDGE_DAEMON_SECRET. They are the same surface credential, resolved
+// only through readDaemonSecret(). BRIDGE_SECRET is not a credential
+// name anymore and is never read as one.
+export const CREDENTIAL_SURFACES = Object.freeze({
+  daemon: Object.freeze({ vaultName: 'BRIDGE_DAEMON_SECRET', envNames: Object.freeze(['CF_WEBHOOK_SHARED_SECRET', 'BRIDGE_DAEMON_SECRET']) }),
+  master: Object.freeze({ vaultName: 'BRIDGE_MASTER_TOKEN', envNames: Object.freeze(['BRIDGE_MASTER_TOKEN']) }),
+  hmac: Object.freeze({ vaultName: 'CF_HMAC_SECRET', envNames: Object.freeze(['CF_HMAC_SECRET']) }),
+});
+
 /** Read a DPAPI-backed key into process memory. Values are never sent to console output. */
 export function readVaultSecret(name, {
   env = process.env,
   platform = process.platform,
   spawnSyncImpl = spawnSync,
 } = {}) {
-  const envName = name === 'BRIDGE_MASTER_TOKEN' ? 'BRIDGE_SECRET' : name;
-  const configured = env[envName] || env[name];
+  const configured = env[name];
   if (typeof configured === 'string' && configured.trim()) return configured.trim();
   if (platform !== 'win32') throw new Error(`${name} is not set; DPAPI vault access is available on Windows only`);
 
@@ -41,8 +52,7 @@ export function readVaultSecrets(names, {
   const result = {};
   const missing = [];
   for (const name of names) {
-    const envName = name === 'BRIDGE_MASTER_TOKEN' ? 'BRIDGE_SECRET' : name;
-    const configured = env[envName] || env[name];
+    const configured = env[name];
     if (typeof configured === 'string' && configured.trim()) {
       result[name] = configured.trim();
     } else {
@@ -87,3 +97,21 @@ export function readVaultSecrets(names, {
   }
   return result;
 }
+
+function readSurfaceSecret(surface, { env = process.env, platform = process.platform, spawnSyncImpl = spawnSync } = {}) {
+  const cfg = CREDENTIAL_SURFACES[surface];
+  for (const envName of cfg.envNames) {
+    const configured = env[envName];
+    if (typeof configured === 'string' && configured.trim()) return configured.trim();
+  }
+  // Vault lookup by the surface's exact vault name; env is cleared for
+  // that name so a stray same-named value cannot shadow the check above.
+  return readVaultSecret(cfg.vaultName, { env: { ...env, [cfg.vaultName]: '' }, platform, spawnSyncImpl });
+}
+
+/** Daemon/shared surface: /jobs/*, /ws/daemon, /ai/complete, /mcp static. */
+export function readDaemonSecret(options = {}) { return readSurfaceSecret('daemon', options); }
+/** Operator surface: master-only routes (/chat/sync, /admin/*, analytics). */
+export function readMasterToken(options = {}) { return readSurfaceSecret('master', options); }
+/** Webhook HMAC surface: /inbox, /email/* signing. Never a bearer. */
+export function readHmacSecret(options = {}) { return readSurfaceSecret('hmac', options); }

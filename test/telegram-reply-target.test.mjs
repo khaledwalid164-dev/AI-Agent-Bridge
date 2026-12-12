@@ -130,7 +130,7 @@ test('email reply target posts only to the configured public Instinct webhook an
   const events = [];
   globalThis.fetch = async (url, init) => { request = { url: String(url), body: JSON.parse(init.body) }; return Response.json({ accepted: true }); };
   try {
-    const result = await deliverReplyTarget({ env: { INSTINCT_EMAIL_WEBHOOK: 'https://mail.example.test/reply' }, replyTarget: 'email:user@example.test', idempotencyKey: 'email-job', taskSummary: 'task', resultSummary: 'done', ok: true, state: { recordHopTelemetry: (...args) => events.push(args) } });
+    const result = await deliverReplyTarget({ env: { INSTINCT_EMAIL_WEBHOOK: 'https://mail.example.test/reply', CF_HMAC_SECRET: 'reply-hmac-fixture' }, replyTarget: 'email:user@example.test', idempotencyKey: 'email-job', taskSummary: 'task', resultSummary: 'done', ok: true, state: { recordHopTelemetry: (...args) => events.push(args) } });
     assert.equal(result.delivered, true);
     assert.equal(result.provider, 'gmail');
     assert.equal(request.url, 'https://mail.example.test/reply');
@@ -139,7 +139,7 @@ test('email reply target posts only to the configured public Instinct webhook an
     assert.equal(events[0][2].agent, 'gmail');
     const unconfigured = await deliverReplyTarget({ env: {}, replyTarget: 'email:user@example.test', idempotencyKey: 'no-mail', taskSummary: '', resultSummary: '', ok: true });
     assert.equal(unconfigured.error, 'unconfigured');
-    const blocked = await deliverReplyTarget({ env: { INSTINCT_EMAIL_WEBHOOK: 'https://127.0.0.1/hook' }, replyTarget: 'email:user@example.test', idempotencyKey: 'ssrf', taskSummary: '', resultSummary: '', ok: true });
+    const blocked = await deliverReplyTarget({ env: { INSTINCT_EMAIL_WEBHOOK: 'https://127.0.0.1/hook', CF_HMAC_SECRET: 'reply-hmac-fixture' }, replyTarget: 'email:user@example.test', idempotencyKey: 'ssrf', taskSummary: '', resultSummary: '', ok: true });
     assert.equal(blocked.delivered, false);
   } finally { globalThis.fetch = originalFetch; }
 });

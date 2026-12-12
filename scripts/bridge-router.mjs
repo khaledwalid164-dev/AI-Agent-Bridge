@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
-import { readVaultSecret } from './lib/vault-secret.mjs';
+import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 
@@ -82,9 +82,10 @@ export async function runLocalLlm(task, options = {}) {
 
 export async function runWorkersAi(task, options = {}) {
   const runtimeEnv = options.env ?? process.env;
-  let secret = options.secret ?? runtimeEnv.BRIDGE_SECRET ?? '';
+  let secret = options.secret ?? '';
   if (!secret) {
-    try { secret = readVaultSecret('BRIDGE_MASTER_TOKEN', { env: runtimeEnv, platform: options.platform ?? process.platform }); } catch {}
+    // N133: /ai/complete is daemon-surface only.
+    try { secret = readDaemonSecret({ env: runtimeEnv, platform: options.platform ?? process.platform }); } catch {}
   }
   if (!secret) throw new Error('workers-ai bridge secret is not configured');
   const request = options.fetch ?? fetch;

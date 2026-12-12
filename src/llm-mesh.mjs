@@ -7,9 +7,21 @@ export const BLOCKED_PAID_OR_EXCLUDED_PROVIDERS = Object.freeze([
   'openrouter',
 ]);
 
+// N139: a provider is $0 only when its config asserts a free tier.
+// Unknown-cost providers are excluded by default; an operator may
+// opt specific ones in by name via MESH_ALLOW_UNKNOWN_COST_PROVIDERS
+// (comma-separated ids, or '*'), accepting the cost risk explicitly.
+export function isMeshProviderCostAllowed(providerId, env = {}) {
+  const cfg = MESH_PROVIDER_CONFIGS[providerId];
+  if (!cfg) return false;
+  if (cfg.costTier === 'free') return true;
+  const optIn = String(env?.MESH_ALLOW_UNKNOWN_COST_PROVIDERS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  return optIn.includes('*') || optIn.includes(String(providerId).toLowerCase());
+}
+
 export const MESH_PROVIDER_CONFIGS = Object.freeze({
   zai: Object.freeze({
-    id: 'zai',
+    id: 'zai', costTier: 'free',
     envKey: 'ZAI_API_KEY',
     allowedHost: 'api.z.ai',
     endpoint: 'https://api.z.ai/api/paas/v4/chat/completions',
@@ -23,7 +35,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 45_000,
   }),
   'nvidia-nim': Object.freeze({
-    id: 'nvidia-nim',
+    id: 'nvidia-nim', costTier: 'free',
     envKey: 'NVIDIA_NIM_API_KEY',
     allowedHost: 'integrate.api.nvidia.com',
     endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
@@ -36,7 +48,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 60_000,
   }),
   sambanova: Object.freeze({
-    id: 'sambanova',
+    id: 'sambanova', costTier: 'free',
     envKey: 'SAMBANOVA_API_KEY',
     allowedHost: 'api.sambanova.ai',
     endpoint: 'https://api.sambanova.ai/v1/chat/completions',
@@ -49,7 +61,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 45_000,
   }),
   cohere: Object.freeze({
-    id: 'cohere',
+    id: 'cohere', costTier: 'free',
     envKey: 'COHERE_API_KEY',
     allowedHost: 'api.cohere.ai',
     endpoint: 'https://api.cohere.ai/compatibility/v1/chat/completions',
@@ -62,7 +74,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 45_000,
   }),
   groq: Object.freeze({
-    id: 'groq',
+    id: 'groq', costTier: 'free',
     envKey: 'GROQ_API_KEY',
     allowedHost: 'api.groq.com',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
@@ -75,7 +87,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 30_000,
   }),
   ovhcloud: Object.freeze({
-    id: 'ovhcloud',
+    id: 'ovhcloud', costTier: 'free',
     envKey: 'OVHCLOUD_API_KEY',
     allowKeyless: true,
     keylessFlag: 'ENABLE_OVHCLOUD_KEYLESS',
@@ -90,7 +102,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 45_000,
   }),
   llm7: Object.freeze({
-    id: 'llm7',
+    id: 'llm7', costTier: 'free',
     envKey: 'LLM7_API_KEY',
     allowKeyless: true,
     keylessFlag: 'ENABLE_LLM7_KEYLESS',
@@ -105,7 +117,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 45_000,
   }),
   siliconflow: Object.freeze({
-    id: 'siliconflow',
+    id: 'siliconflow', costTier: 'unknown',
     envKey: 'SILICONFLOW_API_KEY',
     allowedHost: 'api.siliconflow.com',
     endpoint: 'https://api.siliconflow.com/v1/chat/completions',
@@ -118,7 +130,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     timeoutMs: 45_000,
   }),
   modelscope: Object.freeze({
-    id: 'modelscope',
+    id: 'modelscope', costTier: 'unknown',
     envKey: 'MODELSCOPE_API_KEY',
     allowedHost: 'api-inference.modelscope.cn',
     endpoint: 'https://api-inference.modelscope.cn/v1/chat/completions',
@@ -130,17 +142,17 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     }),
     timeoutMs: 45_000,
   }),
-  mistral: Object.freeze({ id: 'mistral', envKey: 'MISTRAL_API_KEY', allowedHost: 'api.mistral.ai', endpoint: 'https://api.mistral.ai/v1/chat/completions', modelsUrl: 'https://api.mistral.ai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['mistral-small-latest']), coding: Object.freeze(['codestral-latest', 'mistral-small-latest']), reasoning: Object.freeze(['magistral-small-latest', 'mistral-small-latest']) }), timeoutMs: 45_000 }),
-  huggingface: Object.freeze({ id: 'huggingface', envKey: 'HF_TOKEN', allowedHost: 'router.huggingface.co', endpoint: 'https://router.huggingface.co/v1/chat/completions', modelsUrl: 'https://router.huggingface.co/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['meta-llama/Llama-3.3-70B-Instruct']), coding: Object.freeze(['Qwen/Qwen2.5-Coder-32B-Instruct']), reasoning: Object.freeze(['deepseek-ai/DeepSeek-R1']) }), timeoutMs: 60_000 }),
-  ollama: Object.freeze({ id: 'ollama', envKey: 'OLLAMA_API_KEY', allowedHost: 'ollama.com', endpoint: 'https://ollama.com/v1/chat/completions', modelsUrl: 'https://ollama.com/api/tags', defaultModels: Object.freeze({ text: Object.freeze(['gpt-oss:20b']), coding: Object.freeze(['qwen2.5-coder:32b']), reasoning: Object.freeze(['deepseek-r1:70b']) }), timeoutMs: 60_000 }),
-  routeway: Object.freeze({ id: 'routeway', envKey: 'ROUTEWAY_API_KEY', allowedHost: 'api.routeway.ai', endpoint: 'https://api.routeway.ai/v1/chat/completions', modelsUrl: 'https://api.routeway.ai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  bazaarlink: Object.freeze({ id: 'bazaarlink', envKey: 'BAZAARLINK_API_KEY', allowedHost: 'bazaarlink.ai', endpoint: 'https://bazaarlink.ai/api/v1/chat/completions', modelsUrl: 'https://bazaarlink.ai/api/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  orcarouter: Object.freeze({ id: 'orcarouter', envKey: 'ORCAROUTER_API_KEY', allowedHost: 'api.orcarouter.ai', endpoint: 'https://api.orcarouter.ai/v1/chat/completions', modelsUrl: 'https://api.orcarouter.ai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  unorouter: Object.freeze({ id: 'unorouter', envKey: 'UNOROUTER_API_KEY', allowedHost: 'api.unorouter.com', endpoint: 'https://api.unorouter.com/v1/chat/completions', modelsUrl: 'https://api.unorouter.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  agnes: Object.freeze({ id: 'agnes', envKey: 'AGNES_API_KEY', allowedHost: 'apihub.agnes-ai.com', endpoint: 'https://apihub.agnes-ai.com/v1/chat/completions', modelsUrl: 'https://apihub.agnes-ai.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  longcat: Object.freeze({ id: 'longcat', envKey: 'LONGCAT_API_KEY', allowedHost: 'api.longcat.chat', endpoint: 'https://api.longcat.chat/openai/v1/chat/completions', modelsUrl: 'https://api.longcat.chat/openai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['LongCat-Flash-Chat']), coding: Object.freeze(['LongCat-Flash-Thinking']), reasoning: Object.freeze(['LongCat-Flash-Thinking']) }), timeoutMs: 60_000 }),
-  cheapllm: Object.freeze({ id: 'cheapllm', envKey: 'CHEAPLLM_API_KEY', allowedHost: 'cheapllm.shop', endpoint: 'https://cheapllm.shop/v1/chat/completions', modelsUrl: 'https://cheapllm.shop/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  kilo: Object.freeze({ id: 'kilo', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free']), coding: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free']), reasoning: Object.freeze(['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free']) }), timeoutMs: 45_000 }),
+  mistral: Object.freeze({ id: 'mistral', costTier: 'unknown', envKey: 'MISTRAL_API_KEY', allowedHost: 'api.mistral.ai', endpoint: 'https://api.mistral.ai/v1/chat/completions', modelsUrl: 'https://api.mistral.ai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['mistral-small-latest']), coding: Object.freeze(['codestral-latest', 'mistral-small-latest']), reasoning: Object.freeze(['magistral-small-latest', 'mistral-small-latest']) }), timeoutMs: 45_000 }),
+  huggingface: Object.freeze({ id: 'huggingface', costTier: 'unknown', envKey: 'HF_TOKEN', allowedHost: 'router.huggingface.co', endpoint: 'https://router.huggingface.co/v1/chat/completions', modelsUrl: 'https://router.huggingface.co/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['meta-llama/Llama-3.3-70B-Instruct']), coding: Object.freeze(['Qwen/Qwen2.5-Coder-32B-Instruct']), reasoning: Object.freeze(['deepseek-ai/DeepSeek-R1']) }), timeoutMs: 60_000 }),
+  ollama: Object.freeze({ id: 'ollama', costTier: 'unknown', envKey: 'OLLAMA_API_KEY', allowedHost: 'ollama.com', endpoint: 'https://ollama.com/v1/chat/completions', modelsUrl: 'https://ollama.com/api/tags', defaultModels: Object.freeze({ text: Object.freeze(['gpt-oss:20b']), coding: Object.freeze(['qwen2.5-coder:32b']), reasoning: Object.freeze(['deepseek-r1:70b']) }), timeoutMs: 60_000 }),
+  routeway: Object.freeze({ id: 'routeway', costTier: 'unknown', envKey: 'ROUTEWAY_API_KEY', allowedHost: 'api.routeway.ai', endpoint: 'https://api.routeway.ai/v1/chat/completions', modelsUrl: 'https://api.routeway.ai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  bazaarlink: Object.freeze({ id: 'bazaarlink', costTier: 'unknown', envKey: 'BAZAARLINK_API_KEY', allowedHost: 'bazaarlink.ai', endpoint: 'https://bazaarlink.ai/api/v1/chat/completions', modelsUrl: 'https://bazaarlink.ai/api/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  orcarouter: Object.freeze({ id: 'orcarouter', costTier: 'unknown', envKey: 'ORCAROUTER_API_KEY', allowedHost: 'api.orcarouter.ai', endpoint: 'https://api.orcarouter.ai/v1/chat/completions', modelsUrl: 'https://api.orcarouter.ai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  unorouter: Object.freeze({ id: 'unorouter', costTier: 'unknown', envKey: 'UNOROUTER_API_KEY', allowedHost: 'api.unorouter.com', endpoint: 'https://api.unorouter.com/v1/chat/completions', modelsUrl: 'https://api.unorouter.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  agnes: Object.freeze({ id: 'agnes', costTier: 'unknown', envKey: 'AGNES_API_KEY', allowedHost: 'apihub.agnes-ai.com', endpoint: 'https://apihub.agnes-ai.com/v1/chat/completions', modelsUrl: 'https://apihub.agnes-ai.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  longcat: Object.freeze({ id: 'longcat', costTier: 'unknown', envKey: 'LONGCAT_API_KEY', allowedHost: 'api.longcat.chat', endpoint: 'https://api.longcat.chat/openai/v1/chat/completions', modelsUrl: 'https://api.longcat.chat/openai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['LongCat-Flash-Chat']), coding: Object.freeze(['LongCat-Flash-Thinking']), reasoning: Object.freeze(['LongCat-Flash-Thinking']) }), timeoutMs: 60_000 }),
+  cheapllm: Object.freeze({ id: 'cheapllm', costTier: 'unknown', envKey: 'CHEAPLLM_API_KEY', allowedHost: 'cheapllm.shop', endpoint: 'https://cheapllm.shop/v1/chat/completions', modelsUrl: 'https://cheapllm.shop/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
+  kilo: Object.freeze({ id: 'kilo', costTier: 'free', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free']), coding: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free']), reasoning: Object.freeze(['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free']) }), timeoutMs: 45_000 }),
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
@@ -225,10 +237,10 @@ export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFe
     url.searchParams.set('search', search.slice(0, 500));
     url.searchParams.set('per-page', '3');
     url.searchParams.set('select', 'title,publication_year,doi,open_access');
-    url.searchParams.set('api_key', env.OPENALEX_API_KEY.trim());
-    const response = await fetchImpl(url.toString(), { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });
+    // N139: API key in a header, never in the URL query string.
+    const response = await fetchImpl(url.toString(), { method: 'GET', redirect: 'manual', headers: { authorization: `Bearer ${env.OPENALEX_API_KEY.trim()}` }, signal: AbortSignal.timeout(6000) });
     if (!response?.ok) return '';
-    const data = await response.json();
+    const data = JSON.parse(new TextDecoder().decode(await safeResponseBytes(response, 256 * 1024)));
     if (!Array.isArray(data?.results)) return '';
     return data.results.slice(0, 3).flatMap(item => {
       const title = typeof item?.title === 'string' ? item.title.replace(/[\r\n\s]+/g, ' ').trim().slice(0, 240) : '';
@@ -312,7 +324,11 @@ export async function discoverSambaNovaModels({
   cacheTtlMs = 5 * 60_000,
   taskClass = 'high-volume',
 } = {}) {
-  const keyHash = `${apiKey ? apiKey.slice(0, 6) : 'anon'}:${taskClass}`;
+  // N139: cache key is a hash of the full key, never a key prefix.
+  const keyDigest = apiKey
+    ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(apiKey)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16)
+    : 'anon';
+  const keyHash = `${keyDigest}:${taskClass}`;
   const cached = sambaNovaCache.get(keyHash);
   if (cached && cached.expiresAt > now()) return cached.models;
 
@@ -330,7 +346,7 @@ export async function discoverSambaNovaModels({
   if (!res.ok) {
     throw createMeshError(`sambanova /models HTTP ${res.status}`, { provider: 'sambanova', httpStatus: res.status });
   }
-  const payload = await res.json().catch(() => ({}));
+  const payload = await readBoundedJson(res); // N139 capped body
   const rawIds = Array.isArray(payload?.data)
     ? payload.data.map(item => item?.id).filter(Boolean)
     : [];
@@ -343,6 +359,17 @@ export async function discoverSambaNovaModels({
 
 export function clearMeshDiscoveryCache() {
   sambaNovaCache.clear();
+}
+
+// N139: provider response bodies are size-capped before parsing.
+async function readBoundedText(res, cap = 256 * 1024) {
+  if (res?.body?.getReader) return new TextDecoder().decode(await safeResponseBytes(res, cap));
+  const text = await res.text().catch(() => '');
+  if (typeof text === 'string' && text.length > cap) throw new Error('Response exceeds size limit');
+  return text ?? '';
+}
+async function readBoundedJson(res, cap = 256 * 1024) {
+  try { return JSON.parse(await readBoundedText(res, cap)); } catch { return {}; }
 }
 
 async function resolveProviderModels(providerId, { env = {}, model = null, taskClass = 'high-volume', fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
@@ -416,6 +443,9 @@ export async function invokeOpenAiMeshProvider(providerId, {
   const cfg = MESH_PROVIDER_CONFIGS[providerId];
   if (!cfg) {
     throw createMeshError(`Unsupported mesh provider: ${providerId}`, { provider: providerId, isProviderFault: false });
+  }
+  if (!isMeshProviderCostAllowed(providerId, env)) {
+    throw createMeshError(`Provider ${providerId} has unknown cost tier and is excluded by $0 policy (opt in via MESH_ALLOW_UNKNOWN_COST_PROVIDERS)`, { provider: providerId, isProviderFault: false });
   }
   const rawKey = typeof env[cfg.envKey] === 'string' ? env[cfg.envKey].trim() : '';
   const keylessEnabled = cfg.allowKeyless === true && cfg.keylessFlag && String(env[cfg.keylessFlag] || '') === '1';
@@ -491,7 +521,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
         break;
       }
 
-      const rawText = await res.text().catch(() => '');
+      const rawText = await readBoundedText(res).catch(() => ''); // N139 capped
       let data = null;
       try { data = rawText ? JSON.parse(rawText) : null; } catch {}
 
@@ -567,12 +597,19 @@ export async function executeLlmMeshCascade({
   totalBudgetMs = 22_000,
   healthMap = {},
   onProviderAttempt = null,
+  allowFallbackProviders = false,
 } = {}) {
   const route = classifyTaskRoute(task, hasImages ? { type: 'image' } : null);
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
   const allowedOrder = TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume'];
+  // N139: preferredProviders is an allowlist (pin), not an ordering
+  // hint. Task data goes only to listed providers unless the caller
+  // explicitly widens with allowFallbackProviders: true. Listed
+  // providers outside the task-class cascade are still honored (pin
+  // wins over cascade membership), except blocked/unknown-cost ones.
   const order = Array.isArray(preferredProviders) && preferredProviders.length > 0
-    ? [...preferredProviders.filter(id => allowedOrder.includes(id)), ...allowedOrder.filter(id => !preferredProviders.includes(id))]
+    ? [...new Set(preferredProviders.filter(id => MESH_PROVIDER_CONFIGS[id])),
+       ...(allowFallbackProviders ? allowedOrder.filter(id => !preferredProviders.includes(id)) : [])]
     : allowedOrder;
 
   const secrets = getMeshSecrets(env);
@@ -590,6 +627,10 @@ export async function executeLlmMeshCascade({
     const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
     const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
     if (!cfg || (!hasKey && !hasKeyless)) {
+      continue;
+    }
+    if (!isMeshProviderCostAllowed(providerId, env)) {
+      failures.push(`${providerId}: unknown cost tier, excluded by $0 policy`);
       continue;
     }
     const attemptStartedAt = Date.now();

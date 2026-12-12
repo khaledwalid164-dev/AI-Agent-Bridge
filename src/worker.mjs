@@ -678,7 +678,21 @@ export class BridgeState extends OAuthState {
         OR LOWER(NEW.result_json) LIKE '%critical_failure =%'
         OR LOWER(NEW.result_json) LIKE '%verdict: denied%' OR LOWER(NEW.result_json) LIKE '%status: fail%'
         OR LOWER(NEW.result_json) LIKE '%modulenotfounderror%' OR LOWER(NEW.result_json) LIKE '%npm err!%'
-        OR LOWER(NEW.result_json) LIKE '%panic:%'
+        -- Panic anchor (Instinct follow-up): JS classifier is
+        -- line-anchored (^\\s*panic: multiline); SQL must match only
+        -- at result start or after an escaped newline in the
+        -- JSON-encoded form, never quoted mid-sentence panic:.
+        OR LOWER(NEW.result_json) LIKE '"panic:%'
+        OR LOWER(NEW.result_json) LIKE '" panic:%'
+        OR LOWER(NEW.result_json) LIKE '"  panic:%'
+        OR LOWER(NEW.result_json) LIKE '%\\npanic:%'
+        OR LOWER(NEW.result_json) LIKE '%\\n panic:%'
+        OR LOWER(NEW.result_json) LIKE '%\\n  panic:%'
+        OR LOWER(NEW.result_json) LIKE '%\\n\\tpanic:%'
+        OR TRIM(LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT))) LIKE 'panic:%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%' || CHAR(10) || 'panic:%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%' || CHAR(10) || ' panic:%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%' || CHAR(10) || '  panic:%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"success":0%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"success": 0%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved":0%'
@@ -1971,10 +1985,10 @@ export class BridgeState extends OAuthState {
     if (hasProvided) {
       const num = Number(providedLeaseGeneration);
       if (!Number.isFinite(num) || num !== expectedGen) {
-        return { ok: false, updated: false, fenced: true, stale_lease: true, reason: 'stale_lease_generation', error: 'STALE_LEASE_GENERATION', expected_lease_generation: expectedGen, expected_lease_token: row.lease_token };
+        return { ok: false, updated: false, fenced: true, stale_lease: true, reason: 'stale_lease_generation', error: 'STALE_LEASE_GENERATION' } // N135: no expected token/generation echoed;
       }
     } else if (Number(row.legacy_fence_mode ?? 1) === 0) {
-      return { ok: false, updated: false, fenced: true, stale_lease: true, reason: 'stale_lease_generation', error: 'STALE_LEASE_GENERATION', expected_lease_generation: expectedGen, expected_lease_token: row.lease_token };
+      return { ok: false, updated: false, fenced: true, stale_lease: true, reason: 'stale_lease_generation', error: 'STALE_LEASE_GENERATION' } // N135: no expected token/generation echoed;
     }
     return null;
   }
@@ -2281,12 +2295,12 @@ export class BridgeState extends OAuthState {
           // Allow active lease holder to finalize failure details on a transitioned false-success job
         } else {
           return row.lease_token > 0 || row.status === 'retry_wait'
-            ? { updated: false, stale_lease: true, expected_lease_token: row.lease_token }
+            ? { updated: false, stale_lease: true } // N135
             : { updated: false };
         }
       }
       if ((row.lease_until != null && row.lease_until <= now && !isMatchingLease) || (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token)))) {
-        return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
+        return { updated: false, stale_lease: true } // N135;
       }
       const storedPayload = safeJsonParse(row.payload_json, {});
       const storedDecision = safeJsonParse(row.decision_json, {});
@@ -2631,7 +2645,7 @@ export class BridgeState extends OAuthState {
       const fenced = this._checkLeaseGenerationFence(row, options?.lease_generation ?? options?.leaseGeneration);
       if (fenced) return fenced;
       if (options?.lease_token !== undefined && options?.lease_token !== null && Number(options.lease_token) !== Number(row.lease_token)) {
-        return { updated: false, stale_lease: true, expected_lease_token: row.lease_token };
+        return { updated: false, stale_lease: true } // N135;
       }
       const attempts = row.attempts + 1;
       const classification = classifyJobFailure({ error, error_details: details, terminal });

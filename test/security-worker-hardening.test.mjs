@@ -507,7 +507,7 @@ test('P1 #8, #9, #11, #13, #14 & P2 #16, #17, #18, #22: profile/pref validation,
     assert.equal(firstNotion.status, 200);
     const secondNotion = await rig.postJson('/webhooks/notion', { verification_token: 'overwrite-attempt' });
     assert.equal(secondNotion.status, 409);
-    const consumed = await rig.postJson('/admin/notion-verification', {}, { authorization: `Bearer ${DAEMON_SECRET}` });
+    const consumed = await rig.postJson('/admin/notion-verification', {}, { authorization: `Bearer ${MASTER_TOKEN}` }); // N134
     assert.equal((await consumed.json()).verification_token, 'valid-notion-tok-1');
 
     // P1 #13: OpenClaw /hooks/agent schedules cloud execution immediately after 202

@@ -66,7 +66,7 @@ export function selfCheckOutlookForwarder() {
 }
 
 export async function resolveOutlookWebhookSecret({ env = process.env, read = readFile, readSecret = readVaultSecret, platform = process.platform } = {}) {
-  const direct = env.CF_HMAC_SECRET || env.BRIDGE_SECRET || env.CF_WEBHOOK_SHARED_SECRET;
+  const direct = env.CF_HMAC_SECRET; // N133: HMAC surface only; daemon/shared secret must never sign
   if (direct) return direct;
   if (env.CF_HMAC_SECRET_FILE) return (await read(env.CF_HMAC_SECRET_FILE, 'utf8')).trim();
   if (env.BRIDGE_AUTO_DPAPI === '1' && platform === 'win32') {

@@ -189,7 +189,7 @@ test('OMEGA-11: gmail: reply target routing and validation', async () => {
   try {
     // 1. Instinct webhook delivery
     const res = await deliverReplyTarget({
-      env: { INSTINCT_EMAIL_WEBHOOK: 'https://instinct.example.com/webhook' },
+      env: { INSTINCT_EMAIL_WEBHOOK: 'https://instinct.example.com/webhook', CF_HMAC_SECRET: 'omega11-hmac-fixture' },
       replyTarget: 'gmail:testuser@gmail.com',
       idempotencyKey: 'gmail-job-1',
       taskSummary: 'My task',

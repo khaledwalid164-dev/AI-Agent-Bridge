@@ -853,10 +853,20 @@ async function processTelegramMedia(media, env, userPrompt = null, from = null) 
   } else if (media.type === 'document') {
     const type = String(media.mime_type ?? '').toLowerCase();
     const fileName = String(media.file_name ?? '').toLowerCase();
+    // N136: credential-bearing files are refused outright — contents
+    // are never excerpted into a task sent to providers.
+    const isCredentialFile = /(^|\/)\.env(\..*)?$/.test(fileName) || /\.env(\..*)?$/.test(fileName)
+      || /\.(pem|key|p12|pfx|kdbx|keystore|jks)$/i.test(fileName)
+      || /(^|\/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\..*)?$/.test(fileName)
+      || /(^|\/)(\.npmrc|\.netrc|\.git-credentials|credentials(\..*)?|secrets?(\..*)?)$/.test(fileName);
     const isTextOrCode = /^(text\/|application\/(json|csv|xml|javascript|x-javascript|x-sh|x-yaml|yaml))/.test(type)
-      || /\.(txt|json|csv|tsv|md|markdown|py|ts|tsx|js|jsx|mjs|cjs|sh|bash|zsh|ps1|bat|cmd|sql|yaml|yml|xml|html|htm|css|scss|cpp|c|h|hpp|cs|java|rs|go|php|rb|swift|kt|log|out|err|trace|ini|toml|env|conf|diff|patch)$/i.test(fileName);
-    if (isTextOrCode) {
-      result.document_excerpt = new TextDecoder().decode(bytes).slice(0, 12000);
+      || /\.(txt|json|csv|tsv|md|markdown|py|ts|tsx|js|jsx|mjs|cjs|sh|bash|zsh|ps1|bat|cmd|sql|yaml|yml|xml|html|htm|css|scss|cpp|c|h|hpp|cs|java|rs|go|php|rb|swift|kt|log|out|err|trace|ini|toml|conf|diff|patch)$/i.test(fileName);
+    if (isCredentialFile) {
+      result.document_excerpt = '[Credential file refused: contents withheld and not sent to providers. Remove secrets and resend a redacted copy if analysis is needed.]';
+      result.document_refused = true;
+    } else if (isTextOrCode) {
+      // N136: text/code excerpts are redacted like every other excerpt.
+      result.document_excerpt = redactSensitiveText(new TextDecoder().decode(bytes).slice(0, 12000), envSecrets(env), 12000);
     } else if (type === 'application/pdf' || /\.pdf$/i.test(fileName)) {
       const pdfLimit = TELEGRAM_MAX_MEDIA_BYTES;
       if (bytes.byteLength <= pdfLimit) {
@@ -881,6 +891,13 @@ async function processTelegramMedia(media, env, userPrompt = null, from = null) 
       const imgMime = type.startsWith('image/') ? type : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : 'image/jpeg');
       const desc = await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt);
       if (desc) result.image_description = desc;
+    }
+  }
+  // N136: every media-derived text field is redacted before it can
+  // enter a dispatched task, regardless of which branch produced it.
+  for (const key of ['transcript', 'image_description', 'document_excerpt', 'sticker_description']) {
+    if (typeof result[key] === 'string' && result[key]) {
+      result[key] = redactSensitiveText(result[key], envSecrets(env), 12000);
     }
   }
   return result;
@@ -1694,7 +1711,7 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json({ ok: true, budget: '$0', ...(workerVersion ? { worker_version: workerVersion } : {}) });
   }
   if (request.method === 'GET' && path === '/admin/audits') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 }); // N134 operator surface
     const limit = Number(url.searchParams.get('limit') ?? 50);
     const offset = Number(url.searchParams.get('offset') ?? 0);
     const eventType = url.searchParams.get('event_type') || null;
@@ -1705,7 +1722,7 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json(await doState.listAudits({ limit, offset, eventType }));
   }
   if (request.method === 'POST' && path === '/admin/purge-jobs') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 }); // N134 operator surface
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const d = parsed.data ?? {};
@@ -1726,7 +1743,7 @@ export async function handleIngress(request, env, ctx = null) {
     }));
   }
   if (request.method === 'POST' && path === '/admin/notion-verification') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 }); // N134 operator surface
     if (env.NOTION_ALLOW_VERIFICATION !== 'true' || env.NOTION_WEBHOOK_SECRET) {
       return Response.json({ error: 'verification_window_closed' }, { status: 409 });
     }
@@ -1740,7 +1757,18 @@ export async function handleIngress(request, env, ctx = null) {
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     try { validateTaskSize(parsed.data?.task); } catch (err) { return Response.json({ error: err.message }, { status: 400 }); }
+    // N134: daemon credential must not select arbitrary Workers AI
+    // models (cost/model abuse); allowlist = default + cloud-executor set.
+    const WORKERS_AI_ALLOWLIST = new Set([
+      '@cf/meta/llama-3.1-8b-instruct-fast',
+      '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      '@cf/google/gemma-4-26b-a4b-it',
+      '@cf/zai-org/glm-4.7-flash',
+      '@cf/meta/llama-3.1-8b-instruct',
+      '@cf/meta/llama-4-scout-17b-16e-instruct',
+    ]);
     const model = typeof parsed.data?.model === 'string' && parsed.data.model ? parsed.data.model : '@cf/meta/llama-3.1-8b-instruct-fast';
+    if (!WORKERS_AI_ALLOWLIST.has(model)) return Response.json({ error: 'model_not_allowlisted' }, { status: 400 });
     const aiResult = await env.AI.run(model, { messages: [{ role: 'system', content: 'Follow the user prompt formatting instructions literally and concisely.' }, { role: 'user', content: parsed.data.task }] });
     const text = aiResult?.response ?? aiResult?.result?.response ?? '';
     return text ? Response.json({ ok: true, model, output: String(text) }) : Response.json({ error: 'Workers AI returned empty response' }, { status: 502 });
@@ -1922,9 +1950,11 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/jobs/cloud-callback') {
     const hmacSecret = getWebhookHmacSecret(env);
-    const daemonBearer = Boolean(env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`));
+    // N134: cloud-callback accepts only its dedicated secret (bearer or
+    // HMAC) or the HMAC-surface secret — never the daemon credential.
+    // Fail closed when neither is configured.
     const configuredCallbackBearer = Boolean(env.CLOUD_CALLBACK_SECRET && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CLOUD_CALLBACK_SECRET}`));
-    if (!hmacSecret && !env.CLOUD_CALLBACK_SECRET && !daemonBearer && !configuredCallbackBearer) return authMisconfiguredResponse();
+    if (!hmacSecret && !env.CLOUD_CALLBACK_SECRET) return authMisconfiguredResponse();
     let rawBody;
     try { rawBody = await readBoundedBody(request, completionMaxBytes); } catch { return new Response('Payload too large', { status: 413 }); }
     const hmacValid = await verifyBridgeHmac({
@@ -1933,7 +1963,7 @@ export async function handleIngress(request, env, ctx = null) {
       signature: request.headers.get('x-bridge-signature'),
       secret: env.CLOUD_CALLBACK_SECRET || hmacSecret,
     });
-    if (!daemonBearer && !configuredCallbackBearer && !hmacValid) return new Response('Unauthorized', { status: 401 });
+    if (!configuredCallbackBearer && !hmacValid) return new Response('Unauthorized', { status: 401 });
     let body;
     try { body = JSON.parse(rawBody || '{}'); } catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }); }
     if (typeof body?.idempotency_key !== 'string' || !body.idempotency_key || typeof body.ok !== 'boolean') {
@@ -2129,12 +2159,14 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/email/release') {
     const hmacSecret = getWebhookHmacSecret(env);
-    if (!hmacSecret && !daemonAuthorized()) return authMisconfiguredResponse();
+    // N134: email release is HMAC-surface only; daemon bearer refused,
+    // fail closed when HMAC is unconfigured.
+    if (!hmacSecret) return authMisconfiguredResponse();
     const rawRes = await readRawBodySafely(request);
     if (!rawRes.ok) return rawRes.response;
     const rawBody = rawRes.raw;
     const hmacValid = hmacSecret ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret: hmacSecret }) : false;
-    if (!daemonAuthorized() && !hmacValid) return new Response('Unauthorized', { status: 401 });
+    if (!hmacValid) return new Response('Unauthorized', { status: 401 });
     let body;
     try { body = JSON.parse(rawBody || '{}'); } catch { return Response.json({ error: 'Invalid JSON' }, { status: 400 }); }
     if (typeof body?.lease_id !== 'string' || !body.lease_id) return Response.json({ error: 'lease_id is required' }, { status: 400 });

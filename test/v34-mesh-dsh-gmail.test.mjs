@@ -59,7 +59,7 @@ test('v34 new $0 mesh providers reject empty expectedHost and support opt-in key
   const sfRes = await executeLlmMeshCascade({
     task: 'Refactor helper function',
     preferredProviders: ['siliconflow', 'modelscope'],
-    env: { SILICONFLOW_API_KEY: ['sf', 'fixture'].join('_') },
+    env: { SILICONFLOW_API_KEY: ['sf', 'fixture'].join('_'), MESH_ALLOW_UNKNOWN_COST_PROVIDERS: 'siliconflow' }, // N139 opt-in
     fetchImpl: async (url, init) => {
       assert.equal(String(url), 'https://api.siliconflow.com/v1/chat/completions');
       assert.equal(init.headers.authorization, `Bearer ${['sf', 'fixture'].join('_')}`);
@@ -196,7 +196,8 @@ test('v34 cloud-executor exposes $0 Chinese LLM mesh targets and routes llm-mesh
   assert.equal(res.output, 'NIM_CLOUD_OK');
 
   assert.equal(isCloudEligible({ targetAgent: 'ovhcloud', env: { ENABLE_OVHCLOUD_KEYLESS: '1' } }), true);
-  assert.equal(isCloudEligible({ targetAgent: 'siliconflow', env: { SILICONFLOW_API_KEY: ['sf', 'key'].join('_') } }), true);
+  assert.equal(isCloudEligible({ targetAgent: 'siliconflow', env: { SILICONFLOW_API_KEY: ['sf', 'key'].join('_') } }), false); // N139 unknown-cost excluded by default
+  assert.equal(isCloudEligible({ targetAgent: 'siliconflow', env: { SILICONFLOW_API_KEY: ['sf', 'key'].join('_'), MESH_ALLOW_UNKNOWN_COST_PROVIDERS: 'siliconflow' } }), true);
   const ovhDirect = await executeOnCloud({
     env: { ENABLE_OVHCLOUD_KEYLESS: '1' },
     job: { task: 'Reply OVH_CLOUD_DIRECT_OK', mode: 'ask', target_agent: 'ovhcloud', fallback: false },

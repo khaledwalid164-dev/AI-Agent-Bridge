@@ -143,7 +143,7 @@ const CATEGORY_MODEL_RECOMMENDATIONS = Object.freeze({
     model: 'gemini-2.5-flash',
     route: 'gemini',
     specialty: 'creative-media',
-    alternatives: ['zai', 'openrouter'],
+    alternatives: ['zai', 'groq'], // N139 openrouter is excluded-provider policy
   },
   'Health & Lifestyle': {
     model: 'llama-3.3-70b-versatile',
@@ -426,7 +426,7 @@ export function recommendModelForUser(profile = {}, categoryBreakdown = {}) {
       dominant_category: dominantCategory,
       recommended_default: selected.model,
       recommended_route: selected.route,
-      cost_tier: '$0',
+      cost_tier: 'unknown', // N139 arbitrary preferred_model is not asserted $0
       reason: 'explicit_user_preference',
     };
   }

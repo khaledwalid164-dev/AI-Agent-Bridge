@@ -300,7 +300,8 @@ test('6. Stale lease_generation fencing rejects stale completions without overwr
     assert.equal(staleResult.fenced, true);
     assert.equal(staleResult.stale_lease, true);
     assert.equal(staleResult.reason, 'stale_lease_generation');
-    assert.equal(staleResult.expected_lease_generation, 3);
+    assert.equal(staleResult.expected_lease_generation, undefined); // N135 never echo expected generation/token
+    assert.equal(staleResult.expected_lease_token, undefined);
 
     // Job must still be running under secondClaim
     const stillRunning = state.jobStatus('fence-job-1');

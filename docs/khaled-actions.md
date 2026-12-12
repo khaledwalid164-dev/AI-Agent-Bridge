@@ -35,6 +35,34 @@ whatever `main` happens to be).
 
 ---
 
+## 0.5 Credential-name migration (N133 — before any deploy that includes the security wave)
+
+Names only, never values in chat/docs. The security wave deletes the
+`BRIDGE_SECRET` alias: each surface reads exactly one credential name.
+In the DPAPI vault / operator env, ensure these **names** exist with
+the value for their surface (add/rename entries locally; do not paste
+values anywhere):
+
+- [ ] `BRIDGE_DAEMON_SECRET` — daemon/shared credential (same value as
+      Worker secret `CF_WEBHOOK_SHARED_SECRET`); used by daemons,
+      `/mcp` gateway/self-heal, Workers-AI router.
+- [ ] `BRIDGE_MASTER_TOKEN` — operator/master credential only
+      (`/chat/sync`, `/admin/*`, analytics, live-sync, broadcast).
+      If this vault entry previously held the shared secret, master
+      routes were broken and the daemon was borrowing it — set each
+      entry to its own surface value.
+- [ ] `CF_HMAC_SECRET` — webhook signing only (email/Outlook/inbox).
+- [ ] Remove reliance on `BRIDGE_SECRET` / `BRIDGE_HMAC_SECRET` env
+      names; they are no longer read as credentials.
+- [ ] Optional, only if you accept unknown cost: 
+      `MESH_ALLOW_UNKNOWN_COST_PROVIDERS=<provider-id,...>` on the
+      Worker; otherwise unknown-cost mesh providers stay excluded.
+
+Until this migration is done, scripts from the security wave fail
+closed (daemon/gateway will not start) rather than presenting the
+wrong credential. The frozen deploy pin `014b835` predates this wave
+and is unaffected.
+
 ## 1. Pre-flight checks (names only, no values)
 
 ```powershell

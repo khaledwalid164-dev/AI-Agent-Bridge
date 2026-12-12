@@ -66,7 +66,7 @@ export function dryRunEmail(payload, secret, now = Date.now(), policy) {
 }
 
 export async function resolveWebhookSecret({ env = process.env, read = readFile } = {}) {
-  const inMemory = env.CF_HMAC_SECRET || env.BRIDGE_HMAC_SECRET;
+  const inMemory = env.CF_HMAC_SECRET; // N133 exact name only
   if (inMemory) return inMemory;
   throw new Error('CF_HMAC_SECRET must be injected from the DPAPI vault');
 }
