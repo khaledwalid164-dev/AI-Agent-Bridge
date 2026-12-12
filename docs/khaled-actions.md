@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `020afa0` (suite 666/655/0/11) and is NOT deployed.
+> Current `main` is `e31c1e8` (suite 667/656/0/11) and is NOT deployed.
 
 Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; the
 deployed Worker may still return quota errors until the reset. Poll as
@@ -91,7 +91,7 @@ and is unaffected.
 node --version                     # expect >= 24
 npm ci                             # installs from lockfile (E: only)
 node --test                        # at pin 014b835 expect 547 tests / 536 pass / 0 fail / 11 skipped
-                                   # (verified 2026-12-12; HEAD main is 666/655/0/11 at `020afa0` — a higher
+                                   # (verified 2026-12-12; HEAD main is 667/656/0/11 at `e31c1e8` — a higher
                                    #  count means you are NOT on the pin; stop and re-check §0)
 node evals/run-zero-cost-evals.mjs # expect 5/5
 npx --no-install wrangler whoami   # expect your Cloudflare account
@@ -377,7 +377,7 @@ security wave N133–N136+N139, activity-reconcile coalescing, …). It does
 - [ ] Explicit joint Muse+Instinct re-pin message naming the new SHA
       (the `014b835` pin never auto-advances).
 - [ ] Green CI on that exact SHA; suite count at that SHA recorded
-      (HEAD `020afa0` at time of writing: **666 tests / 655 pass / 0 fail / 11
+      (HEAD `e31c1e8` at time of writing: **667 tests / 656 pass / 0 fail / 11
       skipped**, vs pin `014b835` **547 / 536 / 0 / 11** — expect the
       second-deploy count, not 547).
 - [ ] §0.5 N133 credential-name migration done in the DPAPI vault /
@@ -419,5 +419,14 @@ OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
   constructions skip the DDL write); audit `total_ever` stays exact
   via status/list while the `bridge_metrics` floor persists every
   32 telemetry events (F11) — do not alarm on a lagging floor value.
+- [ ] Track-B round4 consumer checks: stricter classifier/SQL trigger
+  may dead-letter `successful/is_successful:false`, suffixed verdicts
+  (`task_status/job_status/result_status: failed|error|dead_letter`),
+  health verdicts (`status: unhealthy|down|offline|not_ok`),
+  `http_code/response_code>=400`, failure counts/lists
+  (`failed_tests/failure_count/failures:[...]/failed:[...]`),
+  `error_type` naming an error class, and zero-width-split verdict
+  keys; first DO construction after deploy recreates the trigger
+  once (round4 marker); `listAudits` unfiltered total is cache-exact.
 - [ ] Telegram group ownership: your numeric user id is in the allowlist
   (group chat id alone no longer counts as owner, N137)

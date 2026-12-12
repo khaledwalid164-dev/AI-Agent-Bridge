@@ -53,7 +53,11 @@ function decodeEscapes(text) {
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
-    .replace(/[​-‏‪-‮⁦-⁩﻿ ]/g, ' ');
+    // Round4: zero-width/bidi chars are stripped, not spaced, so a
+    // split key (suc<ZWSP>cess: false) cannot launder a verdict;
+    // NBSP remains a word separator.
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/\u00a0/g, ' ');
 }
 
 // Strip markdown decoration that hides a label at line start:
@@ -86,7 +90,7 @@ function fencedBlocks(text) {
 
 // Track-C re-scan: completed:false is the same false-success verdict
 // class as success:false (provider envelopes emit both shapes).
-const FLAG_KEYS = new Set(['success', 'ok', 'approved', 'completed', 'passed', 'succeeded', 'is_success']);
+const FLAG_KEYS = new Set(['success', 'ok', 'approved', 'completed', 'passed', 'succeeded', 'is_success', 'successful', 'is_successful']); // round4: successful synonyms
 // Inverted flag: failed:true is a failure verdict, failed:false is not.
 // Round3: cancelled/rejected/is_error true are failure verdicts too
 // (MCP isError, GraphQL/provider envelopes); failed:<count> likewise.
@@ -101,7 +105,7 @@ const ERROR_BAREWORDS = new Set(['timeout', 'timeouterror', 'failed', 'failure',
 // F4: noun-phrase continuations that keep a bareword value prose
 // ("success: false alarms were eliminated").
 const PROSE_NOUN_CONTINUATIONS = new Set(['alarms', 'positives', 'negatives', 'rates', 'counts', 'cases', 'attempts', 'stories', 'starts', 'detections', 'readings', 'signals', 'results', 'outcomes']);
-const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'reject', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked', 'timeout', 'timed_out', 'timed-out', 'aborted', 'unavailable', 'fatal', 'dead', 'dead_letter', 'exception', 'crashed', 'terminated', 'killed']);
+const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'reject', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked', 'timeout', 'timed_out', 'timed-out', 'aborted', 'unavailable', 'fatal', 'dead', 'dead_letter', 'exception', 'crashed', 'terminated', 'killed', 'unsuccessful', 'not_ok', 'unhealthy', 'down', 'offline']); // round4 health/unsuccessful verdicts
 
 // Evaluate one key/value. value: {kind:'string'|'number'|'bool'|'null'|'array'|'object'|'bare', raw, parsed?}
 function verdictFor(key, value) {
@@ -119,22 +123,29 @@ function verdictFor(key, value) {
     if ((value.kind === 'string' || value.kind === 'bare') && ['true', '1', 'yes'].includes(value.raw.trim().toLowerCase())) return 'verdict_failed';
     // failed: 2 is a test/provider failure count, not a pass.
     if (k === 'failed' && value.kind === 'number' && value.parsed > 0) return 'verdict_failed';
+    // Round4: failed:["test1"] is a failure list, not a pass.
+    if (k === 'failed' && value.kind === 'array' && value.raw.replace(/[\s,'"\[\]]/g, '') !== '') return 'verdict_failed'; // distinct form: mutation anchor stays on error branch
     return null;
   }
-  if (VERDICT_KEYS.has(k)) {
+  // Round4: suffixed verdict keys (task_status/job_state/result_status)
+  // carry the same verdict table as the bare keys.
+  if (VERDICT_KEYS.has(k) || /_(?:status|state|outcome|result|verdict|phase)$/.test(k)) {
     const v = String(value.raw ?? '').trim().toLowerCase();
     if ((value.kind === 'string' || value.kind === 'bare') && VERDICT_FAIL.has(v)) {
       return v === 'rejected' ? 'review_rejected' : `verdict_${v}`;
     }
     // {"status":500} / {"status":"503"} is an HTTP-error envelope.
-    if (k === 'status') {
+    if (k === 'status' || k.endsWith('_status')) {
       const n = value.kind === 'number' ? value.parsed
         : (value.kind === 'string' || value.kind === 'bare') && /^\d+$/.test(v) ? Number(v) : null;
       if (n !== null && n >= 400) return 'provider_error';
     }
     return null;
   }
-  if (k === 'error_count' || k === 'failures' || k === 'failed_count') {
+  if (k === 'error_count' || k === 'failures' || k === 'failed_count'
+    || k === 'failure_count' || k === 'failed_tests' || k === 'tests_failed'
+    || k === 'num_failed' || k === 'num_failures') { // round4 count keys
+    if (value.kind === 'array' && value.raw.replace(/[\s,'"\[\]]/g, '') !== '') return 'provider_error'; // distinct form, see above
     const n = value.kind === 'number' ? value.parsed
       : (value.kind === 'string' || value.kind === 'bare') && /^\d+$/.test(value.raw.trim())
         ? Number(value.raw.trim()) : null;
@@ -170,14 +181,14 @@ function verdictFor(key, value) {
     if (n !== null && n !== 0) return 'nonzero_exit_code';
     return null;
   }
-  if (k === 'status_code' || k === 'http_status') {
+  if (k === 'status_code' || k === 'http_status' || k === 'http_code' || k === 'response_code') { // round4
     const n = value.kind === 'number' ? value.parsed
       : (value.kind === 'string' || value.kind === 'bare') && /^\d+$/.test(value.raw.trim())
         ? Number(value.raw.trim()) : null;
     if (n !== null && n >= 400) return 'provider_error';
     return null;
   }
-  if (k === 'errors') {
+  if (k === 'errors' || k === 'exceptions') { // round4: exceptions list
     if (value.kind === 'number' && value.parsed > 0) return 'provider_error';
     if (value.kind === 'array' && value.raw.replace(/[\[\]\s,'"]/g, '') !== '') return 'provider_error';
     if (value.kind === 'string' && value.raw.trim() !== '') return 'provider_error';
@@ -188,6 +199,14 @@ function verdictFor(key, value) {
     if (value.kind === 'string' && value.raw.trim() !== '') return 'provider_error';
     if (value.kind === 'bare' && ERROR_BAREWORDS.has(value.raw.trim().toLowerCase())) return 'provider_error';
     if (k === 'exception' && value.kind === 'bare' && /^[A-Z][\w]*(?:Error|Exception)$/.test(value.raw.trim())) return 'provider_error';
+    return null;
+  }
+  // Round4: error_type naming an error class is a provider envelope;
+  // generic category words (validation) and null stay valid.
+  if (k === 'error_type') {
+    if ((value.kind === 'string' || value.kind === 'bare')
+      && (ERROR_BAREWORDS.has(value.raw.trim().toLowerCase())
+        || /^[A-Z][\w]*(?:Error|Exception)$/.test(value.raw.trim()))) return 'provider_error';
     return null;
   }
   // Anthropic-style {"type":"error"} envelope; scanPairs only lets
@@ -214,7 +233,7 @@ function parseScalarToken(token) {
 // Scan structured key/value pairs anywhere in normalized text. A pair is
 // structured when the key is quoted, or it follows { , or line-start, or
 // (flag keys only, historical behaviour) follows whitespace mid-prose.
-const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(success|ok|approved|completed|passed|succeeded|is[_-]?[Ss]uccess|is[_-]?[Ee]rror|has[_-]?[Ee]rrors?|timed[_-]?[Oo]ut|aborted|fatal|failure|fail|denied|blocked|failed|cancelled|canceled|rejected|status[_-]?[Cc]ode|http[_-]?[Ss]tatus|status|verdict|result|outcome|state|phase|error[_-]?[Cc]ount|failed[_-]?[Cc]ount|failures|error[_-]?[Mm]essage|errors|error|exception|type|exit[_ -]?code|return[_-]?code|error[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:success|ok|approved|completed|passed|succeeded|is[_-]?[Ss]uccess|is[_-]?[Ee]rror|has[_-]?[Ee]rrors?|timed[_-]?[Oo]ut|aborted|fatal|failure|fail|denied|blocked|failed|cancelled|canceled|rejected|status[_-]?[Cc]ode|http[_-]?[Ss]tatus|status|verdict|result|outcome|state|phase|error[_-]?[Cc]ount|failed[_-]?[Cc]ount|failures|error[_-]?[Mm]essage|errors|error|exception|type|exit[_ -]?code|return[_-]?code|error[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
+const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(successful|success|ok|approved|completed|passed|succeeded|is[_-]?[Ss]uccessful|is[_-]?[Ss]uccess|is[_-]?[Ee]rror|has[_-]?[Ee]rrors?|timed[_-]?[Oo]ut|aborted|fatal|failure|fail|denied|blocked|failed|cancelled|canceled|rejected|status[_-]?[Cc]ode|http[_-]?[Ss]tatus|http[_-]?[Cc]ode|response[_-]?[Cc]ode|[A-Za-z][\w-]*?[_-](?:status|state|outcome|result|verdict|phase)|[A-Za-z][\w-]*?(?:Status|State|Outcome|Result|Verdict|Phase)|status|verdict|result|outcome|state|phase|error[_-]?[Cc]ount|failed[_-]?[Cc]ount|failure[_-]?[Cc]ount|failed[_-]?[Tt]ests|tests[_-]?failed|num[_-]?failed|num[_-]?failures|failures|error[_-]?[Mm]essage|error[_-]?[Tt]ype|errors|exceptions|error|exception|type|exit[_ -]?code|return[_-]?code|error[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:successful|success|ok|approved|completed|passed|succeeded|is[_-]?[Ss]uccessful|is[_-]?[Ss]uccess|is[_-]?[Ee]rror|has[_-]?[Ee]rrors?|timed[_-]?[Oo]ut|aborted|fatal|failure|fail|denied|blocked|failed|cancelled|canceled|rejected|status[_-]?[Cc]ode|http[_-]?[Ss]tatus|http[_-]?[Cc]ode|response[_-]?[Cc]ode|[A-Za-z][\w-]*?[_-](?:status|state|outcome|result|verdict|phase)|[A-Za-z][\w-]*?(?:Status|State|Outcome|Result|Verdict|Phase)|status|verdict|result|outcome|state|phase|error[_-]?[Cc]ount|failed[_-]?[Cc]ount|failure[_-]?[Cc]ount|failed[_-]?[Tt]ests|tests[_-]?failed|num[_-]?failed|num[_-]?failures|failures|error[_-]?[Mm]essage|error[_-]?[Tt]ype|errors|exceptions|error|exception|type|exit[_ -]?code|return[_-]?code|error[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
 
 function scanPairs(normalized) {
   PAIR_RE.lastIndex = 0;
@@ -256,7 +275,7 @@ function scanPairs(normalized) {
       const cont = /^\s+([a-z][a-z-]*)/.exec(normalized.slice(PAIR_RE.lastIndex));
       if (cont && (!strong || ['handling', 'coverage', 'responses', 'cases', 'scenarios'].includes(cont[1]))) continue;
     }
-    if (['type', 'exception', 'error_message'].includes(k) && /^[A-Za-z_]/.test(token)) {
+    if (['type', 'exception', 'error_message', 'error_type'].includes(k) && /^[A-Za-z_]/.test(token)) {
       const cont = /^\s+([a-z][a-z-]*)/.exec(normalized.slice(PAIR_RE.lastIndex));
       if (cont) continue;
     }
