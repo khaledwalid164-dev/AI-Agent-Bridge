@@ -628,7 +628,8 @@ export class BridgeState extends OAuthState {
     ).toArray()[0]?.sql || '';
     // Round10 marker: recreate once for green/hung/red parity
     // (marker rotated success_bool -> green so existing DBs pick it up).
-    if (!triggerSql.includes('"green":false')) this.ctx.storage.sql.exec(`
+    // round10b marker rotation -> pass
+    if (!triggerSql.includes('"pass":false')) this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
@@ -1102,6 +1103,15 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"failure_info":"[^"]*'
         -- Round10 parity (stringified form): green/nominal false, hung/frozen true, red verdicts, counts, text.
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"green":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"pass":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_passed":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"tests_success":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"overall_ok":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"service_healthy":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"errors_present":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"exception_occurred":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"problems_found":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"problem_count":[1-9]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"tests_green":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_green":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ci_green":false%'

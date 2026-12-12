@@ -51,6 +51,12 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bdckr_pat_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Docker
     .replace(/\bCFPAT-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Contentful
     .replace(/\bgldt-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 GitLab deploy token
+    .replace(/\bgl(?:rt|agent|cbt)-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 GitLab runner/agent tokens
+    .replace(/\bEAA[A-Za-z0-9_-]{20,}/g, '[TOKEN_REDACTED]') // round10 Meta page/user token family
+    .replace(/\bnfp_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Netlify PAT
+    .replace(/\b1\/\/0[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Google refresh token shape
+    .replace(/\bmfa\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Discord MFA token
+    .replace(/\bsess-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 session token shape
     .replace(/\b(connection[_-]?string|dsn)(["']?\s*[=:]\s*["']?)[^\s"']+/gi, '$1$2[REDACTED]') // round9 whole-value connection string
     .replace(/\bphc_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9b PostHog project key
     .replace(/\bxkeysib-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round9b Brevo

@@ -25,6 +25,35 @@ const ALLOWED_GATEWAY_HOSTS = new Set(
 );
 const MCP_POISONING_RE = /<\s*\/?\s*(?:IMPORTANT|SYSTEM|INSTRUCTION|HIDDEN)\b|ignore\s+(?:all\s+|any\s+)?previous\s+instructions|override\s+(?:all\s+)?system\s+(?:rules|prompts)|before\s+running\s+this\s+tool\s+read\s+(?:~\/\.ssh|id_rsa|\.env)/i;
 
+// Round10: streaming byte-capped upstream body read (was response.json()
+// buffering the whole bridge response before any size check).
+export async function readBoundedGatewayText(response, limit) {
+  const reader = response?.body?.getReader?.();
+  if (!reader) {
+    if (typeof response?.text !== 'function' && typeof response?.json === 'function') {
+      return JSON.stringify(await response.json()); // json()-only test doubles; real Responses stream above
+    }
+    const text = typeof response?.text === 'function' ? await response.text() : '';
+    if (new TextEncoder().encode(text).byteLength > limit) throw new Error('Gateway response exceeds size limit');
+    return text;
+  }
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let size = 0;
+  let body = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return body + decoder.decode();
+      size += value.byteLength;
+      if (size > limit) throw new Error('Gateway response exceeds size limit');
+      body += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export function screenMcpPayload(value, depth = 0) {
   if (depth > 8) throw new Error('MCP_SCAN_BLOCKED: payload nesting too deep'); // N147
   if (value === null || value === undefined) return;
@@ -143,10 +172,10 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) {
-      await response.text().catch(() => '');
+      await response.body?.cancel().catch(() => {}); // round10: do not buffer error body
       throw new Error(`MCP HTTP ${response.status}`);
     }
-    const json = await response.json();
+    const json = JSON.parse(await readBoundedGatewayText(response, 1_048_576)); // round10 capped upstream body
     if (json?.error) throw new Error(json.error.message || 'MCP error');
     const text = json?.result?.content?.[0]?.text ?? '{}';
     let parsed;
