@@ -68,7 +68,11 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     let timer;
     try {
       return await Promise.race([
-        Promise.resolve().then(operation),
+        // Pass the checked snapshot: recomputing remaining time when the
+        // operation is invoked can yield 0 under load (deadline crossed
+        // between the check and the microtask), handing the provider a
+        // timeoutMs of 0 despite the budget check having passed.
+        Promise.resolve().then(() => operation(remaining)),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Local routing overall timeout exceeded during ${label}`)), remaining); }),
       ]);
     } finally { clearTimeout(timer); }
@@ -79,8 +83,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     for (const candidate of ['chatgpt', 'goose', 'dsh']) {
       try {
         const result = executeProvider
-          ? await runWithinBudget(() => executeProvider(candidate, task, { mode, ...options, timeoutMs: remainingTimeoutMs() }), candidate)
-          : await runWithinBudget(() => routeLocalTask(task, { provider: candidate, mode, runner, ...options, timeoutMs: remainingTimeoutMs(), overallTimeoutMs, _deadlineAt: deadlineAt }), candidate);
+          ? await runWithinBudget(remainingMs => executeProvider(candidate, task, { mode, ...options, timeoutMs: remainingMs }), candidate)
+          : await runWithinBudget(remainingMs => routeLocalTask(task, { provider: candidate, mode, runner, ...options, timeoutMs: remainingMs, overallTimeoutMs, _deadlineAt: deadlineAt }), candidate);
         if (result.status === 'succeeded') return result;
         if (result.status === 'blocked' && mode !== 'builder-reviewer') return result;
         if (result.status === 'blocked' && (candidate === 'chatgpt' || candidate === 'codex')) return result;
@@ -93,8 +97,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       for (const fallback of getHttpFallbackProviders(options.env ?? process.env)) {
         try {
           const result = options.executeHttpFallback
-            ? await runWithinBudget(() => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingTimeoutMs() }), fallback)
-            : await runWithinBudget(() => runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: remainingTimeoutMs() }), fallback);
+            ? await runWithinBudget(remainingMs => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingMs }), fallback)
+            : await runWithinBudget(remainingMs => runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: remainingMs }), fallback);
           if (result?.status === 'succeeded') return result;
           failures.push(`${fallback}: ${result?.error ?? result?.reason ?? 'failed'}`);
         } catch (error) {
@@ -119,7 +123,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   return semaphore.withPermit(canonical, () => circuitBreaker.run(canonical, async () => {
     if (canonical === 'muse') {
       if (typeof options.executeMuse === 'function') {
-        const res = await runWithinBudget(() => options.executeMuse(task, { mode, readOnly: isReadOnly, ...options, timeoutMs: remainingTimeoutMs() }), 'muse');
+        const res = await runWithinBudget(remainingMs => options.executeMuse(task, { mode, readOnly: isReadOnly, ...options, timeoutMs: remainingMs }), 'muse');
         if (res?.status === 'succeeded') return { ...res, provider: res.provider ?? 'muse' };
         const err = new Error(res?.error ?? 'muse execution failed');
         err.cloudFailoverEligible = mode !== 'builder-reviewer';
@@ -147,8 +151,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       if (String(museEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim()) {
         try {
           const res = options.executeHttpFallback
-            ? await runWithinBudget(() => options.executeHttpFallback('freellmapi', task, { ...options, env: museEnv, timeoutMs: remainingTimeoutMs() }), 'freellmapi')
-            : await runWithinBudget(() => runHttpFallback(task, { provider: 'freellmapi', env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingTimeoutMs() }), 'freellmapi');
+            ? await runWithinBudget(remainingMs => options.executeHttpFallback('freellmapi', task, { ...options, env: museEnv, timeoutMs: remainingMs }), 'freellmapi')
+            : await runWithinBudget(remainingMs => runHttpFallback(task, { provider: 'freellmapi', env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingMs }), 'freellmapi');
           if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
           museFailures.push(`freellmapi: ${res?.error ?? 'failed'}`);
         } catch (err) {
@@ -157,9 +161,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
       for (const localRunner of ['dsh', 'claude-code']) {
         try {
-          const res = await runWithinBudget(() => localRunner === 'dsh'
-            ? runDshHarness(task, { mode, ...options, timeoutMs: remainingTimeoutMs(), env: museEnv })
-            : runClaudeCode(task, { mode, ...options, timeoutMs: remainingTimeoutMs(), env: museEnv }), localRunner);
+          const res = await runWithinBudget(remainingMs => localRunner === 'dsh'
+            ? runDshHarness(task, { mode, ...options, timeoutMs: remainingMs, env: museEnv })
+            : runClaudeCode(task, { mode, ...options, timeoutMs: remainingMs, env: museEnv }), localRunner);
           if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
           museFailures.push(`${localRunner}: ${res?.error ?? 'failed'}`);
         } catch (err) {
@@ -169,8 +173,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       for (const fallback of getHttpFallbackProviders(museEnv).filter(name => name !== 'freellmapi')) {
         try {
           const res = options.executeHttpFallback
-            ? await runWithinBudget(() => options.executeHttpFallback(fallback, task, { ...options, env: museEnv, timeoutMs: remainingTimeoutMs() }), fallback)
-            : await runWithinBudget(() => runHttpFallback(task, { provider: fallback, env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingTimeoutMs() }), fallback);
+            ? await runWithinBudget(remainingMs => options.executeHttpFallback(fallback, task, { ...options, env: museEnv, timeoutMs: remainingMs }), fallback)
+            : await runWithinBudget(remainingMs => runHttpFallback(task, { provider: fallback, env: museEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingMs }), fallback);
           if (res?.status === 'succeeded') return { ...res, provider: 'muse' };
           museFailures.push(`${fallback}: ${res?.error ?? 'failed'}`);
         } catch (err) {

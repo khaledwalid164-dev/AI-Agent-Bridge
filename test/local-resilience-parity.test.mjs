@@ -62,3 +62,30 @@ test('auto routing enforces a shared overall timeout and passes remaining time t
   assert.equal(timeouts.length, 1);
   assert.ok(timeouts[0] > 0 && timeouts[0] <= 30);
 });
+
+test('auto routing passes the checked remaining-time snapshot, never a recomputed 0', async () => {
+  // Regression (CI red on dd0f2cb, reproduced locally 1/5 full-suite runs):
+  // runWithinBudget checked remaining > 0, but the operation closure
+  // recomputed remaining time at invocation; under parallel load the
+  // deadline had crossed by then and the provider received timeoutMs: 0.
+  // Simulate that crossing deterministically: the clock jumps past the
+  // deadline immediately after the budget check.
+  const realNow = Date.now;
+  let calls = 0;
+  const t0 = realNow();
+  Date.now = () => (++calls <= 2 ? t0 : t0 + 10_000);
+  const timeouts = [];
+  try {
+    await assert.rejects(routeLocalTask('slow task', {
+      provider: 'auto', overallTimeoutMs: 30, env: {},
+      executeProvider: async (_provider, _task, options) => {
+        timeouts.push(options.timeoutMs);
+        return new Promise(() => {});
+      },
+    }), /overall timeout exceeded/);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(timeouts.length, 1);
+  assert.ok(timeouts[0] > 0 && timeouts[0] <= 30, `provider must receive the checked snapshot, got ${timeouts[0]}`);
+});
