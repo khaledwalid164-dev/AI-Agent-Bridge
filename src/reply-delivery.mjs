@@ -188,7 +188,7 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
   if (hmacSecret) {
     const signature = await hmacSha256Hex(hmacSecret, `${ts}.${serialized}`);
     headers['x-bridge-timestamp'] = ts;
-    headers['x-bridge-signature'] = signature;
+    headers['x-bridge-signature'] = `sha256=${signature}`; // F13: match verifyBridgeHmac format
   }
 
   try {
@@ -227,7 +227,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       if (!hmacSecret) return { delivered: false, channel: 'webhook', error: 'missing_hmac_secret' };
       const ts = String(Math.floor(Date.now() / 1000));
       headers['x-bridge-timestamp'] = ts;
-      headers['x-bridge-signature'] = await hmacSha256Hex(hmacSecret, `${ts}.${serialized}`);
+      headers['x-bridge-signature'] = `sha256=${await hmacSha256Hex(hmacSecret, `${ts}.${serialized}`)}`; // F13
       const res = await safeFetch(replyTarget, { method: 'POST', headers, body: serialized });
       return { delivered: res.ok, channel: 'webhook', status: res.status };
     } catch {
@@ -251,7 +251,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       if (!hmacSecret) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'missing_hmac_secret' }; }
       const timestamp = String(Math.floor(Date.now() / 1000));
       headers['x-bridge-timestamp'] = timestamp;
-      headers['x-bridge-signature'] = await hmacSha256Hex(hmacSecret, `${timestamp}.${serialized}`);
+      headers['x-bridge-signature'] = `sha256=${await hmacSha256Hex(hmacSecret, `${timestamp}.${serialized}`)}`; // F13
       const res = await safeFetch(endpoint, { method: 'POST', headers, body: serialized });
       record(res.ok);
       return { delivered: res.ok, channel: 'email', provider: auditProvider, status: res.status };

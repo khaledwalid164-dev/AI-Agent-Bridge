@@ -267,7 +267,7 @@ test('deliverEmailDigestWebhook awaits HMAC signature and deliverReplyTarget pre
     });
     assert.equal(sent.delivered, true);
     assert.equal(sent.channel, 'email');
-    assert.match(calls[0].headers['x-bridge-signature'], /^[0-9a-f]{64}$/);
+    assert.match(calls[0].headers['x-bridge-signature'], /^sha256=[0-9a-f]{64}$/); // F13 prefixed format
 
     const tg = await deliverReplyTarget({
       env: {

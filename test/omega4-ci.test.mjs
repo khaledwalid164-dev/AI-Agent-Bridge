@@ -40,14 +40,14 @@ test('runner heartbeat honors the configured HTTPS callback and rejects HTTP fai
 
 test('Antigravity provider errors omit upstream response bodies', async () => {
   await assert.rejects(executeAntigravityCloud({
-    prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['fixture-model'],
+    prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['gemini-3-flash-preview'],
     fetchImpl: async (_url, options) => {
       assert.equal(options.redirect, 'manual');
       return new Response('private-fixture', { status: 403 });
     },
   }), err => err.message.includes('HTTP 403') && !err.message.includes('private-fixture'));
   await assert.rejects(executeAntigravityCloud({
-    prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['fixture-model'],
+    prompt: 'fixture', env: { GEMINI_API_KEY: 'private-fixture' }, models: ['gemini-3-flash-preview'],
     fetchImpl: async () => { throw new Error('Transport error: private-fixture'); },
   }), err => err.message.includes('Transport error') && !err.message.includes('private-fixture'));
 });

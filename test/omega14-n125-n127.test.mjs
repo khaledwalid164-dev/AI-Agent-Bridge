@@ -9,7 +9,7 @@ import { sha256Hex } from '../src/oauth-mcp.mjs';
 // OpenClaw tightening (e548730), the daemon/internal shared secret is
 // never an external API credential: BRIDGE_MASTER_TOKEN alone is
 // accepted there, and the shared secret alone remains the credential
-// for the daemon surface (/status full view).
+// for the daemon surface (/status trimmed view, F16).
 // OMEGA-14 N127 [P3]: bridge_chat_post harness identity is derived
 // from the authenticated credential where it carries one (OAuth
 // client_id); args.harness is ignored for OAuth writers. Static
@@ -80,10 +80,12 @@ test('N125: no fallback to the shared secret when the master token is unconfigur
   }
 });
 
-test('N125: daemon surface stays shared-secret only (master does not unlock full /status)', async () => {
+test('N125+F16: daemon /status is a trimmed operational subset (master does not unlock it)', async () => {
   const env = ingressEnv();
   const sharedStatus = await (await handleIngress(routeRequest('GET', '/status', SHARED), env)).json();
-  assert.ok(Array.isArray(sharedStatus.telegram_users), 'shared secret still gets the full daemon /status');
+  assert.equal(sharedStatus.telegram_users, undefined, 'F16: daemon /status must not carry full dashboard fields');
+  assert.equal(sharedStatus.recent_audits, undefined);
+  assert.equal(sharedStatus.email, undefined);
   const masterStatus = await (await handleIngress(routeRequest('GET', '/status', MASTER), env)).json();
   assert.equal(masterStatus.telegram_users, undefined, 'master token must not unlock the daemon /status view (N121 trim applies)');
 });

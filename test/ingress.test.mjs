@@ -288,7 +288,8 @@ test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts ema
   const pubStatus = await (await handleIngress(new Request('https://example.test/status'), env)).json();
   assert.equal(pubStatus.email, undefined);
   const authStatus = await (await handleIngress(new Request('https://example.test/status', { headers: { authorization: `Bearer ${secretValue}` } }), env)).json();
-  assert.equal(authStatus.email[0].provider, 'gmail');
+  assert.equal(authStatus.email, undefined, 'F16: daemon /status omits email provider rows');
+  assert.equal(typeof authStatus.jobs, 'object');
 
   const a2aRes = await handleIngress(new Request('https://example.test/a2a', {
     method: 'POST',

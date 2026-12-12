@@ -84,8 +84,12 @@ function fencedBlocks(text) {
 
 // ---- Verdict table -------------------------------------------------------
 
-const FLAG_KEYS = new Set(['success', 'ok', 'approved']);
-const VERDICT_KEYS = new Set(['status', 'verdict', 'result']);
+// Track-C re-scan: completed:false is the same false-success verdict
+// class as success:false (provider envelopes emit both shapes).
+const FLAG_KEYS = new Set(['success', 'ok', 'approved', 'completed']);
+// Inverted flag: failed:true is a failure verdict, failed:false is not.
+const INVERTED_FLAG_KEYS = new Set(['failed']);
+const VERDICT_KEYS = new Set(['status', 'verdict', 'result', 'outcome', 'state']);
 const FLAG_FALSE = new Set(['false', '0', 'fail', 'failed', 'failure', 'denied', 'rejected', 'no']);
 // F5: bareword error values that are verdicts, not code identifiers
 // (error: timeout / error: TimeoutError vs error: err.message).
@@ -104,6 +108,11 @@ function verdictFor(key, value) {
     if ((value.kind === 'string' || value.kind === 'bare') && FLAG_FALSE.has(value.raw.trim().toLowerCase())) {
       return 'rejected_or_not_ok';
     }
+    return null;
+  }
+  if (INVERTED_FLAG_KEYS.has(k)) {
+    if (value.kind === 'bool' && value.parsed === true) return 'verdict_failed';
+    if ((value.kind === 'string' || value.kind === 'bare') && ['true', '1', 'yes'].includes(value.raw.trim().toLowerCase())) return 'verdict_failed';
     return null;
   }
   if (VERDICT_KEYS.has(k)) {
@@ -148,7 +157,7 @@ function parseScalarToken(token) {
 // Scan structured key/value pairs anywhere in normalized text. A pair is
 // structured when the key is quoted, or it follows { , or line-start, or
 // (flag keys only, historical behaviour) follows whitespace mid-prose.
-const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(success|ok|approved|status|verdict|result|error|exit[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:success|ok|approved|status|verdict|result|error|exit[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
+const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(success|ok|approved|completed|failed|status|verdict|result|outcome|state|error|exit[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:success|ok|approved|completed|failed|status|verdict|result|outcome|state|error|exit[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
 
 function scanPairs(normalized) {
   PAIR_RE.lastIndex = 0;
@@ -163,7 +172,7 @@ function scanPairs(normalized) {
     const strong = quote !== '' || prefix === '{' || prefix === ',' || prefix === '\n' || prefix === ''
       || /^\s*$/.test(linePrefix);
     const structured = strong
-      || FLAG_KEYS.has(k)
+      || FLAG_KEYS.has(k) || INVERTED_FLAG_KEYS.has(k)
       || (VERDICT_KEYS.has(k) && key === key.toUpperCase()); // VERDICT: DENIED mid-prose
     if (!structured) continue;
     // Bareword error values are code identifiers (error: err.message),

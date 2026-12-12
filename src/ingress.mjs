@@ -1719,8 +1719,13 @@ export async function handleIngress(request, env, ctx = null) {
   if (request.method === 'GET' && path === '/status') {
     const workerVersion = workerVersionMetadata(env);
     if (daemonAuthorized()) {
+      // F16: daemon secret gets an operational subset only — no
+      // recent_audits details, email provider rows, or audit window.
+      // N125 preserved: master token does not unlock this surface;
+      // full status is MCP bridge_status (bridge:control).
       const full = await state().status();
-      return Response.json({ ...full, ...(workerVersion ? { worker_version: workerVersion } : {}) });
+      const { control_mode, daemons_connected, jobs, dead_letter } = full;
+      return Response.json({ control_mode, daemons_connected, jobs, dead_letter, ...(workerVersion ? { worker_version: workerVersion } : {}) });
     }
     // N121: unauthenticated /status exposes nothing beyond liveness
     // (also avoids a 500-row analytics scan per anonymous poll).

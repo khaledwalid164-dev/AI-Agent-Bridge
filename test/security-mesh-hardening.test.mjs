@@ -100,7 +100,7 @@ test('Outlook target is preserved and Instinct webhook receives HMAC headers', a
     assert.equal(request.body.reply_target, 'user@example.test');
     assert.ok(request.headers['x-bridge-timestamp']);
     const expected = createHmac('sha256', 'shared-secret').update(`${request.headers['x-bridge-timestamp']}.${JSON.stringify(request.body)}`).digest('hex');
-    assert.equal(request.headers['x-bridge-signature'], expected);
+    assert.equal(request.headers['x-bridge-signature'], `sha256=${expected}`); // F13 prefixed format
   } finally { globalThis.fetch = originalFetch; }
 });
 

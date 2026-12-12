@@ -614,6 +614,14 @@ export async function invokeOpenAiMeshProvider(providerId, {
   throw lastError ?? createMeshError(`${providerId} failed`, { provider: providerId, isProviderFault: true });
 }
 
+// F14: per-provider cascade timeout is the provider's configured
+// timeout bounded by the remaining cascade budget — not a flat 8s cap
+// that systematically timed out 30-60s-configured reasoning models.
+export function cascadeProviderTimeoutMs({ timeoutMs = null, providerTimeoutMs = null, remainingMs } = {}) {
+  const configured = Number(timeoutMs ?? providerTimeoutMs ?? 8000);
+  return Math.max(1, Math.min(Number.isFinite(configured) && configured > 0 ? configured : 8000, Number(remainingMs) || 1));
+}
+
 export async function executeLlmMeshCascade({
   task,
   mode = 'router',
@@ -677,7 +685,7 @@ export async function executeLlmMeshCascade({
         model,
         taskClass,
         fetchImpl,
-        timeoutMs: Math.min(Number(timeoutMs ?? MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs ?? 8000), deadline - Date.now() - 50, 8000),
+        timeoutMs: cascadeProviderTimeoutMs({ timeoutMs, providerTimeoutMs: MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs, remainingMs: deadline - Date.now() - 50 }),
         deadline,
         max429Retries,
         signal,

@@ -12,7 +12,13 @@ export async function executeAntigravityCloud({ prompt, messages = null, systemI
     ? String(mode).trim().toLowerCase()
     : 'router';
   const startedAt = Date.now();
-  const candidates = [...new Set((models ?? [model, env.ANTIGRAVITY_MODEL, env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS]).filter(Boolean))];
+  // Track-C: F3 $0 model allowlist extended to the Gemini path — a
+  // caller/env model outside DEFAULT_GEMINI_MODELS is never fetched
+  // unless explicitly opted in via MESH_ALLOW_UNKNOWN_COST_MODELS.
+  const optIn = String(env.MESH_ALLOW_UNKNOWN_COST_MODELS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const candidates = [...new Set((models ?? [model, env.ANTIGRAVITY_MODEL, env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS]).filter(Boolean))]
+    .filter(name => DEFAULT_GEMINI_MODELS.includes(name) || optIn.includes('*') || optIn.includes(String(name).toLowerCase()));
+  if (!candidates.length) throw new Error('No allowlisted Gemini model configured (opt in via MESH_ALLOW_UNKNOWN_COST_MODELS)');
   const errors = [];
 
   for (const candidate of candidates) {

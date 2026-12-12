@@ -1,6 +1,7 @@
 import { classifyTaskRoute, executeLlmMeshCascade } from './llm-mesh.mjs';
 import { scheduleCloudExecutionIfEligible as scheduleCloudExecution } from './mcp.mjs';
-import { timingSafeEqual } from './security.mjs';
+import { redactSensitiveText, timingSafeEqual } from './security.mjs';
+import { envSecrets } from './reply-delivery.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
@@ -27,11 +28,11 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   try {
     result = await executeLlmMeshCascade({ task, mode: body.mode || 'router', messages: body.messages, env, preferredProviders: route.providers.filter(p => p !== 'workers-ai'), totalBudgetMs: 22_000 });
   } catch (error) {
-    if (!env.AI?.run) return json({ error: { message: String(error?.message || 'No provider available').slice(0, 300), type: 'server_error' } }, 503);
+    if (!env.AI?.run) return json({ error: { message: redactSensitiveText(error?.message || 'No provider available', envSecrets(env), 300), type: 'server_error' } }, 503);
     try {
       const ai = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages: body.messages, max_tokens: 1024 });
       result = { output: String(ai?.response || ai?.result?.response || ''), provider: 'workers-ai' };
-    } catch (fallbackError) { return json({ error: { message: String(fallbackError?.message || 'Workers AI failed').slice(0, 300), type: 'server_error' } }, 503); }
+    } catch (fallbackError) { return json({ error: { message: redactSensitiveText(fallbackError?.message || 'Workers AI failed', envSecrets(env), 300), type: 'server_error' } }, 503); }
   }
   const completion = { id: `chatcmpl-${crypto.randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: body.model || result.model || result.provider || 'mesh', choices: [{ index: 0, message: { role: 'assistant', content: String(result.output || '') }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } };
   return json(completion);
@@ -63,7 +64,7 @@ export async function handleOpenClawHookAgent(request, env = {}, ctx = null, sta
       else await Promise.resolve(pending);
     }
     return json({ ok: true, idempotency_key: idempotencyKey, mode, result: result ?? null }, 202);
-  } catch (error) { return json({ error: String(error?.message || 'dispatch_failed').slice(0, 256) }, 503); }
+  } catch (error) { return json({ error: redactSensitiveText(error?.message || 'dispatch_failed', envSecrets(env), 256) }, 503); }
 }
 
 export function normalizeOpenClawFrame(frame, seq = 0) {

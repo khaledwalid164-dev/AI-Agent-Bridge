@@ -200,7 +200,7 @@ test('Wave3 Email primary webhook failure/throw falls through to HMAC-signed INS
     assert.equal(calls[0].url, 'https://primary.example.test/outbound');
     assert.equal(calls[1].url, 'https://instinct.example.test/reply');
     assert.equal(calls[1].body.reply_target, 'owner@example.test');
-    assert.match(calls[1].headers['x-bridge-signature'], /^[0-9a-f]{64}$/);
+    assert.match(calls[1].headers['x-bridge-signature'], /^sha256=[0-9a-f]{64}$/); // F13 prefixed format
     assert.equal(telemetry[0][1], 'email_reply_delivery');
     assert.equal(telemetry[0][2].status, 'delivered');
 

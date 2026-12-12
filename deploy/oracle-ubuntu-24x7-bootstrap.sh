@@ -3,7 +3,10 @@
 set -euo pipefail
 
 sudo apt-get update -y && sudo apt-get install -y git curl python3-venv python3-pip
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+# F15: NodeSource setup script is remote code run as root (accepted
+# operator-run-once risk; verify https://deb.nodesource.com before
+# running). Node 24 matches package.json engines >=24 (was 22).
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
 mkdir -p "$HOME/ai-workspace/logs" "$HOME/ai-workspace/state" "$HOME/ai-workspace/tmp" "$HOME/ai-workspace/worktrees" "$HOME/ai-workspace/chemeng-runs"
