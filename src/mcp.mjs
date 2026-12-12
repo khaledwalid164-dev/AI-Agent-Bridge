@@ -1,7 +1,7 @@
 import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
-import { redactSensitiveText } from './security.mjs';
+import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
 import { recommendModelForUser, renderClientAnalyticsReport } from './client-intelligence.mjs';
 
 const MCP_CORS_HEADERS = {
@@ -24,7 +24,7 @@ async function callBridgeState(env, path, init = {}) {
     headers,
   }));
   if (!response.ok) throw new Error(`BridgeState request failed (${response.status})`);
-  const value = await response.json();
+  const value = await readBoundedJsonBody(response, 1_048_576); // round8b: internal DO body capped too
   return sanitizeTelegramData(value);
 }
 

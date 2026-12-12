@@ -31,6 +31,13 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bAGE-SECRET-KEY-1[A-Z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 age
     .replace(/\bEAACEdEose0cBA[A-Za-z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 Facebook
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:\/@]*):[^\s\/@]+@/gi, '$1:[REDACTED]@') // round7 URL credentials
+    .replace(/\bpat_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b PAT
+    .replace(/\bGOCSPX-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round8b Google client secret
+    .replace(/\bya29\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b Google OAuth
+    .replace(/\bdapi[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b Databricks
+    .replace(/\bkey-[A-Za-z0-9]{32,}/g, '[API_KEY_REDACTED]') // round8b Mailgun
+    .replace(/\bSK[0-9a-f]{32}\b/g, '[API_KEY_REDACTED]') // round8b Twilio
+    .replace(/\bEAAC[A-Za-z0-9_-]{20,}/g, '[TOKEN_REDACTED]') // round8b Meta
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\s,;]+/gi, 'Authorization: [REDACTED]')
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
@@ -42,6 +49,8 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
     .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+  // Round8b: generic credential parameter names, long values only.
+  text = text.replace(/\b(sig|signature|auth|key|session(?:[_-]?id)?)(["']?\s*[=:]\s*["']?)[^\s,;}"'&]{12,}/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
 }
 
