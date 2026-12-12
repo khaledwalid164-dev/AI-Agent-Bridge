@@ -159,3 +159,55 @@ test('CI workflows isolate secret-scan with gitleaks + betterleaks, validate run
   assert.doesNotMatch(mcpSrc, /from\s+['"]\.\/ingress\.mjs['"]/);
   assert.match(mcpSrc, /from\s+['"]\.\/reply-delivery\.mjs['"]/);
 });
+
+test('F3: bridge result POST retries transient 5xx and network errors, bounded', async () => {
+  const body = { idempotency_key: 'job-retry', lease_token: 7, ok: true, output: 'done' };
+  const noSleep = async () => {};
+  // 5xx twice, then success: same idempotent body re-posted each attempt.
+  let calls = 0;
+  const bodies = [];
+  const result = await postBridgeResult(body, {
+    secret: 'fixture', sleep: noSleep,
+    request: async (_url, opts) => {
+      calls++;
+      bodies.push(JSON.parse(opts.body));
+      return calls < 3 ? new Response(null, { status: 503 }) : Response.json({ updated: true });
+    },
+  });
+  assert.equal(result.updated, true);
+  assert.equal(calls, 3);
+  assert.deepEqual(bodies, [body, body, body]);
+
+  // Network error then success (heartbeat path shares the retry).
+  let hbCalls = 0;
+  const hb = await postBridgeHeartbeat({ job_id: 'job-retry', lease_token: 7 }, {
+    secret: 'fixture', sleep: noSleep,
+    request: async () => {
+      hbCalls++;
+      if (hbCalls === 1) throw new TypeError('fetch failed');
+      return Response.json({ extended: true });
+    },
+  });
+  assert.equal(hb.extended, true);
+  assert.equal(hbCalls, 2);
+
+  // Persistent 5xx exhausts exactly the bounded attempts, then throws.
+  let failCalls = 0;
+  await assert.rejects(postBridgeResult(body, {
+    secret: 'fixture', sleep: noSleep,
+    request: async () => { failCalls++; return new Response(null, { status: 500 }); },
+  }), /completion HTTP 500/);
+  assert.equal(failCalls, 3);
+});
+
+test('F3: bridge POST keeps 4xx fail-fast (no retry on fencing/auth errors)', async () => {
+  let calls = 0;
+  await assert.rejects(postBridgeResult(
+    { idempotency_key: 'job-4xx', lease_token: 1, ok: true, output: 'x' },
+    {
+      secret: 'fixture', sleep: async () => { throw new Error('sleep must not run on 4xx'); },
+      request: async () => { calls++; return new Response(null, { status: 409 }); },
+    },
+  ), /completion HTTP 409/);
+  assert.equal(calls, 1);
+});

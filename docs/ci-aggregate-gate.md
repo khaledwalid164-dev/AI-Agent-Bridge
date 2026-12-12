@@ -1,17 +1,48 @@
-# CI aggregate gate — apply steps (wave-2, 2026-12-12)
+# CI aggregate gate — apply steps (regenerated 2026-12-12, audit F1)
 
 The Muse GitHub integration returns **403** when pushing
-`.github/workflows/test.yml`, so this change must be applied by
-Khaled/Codex from a local checkout. It adds a `merge_group` trigger and
-an aggregate `ci` job (alls-green pattern) as the single required check
-for branch protection.
+`.github/workflows/*`, so workflow changes must be applied by Khaled/Codex
+from a local checkout. This patch was regenerated against main
+`f17c7a7dc50194d0dda1de8831d3b8327439faa4` and verified with
+`git apply --check` on a pristine checkout of that commit (the previous
+wave-2 patch no longer applied after the PR #163 installer split).
 
-## Apply
+> If the full audit workflows patch (`full-audit-ci-workflows.patch`,
+> posted on Issue #162) is applied instead, it already contains this
+> aggregate gate plus F2/F5/F6/F8/F9/F10 — do **not** apply both.
+
+## Design (F1 fix)
+
+- Aggregate `ci` job in `test.yml` (alls-green pattern) needs
+  `[test, secret-scan]`, `if: always()` + explicit result inspection, so a
+  skipped/failed needed job can never count as success.
+- `evals` (`zero-cost-evals.yml`) and `guardian` (`drift-guardian.yml`)
+  are separate workflows and cannot be `needs:` targets. Therefore branch
+  protection must require **three** checks — `ci` + `evals` + `guardian` —
+  never `ci` alone, or evals/guardian stop gating merges.
+- `merge_group:` is added to all three workflows whose checks are
+  required; without it, merge-queue runs would hang waiting for checks
+  that never report.
+
+## Apply (standalone aggregate-only patch)
 
 ```bash
 git pull
 git apply - <<'PATCH'
+diff --git a/.github/workflows/drift-guardian.yml b/.github/workflows/drift-guardian.yml
+index 7941151..c4e3b22 100644
+--- a/.github/workflows/drift-guardian.yml
++++ b/.github/workflows/drift-guardian.yml
+@@ -2,6 +2,7 @@ name: Drift Guardian
+ 
+ on:
+   pull_request:
++  merge_group:
+   push:
+     branches: [main]
+ 
 diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+index cc859dd..78c4bc1 100644
 --- a/.github/workflows/test.yml
 +++ b/.github/workflows/test.yml
 @@ -1,6 +1,7 @@
@@ -22,13 +53,15 @@ diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
    push:
      branches: [main]
  permissions:
-@@ -58,3 +59,16 @@ jobs:
-           echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  /tmp/betterleaks.tar.gz" | sha256sum -c -
-           tar -xzf /tmp/betterleaks.tar.gz -C /tmp betterleaks
-           /tmp/betterleaks dir . --no-banner --exit-code 1
+@@ -88,3 +89,21 @@ jobs:
+           exit 1
+       - name: Scan repository with betterleaks
+         run: /tmp/betterleaks dir . --no-banner --exit-code 1
 +  ci:
-+    # Aggregate gate (alls-green pattern): the single required check for
-+    # branch protection. if: always() + explicit result inspection —
++    # Aggregate gate (alls-green pattern). Required checks for branch
++    # protection are ci + evals + guardian: evals/guardian live in separate
++    # workflows and cannot be needs: targets here, so ci alone must never be
++    # the single required check. if: always() + explicit result inspection —
 +    # a skipped aggregate must never count as success.
 +    runs-on: ubuntu-latest
 +    timeout-minutes: 5
@@ -36,15 +69,31 @@ diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
 +    if: always()
 +    steps:
 +      - name: Require every needed job to succeed
++        env:
++          TEST_RESULT: ${{ needs.test.result }}
++          SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
 +        run: |
-+          test "${{ needs.test.result }}" = "success"
-+          test "${{ needs.secret-scan.result }}" = "success"
++          test "$TEST_RESULT" = "success"
++          test "$SECRET_SCAN_RESULT" = "success"
+diff --git a/.github/workflows/zero-cost-evals.yml b/.github/workflows/zero-cost-evals.yml
+index 8706a7d..3d1aa54 100644
+--- a/.github/workflows/zero-cost-evals.yml
++++ b/.github/workflows/zero-cost-evals.yml
+@@ -1,6 +1,7 @@
+ name: Zero-Cost Credentialless Evals
+ on:
+   pull_request:
++  merge_group:
+   push:
+     branches: [main]
+ 
 PATCH
-git add .github/workflows/test.yml
-git commit -m "ci: aggregate ci gate + merge_group trigger"
+git add .github/workflows/test.yml .github/workflows/zero-cost-evals.yml .github/workflows/drift-guardian.yml
+git commit -m "ci: aggregate ci gate + merge_group triggers (F1)"
 git push
 ```
 
 Then in GitHub Settings → Branches → branch protection for `main`:
-require status check `ci`, require PR reviews, block force-push.
-Delete this file once applied.
+require status checks **`ci`, `evals`, and `guardian`** (all three),
+require PR reviews, block force-push. Delete this file once applied and
+the three checks are visible green on a PR.

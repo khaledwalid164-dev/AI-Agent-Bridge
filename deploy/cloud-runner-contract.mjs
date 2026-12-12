@@ -14,18 +14,36 @@ export function validateRunnerEnvironment(env) {
   return { target, bridgeJob: env.GITHUB_EVENT_NAME === 'repository_dispatch' };
 }
 
-async function postBridgeJob(route, body, { secret, request = fetch, endpoint = 'https://ai-agent-bridge.khaledwalid164.workers.dev' } = {}) {
+async function postBridgeJob(route, body, { secret, request = fetch, endpoint = 'https://ai-agent-bridge.khaledwalid164.workers.dev', attempts = 3, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const base = new URL(endpoint);
   if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
     throw new Error('BRIDGE_WORKER_URL must be an HTTPS origin');
   }
-  const response = await request(new URL(route, base).href, {
-    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error(`Bridge ${route === '/jobs/complete' ? 'completion' : 'heartbeat'} HTTP ${response.status}`);
-  return response.json();
+  if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 5) throw new RangeError('attempts must be a safe integer between 1 and 5');
+  const label = route === '/jobs/complete' ? 'completion' : 'heartbeat';
+  // F3: bounded retry on transient failures only (network error / HTTP 5xx).
+  // A lost completion POST after a successful task would otherwise let lease
+  // expiry re-dispatch and duplicate execution. 4xx stays fail-fast (fencing,
+  // auth, validation will not heal by retrying). Completion is idempotent via
+  // idempotency_key + lease_token, so re-POSTing the same body is safe.
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await request(new URL(route, base).href, {
+        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(15000),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+        body: JSON.stringify(body),
+      });
+      if (response.ok) return response.json();
+      lastError = new Error(`Bridge ${label} HTTP ${response.status}`);
+      if (response.status < 500) throw lastError;
+    } catch (error) {
+      if (error === lastError) throw error;
+      lastError = error;
+    }
+    if (attempt < attempts) await sleep(attempt * 1000);
+  }
+  throw lastError;
 }
 
 export async function postBridgeHeartbeat(body, options) {

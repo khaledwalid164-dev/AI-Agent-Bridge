@@ -1,0 +1,15 @@
+# F7: keep SHA-pinned GitHub Actions fresh. Weekly, grouped into one PR so
+# pin bumps are reviewed together; Dependabot preserves the SHA pin format
+# and updates the version comments.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"
