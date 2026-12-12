@@ -33,7 +33,7 @@ jobs:
 
       - name: Validate credentials and job contract before provisioning
         env:
-          BRIDGE_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
+          CF_WEBHOOK_SHARED_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           JOB_KEY: ${{ github.event.client_payload.idempotency_key }}
           LEASE_TOKEN: ${{ github.event.client_payload.lease_token }}
@@ -82,7 +82,7 @@ jobs:
       - name: Execute cloud task & report back to Bridge Worker
         env:
           BRIDGE_WORKER_URL: ${{ vars.BRIDGE_WORKER_URL }}
-          BRIDGE_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
+          CF_WEBHOOK_SHARED_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOSE_PROVIDER: google
@@ -109,11 +109,11 @@ jobs:
           let provider = process.env.TARGET_AGENT || 'github-runner';
           const bridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch';
           if (!process.env.TASK_TEXT) throw new Error('Task text is required');
-          if (bridgeJob && (!process.env.BRIDGE_SECRET || !process.env.JOB_KEY || !process.env.LEASE_TOKEN)) {
+          if (bridgeJob && (!process.env.CF_WEBHOOK_SHARED_SECRET || !process.env.JOB_KEY || !process.env.LEASE_TOKEN)) {
             throw new Error('Bridge credentials or job lease are missing');
           }
           let heartbeatBusy = false;
-          const bridgeOptions = { secret: process.env.BRIDGE_SECRET, endpoint: process.env.BRIDGE_WORKER_URL || undefined };
+          const bridgeOptions = { secret: process.env.CF_WEBHOOK_SHARED_SECRET, endpoint: process.env.BRIDGE_WORKER_URL || undefined };
           const heartbeat = setInterval(async () => {
             if (!bridgeJob || heartbeatBusy) return;
             heartbeatBusy = true;
@@ -127,7 +127,7 @@ jobs:
           try {
             if (provider === 'goose') {
               if (!process.env.GOOGLE_API_KEY) throw new Error('GEMINI_API_KEY GitHub Secret is not configured');
-              const { BRIDGE_SECRET, ...gooseEnv } = process.env;
+              const { CF_WEBHOOK_SHARED_SECRET, ...gooseEnv } = process.env;
               output = (await runFile('goose', [
                 'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
                 '--model', process.env.GOOSE_MODEL || 'gemini-3.1-flash-lite', '--text', process.env.TASK_TEXT,
@@ -209,11 +209,11 @@ jobs:
           } catch (err) {
             const numericCode = Number(err?.code);
             exitCode = Number.isSafeInteger(numericCode) ? numericCode : 1;
-            error = sanitizeProviderError(err.message || err, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]);
+            error = sanitizeProviderError(err.message || err, [process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY]);
           }
           clearInterval(heartbeat);
-          output = sanitizeProviderError(output, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY], Number.MAX_SAFE_INTEGER);
-          error = error ? sanitizeProviderError(error, [process.env.BRIDGE_SECRET, process.env.GEMINI_API_KEY]) : null;
+          output = sanitizeProviderError(output, [process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY], Number.MAX_SAFE_INTEGER);
+          error = error ? sanitizeProviderError(error, [process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY]) : null;
 
           if (!bridgeJob) {
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;
