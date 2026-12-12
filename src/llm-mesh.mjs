@@ -487,6 +487,10 @@ export async function invokeOpenAiMeshProvider(providerId, {
   if (!rawKey && !keylessEnabled) {
     throw createMeshError(`${cfg.envKey} is not configured`, { provider: providerId, isProviderFault: true });
   }
+  // Round3 $0/cost bound: exported entry point must not forward an
+  // unbounded max_tokens/temperature to a provider.
+  const boundedMaxTokens = Math.min(8192, Math.max(1, Math.trunc(Number(maxTokens)) || 2048));
+  const boundedTemperature = Number.isFinite(Number(temperature)) ? Math.min(2, Math.max(0, Number(temperature))) : 0.2;
   const effectiveUrl = assertMeshProviderUrl(cfg.endpoint, cfg.allowedHost);
   const configuredTimeout = Math.max(1, Number(timeoutMs ?? cfg.timeoutMs));
   const remainingBudget = () => Number.isFinite(deadline) ? deadline - Date.now() : Infinity;
@@ -534,8 +538,8 @@ export async function invokeOpenAiMeshProvider(providerId, {
           body: JSON.stringify({
             model: selectedModel,
             messages: chatMessages,
-            temperature,
-            max_tokens: maxTokens,
+            temperature: boundedTemperature,
+            max_tokens: boundedMaxTokens,
             stream: false,
           }),
         });
