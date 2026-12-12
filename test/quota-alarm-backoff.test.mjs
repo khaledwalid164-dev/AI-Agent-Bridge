@@ -200,6 +200,7 @@ test('unknown scheduled timer wakeup is served and row deleted (no permanent 60s
     await rig.state.alarm();
     const rows = rig.db.prepare("SELECT due_ms FROM scheduled_timers WHERE timer_key='keep-me'").all();
     assert.equal(rows.length, 0, 'unknown timer row must be deleted after wakeup');
+    assert.ok(rig.alarmAt > now + 60_000, `alarm must not re-arm at 60s, got ${rig.alarmAt - now}ms`);
   } finally {
     await Promise.allSettled(rig.pending);
     rig.db.close();
