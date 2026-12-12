@@ -344,7 +344,7 @@ test('P0 #4: email sender authorization parses RFC-5322 display names and fails 
   }
 });
 
-test('P0 #5 & P1 #7 & P2 #15: DO internalAuth honors BRIDGE_MASTER_TOKEN, protects /ws/daemon, scopes /analytics/report SVG with CSP, and handles %ZZ cleanly', async () => {
+test('P0 #5 & P1 #7 & P2 #15: DO internalAuth rejects BRIDGE_MASTER_TOKEN (N110), protects /ws/daemon, scopes /analytics/report SVG with CSP, and handles %ZZ cleanly', async () => {
   const rig = createDoRig({ CF_WEBHOOK_SHARED_SECRET: ` ${DAEMON_SECRET} `, BRIDGE_MASTER_TOKEN: MASTER_TOKEN });
   try {
     rig.state.recordTelegramUserActivity({ user_id: 'u1', chat_id: 'c1', display_name: 'Alice', text: 'python code', event_id: 'e1' });
@@ -354,9 +354,13 @@ test('P0 #5 & P1 #7 & P2 #15: DO internalAuth honors BRIDGE_MASTER_TOKEN, protec
     const wsDenied = await rig.state.fetch(new Request('https://do.test/ws/daemon', { headers: { upgrade: 'websocket' } }));
     assert.equal(wsDenied.status, 401);
 
-    // Master token works for DO internal routes
-    const usersRes = await rig.state.fetch(new Request('https://do.test/analytics/users', {
+    // N110: master token does NOT work for DO internal routes
+    const masterRes = await rig.state.fetch(new Request('https://do.test/analytics/users', {
       headers: { authorization: `Bearer ${MASTER_TOKEN}` },
+    }));
+    assert.equal(masterRes.status, 401);
+    const usersRes = await rig.state.fetch(new Request('https://do.test/analytics/users', {
+      headers: { authorization: `Bearer ${DAEMON_SECRET}` },
     }));
     assert.equal(usersRes.status, 200);
     assert.equal((await usersRes.json()).length, 2);
