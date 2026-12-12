@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteAndRename, runLiveSync, withFileMutex } from '../scripts/agent-live-sync.mjs';
+import { atomicWriteAndRename, resolveEdgeChatSyncConfig, runLiveSync, withFileMutex } from '../scripts/agent-live-sync.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
@@ -357,3 +357,10 @@ test('agent-live-sync recognizes copilot and github-copilot harnesses and partne
 function existsSyncLikeRepo(dir) {
   return readFileSync(path.join(dir, '.agents', 'PROJECT_MEMORY.md'), 'utf8').length > 0;
 }
+
+test('N125: edge chat sync never falls back to the shared secret', () => {
+  const env = { BRIDGE_URL: 'https://example.workers.dev', CF_WEBHOOK_SHARED_SECRET: 'shared-only', BRIDGE_SECRET: 'legacy' };
+  assert.equal(resolveEdgeChatSyncConfig(env, { platform: 'linux' }), null);
+  const cfg = resolveEdgeChatSyncConfig({ ...env, BRIDGE_MASTER_TOKEN: 'master' }, { platform: 'linux' });
+  assert.equal(cfg.token, 'master');
+});

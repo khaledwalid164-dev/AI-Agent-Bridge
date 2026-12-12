@@ -914,7 +914,9 @@ export function resolveEdgeChatSyncConfig(env = process.env, options = {}) {
   const baseUrl = explicitUrl || (autoDpapi && vaultExists ? DEFAULT_EDGE_BRIDGE_URL : '');
   if (!baseUrl) return null;
 
-  let token = String(env?.BRIDGE_MASTER_TOKEN || env?.CF_WEBHOOK_SHARED_SECRET || env?.BRIDGE_SECRET || '').trim();
+  // N125: /chat/sync is master-only; the shared secret is daemon/internal
+  // only and must never be presented as an external credential.
+  let token = String(env?.BRIDGE_MASTER_TOKEN || '').trim();
   const activePlatform = options.platform ?? process.platform;
   if (!token && activePlatform === 'win32' && vaultExists && env?.BRIDGE_AUTO_DPAPI !== '0' && (autoDpapi || explicitUrl)) {
     if (typeof options.readSecretImpl === 'function') {
