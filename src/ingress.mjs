@@ -672,7 +672,7 @@ export async function callGeminiInline(env, bytes, mimeType, prompt) {
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok || res.status >= 300) return null;
-    const json = await readBoundedJsonBody(res, 262144).catch(() => null);
+    const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
     const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
     return text ? redactSensitiveText(text, envSecrets(env), 4000) : null;
   } catch { return null; }
@@ -708,7 +708,7 @@ async function describeMediaWithFreeVision(bytes, media, env, prompt = null) {
         signal: AbortSignal.timeout(12000),
       });
       if (res.ok) {
-        const data = await readBoundedJsonBody(res, 262144).catch(() => null);
+        const data = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
         const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
         if (text) return text.slice(0, 4000);
       }
@@ -819,7 +819,7 @@ async function processTelegramMedia(media, env, userPrompt = null, from = null) 
       try {
         const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
         const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(15000) });
-        if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').slice(0, 12000);
+        if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res).catch(() => ({}))).text ?? '').slice(0, 12000);
       } catch {}
     }
     if (!transcript && env.GEMINI_API_KEY) {
@@ -913,7 +913,7 @@ async function callDoAnalytics(env, doState, path, method = 'GET', body = null) 
       console.warn?.('do_analytics_failed', { path, status: res.status });
       return null;
     }
-    return await readBoundedJsonBody(res, 262144).catch(() => null);
+    return await res.json().catch(() => null);
   } catch {
     return null;
   }
@@ -1497,7 +1497,7 @@ export async function handleIngress(request, env, ctx = null) {
   if (path === '/hooks/agent') {
     const res = await handleOpenClawHookAgent(request, env, ctx, state);
     if (res.status === 202) {
-      const data = await readBoundedJsonBody(res.clone()).catch(() => null);
+      const data = await res.clone().json().catch(() => null);
       if (data?.idempotency_key && data?.result) {
         const key = `openclaw:${data.idempotency_key}`;
         const decision = { mode: data.mode || 'router', source: 'openclaw', target_agent: 'llm-mesh', fallback: true };
@@ -2435,7 +2435,7 @@ export async function handleIngress(request, env, ctx = null) {
               signal: AbortSignal.timeout(5000),
             });
             if (cRes.ok) {
-              const cJson = await readBoundedJsonBody(cRes).catch(() => null);
+              const cJson = await readBoundedJsonBody(cRes, 524_288).catch(() => null);
               hydratedText = (cJson?.rich_text || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 4000);
             }
           } else if (payload.entity?.type === 'page') {
@@ -2446,7 +2446,7 @@ export async function handleIngress(request, env, ctx = null) {
               signal: AbortSignal.timeout(5000),
             });
             if (pRes.ok) {
-              const pJson = await readBoundedJsonBody(pRes).catch(() => null);
+              const pJson = await readBoundedJsonBody(pRes, 524_288).catch(() => null);
               const titleProp = Object.values(pJson?.properties || {}).find(prop => prop?.type === 'title');
               hydratedText = (titleProp?.title || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 1000);
             }

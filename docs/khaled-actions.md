@@ -454,21 +454,6 @@ OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
   http_response_code>=400, error_reason/failure_detail/faultstring/fault,
   homoglyph-split keys; first DO construction recreates trigger once
   (round6 marker).
-- [ ] Round7 consumer checks: stricter classifier/SQL trigger may
-  dead-letter `success_flag/has_passed/all_succeeded:false`,
-  `job_failed/task_failed/error_flag/has_failure/down/offline/
-  unavailable/expired/invalid:true`, HTTP-reason verdicts
-  (`status: too_many_requests|bad_request|request_timeout|http_500`),
-  all non-OK `grpc_status` names, syslog severities
-  (`emergency/alert/crit/severe/err`, `priority:critical`),
-  `traceback/stack_trace/panic/fatal_error/critical_error` envelopes,
-  YAML `success:off`/`failed:on`; redaction now also strips
-  Stripe/GitLab/PyPI/npm/DO token shapes, URL credentials, and
-  `secret_key/signing_key/otp/verification_code`-style assignments;
-  upstream Telegram/Slack/Notion/Linear/provider JSON reads are
-  byte-capped (64KiB, provider 256KiB) — an oversized upstream body
-  now fails that delivery/parse instead of buffering whole; first DO
-  construction after deploy recreates the trigger once (round7 marker).
 - [ ] Round5/6 consumer checks: request bodies are now byte-capped while streaming (OAuth 32KiB, OpenClaw/Antigravity-standalone 64KiB, analytics 32KiB) — oversized bodies get 413/`Payload too large` earlier; no valid-shape change. Upstream Gemini JSON capped 256KiB, AI-Horde image JSON 13MiB.
 - [ ] Telegram group ownership: your numeric user id is in the allowlist
   (group chat id alone no longer counts as owner, N137)

@@ -282,7 +282,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         headers: { authorization: env.LINEAR_API_KEY, 'content-type': 'application/json' },
         body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: redactSensitiveText(`[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}`, secrets.length ? secrets : envSecrets(env), 8000) } }),
       });
-      const result = res.ok ? await readBoundedJsonBody(res) : null;
+      const result = res.ok ? await readBoundedJsonBody(res).catch(() => null) : null;
       return { delivered: result?.data?.commentCreate?.success === true && !result.errors?.length, channel: 'linear' };
     } catch {
       return { delivered: false, channel: 'linear' };
