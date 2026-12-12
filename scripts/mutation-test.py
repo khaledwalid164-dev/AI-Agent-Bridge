@@ -30,6 +30,8 @@ CASES = [
     ("json_ok_false_like", '{"ok":" false "}'),
     ("json_nonzero_fractional_exit", '{"exit_code":0.5}'),
     ("json_provider_error", '{"error":"request failed"}'),
+    ("json_provider_error_numeric", '{"error": 500}'),
+    ("json_provider_error_boolean", '{"error": true}'),
     ("json_failed_verdict", '{"status":"failed"}'),
     ("explicit_error_indicator", "CRITICAL_FAILURE: provider refused execution"),
 ]
