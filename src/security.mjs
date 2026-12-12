@@ -93,6 +93,17 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bamzn\.mws\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Amazon MWS
     .replace(/\bamzn1\.(?:application-oa2-client|oa2-cs\.v1)\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Login with Amazon
     .replace(/\bsk_[A-Za-z0-9]{16,}/g, '[API_KEY_REDACTED]') // round12 WorkOS/Clerk sk_ secret
+    .replace(/\bfigd_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Figma PAT
+    .replace(/\bpk_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round13w ClickUp/Clerk pk_
+    .replace(/\bhcaik_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round13w Honeycomb
+    .replace(/\bpul-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Pulumi
+    .replace(/\bglsoat-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w GitLab SCIM/OAuth
+    .replace(/\bAKCp[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w JFrog
+    .replace(/\bhvr\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Vault recovery
+    .replace(/\bBSA[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]') // round13w Brave Search
+    .replace(/\batlasv1\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Terraform Cloud
+    .replace(/\blin_oauth_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Linear OAuth
+    .replace(/\bnrjs-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w New Relic browser
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')

@@ -16,3 +16,8 @@
 # Never widen .gitleaks.toml allowlists for fixtures.
 0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:stripe-access-token:116
 0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:gitlab-pat:117
+# Round13w parity: narrow fingerprints unioned across .gitleaksignore/.betterleaksignore;
+# c4105375 is Instinct local-scan attribution of the same synthetic ops-sync fixture
+# (line 198, split/join-constructed, no live secret). Never widen allowlists for fixtures.
+546a895e390accce449638a201fb8eb9dd0d9d73:.github/workflows/test.yml:github-pat:24
+c41053758d087e89d821cad428f940086dd4140f:test/ops-sync-automation.test.mjs:generic-api-key:198

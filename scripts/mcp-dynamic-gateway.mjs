@@ -33,6 +33,8 @@ export async function readBoundedGatewayText(response, limit) {
     if (typeof response?.text !== 'function' && typeof response?.json === 'function') {
       return JSON.stringify(await response.json()); // json()-only test doubles; real Responses stream above
     }
+    const declared = Number(response?.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > limit) throw new Error('Gateway response exceeds size limit'); // round13w fallback cap precheck
     const text = typeof response?.text === 'function' ? await response.text() : '';
     if (new TextEncoder().encode(text).byteLength > limit) throw new Error('Gateway response exceeds size limit');
     return text;

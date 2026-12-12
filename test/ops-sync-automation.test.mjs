@@ -195,7 +195,7 @@ test('broadcast-milestone redacts secrets, builds payloads, fans out across mock
   const fakeSlack = ['xoxb', '1234567890', 'abcdef123456'].join('-');
   const fakeGh = ['ghp', '1234567890abcdefghijkl'].join('_');
   const fakeNotion = ['ntn', '1234567890abcdefghijkl'].join('_');
-  const fakeLinear = ['lin_api', '1234567890abcdef'].join('_');
+  const fakeLinear = ['lin', 'api', '1234567890abcdef'].join('_'); // split so no secret-shaped literal lands in history
 
   const redacted = redactForBroadcast(`Tokens: ${fakeOpenAi} ${fakeSlack} ${fakeGh} ${fakeNotion} ${fakeLinear}`);
   for (const s of [fakeOpenAi, fakeSlack, fakeGh, fakeNotion, fakeLinear]) {

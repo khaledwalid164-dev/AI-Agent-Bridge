@@ -115,6 +115,8 @@ function validateRedirectUri(rawUri) {
 
 async function readBoundedResponseText(response, maxBytes = CIMD_MAX_BYTES) {
   if (!response.body || typeof response.body.getReader !== 'function') {
+    const declared = Number(response.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) throw new Error('CIMD metadata exceeds 64 KB limit'); // round13w fallback cap precheck
     const text = await response.text();
     if (enc.encode(text).byteLength > maxBytes) throw new Error('CIMD metadata exceeds 64 KB limit');
     return text;

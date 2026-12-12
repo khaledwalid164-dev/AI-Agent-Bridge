@@ -395,6 +395,8 @@ export function clearMeshDiscoveryCache() {
 // N139: provider response bodies are size-capped before parsing.
 async function readBoundedText(res, cap = 256 * 1024) {
   if (res?.body?.getReader) return new TextDecoder().decode(await safeResponseBytes(res, cap));
+  const declared = Number(res?.headers?.get?.('content-length'));
+  if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit'); // round13w fallback cap precheck
   const text = await res.text().catch(() => '');
   if (typeof text === 'string' && text.length > cap) throw new Error('Response exceeds size limit');
   return text ?? '';
