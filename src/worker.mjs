@@ -628,7 +628,7 @@ export class BridgeState extends OAuthState {
     ).toArray()[0]?.sql || '';
     // Round8 marker: recreate once for restored round7 parity +
     // failure_occurred/health-flag parity (1efa719 snapshot regression).
-    if (!triggerSql.includes('"failure_occurred":true')) this.ctx.storage.sql.exec(`
+    if (!triggerSql.includes('"is_valid":false')) this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
@@ -1041,6 +1041,39 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"fatal_error":"[^"]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"critical_error":"[^"]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"failure":{%'
+        -- Round8b parity (stringified form).
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"valid":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_valid":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"accepted":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_accepted":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"resolved":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_resolved":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"up":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_up":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"responsive":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_responsive":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"verified":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_verified":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"confirmed":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_confirmed":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"any_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"some_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"degraded":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_degraded":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"partial":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_partial":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"incomplete":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_incomplete":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"truncated":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_truncated":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"timeout":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"has_timeout":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"missing":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_missing":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"corrupt":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"corrupted":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"stale":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_stale":true%'
         -- Round8 parity (stringified form).
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"everything_ok":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"checks_passed":false%'

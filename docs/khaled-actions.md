@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `1efa719` (suite 691/680/0/11) and is NOT deployed.
+> Current `main` is `284fb9e` + round8b (suite 694/683/0/11) and is NOT deployed.
 
 Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; the
 deployed Worker may still return quota errors until the reset. Poll as
@@ -91,7 +91,7 @@ and is unaffected.
 node --version                     # expect >= 24
 npm ci                             # installs from lockfile (E: only)
 node --test                        # at pin 014b835 expect 547 tests / 536 pass / 0 fail / 11 skipped
-                                   # (verified 2026-12-12; HEAD main is 691/680/0/11 at `1efa719` — a higher
+                                   # (verified 2026-12-12; HEAD main is 694/683/0/11 at `284fb9e` + round8b — a higher
                                    #  count means you are NOT on the pin; stop and re-check §0)
 node evals/run-zero-cost-evals.mjs # expect 5/5
 npx --no-install wrangler whoami   # expect your Cloudflare account
@@ -377,7 +377,7 @@ security wave N133–N136+N139, activity-reconcile coalescing, …). It does
 - [ ] Explicit joint Muse+Instinct re-pin message naming the new SHA
       (the `014b835` pin never auto-advances).
 - [ ] Green CI on that exact SHA; suite count at that SHA recorded
-      (HEAD `1efa719` at time of writing: **691 tests / 680 pass / 0 fail / 11
+      (HEAD `284fb9e` + round8b at time of writing: **694 tests / 683 pass / 0 fail / 11
       skipped**, vs pin `014b835` **547 / 536 / 0 / 11** — expect the
       second-deploy count, not 547).
 - [ ] §0.5 N133 credential-name migration done in the DPAPI vault /
