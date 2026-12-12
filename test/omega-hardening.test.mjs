@@ -74,7 +74,7 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       if (!job || job.status !== 'queued') return null;
       job.status = 'running';
       job.attempts += 1;
-      job.lease_token += 1;
+      job.lease_token = 2 ** 47 + Math.floor(Math.random() * 2 ** 47); // F2 mirror: random fencing token
       job.execution_plane = plane;
       return { ...job };
     },
@@ -90,7 +90,7 @@ function createMemoryBridgeEnv(initialControlMode = 'RUNNING', daemonsConnected 
       if (!job) return null;
       job.status = 'running';
       job.attempts += 1;
-      job.lease_token += 1;
+      job.lease_token = 2 ** 47 + Math.floor(Math.random() * 2 ** 47); // F2 mirror: random fencing token
       return { ...job };
     },
     heartbeatJob: async (key, { lease_token, extend_seconds = 180 }) => {
@@ -352,23 +352,24 @@ test('6. POST /admin/purge-jobs records immutable audit_events entry visible in 
   assert.equal(status.data.recent_audits[0].details.deleted_count, 1);
 });
 
-test('7. POST /jobs/heartbeat enforces monotonic lease_token fencing', async () => {
+test('7. POST /jobs/heartbeat enforces random lease_token fencing (F2)', async () => {
   const env = createMemoryBridgeEnv('RUNNING', 1);
   await callMcp(env, 'bridge_dispatch', { idempotency_key: 'hb-1', task: 'long run', target_agent: 'codex' });
   const claimed = await env._state.claimNextJob();
-  assert.equal(claimed.lease_token, 1);
+  // F2: high-entropy token, not the predictable attempts-derived 1.
+  assert.ok(Number.isSafeInteger(claimed.lease_token) && claimed.lease_token > 2 ** 40, String(claimed.lease_token));
 
   const staleHb = await handleIngress(new Request('https://bridge.test/jobs/heartbeat', {
     method: 'POST',
     headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ job_id: 'hb-1', lease_token: 0, extend_seconds: 120 }),
+    body: JSON.stringify({ job_id: 'hb-1', lease_token: 1, extend_seconds: 120 }), // guessed attempts-derived token
   }), env);
   assert.equal(staleHb.status, 409);
 
   const validHb = await handleIngress(new Request('https://bridge.test/jobs/heartbeat', {
     method: 'POST',
     headers: { authorization: `Bearer ${BRIDGE_SECRET}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ job_id: 'hb-1', lease_token: 1, extend_seconds: 240 }),
+    body: JSON.stringify({ job_id: 'hb-1', lease_token: claimed.lease_token, extend_seconds: 240 }),
   }), env);
   assert.equal(validHb.status, 200);
   assert.equal((await validHb.json()).extended_by, 240);

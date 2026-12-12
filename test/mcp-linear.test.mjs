@@ -35,7 +35,7 @@ function env(){
     claimNextJob:async()=>{const job=[...jobs.values()].find(j=>j.status==='queued');if(!job)return null;job.status='running';job.attempts++;return job},
     completeJob:async(key,result)=>{const job=jobs.get(key);if(!job||job.status!=='running')return{updated:false};job.status=result.ok?'succeeded':job.attempts>=3?'dead_letter':'retry_wait';job.output=result.output;job.provider=result.provider??null;return{updated:true,status:job.status,attempts:job.attempts}}
   };
-  return {REPLY_WEBHOOK_ALLOWLIST:'example.com',CF_HMAC_SECRET:'reply-test-secret',CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};
+  return {REPLY_WEBHOOK_ALLOWLIST:'example.com',CF_HMAC_SECRET:'reply-test-secret',CF_WEBHOOK_SHARED_SECRET:bridgeSecret,BRIDGE_MASTER_TOKEN:'master-test-secret',LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};
 }
 
 test('MCP initialize negotiates a supported protocol version',async()=>{
@@ -43,7 +43,9 @@ test('MCP initialize negotiates a supported protocol version',async()=>{
  assert.equal(res.status,200);const json=await res.json();assert.equal(json.result.protocolVersion,'2025-03-26');assert.deepEqual(json.result.capabilities,{tools:{}});assert.equal(json.result.serverInfo.version,'3.3.0');
 });
 test('MCP tools/list includes complete schemas',async()=>{
- const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),env());const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_audit_list','bridge_telegram_user_analytics','bridge_telegram_user_profile','bridge_client_report','bridge_user_preferences','bridge_user_recommendations','bridge_record_feedback','bridge_chat_read','bridge_chat_post','bridge_control','search','fetch']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
+ const e=env();const res=await handleIngress(req({jsonrpc:'2.0',id:2,method:'tools/list'}),e);const tools=(await res.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),['bridge_status','bridge_dispatch','bridge_email_route','bridge_email_release','bridge_job_status','bridge_job_result','bridge_jobs_list','bridge_audit_list','bridge_telegram_user_analytics','bridge_telegram_user_profile','bridge_client_report','bridge_user_preferences','bridge_user_recommendations','bridge_record_feedback','bridge_chat_read','bridge_chat_post','search','fetch']);for(const tool of tools){assert.equal(tool.inputSchema.type,'object');assert.ok(tool.inputSchema.properties);}
+ // F1: bridge_control is scope-filtered out for the static daemon secret, visible to master.
+ const masterRes=await handleIngress(req({jsonrpc:'2.0',id:21,method:'tools/list'},{authorization:'Bearer master-test-secret'}),e);assert.ok((await masterRes.json()).result.tools.some(t=>t.name==='bridge_control'));
  assert.deepEqual(tools[1].inputSchema.required,['idempotency_key','task']);
  assert.deepEqual(tools.find(t=>t.name==='bridge_telegram_user_analytics').inputSchema.properties,{activity_status:{type:'string',description:'Optional user activity status filter.'},limit:{type:'integer',minimum:1,maximum:50},topic:{type:'string',description:'Optional topic filter.'}});
  assert.deepEqual(tools.find(t=>t.name==='bridge_telegram_user_profile').inputSchema.required,['user_id']);
@@ -80,8 +82,11 @@ test('MCP tools/call executes status, durable dispatch, provenance, release, and
  const lease=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:72,method:'tools/call',params:{name:'bridge_email_route'}}),e)).json()).result.content[0].text);
  const rel=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:73,method:'tools/call',params:{name:'bridge_email_release',arguments:{lease_id:lease.lease_id,ok:true}}}),e)).json()).result.content[0].text);
  assert.equal(rel.released,true);
- const ctrl=JSON.parse((await (await handleIngress(req({jsonrpc:'2.0',id:74,method:'tools/call',params:{name:'bridge_control',arguments:{mode:'PAUSED'}}}),e)).json()).result.content[0].text);
- assert.equal(ctrl.mode,'PAUSED');
+ // F1: static daemon secret no longer carries bridge:control.
+ const ctrlRes=await handleIngress(req({jsonrpc:'2.0',id:74,method:'tools/call',params:{name:'bridge_control',arguments:{mode:'PAUSED'}}}),e);
+ assert.equal(ctrlRes.status,403);assert.match(ctrlRes.headers.get('www-authenticate'),/scope="bridge:control"/);
+ assert.equal((await ctrlRes.json()).error.code,-32001);
+ const afterCtrl=await handleIngress(req({jsonrpc:'2.0',id:75,method:'tools/call',params:{name:'bridge_status'}}),e);assert.equal(JSON.parse((await afterCtrl.json()).result.content[0].text).control_mode,'RUNNING');
 });
 
 test('unbacked Muse dispatch is rejected immediately instead of creating a stuck queue row', async () => {

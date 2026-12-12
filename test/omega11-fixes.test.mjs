@@ -291,8 +291,10 @@ test('OMEGA-11: worker completeJob transitions false-success out of running stat
     // Crucial OMEGA-11 fix verification: Job is NO LONGER stuck in 'running'!
     const statusAfter = await harness.doInstance.jobStatus('omega11-fs-job');
     assert.notEqual(statusAfter.status, 'running', 'Job must NOT remain stuck in running state!');
-    assert.equal(statusAfter.status, 'dead_letter');
-    assert.equal(statusAfter.is_terminal_failure, true);
+    // F10: non-terminal false success on attempt 1 retries with backoff
+    // instead of dead-lettering immediately.
+    assert.equal(statusAfter.status, 'retry_wait');
+    assert.equal(statusAfter.is_terminal_failure, false);
     assert.match(statusAfter.error, /simulated_execution/);
   } finally {
     harness.close();

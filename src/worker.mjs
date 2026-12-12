@@ -43,6 +43,16 @@ const WS_STALE_MS = 120_000;
 const MAX_DAEMON_WS = 16;
 const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 
+// F2: lease fencing token must be unguessable. 47 bits of CSPRNG
+// entropy with the top bit set (value in [2^47, 2^48)): fits the
+// existing INTEGER column, stays a JS safe integer for runner
+// validation, and cannot be derived from attempts/lease_generation.
+function randomLeaseToken() {
+  const words = new Uint32Array(2);
+  crypto.getRandomValues(words);
+  return 2 ** 47 + (words[0] & 0x7fff) * 2 ** 32 + words[1];
+}
+
 function maskPhone(value) {
   if (!value) return null;
   const phone = String(value);
@@ -1515,6 +1525,7 @@ export class BridgeState extends OAuthState {
         ? (this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0)
         : this._auditRowCount - deleted;
     }
+    this.invalidateStatusDetails(); // F7: recent_audits/audit_total_ever changed
   }
 
   recordSecurityEvent(event, source, details = {}) {
@@ -1557,8 +1568,15 @@ export class BridgeState extends OAuthState {
     return this.reconcileAlarm(now, targetAt, opts);
   }
 
-  async reconcileAlarm(now = Date.now(), targetAt = null, { force = false } = {}) {
+  async reconcileAlarm(now = Date.now(), targetAt = null, { force = false, coalesce = false } = {}) {
     if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
+    // F6: opt-in coalescing for per-event callers (claimEvent /
+    // recordSlackEvent) whose rows carry no deadline of their own:
+    // skip the MIN() sweep if one ran <5s ago and no explicit target
+    // was requested. Direct/forced callers keep exact semantics.
+    if (coalesce && !force && targetAt == null
+      && this._lastReconcileSweepAt != null && now - this._lastReconcileSweepAt < 5_000) return;
+    this._lastReconcileSweepAt = now;
     // Read SQLite synchronously before any await so short-lived test harnesses cannot close DB mid-schedule.
     // PAUSED policy: client_plan timers do not drive the alarm while
     // control != RUNNING (plan preserved; resume reconciles).
@@ -1903,7 +1921,7 @@ export class BridgeState extends OAuthState {
       'INSERT INTO slack_inbox (event_id, event_json, received_at) VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING',
       event.eventId, JSON.stringify(event), Date.now(),
     );
-    this.ctx.waitUntil?.(this.scheduleMaintenance().catch(() => {}));
+    this.ctx.waitUntil?.(this.scheduleMaintenance(Date.now(), null, { coalesce: true }).catch(() => {}));
     return result.rowsWritten > 0;
   }
 
@@ -1927,7 +1945,17 @@ export class BridgeState extends OAuthState {
       'INSERT INTO inbound_events (transport, event_id, received_at) VALUES (?, ?, ?) ON CONFLICT (transport, event_id) DO NOTHING',
       source, eventId, Date.now(),
     );
-    this.ctx.waitUntil?.(this.scheduleMaintenance().catch(() => {}));
+    this.ctx.waitUntil?.(this.scheduleMaintenance(Date.now(), null, { coalesce: true }).catch(() => {}));
+    return result.rowsWritten > 0;
+  }
+
+  // F8: release a claimEvent claim so a failed processing attempt can
+  // be retried (Telegram redelivery) instead of being deduped away.
+  releaseEvent(eventId, source) {
+    const result = this.ctx.storage.sql.exec(
+      'DELETE FROM inbound_events WHERE transport=? AND event_id=?',
+      source, eventId,
+    );
     return result.rowsWritten > 0;
   }
 
@@ -2062,12 +2090,12 @@ export class BridgeState extends OAuthState {
       this.invalidateJobsStatusCounts();
       const rows = allowEarlyRetry
         ? this.ctx.storage.sql.exec(
-            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
-            executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key,
+            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
+            randomLeaseToken(), executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key,
           ).toArray()
         : this.ctx.storage.sql.exec(
-            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
-            executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key, now,
+            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
+            randomLeaseToken(), executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key, now,
           ).toArray();
       const row = rows[0];
       if (!row) return null;
@@ -2291,8 +2319,8 @@ export class BridgeState extends OAuthState {
         : `SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`;
       this.invalidateJobsStatusCounts();
       const rows = targetAgent
-        ? this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, now + leaseMs, legacyFenceMode, now, now, targetAgent).toArray()
-        : this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, now + leaseMs, legacyFenceMode, now, now).toArray();
+        ? this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, randomLeaseToken(), now + leaseMs, legacyFenceMode, now, now, targetAgent).toArray()
+        : this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, randomLeaseToken(), now + leaseMs, legacyFenceMode, now, now).toArray();
       const row = rows[0];
       if (!row) return null;
       this.recordHopTelemetry(row.idempotency_key, 'claimed', { agent: row.target_agent ?? targetAgent ?? 'auto', status: 'running', source: 'daemon' }, now);
@@ -2392,7 +2420,11 @@ export class BridgeState extends OAuthState {
           if (falseSuccess.invalid) {
             const classification = classifyJobFailure({ error: reason, output, terminal, reason });
             const isTerminal = terminal || isTerminalFailure({ error: reason, output, terminal }) || classification.deterministic;
-            const dead = row.attempts >= 3 || isTerminal || falseSuccess.invalid;
+            // F10: a non-terminal false success retries with backoff;
+            // dead-letter only when terminal/deterministic or attempts
+            // are exhausted (the old `|| falseSuccess.invalid` made the
+            // retry_wait branch dead code).
+            const dead = row.attempts >= 3 || isTerminal;
             const nextStatus = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
             const errorCode = classification.code || 'FALSE_SUCCESS';
             const failError = `Rejected false-success cloud output (${reason})`;
@@ -2609,7 +2641,8 @@ export class BridgeState extends OAuthState {
     });
   }
 
-  invalidateJobsStatusCounts() { this._jobsStatusCounts = null; }
+  invalidateJobsStatusCounts() { this._jobsStatusCounts = null; this._statusDetailCache = null; }
+  invalidateStatusDetails() { this._statusDetailCache = null; }
 
   status() {
     const now = Date.now();
@@ -2624,15 +2657,25 @@ export class BridgeState extends OAuthState {
       };
     }
     const counts = this._jobsStatusCounts.rows;
-    const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now() - 86400000).toArray();
-    const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
+    // F7: email join + recent audits + audit_total_ever are cached for
+    // 15s on the DO instance; invalidated by recordHopTelemetry (audit
+    // writes), routeEmail/releaseEmail (email state) and
+    // invalidateJobsStatusCounts (job mutations). Polling loops no
+    // longer pay the join/audit queries on every status().
+    if (!this._statusDetailCache || now - this._statusDetailCache.at >= 15_000) {
+      const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, now - 86400000).toArray();
+      const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
+      const auditTotalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? null;
+      this._statusDetailCache = { at: now, email, audits, auditTotalEver };
+    }
+    const { email, audits } = this._statusDetailCache;
     // Cached by recordHopTelemetry; a COUNT(*) here scans the whole
     // retained audit window on every status poll (rows-read quota).
     if (this._auditRowCount == null) {
       this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
     }
     const auditTotalRetained = this._auditRowCount;
-    const auditTotalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? auditTotalRetained;
+    const auditTotalEver = this._statusDetailCache.auditTotalEver ?? auditTotalRetained;
     const wsConnected = this.activeDaemonSockets().length;
     return {
       control_mode: this.controlMode(),
@@ -2667,6 +2710,7 @@ export class BridgeState extends OAuthState {
       const expiresAt = now + safeTtl;
       this.ctx.storage.sql.exec('INSERT INTO email_leases (lease_id, provider, created_at, expires_at) VALUES (?, ?, ?, ?)', leaseId, row.provider, now, expiresAt);
       this.ctx.storage.sql.exec('UPDATE email_providers SET inflight=inflight+1 WHERE provider=?', row.provider);
+      this.invalidateStatusDetails(); // F7
       return { provider: row.provider, lease_id: leaseId, max_inflight: row.max_inflight, expires_at: expiresAt };
     });
   }
@@ -2690,6 +2734,7 @@ export class BridgeState extends OAuthState {
       if (rateLimited) {
         this.ctx.storage.sql.exec('UPDATE email_providers SET cooldown_until=? WHERE provider=?', now + 16 * 60 * 1000, lease.provider);
       }
+      this.invalidateStatusDetails(); // F7
       return { released: true, provider: lease.provider, recorded, rate_limited: Boolean(rateLimited) };
     });
   }
@@ -2708,7 +2753,9 @@ export class BridgeState extends OAuthState {
       if (options?.lease_token !== undefined && options?.lease_token !== null && Number(options.lease_token) !== Number(row.lease_token)) {
         return { updated: false, stale_lease: true } // N135;
       }
-      const attempts = row.attempts + 1;
+      // F9: claim already incremented attempts for a running job;
+      // only an unclaimed queued/retry_wait fail counts a new attempt.
+      const attempts = row.status === 'running' ? row.attempts : row.attempts + 1;
       const classification = classifyJobFailure({ error, error_details: details, terminal });
       const terminalFailure = isTerminalFailure({ error, error_details: details, terminal }) || classification.deterministic;
       const status = (attempts >= 3 || terminalFailure) ? 'dead_letter' : 'retry_wait';

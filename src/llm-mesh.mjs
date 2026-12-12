@@ -19,6 +19,34 @@ export function isMeshProviderCostAllowed(providerId, env = {}) {
   return optIn.includes('*') || optIn.includes(String(providerId).toLowerCase());
 }
 
+// F3: $0 is per-model, not only per-provider. The allowlist for a
+// provider is the union of its configured defaultModels (every task
+// class). A caller/env model override outside it is rejected before
+// any fetch unless the operator explicitly opts that model in via
+// MESH_ALLOW_UNKNOWN_COST_MODELS (comma-separated model ids,
+// provider:model ids, or '*'), accepting the cost risk explicitly —
+// mirroring MESH_ALLOW_UNKNOWN_COST_PROVIDERS.
+export function meshModelAllowlist(providerId) {
+  const cfg = MESH_PROVIDER_CONFIGS[providerId];
+  if (!cfg) return new Set();
+  return new Set(Object.values(cfg.defaultModels ?? {}).flat());
+}
+export function isMeshModelAllowed(providerId, model, env = {}) {
+  const name = typeof model === 'string' ? model.trim() : '';
+  if (!name) return false;
+  if (meshModelAllowlist(providerId).has(name)) return true;
+  const optIn = String(env?.MESH_ALLOW_UNKNOWN_COST_MODELS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  return optIn.includes('*') || optIn.includes(name.toLowerCase())
+    || optIn.includes(`${String(providerId).toLowerCase()}:${name.toLowerCase()}`);
+}
+function assertMeshModelAllowed(providerId, model, env) {
+  if (isMeshModelAllowed(providerId, model, env)) return model.trim();
+  throw createMeshError(
+    `Model ${model} is not in the $0 allowlist for ${providerId} (opt in via MESH_ALLOW_UNKNOWN_COST_MODELS)`,
+    { provider: providerId, isProviderFault: false },
+  );
+}
+
 export const MESH_PROVIDER_CONFIGS = Object.freeze({
   zai: Object.freeze({
     id: 'zai', costTier: 'free',
@@ -376,7 +404,7 @@ async function readBoundedJson(res, cap = 256 * 1024) {
 }
 
 async function resolveProviderModels(providerId, { env = {}, model = null, taskClass = 'high-volume', fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
-  if (typeof model === 'string' && model.trim()) return [model.trim()];
+  if (typeof model === 'string' && model.trim()) return [assertMeshModelAllowed(providerId, model, env)];
   const envOverrideMap = {
     zai: env.ZAI_MODEL,
     'nvidia-nim': env.NVIDIA_NIM_MODEL,
@@ -399,7 +427,7 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
     kilo: env.KILO_MODEL,
   };
   const envModel = envOverrideMap[providerId];
-  if (typeof envModel === 'string' && envModel.trim()) return [envModel.trim()];
+  if (typeof envModel === 'string' && envModel.trim()) return [assertMeshModelAllowed(providerId, envModel, env)];
 
   const cfg = MESH_PROVIDER_CONFIGS[providerId];
   if (!cfg) return [];
@@ -411,7 +439,10 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
         timeoutMs: Math.min(timeoutMs, 10_000),
         taskClass,
       });
-      if (discovered.length > 0) return discovered;
+      // F3: discovery may list paid/unknown-cost models; only the $0
+      // allowlist may be invoked, else fall back to configured defaults.
+      const allowedDiscovered = discovered.filter(name => isMeshModelAllowed(providerId, name, env));
+      if (allowedDiscovered.length > 0) return allowedDiscovered;
     } catch {
       // Fall back safely to configured SambaNova default list on transient discovery issues.
     }

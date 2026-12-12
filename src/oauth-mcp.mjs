@@ -385,8 +385,17 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   }
   const token = auth.slice(7).trim();
   if (!token) return { authorized: false };
+  // F1: the daemon shared secret is not a control credential. It keeps
+  // MCP read/write (dispatch, email lease, chat) but bridge:control is
+  // reserved for the master token or an OAuth-allowlisted scope. Static
+  // is checked first so even if both secrets were set to the same value
+  // the reduced scope wins.
   if (env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(token, env.CF_WEBHOOK_SHARED_SECRET)) {
-    return { authorized: true, method: 'static', scope: 'mcp:read mcp:write bridge:control', actor: 'daemon' };
+    return { authorized: true, method: 'static', scope: 'mcp:read mcp:write', actor: 'daemon' };
+  }
+  const masterToken = typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '';
+  if (masterToken && timingSafeEqual(token, masterToken)) {
+    return { authorized: true, method: 'master', scope: 'mcp:read mcp:write bridge:control', actor: 'master' };
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);

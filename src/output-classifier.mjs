@@ -33,6 +33,19 @@ export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|t
 
 function decodeEscapes(text) {
   return text
+    // F5: NFKC folds fullwidth separators/letters (success\uFF1Afalse)
+    // to ASCII; numeric/colon HTML entities decode to the separator.
+    .normalize('NFKC')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = Number(dec);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&equals;/gi, '=')
     .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {
       const cp = parseInt(hex, 16);
       return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
@@ -74,6 +87,12 @@ function fencedBlocks(text) {
 const FLAG_KEYS = new Set(['success', 'ok', 'approved']);
 const VERDICT_KEYS = new Set(['status', 'verdict', 'result']);
 const FLAG_FALSE = new Set(['false', '0', 'fail', 'failed', 'failure', 'denied', 'rejected', 'no']);
+// F5: bareword error values that are verdicts, not code identifiers
+// (error: timeout / error: TimeoutError vs error: err.message).
+const ERROR_BAREWORDS = new Set(['timeout', 'timeouterror', 'failed', 'failure', 'error', 'denied', 'rejected', 'blocked', 'cancelled', 'canceled', 'unauthorized', 'forbidden', 'unavailable', 'exception', 'fatal', 'aborted', 'refused', 'expired', 'invalid', 'notfound', 'not_found', 'quota_exceeded', 'rate_limited']);
+// F4: noun-phrase continuations that keep a bareword value prose
+// ("success: false alarms were eliminated").
+const PROSE_NOUN_CONTINUATIONS = new Set(['alarms', 'positives', 'negatives', 'rates', 'counts', 'cases', 'attempts', 'stories', 'starts', 'detections', 'readings', 'signals', 'results', 'outcomes']);
 const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked']);
 
 // Evaluate one key/value. value: {kind:'string'|'number'|'bool'|'null'|'array'|'object'|'bare', raw, parsed?}
@@ -100,6 +119,7 @@ function verdictFor(key, value) {
     if (value.kind === 'string' && value.raw.trim() !== '') return 'provider_error';
     if (value.kind === 'number' && value.parsed !== 0) return 'provider_error';
     if (value.kind === 'bool' && value.parsed === true) return 'provider_error';
+    if (value.kind === 'bare' && ERROR_BAREWORDS.has(value.raw.trim().toLowerCase())) return 'provider_error';
     if (value.kind === 'array' && value.raw.replace(/[\[\]\s,'"]/g, '') !== '') return 'provider_error';
     if (value.kind === 'object' && value.raw.replace(/[{} \s]/g, '') !== '') return 'provider_error';
     return null;
@@ -136,17 +156,30 @@ function scanPairs(normalized) {
   while ((m = PAIR_RE.exec(normalized)) !== null) {
     const [, prefix, quote, key, token] = m;
     const k = key.toLowerCase();
-    const structured = quote !== '' || prefix === '{' || prefix === ',' || prefix === '\n' || prefix === ''
+    // Strong = quoted key, brace/comma-adjacent, or line-anchored label
+    // (only whitespace before it on its line). Weak = mid-prose flag key
+    // or uppercase verdict label.
+    const linePrefix = normalized.slice(normalized.lastIndexOf('\n', m.index - 1) + 1, m.index);
+    const strong = quote !== '' || prefix === '{' || prefix === ',' || prefix === '\n' || prefix === ''
+      || /^\s*$/.test(linePrefix);
+    const structured = strong
       || FLAG_KEYS.has(k)
       || (VERDICT_KEYS.has(k) && key === key.toUpperCase()); // VERDICT: DENIED mid-prose
     if (!structured) continue;
     // Bareword error values are code identifiers (error: err.message),
-    // not provider envelopes.
-    if (k === 'error' && /^[A-Za-z_]/.test(token) && !/^(?:true|false|null)$/i.test(token)) continue;
-    // "success: false alarms were eliminated" is prose, not a verdict:
-    // a bareword value continuing into a lowercase sentence is not structured.
-    if (/^[A-Za-z_]/.test(token) && token !== token.toUpperCase()
-      && /^\s+[a-z]/.test(normalized.slice(PAIR_RE.lastIndex))) continue;
+    // not provider envelopes — except known failure barewords (F5:
+    // error: timeout), which are verdicts and exempt from the prose guard.
+    const isErrorBareword = k === 'error' && ERROR_BAREWORDS.has(token.toLowerCase());
+    if (k === 'error' && !isErrorBareword && /^[A-Za-z_]/.test(token) && !/^(?:true|false|null)$/i.test(token)) continue;
+    // F4: "success: false alarms were eliminated" is prose, not a
+    // verdict — but only weak (mid-prose) pairs or noun-phrase
+    // continuations get that exemption. A line-anchored/structured
+    // verdict followed by explanation ("success: false because ...",
+    // "status: blocked by quota") always counts.
+    if (!isErrorBareword && /^[A-Za-z_]/.test(token) && token !== token.toUpperCase()) {
+      const continuation = /^\s+([a-z][a-z-]*)/.exec(normalized.slice(PAIR_RE.lastIndex));
+      if (continuation && (!strong || PROSE_NOUN_CONTINUATIONS.has(continuation[1]))) continue;
+    }
     const reason = verdictFor(k, parseScalarToken(token));
     if (reason) return reason;
   }

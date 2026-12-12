@@ -1085,10 +1085,26 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   // N137: claim update_id before any side effect (Telegram retry dedup).
+  let claimedEventId = null;
   if (update?.update_id != null && typeof doState.claimEvent === 'function') {
     const claimed = await doState.claimEvent(`tg-update:${update.update_id}`, 'telegram-update');
     if (!claimed) return;
+    claimedEventId = `tg-update:${update.update_id}`;
   }
+  try {
+    await processClaimedTelegramUpdate(update, env, ctx, state, doState);
+  } catch (err) {
+    // F8: processing failed after the claim; release it so Telegram's
+    // retry (webhook answers 503) reprocesses instead of deduping the
+    // update away. On success the claim stays and retries dedupe.
+    if (claimedEventId && typeof doState.releaseEvent === 'function') {
+      try { await doState.releaseEvent(claimedEventId, 'telegram-update'); } catch {}
+    }
+    throw err;
+  }
+}
+
+async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const callback = update?.callback_query;
   const allowlist = parseTelegramAllowlist(env);
   if (callback) {

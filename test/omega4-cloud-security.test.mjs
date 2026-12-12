@@ -927,6 +927,10 @@ test('Deep audit fixes: A2A 400 validation, HEAD /health, purge guard, SQL coerc
       }, { authorization: `Bearer ${DAEMON_SECRET}` });
       assert.equal(rejectRes.status, 409, `Expected 409 for variant ${variant}`);
       assert.equal((await rejectRes.json()).invalid_success, true);
+      // F10: non-terminal variants now land in retry_wait (counted
+      // toward MAX_QUEUED_JOBS=2); retire each variant row so the
+      // next variant can dispatch. Assertions above are unchanged.
+      rig.db.prepare("UPDATE jobs SET status='dead_letter', next_run_at=NULL WHERE idempotency_key=?").run(vKey);
     }
     assert.throws(() => {
       rig.db.prepare("UPDATE jobs SET status='succeeded', result_json='{}', last_error=NULL, provider='codex' WHERE idempotency_key='fs-var-1'").run();
