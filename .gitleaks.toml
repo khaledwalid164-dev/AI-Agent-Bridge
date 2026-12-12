@@ -13,3 +13,8 @@ commits = [
   "9501b6afb294f4a7b4648ba710b98790c61f0a7f",
   "8833e2cc38ce622d0e32365cabc3fd109a6a4b3b",
 ]
+
+[[allowlists]]
+description = "Synthetic identifier empty_error_field asserted in the N131 documentation test; a test fixture, not a credential"
+paths = ['^test/omega15-security-wave\.test\.mjs$']
+regexes = ['empty_error_field']
