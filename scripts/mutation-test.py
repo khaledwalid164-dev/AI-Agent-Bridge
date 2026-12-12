@@ -60,7 +60,7 @@ MUTATIONS = [
     ("flag_false_bool", "if (value.kind === 'bool' && value.parsed === false) return 'rejected_or_not_ok';", "if (value.kind === 'bool' && value.parsed === true) return 'rejected_or_not_ok';"),
     ("flag_false_string", "const FLAG_FALSE = new Set(['false', '0',", "const FLAG_FALSE = new Set(['0',"),
     ("flag_zero", "if (value.kind === 'number' && value.parsed === 0) return 'rejected_or_not_ok';", "if (false) return 'rejected_or_not_ok';"),
-    ("verdict_fail_set", "const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'rejected',", "const VERDICT_FAIL = new Set(['error',"),
+    ("verdict_fail_set", "const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'reject', 'rejected',", "const VERDICT_FAIL = new Set(['error',"),
     ("error_string", "if (value.kind === 'string' && value.raw.trim() !== '') return 'provider_error';", "if (false) return 'provider_error';"),
     ("error_numeric", "if (value.kind === 'number' && value.parsed !== 0) return 'provider_error';", "if (false) return 'provider_error';"),
     ("error_array", "if (value.kind === 'array' && value.raw.replace(/[\\[\\]\\s,'\"]/g, '') !== '') return 'provider_error';", "if (false) return 'provider_error';"),
