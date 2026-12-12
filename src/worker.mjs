@@ -592,6 +592,13 @@ export class BridgeState extends OAuthState {
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_target_status_handoff ON jobs (target_agent, status, handoff_expires_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_offline ON jobs (status, offline_deadline_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_plane_updated ON jobs (status, execution_plane, updated_at)');
+    // Instinct rows-read audit 2026-12-12: status() email join,
+    // earliestNotice MIN, and prune DELETEs must be index range scans.
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_send_log_provider_sent ON email_send_log (provider, sent_at)');
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS jobs_blocked_notice ON jobs (next_run_at) WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL");
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_updated ON jobs (status, updated_at)');
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS inbound_events_received ON inbound_events (received_at)');
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS slack_inbox_received ON slack_inbox (received_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
     this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
