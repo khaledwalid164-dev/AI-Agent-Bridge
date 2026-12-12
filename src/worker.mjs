@@ -22,6 +22,16 @@ const MAX_CONVERSATION_TURNS_PER_CHAT = 40;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
 const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const MAINTENANCE_ALARM_MS = 6 * 60 * 60 * 1000;
+// Durable Objects free-tier rows-read guard (2026-12-12 quota outage): a
+// candidate already in the past that the alarm handler cannot clear must
+// never reschedule the alarm 1s later — that loop burned the whole daily
+// 5M rows-read allowance in ~20 minutes. Past candidates back off
+// exponentially (60s -> 15min cap); future candidates keep exact timing.
+const PAST_CANDIDATE_BACKOFF_BASE_MS = 60_000;
+const PAST_CANDIDATE_BACKOFF_MAX_MS = 15 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const RECOMMENDATIONS_INTERVAL_MS = 60 * 60 * 1000;
+const CLIENT_ALARMS_INTERVAL_MS = 60_000;
 const MAX_AUDIT_ROWS = 1000;
 const MAX_OAUTH_AUDIT_ROWS = 500;
 const MAX_OAUTH_CLIENTS = 100;
@@ -577,6 +587,11 @@ export class BridgeState extends OAuthState {
     if (!hasHitlCol('consumed_at')) this.ctx.storage.sql.exec('ALTER TABLE hitl_approvals ADD COLUMN consumed_at INTEGER');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_claim ON jobs (status, next_run_at, updated_at, idempotency_key)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_lease ON jobs (status, lease_until)');
+    // Rows-read quota guard: reconcileAlarm's MIN() candidates must be
+    // index lookups, not full jobs scans on every alarm.
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_target_status_handoff ON jobs (target_agent, status, handoff_expires_at)');
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_offline ON jobs (status, offline_deadline_at)');
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_plane_updated ON jobs (status, execution_plane, updated_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
     this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
@@ -1419,18 +1434,48 @@ export class BridgeState extends OAuthState {
     const earliestDigest = this.ctx.storage.sql.exec(
       'SELECT MIN(last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000) AS next_digest FROM client_profiles WHERE digest_enabled=1 AND last_digest_at IS NOT NULL',
     ).toArray()[0]?.next_digest ?? null;
-    const candidates = [now + MAINTENANCE_ALARM_MS];
-    if (typeof targetAt === 'number' && Number.isFinite(targetAt)) candidates.push(Math.max(now + 1000, targetAt));
-    if (earliestTimer != null) candidates.push(Math.max(now + 1000, Number(earliestTimer)));
-    if (earliestLease != null) candidates.push(Math.max(now + 1000, earliestLease + 1000));
-    if (earliestMuse != null) candidates.push(Math.max(now + 1000, earliestMuse + 1000));
-    if (earliestOffline != null) candidates.push(Math.max(now + 1000, Number(earliestOffline)));
-    if (earliestNotice != null) candidates.push(Math.max(now + 1000, Number(earliestNotice)));
-    if (earliestCloudRetry != null) candidates.push(Math.max(now + 1000, earliestCloudRetry));
-    if (earliestUnclaimedLocal != null) candidates.push(Math.max(now + 1000, Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS));
-    if (earliestPlan != null) candidates.push(Math.max(now + 1000, Number(earliestPlan)));
-    if (earliestDigest != null) candidates.push(Math.max(now + 1000, Number(earliestDigest)));
-    const desired = Math.min(...candidates);
+    // Immediate candidates are cleared by the alarm handler itself
+    // (timers are deleted, leases/handoffs transition), so a past value
+    // may fire at once. Backoff candidates can stay past forever when
+    // their handler cannot clear them (daemon connected, digest profile
+    // without interests, unclaimable retry, ...); those must never
+    // reschedule the alarm 1s later — see PAST_CANDIDATE_BACKOFF_*.
+    const immediate = [now + MAINTENANCE_ALARM_MS];
+    if (typeof targetAt === 'number' && Number.isFinite(targetAt)) immediate.push(Math.max(now + 1000, targetAt));
+    if (earliestTimer != null) immediate.push(Math.max(now + 1000, Number(earliestTimer)));
+    if (earliestLease != null) immediate.push(Math.max(now + 1000, earliestLease + 1000));
+    if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
+    const backoffCandidates = [];
+    if (earliestOffline != null) backoffCandidates.push(Number(earliestOffline));
+    if (earliestNotice != null) backoffCandidates.push(Number(earliestNotice));
+    if (earliestCloudRetry != null) backoffCandidates.push(Number(earliestCloudRetry));
+    if (earliestUnclaimedLocal != null) backoffCandidates.push(Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS);
+    if (earliestPlan != null) backoffCandidates.push(Number(earliestPlan));
+    if (earliestDigest != null) backoffCandidates.push(Number(earliestDigest));
+    let desired = Math.min(...immediate);
+    if (backoffCandidates.length) {
+      const earliestBackoff = Math.min(...backoffCandidates);
+      if (earliestBackoff > now) {
+        desired = Math.min(desired, earliestBackoff);
+        this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')");
+      } else {
+        const meta = Object.fromEntries(this.ctx.storage.sql.exec(
+          "SELECT key, value FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')",
+        ).toArray().map(row => [row.key, Number(row.value) || 0]));
+        if (meta.alarm_backoff_until > now) {
+          desired = Math.min(desired, meta.alarm_backoff_until);
+        } else {
+          const streak = (meta.alarm_backoff_streak || 0) + 1;
+          const backoff = Math.min(PAST_CANDIDATE_BACKOFF_BASE_MS * 2 ** (streak - 1), PAST_CANDIDATE_BACKOFF_MAX_MS);
+          const until = now + backoff;
+          this.ctx.storage.sql.exec(
+            "INSERT INTO bridge_meta(key, value) VALUES ('alarm_backoff_streak', ?), ('alarm_backoff_until', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            String(streak), String(until),
+          );
+          desired = Math.min(desired, until);
+        }
+      }
+    }
     const prev = this._alarmChain ?? Promise.resolve();
     const next = prev.catch(() => {}).then(async () => {
       const current = await this.ctx.storage.getAlarm();
@@ -2270,7 +2315,12 @@ export class BridgeState extends OAuthState {
     const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
     const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now() - 86400000).toArray();
     const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
-    const auditTotalRetained = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+    // Cached by recordHopTelemetry; a COUNT(*) here scans the whole
+    // retained audit window on every status poll (rows-read quota).
+    if (this._auditRowCount == null) {
+      this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+    }
+    const auditTotalRetained = this._auditRowCount;
     const auditTotalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? auditTotalRetained;
     const wsConnected = this.activeDaemonSockets().length;
     return {
@@ -2410,6 +2460,20 @@ export class BridgeState extends OAuthState {
     });
   }
 
+  // Heavy alarm sections (full-table DELETE scans, recommendation and
+  // digest sweeps) run at most once per interval, tracked in bridge_meta
+  // so the throttle survives Durable Object eviction. First run after
+  // deploy always executes (no meta row yet).
+  shouldRunThrottled(key, intervalMs, now = Date.now()) {
+    const last = Number(this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', key).toArray()[0]?.value) || 0;
+    if (now - last < intervalMs) return false;
+    this.ctx.storage.sql.exec(
+      'INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+      key, String(now),
+    );
+    return true;
+  }
+
   async alarm() {
     const now = Date.now();
     const runIsolated = async (label, fn) => {
@@ -2437,8 +2501,12 @@ export class BridgeState extends OAuthState {
       if (this.controlMode() === 'RUNNING') {
         await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));
       }
-      await runIsolated('generateDueRecommendations', () => this.generateDueRecommendations(now));
-      await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
+      if (this.shouldRunThrottled('last_recommendations_at', RECOMMENDATIONS_INTERVAL_MS, now)) {
+        await runIsolated('generateDueRecommendations', () => this.generateDueRecommendations(now));
+      }
+      if (this.shouldRunThrottled('last_client_alarms_at', CLIENT_ALARMS_INTERVAL_MS, now)) {
+        await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
+      }
       await runIsolated('scheduledTimers', async () => {
         const dueTimers = this.listDueScheduledTimers(now, 50);
         for (const timer of dueTimers) {
@@ -2462,7 +2530,9 @@ export class BridgeState extends OAuthState {
           }
         }
       });
-      await runIsolated('pruneExpired', () => this.pruneExpired(now));
+      if (this.shouldRunThrottled('last_prune_at', PRUNE_INTERVAL_MS, now)) {
+        await runIsolated('pruneExpired', () => this.pruneExpired(now));
+      }
     } catch (err) {
       try {
         this.recordHopTelemetry(null, 'alarm_error', {
