@@ -89,3 +89,29 @@ test('auto routing passes the checked remaining-time snapshot, never a recompute
   assert.equal(timeouts.length, 1);
   assert.ok(timeouts[0] > 0 && timeouts[0] <= 30, `provider must receive the checked snapshot, got ${timeouts[0]}`);
 });
+
+test('overall timeout latches exhausted: no second candidate on timer/wall-clock skew', async () => {
+  // Regression (Instinct Node 22 repro, 4/30 runs): the budget timer fired
+  // while Date.now() was still short of the deadline, so the auto loop
+  // invoked a second candidate with the remaining sliver
+  // (timeouts.length 2 !== 1). Simulate the skew deterministically with a
+  // frozen wall clock and a real timer: after the timeout, remaining time
+  // must be latched to 0 and no further candidate may run.
+  const realNow = Date.now;
+  const t0 = realNow();
+  Date.now = () => t0;
+  const timeouts = [];
+  try {
+    await assert.rejects(routeLocalTask('slow task', {
+      provider: 'auto', overallTimeoutMs: 30, env: {},
+      executeProvider: async (_provider, _task, options) => {
+        timeouts.push(options.timeoutMs);
+        return new Promise(() => {});
+      },
+    }), /overall timeout exceeded/);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(timeouts.length, 1, `only the first candidate may run, got ${timeouts.length} invocations`);
+  assert.ok(timeouts[0] > 0 && timeouts[0] <= 30);
+});

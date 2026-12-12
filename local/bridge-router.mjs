@@ -61,7 +61,14 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   if (typeof task !== 'string' || !task.trim()) throw new Error('task is required');
   if (task.length > 20_000) task = `${task.slice(0, 19_985)}\n[truncated]`;
   const deadlineAt = _deadlineAt ?? (Date.now() + Math.max(1, Number(overallTimeoutMs) || 240_000));
-  const remainingTimeoutMs = () => Math.max(0, deadlineAt - Date.now());
+  // Latched when a budget timer fires: the timer and Date.now() are not
+  // perfectly synchronised, so the timer can fire while the wall clock is
+  // still a millisecond short of deadlineAt. Without the latch the caller
+  // loop would invoke the next candidate with that sliver of remaining
+  // time after an overall timeout (Instinct Node 22 repro: 4/30 runs,
+  // timeouts.length 2 !== 1).
+  let budgetExhausted = false;
+  const remainingTimeoutMs = () => (budgetExhausted ? 0 : Math.max(0, deadlineAt - Date.now()));
   const runWithinBudget = async (operation, label) => {
     const remaining = remainingTimeoutMs();
     if (remaining <= 0) throw new Error(`Local routing overall timeout exceeded during ${label}`);
@@ -73,7 +80,12 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         // between the check and the microtask), handing the provider a
         // timeoutMs of 0 despite the budget check having passed.
         Promise.resolve().then(() => operation(remaining)),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Local routing overall timeout exceeded during ${label}`)), remaining); }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            budgetExhausted = true;
+            reject(new Error(`Local routing overall timeout exceeded during ${label}`));
+          }, remaining);
+        }),
       ]);
     } finally { clearTimeout(timer); }
   };
