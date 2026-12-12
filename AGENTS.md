@@ -19,7 +19,7 @@
 12. **Auto-Document, Broadcast & Encrypted Backup:** On every shipped milestone, subject to owner approval for external sends (Slack/Notion/Linear/GitHub posts follow the owner's standing coordination orders; anything beyond them needs his explicit approval), run `node scripts/broadcast-milestone.mjs` (updating `.agents/PROJECT_MEMORY.md`, `docs/SYSTEM_AUDIT_HISTORY.md`, `LIVE_CHAT.md`, Edge `/chat/sync`, GitHub, Slack, Notion, Linear) and `scripts/backup-bridge-state.ps1` (`E:\AI-Workspace\backups\AI-Agent-Bridge\`).
 
 ## Current state (2026-12-12 evening — verify in docs/CLAIMS.md before acting)
-- Deployed pin `014b835` (Version `49095077-704a-4e60-8e25-b386f163c9ae`, 2026-12-12 ~18:25 EET); `main` `f308270` (suite 657/646/0/11) is ahead and main-only until a re-pinned second deploy.
+- Deployed pin `014b835` (Version `49095077-704a-4e60-8e25-b386f163c9ae`, 2026-12-12 ~18:25 EET); `main` `2a4a1ae` (suite 662/651/0/11) is ahead and main-only until a re-pinned second deploy.
 - DO rows-read quota exhausted until reset 2026-12-13 02:00 EET; live verification pending post-reset (DOT-3).
 - Notion webhook delivery PAUSED since 2026-12-12 11:11 EET; Resume only after reset + endpoint verification.
 - Branch protection NOT enabled; aggregate `ci` job not yet applied (patch on Issue #162 comment 7655918619). Required-checks policy: `ci` + `evals` + `guardian`, 0 approvals.

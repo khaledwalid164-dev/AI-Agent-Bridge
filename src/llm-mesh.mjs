@@ -491,8 +491,11 @@ export async function invokeOpenAiMeshProvider(providerId, {
   // unbounded max_tokens/temperature to a provider.
   const boundedMaxTokens = Math.min(8192, Math.max(1, Math.trunc(Number(maxTokens)) || 2048));
   const boundedTemperature = Number.isFinite(Number(temperature)) ? Math.min(2, Math.max(0, Number(temperature))) : 0.2;
+  // Track-B round3: retry/timeout burn bounds at the same entry point
+  // (cfg timeouts are <=60s; existing callers use <=3 retries).
+  const boundedRetries = Math.min(3, Math.max(0, Math.trunc(Number(max429Retries)) || 0));
   const effectiveUrl = assertMeshProviderUrl(cfg.endpoint, cfg.allowedHost);
-  const configuredTimeout = Math.max(1, Number(timeoutMs ?? cfg.timeoutMs));
+  const configuredTimeout = Math.min(120_000, Math.max(1, Number(timeoutMs ?? cfg.timeoutMs) || cfg.timeoutMs));
   const remainingBudget = () => Number.isFinite(deadline) ? deadline - Date.now() : Infinity;
   const resolveTimeout = () => {
     const remaining = remainingBudget();
@@ -522,7 +525,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   const startedAt = Date.now();
 
   for (const selectedModel of candidateModels) {
-    for (let attempt = 0; attempt <= max429Retries; attempt += 1) {
+    for (let attempt = 0; attempt <= boundedRetries; attempt += 1) {
       const attemptTimeout = resolveTimeout();
       if (attemptTimeout <= 0) break;
       let res;
@@ -549,7 +552,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
           provider: providerId,
           isProviderFault: true,
         });
-        if (attempt < max429Retries) {
+        if (attempt < boundedRetries) {
           const remaining = remainingBudget();
           if (remaining <= 50) break;
           const waitMs = Math.min(computeBackoffMs(attempt, null, 300, 2000, random), Math.max(0, remaining - 50));
@@ -597,7 +600,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
       if (res.status === 413) {
         throw lastError;
       }
-      if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < max429Retries) {
+      if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < boundedRetries) {
         const remaining = remainingBudget();
         if (remaining <= 50) break;
         const waitMs = computeBackoffMs(attempt, res.headers?.get?.('retry-after'), 400, 3500, random);
