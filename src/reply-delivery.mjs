@@ -661,7 +661,12 @@ export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, 
     agent: 'telegram',
     status: replyStatus?.delivered === true ? 'delivered' : 'failed',
     source: 'telegram',
-    extra: { provider: provider ?? null },
+    extra: {
+      provider: provider ?? null,
+      // N124: failure reason telemetry (names/codes only, redacted upstream)
+      failure_reason: replyStatus?.delivered === true ? null
+        : String(replyStatus?.reason ?? replyStatus?.error ?? replyStatus?.status ?? 'unknown').slice(0, 200),
+    },
   });
 }
 

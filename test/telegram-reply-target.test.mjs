@@ -210,7 +210,7 @@ test('job completion records Telegram reply delivery without persisting chat ide
     assert.equal(response.status, 200);
     assert.deepEqual(events, [{
       key: 'tg-proof-1', event: 'telegram_reply_delivery',
-      details: { agent: 'telegram', status: 'delivered', source: 'telegram', extra: { provider: 'workers-ai' } },
+      details: { agent: 'telegram', status: 'delivered', source: 'telegram', extra: { provider: 'workers-ai', failure_reason: null } },
     }]);
     assert.doesNotMatch(JSON.stringify(events), /1234567/);
   } finally {

@@ -2371,6 +2371,11 @@ export class BridgeState extends OAuthState {
     return {
       control_mode: this.controlMode(),
       daemons_connected: wsConnected,
+      // N117: daemon inventory (count + socket ages; no identity exists)
+      daemons: this.activeDaemonSockets().map(ws => {
+        const last = typeof this.ctx.getWebSocketAutoResponseTimestamp === 'function' ? this.ctx.getWebSocketAutoResponseTimestamp(ws) : null;
+        return { last_auto_response_at: last instanceof Date ? last.toISOString() : null };
+      }),
       jobs: Object.fromEntries(counts.map(row => [row.status, row.count])),
       dead_letter: counts.find(row => row.status === 'dead_letter')?.count ?? 0,
       email,
