@@ -819,7 +819,7 @@ async function processTelegramMedia(media, env, userPrompt = null, from = null) 
       try {
         const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
         const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(15000) });
-        if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res).catch(() => ({}))).text ?? '').slice(0, 12000);
+        if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').slice(0, 12000);
       } catch {}
     }
     if (!transcript && env.GEMINI_API_KEY) {
@@ -913,7 +913,7 @@ async function callDoAnalytics(env, doState, path, method = 'GET', body = null) 
       console.warn?.('do_analytics_failed', { path, status: res.status });
       return null;
     }
-    return await res.json().catch(() => null);
+    return await readBoundedJsonBody(res, 262144).catch(() => null); // round8 restore cap
   } catch {
     return null;
   }
@@ -1497,7 +1497,7 @@ export async function handleIngress(request, env, ctx = null) {
   if (path === '/hooks/agent') {
     const res = await handleOpenClawHookAgent(request, env, ctx, state);
     if (res.status === 202) {
-      const data = await res.clone().json().catch(() => null);
+      const data = await readBoundedJsonBody(res.clone()).catch(() => null); // round8 restore cap
       if (data?.idempotency_key && data?.result) {
         const key = `openclaw:${data.idempotency_key}`;
         const decision = { mode: data.mode || 'router', source: 'openclaw', target_agent: 'llm-mesh', fallback: true };
