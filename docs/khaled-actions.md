@@ -298,3 +298,15 @@ DOT-3 counters T+0/T+5/T+20/T+60 (rows read, rows written): … / … / … / �
 - Notion task page `4341aa68-f3c5-8107-b803-d07ee396951f`: DOT-2 signed off
   by dot 2026-12-12T02:00Z; DOT-1 fix `fb0c658` posted 02:15Z awaiting dot
   verification; DOT-3 open pending deployed SHA + counters + canary.
+
+## 8. PAUSED due-plan policy (explicit, dot de0e7ae review)
+
+A client plan that comes due while control mode is not RUNNING
+(including a fresh default-PAUSED rollout) is **preserved**: it is not
+dispatched, not recorded as missed, and a one-shot plan is not
+completed. It does not drive the alarm while paused. On resume
+(setControlMode RUNNING) the preserved plan drains exactly once.
+Recorded misses (`client_plan_missed`) happen only for RUNNING-time
+failures: invalid prompt, queue full, blocked, conflict, dispatch
+error. Plan finalization or HTTP health is not a canary pass.
+Covered by `test/dot-de0e7ae-followups.test.mjs`.

@@ -150,19 +150,25 @@ test('past-due scheduled timer backs off 60s and escalates after window', async 
   }
 });
 
-test('status() job counts are fresh and read-only (N140 no cache write)', async () => {
+test('status() job counts: DO-instance cache, 60s TTL, invalidated on mutation, read-only', async () => {
   const rig = createRig();
   try {
     await Promise.allSettled(rig.pending);
     const first = rig.state.status();
+    assert.equal(first.jobs.queued ?? 0, 0);
+    // Direct DB write bypasses invalidation: cached within TTL (agreed
+    // tradeoff; every in-code jobs mutation invalidates, TTL bounds it).
     rig.db.prepare(
       `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, attempts, updated_at)
        VALUES ('cache-probe', '{}', '{}', 'queued', 0, ?)`,
     ).run(Date.now());
-    const second = rig.state.status();
-    assert.equal(second.jobs.queued, 1, 'counts are fresh, no stale cache');
-    const third = rig.state.status();
-    assert.equal(third.jobs.queued, 1);
+    assert.equal(rig.state.status().jobs.queued ?? 0, 0, 'cached within 60s TTL');
+    rig.state.invalidateJobsStatusCounts();
+    assert.equal(rig.state.status().jobs.queued, 1, 'fresh after invalidation');
+    rig.state._jobsStatusCounts.at = Date.now() - 61_000;
+    rig.db.prepare("UPDATE jobs SET status='blocked' WHERE idempotency_key='cache-probe'").run();
+    assert.equal(rig.state.status().jobs.blocked, 1, 'fresh after TTL expiry');
+    assert.equal(rig.db.prepare("SELECT COUNT(*) c FROM bridge_meta WHERE key='jobs_status_counts'").get().c, 0);
   } finally {
     await Promise.allSettled(rig.pending);
     rig.db.close();
@@ -395,10 +401,15 @@ test('client-plan 120s bound holds against inherited unrelated backoff', async (
         // Due plan, client alarms ran at T0 (throttle skips it until T0+60s).
         rig.db.prepare(`INSERT INTO client_plans (id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at)
           VALUES ('plan-bound','u','c','t','',60,?,'active',?,?)`).run(t0 - 1000, t0, t0);
-        // Unrelated past candidate (digest profile processClientAlarms can
-        // never clear without interests) that earned the global backoff.
+        // Unrelated past candidate that earned the global backoff: an
+        // eligible overdue digest profile (telegram user + recent
+        // interest; ineligible profiles no longer schedule — dot de0e7ae).
         rig.db.prepare(`INSERT INTO client_profiles (user_id,chat_id,digest_enabled,digest_cadence_hours,last_digest_at,updated_at)
           VALUES ('u','c',1,24,?,?)`).run(t0 - 48 * 3_600_000, t0);
+        rig.db.prepare(`INSERT INTO telegram_users (user_id,chat_id,first_seen_at,last_seen_at,updated_at)
+          VALUES ('u','c',?,?,?)`).run(t0, t0, t0);
+        rig.db.prepare(`INSERT INTO telegram_user_interests (user_id,chat_id,topic,category,score,hit_count,last_seen_at)
+          VALUES ('u','c','agents','ai',3,1,?)`).run(t0);
         const meta = rig.db.prepare("INSERT INTO bridge_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
         meta.run('last_client_alarms_at', String(t0));
         meta.run('alarm_backoff_streak', '10');
@@ -416,8 +427,10 @@ test('client-plan 120s bound holds against inherited unrelated backoff', async (
         assert.equal(plan.last_run_at, t0 + 60_000, 'due plan serviced at the scheduled wake');
         assert.ok(plan.last_run_at <= t0 + 120_000, 'plan service by T0+120s');
         assert.ok(plan.next_run_at > plan.last_run_at);
-        // Unrelated class keeps its backoff: no 1s/60s idle loop reopened.
-        assert.equal(rig.alarmAt, t0 + 15 * 60_000,
+        // Unrelated class keeps a backoff: no 1s/60s idle loop reopened.
+        // (Eligible digest is served at the same wake and, with no
+        // Telegram token in the rig, earns its own 1h digest backoff.)
+        assert.ok(rig.alarmAt >= t0 + 15 * 60_000,
           `unrelated backoff preserved after plan service, got alarm in ${rig.alarmAt - t0}ms`);
       } finally {
         Date.now = realNow;

@@ -729,7 +729,7 @@ export class BridgeState extends OAuthState {
       category: item.category && item.category !== 'general' ? item.category : (categories[0] ?? 'General'),
     })).sort((a, b) => Number(b.score || 0) - Number(a.score || 0)).slice(0, 8);
     const eventId = String(activity.event_id ?? `tg-${userId}-${chatId}-${now}`).slice(0, 160);
-    return this.ctx.storage.transactionSync(() => {
+    const activityResult = this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql.exec('SELECT * FROM telegram_users WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
       const newDay = !existing || existing.last_active_day !== day;
       const activeDays = Number(existing?.active_days_count ?? 0) + (newDay ? 1 : 0);
@@ -797,6 +797,10 @@ export class BridgeState extends OAuthState {
       }
       return { activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays };
     });
+    // N141: telegram user/interest rows just changed digest eligibility;
+    // re-evaluate the alarm so a newly eligible profile is scheduled.
+    this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
+    return activityResult;
   }
 
   recordConversationTurn(
@@ -1296,6 +1300,8 @@ export class BridgeState extends OAuthState {
 
     const values = [preferredName, preferredModel, firstUseNotifiedAt, onboardingStage, digestEnabled, digestCadenceHours, timezoneOffsetMin, lastDigestAt];
     this.ctx.storage.sql.exec('INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,digest_enabled,digest_cadence_hours,timezone_offset_min,last_digest_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET preferred_name=excluded.preferred_name,preferred_model=excluded.preferred_model,first_use_notified_at=excluded.first_use_notified_at,onboarding_stage=excluded.onboarding_stage,digest_enabled=excluded.digest_enabled,digest_cadence_hours=excluded.digest_cadence_hours,timezone_offset_min=excluded.timezone_offset_min,last_digest_at=excluded.last_digest_at,updated_at=excluded.updated_at', userId, chatId, ...values, now);
+    // N141: digest_enabled/cadence/last_digest_at changed eligibility.
+    this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
     return this.getClientProfile(userId, chatId);
   }
 
@@ -1479,8 +1485,11 @@ export class BridgeState extends OAuthState {
   async reconcileAlarm(now = Date.now(), targetAt = null, { force = false } = {}) {
     if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
     // Read SQLite synchronously before any await so short-lived test harnesses cannot close DB mid-schedule.
+    // PAUSED policy: client_plan timers do not drive the alarm while
+    // control != RUNNING (plan preserved; resume reconciles).
+    const timerFilter = this.controlMode() === 'RUNNING' ? '' : "WHERE kind<>'client_plan'";
     const earliestTimer = this.ctx.storage.sql.exec(
-      'SELECT MIN(due_ms) AS next_timer FROM scheduled_timers',
+      `SELECT MIN(due_ms) AS next_timer FROM scheduled_timers ${timerFilter}`,
     ).toArray()[0]?.next_timer ?? null;
     const earliestLease = this.ctx.storage.sql.exec(
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
@@ -1507,15 +1516,32 @@ export class BridgeState extends OAuthState {
           `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
         ).toArray()[0]?.oldest_queued ?? null
       : null;
-    const earliestPlan = this.ctx.storage.sql.exec(
+    // PAUSED due-plan policy (explicit, dot de0e7ae): a due plan while
+    // control != RUNNING is PRESERVED, never recorded-missed/completed.
+    // It must not drive the alarm while paused (no idle loop on a fresh
+    // default-PAUSED rollout); setControlMode(RUNNING) reconciles and
+    // the preserved plan drains exactly once on resume.
+    const earliestPlan = this.controlMode() === 'RUNNING' ? this.ctx.storage.sql.exec(
       "SELECT MIN(next_run_at) AS next_plan FROM client_plans WHERE status='active' AND next_run_at IS NOT NULL",
-    ).toArray()[0]?.next_plan ?? null;
-    const earliestDigest = this.ctx.storage.sql.exec(
-      `SELECT MIN(CASE WHEN digest_next_attempt_at IS NOT NULL THEN digest_next_attempt_at
+    ).toArray()[0]?.next_plan ?? null : null;
+    // N141 (dot de0e7ae): scheduler eligibility MUST equal
+    // processClientAlarms eligibility — digest_enabled AND matching
+    // telegram_users row AND a recent (90d) interest. Scheduling every
+    // enabled profile made ineligible first-run profiles re-request a
+    // +60s alarm forever (never processed, never given a retry time),
+    // and overdue ineligible profiles kept the shared backoff active.
+    // Eligibility changes re-evaluate via recordTelegramUserActivity /
+    // upsertClientProfile scheduling maintenance (below).
+    const digestEligible = `EXISTS(SELECT 1 FROM telegram_users u WHERE u.user_id=client_profiles.user_id AND u.chat_id=client_profiles.chat_id)
+      AND EXISTS(SELECT 1 FROM telegram_user_interests i WHERE i.user_id=client_profiles.user_id AND i.chat_id=client_profiles.chat_id AND i.last_seen_at>=?)`;
+    const digestDeadline = `CASE WHEN digest_next_attempt_at IS NOT NULL THEN digest_next_attempt_at
                        WHEN last_digest_at IS NULL THEN ?
-                       ELSE last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000 END) AS next_digest
-       FROM client_profiles WHERE digest_enabled=1`, now + CLIENT_ALARMS_INTERVAL_MS,
-    ).toArray()[0]?.next_digest ?? null; // N141 null-digest profiles included
+                       ELSE last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000 END`;
+    const earliestDigest = this.ctx.storage.sql.exec(
+      `SELECT MIN(${digestDeadline}) AS next_digest
+       FROM client_profiles WHERE digest_enabled=1 AND ${digestEligible}`,
+      now + CLIENT_ALARMS_INTERVAL_MS, now - 90 * 24 * 60 * 60 * 1000,
+    ).toArray()[0]?.next_digest ?? null; // N141 eligible null-digest profiles included
     // Immediate candidates are cleared by the alarm handler itself
     // (timers are deleted, leases/handoffs transition), so a past value
     // may fire at once. Backoff candidates can stay past forever when
@@ -1553,9 +1579,15 @@ export class BridgeState extends OAuthState {
       const v = this.ctx.storage.sql.exec(sql, ...params).toArray()[0]?.v ?? null;
       if (v != null && Number(v) > now) immediate.push(Number(v));
     };
-    futureMin(earliestTimer, 'SELECT MIN(due_ms) AS v FROM scheduled_timers WHERE due_ms>?', now);
+    futureMin(earliestTimer, `SELECT MIN(due_ms) AS v FROM scheduled_timers WHERE due_ms>?${timerFilter ? " AND kind<>'client_plan'" : ''}`, now);
     futureMin(earliestPlan, "SELECT MIN(next_run_at) AS v FROM client_plans WHERE status='active' AND next_run_at>?", now);
-    futureMin(earliestDigest, 'SELECT MIN(COALESCE(digest_next_attempt_at, last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000)) AS v FROM client_profiles WHERE digest_enabled=1 AND COALESCE(digest_next_attempt_at, last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000)>?', now);
+    if (earliestDigest != null && Number(earliestDigest) <= now) {
+      const v = this.ctx.storage.sql.exec(
+        `SELECT MIN(${digestDeadline}) AS v FROM client_profiles WHERE digest_enabled=1 AND ${digestEligible} AND (${digestDeadline})>?`,
+        now + CLIENT_ALARMS_INTERVAL_MS, now - 90 * 24 * 60 * 60 * 1000, now + CLIENT_ALARMS_INTERVAL_MS, now,
+      ).toArray()[0]?.v ?? null;
+      if (v != null && Number(v) > now) immediate.push(Number(v));
+    }
     if (offlineEligible) {
       futureMin(earliestOffline, "SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?", now);
       futureMin(earliestNotice, "SELECT MIN(next_run_at) AS v FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at>?", now);
@@ -1647,6 +1679,7 @@ export class BridgeState extends OAuthState {
         code: 'LEASE_EXPIRED',
         status: nextStatus,
       });
+      this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status=?, next_run_at=?, lease_until=NULL, last_error='Worker lease expired before completion', last_error_code='LEASE_EXPIRED', attempts_summary=?, updated_at=? WHERE idempotency_key=? AND status='running'",
         nextStatus, nextRunAt, nextSummary, now, row.idempotency_key,
@@ -1665,6 +1698,7 @@ export class BridgeState extends OAuthState {
       now,
     ).toArray();
     for (const row of expiredMuse) {
+      this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error='Muse external handoff expired without connector callback/completion', updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
         now, row.idempotency_key,
@@ -1676,6 +1710,7 @@ export class BridgeState extends OAuthState {
       }, now);
       museExpired += 1;
     }
+    this.invalidateJobsStatusCounts();
     const legacyMuse = this.ctx.storage.sql.exec(
       "SELECT idempotency_key FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL",
     ).toArray();
@@ -1689,6 +1724,7 @@ export class BridgeState extends OAuthState {
 
   async expireOfflineTelegramJobs(now = Date.now()) {
     if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: 0, notified: 0 };
+    this.invalidateJobsStatusCounts();
     const expired = this.ctx.storage.sql.exec("SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? LIMIT 50", now).toArray();
     for (const row of expired) {
       const changed = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=?,last_error='No local daemon or free cloud provider completed this task before its offline deadline',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, now, row.idempotency_key);
@@ -1899,6 +1935,7 @@ export class BridgeState extends OAuthState {
         'INSERT OR IGNORE INTO inbound_events (transport,event_id,received_at) VALUES (?,?,?)',
         replay.source, replay.id, timestamp,
       );
+      this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)",
         key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
@@ -1947,6 +1984,7 @@ export class BridgeState extends OAuthState {
     const fenceModeVal = legacyFenceMode === false ? 0 : 1;
     const claimed = this.ctx.storage.transactionSync(() => {
       if (this.controlMode() !== 'RUNNING') return null;
+      this.invalidateJobsStatusCounts();
       const rows = allowEarlyRetry
         ? this.ctx.storage.sql.exec(
             "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
@@ -1991,6 +2029,7 @@ export class BridgeState extends OAuthState {
       if (!row) return { updated: false };
       const fenced = this._checkLeaseGenerationFence(row, lease_generation ?? leaseGeneration);
       if (fenced) return fenced;
+      this.invalidateJobsStatusCounts();
       const result = this.ctx.storage.sql.exec(
         "UPDATE jobs SET provider=?,execution_plane=?,lease_until=MAX(lease_until,?),updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>?",
         provider, executionPlane, leaseUntil, now, key, leaseToken ?? 0, now,
@@ -2107,6 +2146,7 @@ export class BridgeState extends OAuthState {
             const ageOk = cutoffTs === null || row.updated_at <= cutoffTs;
             return statusOk && prefixOk && ageOk;
           });
+      this.invalidateJobsStatusCounts();
       for (const row of matched) {
         this.ctx.storage.sql.exec('DELETE FROM jobs WHERE idempotency_key=?', row.idempotency_key);
         // N146: keep inbound_events tombstones so purge cannot enable replay.
@@ -2174,6 +2214,7 @@ export class BridgeState extends OAuthState {
       const selectSql = targetAgent
         ? "SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?) ORDER BY updated_at,idempotency_key LIMIT 1"
         : `SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`;
+      this.invalidateJobsStatusCounts();
       const rows = targetAgent
         ? this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, now + leaseMs, legacyFenceMode, now, now, targetAgent).toArray()
         : this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=COALESCE(lease_token,0)+1,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, now + leaseMs, legacyFenceMode, now, now).toArray();
@@ -2214,6 +2255,7 @@ export class BridgeState extends OAuthState {
       }
       const fenced = this._checkLeaseGenerationFence(row, lease_generation ?? leaseGeneration);
       if (fenced) return fenced;
+      this.invalidateJobsStatusCounts();
       const lease = this.ctx.storage.sql.exec(
         "UPDATE jobs SET lease_until=MAX(lease_until,?), heartbeat_at=?, updated_at=? WHERE idempotency_key=? AND status='running' AND lease_token=? AND lease_until>? RETURNING lease_until",
         newLeaseUntil, now, now, key, Number(lease_token), now,
@@ -2288,6 +2330,7 @@ export class BridgeState extends OAuthState {
               code: errorCode,
               status: nextStatus,
             });
+            this.invalidateJobsStatusCounts();
             this.ctx.storage.sql.exec(
               'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
               nextStatus, exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
@@ -2298,6 +2341,7 @@ export class BridgeState extends OAuthState {
         }
         const serializedOutput = JSON.stringify(output);
         try {
+          this.invalidateJobsStatusCounts();
           this.ctx.storage.sql.exec(
             "UPDATE jobs SET status='succeeded',result_json=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,last_error_code=NULL,attempts_summary=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
             serializedOutput, exit_code, provider, plane, now, key,
@@ -2312,6 +2356,7 @@ export class BridgeState extends OAuthState {
             extra: { reason: 'sql_trigger_rejected' },
           }, now);
           const sanitized = sanitizeDiagnosticError('Rejected false-success output (sql_trigger_rejected)', { stage: 'sql-trigger-verdict', reason: 'sql_trigger_rejected', false_success: true, output_preview: output.slice(0, 1024) }, this.sensitiveValues);
+          this.invalidateJobsStatusCounts();
           this.ctx.storage.sql.exec(
             'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,next_run_at=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
             'dead_letter', exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, 'FALSE_SUCCESS', now, key,
@@ -2372,6 +2417,7 @@ export class BridgeState extends OAuthState {
       const nextRunAt = status === 'retry_wait'
         ? now + (plane === 'cloudflare-edge' ? cloudRetryDelayMs(row.attempts, key) : row.attempts * 60000)
         : null;
+      this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
         status, exit_code, provider, plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextRunAt, now, key,
@@ -2410,6 +2456,7 @@ export class BridgeState extends OAuthState {
           }, now);
           return { updated: false, invalid_success: true, reason };
         }
+        this.invalidateJobsStatusCounts();
         this.ctx.storage.sql.exec(
           "UPDATE jobs SET status='succeeded',attempts=attempts+1,result_json=?,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=NULL,error_details=NULL,last_error_code=NULL,attempts_summary=NULL,updated_at=? WHERE idempotency_key=?",
           JSON.stringify(output), provider, execution_plane, now, key,
@@ -2429,6 +2476,7 @@ export class BridgeState extends OAuthState {
         status: nextStatus,
       });
       const sanitized = sanitizeDiagnosticError(error || 'Muse external handoff failed', error_details, this.sensitiveValues);
+      this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,updated_at=? WHERE idempotency_key=?',
         nextStatus, provider, execution_plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, now, key,
@@ -2486,14 +2534,21 @@ export class BridgeState extends OAuthState {
     });
   }
 
+  invalidateJobsStatusCounts() { this._jobsStatusCounts = null; }
+
   status() {
     const now = Date.now();
-    // N140: status polling must not write (no sweep/sync/count-cache write).
-    // Counts are computed read-only; sweep/sync run in alarm/prune paths.
-    const cachedCounts = safeJsonParse(this.ctx.storage.sql.exec("SELECT value FROM bridge_meta WHERE key='jobs_status_counts'").toArray()[0]?.value, null);
-    const counts = (cachedCounts && now - Number(cachedCounts.at || 0) < 60_000)
-      ? cachedCounts.rows
-      : this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+    // N140: status polling must not write. Counts use a DO-instance
+    // cache (Instinct decision): 60s TTL, invalidated on job mutations
+    // via invalidateJobsStatusCounts(). The old bridge_meta
+    // 'jobs_status_counts' reader had no writer, so it never hit.
+    if (!this._jobsStatusCounts || now - this._jobsStatusCounts.at >= 60_000) {
+      this._jobsStatusCounts = {
+        at: now,
+        rows: this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray(),
+      };
+    }
+    const counts = this._jobsStatusCounts.rows;
     const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now() - 86400000).toArray();
     const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
     // Cached by recordHopTelemetry; a COUNT(*) here scans the whole
@@ -2593,6 +2648,7 @@ export class BridgeState extends OAuthState {
       });
       const sanitized = sanitizeDiagnosticError(error, details, this.sensitiveValues);
       const nextRunAt = status === 'retry_wait' ? now + attempts * 60000 : null;
+      this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET attempts=?,status=?,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
         attempts, status, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextRunAt, now, key,
@@ -2641,6 +2697,7 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec('DELETE FROM notion_verification WHERE expires_at <= ?', now);
       const inbound = this.ctx.storage.sql.exec('DELETE FROM inbound_events WHERE received_at < ?', cutoff).rowsWritten;
       const slack = this.ctx.storage.sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
+      this.invalidateJobsStatusCounts();
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
       const jobs = this.ctx.storage.sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
       this.ctx.storage.sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
@@ -2801,7 +2858,13 @@ export class BridgeState extends OAuthState {
   }
 
   async processClientAlarms(now = Date.now(), buildDigest = buildProactiveDigestMessage) {
-    const duePlans = this.ctx.storage.sql.exec("SELECT * FROM client_plans WHERE status='active' AND next_run_at<=? ORDER BY next_run_at LIMIT 20", now).toArray();
+    // PAUSED policy (above): due plans are preserved untouched while
+    // control != RUNNING — no dispatch, no recorded miss, no completion.
+    // Recorded misses below are only for RUNNING-time failures
+    // (invalid prompt / queue full / blocked / conflict / error).
+    const duePlans = this.controlMode() === 'RUNNING'
+      ? this.ctx.storage.sql.exec("SELECT * FROM client_plans WHERE status='active' AND next_run_at<=? ORDER BY next_run_at LIMIT 20", now).toArray()
+      : [];
     let plansMissed = 0;
     for (const plan of duePlans) {
       const cadence = Math.max(0, Number(plan.cadence_minutes) || 0);
@@ -2809,8 +2872,7 @@ export class BridgeState extends OAuthState {
       // Cadence-0 is one-shot (completed after accept or recorded miss),
       // never a silent 6h repeat.
       let accepted = false; let missReason = null;
-      if (this.controlMode() !== 'RUNNING') missReason = 'control_not_running';
-      else if (!plan.task_prompt || plan.task_prompt.length > 4000) missReason = 'invalid_prompt';
+      if (!plan.task_prompt || plan.task_prompt.length > 4000) missReason = 'invalid_prompt';
       else {
         try {
           const outcome = await this.dispatchEvent(`plan-${plan.id}-${now}`, 'client-plan', { task: plan.task_prompt, reply_target: `telegram:${plan.chat_id}` }, { task: plan.task_prompt, target_agent: 'auto', fallback: true, reply_target: `telegram:${plan.chat_id}` }, { maxQueued: 100 });
