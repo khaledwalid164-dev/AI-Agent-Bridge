@@ -68,6 +68,18 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bFLWSECK(?:_TEST)?-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round10 Flutterwave
     .replace(/\bAPP_USR-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 MercadoPago
     .replace(/\bsb_secret_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Supabase secret key
+    .replace(/\bcsk-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11b Cerebras
+    .replace(/\bfw_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11b Fireworks
+    .replace(/\bpa-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11b Voyage
+    .replace(/\bjina_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11b Jina
+    .replace(/\bapify_api_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b Apify
+    .replace(/\bsgp_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b Sourcegraph
+    .replace(/\bCCIPAT_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b CircleCI
+    .replace(/\bAT(?:ATT|CTT)3xFfG[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b Atlassian/Bitbucket
+    .replace(/\bddp_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b Deno Deploy
+    .replace(/\b(?:fm1|fo1)_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b Fly.io macaroon
+    .replace(/\bops_eyJ[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b 1Password service account
+    .replace(/\b(?:ak|as)-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11b Modal token id/secret
     .replace(/\be2b_[A-Za-z0-9_-]{32,}/g, '[API_KEY_REDACTED]') // round11 E2B
     .replace(/\b[ps]k-lf-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Langfuse
     .replace(/\bsq[ua]_[A-Za-z0-9_-]{32,}/g, '[TOKEN_REDACTED]') // round11 Sonar
