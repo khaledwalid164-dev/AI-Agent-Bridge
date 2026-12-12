@@ -38,6 +38,20 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bkey-[A-Za-z0-9]{32,}/g, '[API_KEY_REDACTED]') // round8b Mailgun
     .replace(/\bSK[0-9a-f]{32}\b/g, '[API_KEY_REDACTED]') // round8b Twilio
     .replace(/\bEAAC[A-Za-z0-9_-]{20,}/g, '[TOKEN_REDACTED]') // round8b Meta
+    .replace(/\bsntrys_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Sentry
+    .replace(/\bglsa_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Grafana
+    .replace(/\bpcsk_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Pinecone
+    .replace(/\btvly-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Tavily
+    .replace(/\bfc-[0-9a-f]{32}\b/g, '[API_KEY_REDACTED]') // round9 Firecrawl
+    .replace(/\blsv2_(?:pt|sk)_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 LangSmith
+    .replace(/\bHRKU-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Heroku
+    .replace(/\bpscale_(?:tkn|pw)_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 PlanetScale
+    .replace(/\bphx_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 PostHog
+    .replace(/\brnd_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Render
+    .replace(/\bdckr_pat_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Docker
+    .replace(/\bCFPAT-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Contentful
+    .replace(/\bgldt-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 GitLab deploy token
+    .replace(/\b(connection[_-]?string|dsn)(["']?\s*[=:]\s*["']?)[^\s"']+/gi, '$1$2[REDACTED]') // round9 whole-value connection string
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\s,;]+/gi, 'Authorization: [REDACTED]')
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
@@ -48,7 +62,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
-    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
   // Round8b: generic credential parameter names, long values only.
   text = text.replace(/\b(sig|signature|auth|key|session(?:[_-]?id)?)(["']?\s*[=:]\s*["']?)[^\s,;}"'&]{12,}/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
