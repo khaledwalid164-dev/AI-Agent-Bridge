@@ -949,8 +949,11 @@ export class BridgeState extends OAuthState {
   async fetch(request) {
     const url = new URL(request.url);
     const authHeader = request.headers.get('authorization') || '';
-    const internalAuth = [this.env.CF_WEBHOOK_SHARED_SECRET, this.env.BRIDGE_MASTER_TOKEN]
-      .some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(authHeader, `Bearer ${secret.trim()}`));
+    // N110: one secret per surface — DO internal auth accepts ONLY the
+    // shared secret, never BRIDGE_MASTER_TOKEN.
+    const internalSecret = this.env.CF_WEBHOOK_SHARED_SECRET;
+    const internalAuth = typeof internalSecret === 'string' && internalSecret.trim()
+      && timingSafeEqual(authHeader, `Bearer ${internalSecret.trim()}`);
     if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report'].includes(url.pathname)) {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readJsonBody = async () => { try { return await request.json(); } catch { return {}; } };

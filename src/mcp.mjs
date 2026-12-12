@@ -15,9 +15,8 @@ async function callBridgeState(env, path, init = {}) {
   const state = namespace.getByName('project');
   if (!state || typeof state.fetch !== 'function') throw new Error('BridgeState analytics endpoint is unavailable');
   const headers = new Headers(init.headers ?? {});
-  const internalToken = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim())
-    || (typeof env?.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim())
-    || '';
+  // N110: internal DO calls carry only the shared secret, never master.
+  const internalToken = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim()) || '';
   if (internalToken) headers.set('authorization', `Bearer ${internalToken}`);
   const response = await state.fetch(new Request(`https://bridge-state${path}`, {
     ...init,

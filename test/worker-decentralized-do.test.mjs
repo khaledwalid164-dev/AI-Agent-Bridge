@@ -36,4 +36,6 @@ test('BridgeState source wires both migrations, authenticated decentralized rout
   assert.match(source, /decision\.fallback !== false/);
   assert.match(source, /classifyLifeCategories\(text, mediaType\)/);
   assert.match(source, /createClientMemoryNote\(/);
+  // N110: DO internal auth is shared-secret only, never master token.
+  assert.doesNotMatch(source, /internalAuth = \[this\.env\.CF_WEBHOOK_SHARED_SECRET, this\.env\.BRIDGE_MASTER_TOKEN\]/);
 });

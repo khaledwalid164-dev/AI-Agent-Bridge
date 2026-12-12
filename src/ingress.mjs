@@ -6,7 +6,7 @@ import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramR
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
-import { CLOUD_ONLY_TARGET_AGENTS, hasAnyMeshKey } from './cloud-executor.mjs';
+import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
@@ -83,9 +83,8 @@ function isEmailSenderAuthorized(payload, env) {
 }
 
 function doProxyHeader(env) {
-  const token = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim())
-    || (typeof env?.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim())
-    || '';
+  // N110: internal DO calls carry only the shared secret, never master.
+  const token = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim()) || '';
   return token ? { authorization: `Bearer ${token}` } : {};
 }
 
@@ -115,14 +114,11 @@ function escapeSlackMrkdwn(value) {
 }
 
 function hasMuseBacking(env) {
+  // N68: muse is default-OFF. Generic cloud/mesh backing must not admit
+  // muse jobs that then strand waiting_external_connector; only an
+  // explicit operator opt-in (MUSE_ENABLED=1) enables the target.
   if (!env || typeof env !== 'object') return false;
-  return Boolean(
-    env.AI ||
-    env.GEMINI_API_KEY ||
-    env.MUSE_WEBHOOK_URL ||
-    env.MUSE_ENABLED === '1' ||
-    hasAnyMeshKey(env),
-  );
+  return env.MUSE_ENABLED === '1';
 }
 
 function validateTargetAgent(targetAgent, env = null) {
@@ -2129,8 +2125,13 @@ export async function handleIngress(request, env, ctx = null) {
     const doState = state();
     const correlationId = typeof payload.correlation_id === 'string' && payload.correlation_id.trim() ? payload.correlation_id.trim() : key;
     const fallback = isForwardedEmail ? (senderCheck.authorized && payload.fallback === true) : Boolean(payload.fallback);
+    // N54: record caller identity on every job decision (sanitized
+    // allowlist shape; header wins over payload, else 'unknown').
+    const rawCaller = String(request.headers.get('x-bridge-caller') || payload.caller || '').trim().toLowerCase();
+    const caller = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(rawCaller) ? rawCaller : 'unknown';
     const decision = {
       mode,
+      caller,
       source: isForwardedEmail ? 'email-forwarder' : (prefix ? 'prefix-rule' : (payload.mode ? 'explicit-mode' : 'default')),
       correlation_id: correlationId,
       task: text,

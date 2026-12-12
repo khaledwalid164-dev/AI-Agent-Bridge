@@ -289,15 +289,26 @@ test('Telegram transparent first-use onboarding, preferred name update, personal
     assert.equal(plans[0].cadence_minutes, 1440);
     assert.match(plans[0].task_prompt, /AI and chemistry digest/);
 
-    // Muse is accepted as first-class target_agent when cloud backing (GEMINI_API_KEY) is present
+    // N68: muse is default-OFF; generic cloud backing (GEMINI_API_KEY)
+    // alone must NOT admit muse (stranded-job class).
     const museBody = JSON.stringify({ idempotency_key: 'muse-backed-1', task: 'analyze discussion', target_agent: 'muse' });
     const museRes = await handleIngress(new Request('https://bridge.test/inbox', {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...bridgeHmacHeaders(museBody) },
       body: museBody,
     }), env);
-    assert.equal(museRes.status, 200);
-    assert.equal((await museRes.json()).decision.target_agent, 'muse');
+    assert.equal(museRes.status, 400);
+    // Explicit operator opt-in admits it.
+    const museOnBody = JSON.stringify({ idempotency_key: 'muse-enabled-1', task: 'analyze discussion', target_agent: 'muse' });
+    const museOnRes = await handleIngress(new Request('https://bridge.test/inbox', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bridgeHmacHeaders(museOnBody) },
+      body: museOnBody,
+    }), { ...env, MUSE_ENABLED: '1' });
+    assert.equal(museOnRes.status, 200);
+    const museOnJson = await museOnRes.json();
+    assert.equal(museOnJson.decision.target_agent, 'muse');
+    assert.equal(museOnJson.decision.caller, 'unknown'); // N54 default
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -504,7 +515,8 @@ test('Intermediary auto-participation: Slack multi-channel + app_mention, Linear
     assert.equal(linearBotRes.status, 200);
     assert.equal((await linearBotRes.json()).ignored, true);
 
-    // Notion comment hydrates via NOTION_TOKEN and routes discussion to muse when backed
+    // Notion comment hydrates via NOTION_TOKEN; N68 muse default-OFF means
+    // no auto-route to muse without explicit MUSE_ENABLED=1
     const notionBody = JSON.stringify({ timestamp: new Date().toISOString(), id: 'not-cmt-1', type: 'comment.created', entity: { id: 'cmt-1', type: 'comment' } });
     const notionSig = `sha256=${createHmac('sha256', 'not-sec').update(notionBody).digest('hex')}`;
     const notionRes = await handleIngress(new Request('https://bridge.test/webhooks/notion', {
@@ -515,7 +527,7 @@ test('Intermediary auto-participation: Slack multi-channel + app_mention, Linear
     assert.equal(notionRes.status, 200);
     const notionJob = dispatched.find(d => d.id === 'notion:not-cmt-1');
     assert.equal(notionJob.decision.task, 'Please analyze this Notion thread');
-    assert.equal(notionJob.decision.target_agent, 'muse');
+    assert.notEqual(notionJob.decision.target_agent, 'muse');
     assert.equal(notionJob.decision.autonomous_participation, true);
 
     // Gmail/Outlook Instinct authorized sender populates email:<from> reply_target & preserves /code downgrade
