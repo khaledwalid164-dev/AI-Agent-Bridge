@@ -1391,11 +1391,18 @@ export async function handleIngress(request, env, ctx = null) {
   const state = () => env.BRIDGE_STATE.getByName('project');
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   const daemonAuthorized = () => Boolean(typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim() && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET.trim()}`));
-  const daemonOrMasterAuthorized = () => {
-    const authHeader = request.headers.get('authorization') || '';
-    return [env.CF_WEBHOOK_SHARED_SECRET, env.BRIDGE_MASTER_TOKEN]
-      .some(secret => typeof secret === 'string' && secret.trim() && timingSafeEqual(authHeader, `Bearer ${secret.trim()}`));
-  };
+  // N125 (OMEGA-14): one secret per surface, consistent with N110 /
+  // OpenClaw tightening (e548730). The routes below (/chat/sync,
+  // /analytics/report, /clients/profile, /clients/plans,
+  // /provider-health, /analytics/*) are the external operator surface:
+  // their external callers (agent-live-sync, broadcast-milestone, edge
+  // gossip) present BRIDGE_MASTER_TOKEN, so the master token is the
+  // ONLY accepted credential here. CF_WEBHOOK_SHARED_SECRET is the
+  // daemon/internal credential (daemonAuthorized routes + DO
+  // internalAuth) and is never an external API credential. Internal
+  // MCP/DO calls bypass ingress entirely (callBridgeState/proxyHeaders
+  // carry the shared secret straight to the DO), so they are unaffected.
+  const masterAuthorized = () => Boolean(typeof env.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim() && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.BRIDGE_MASTER_TOKEN.trim()}`));
   const proxyHeaders = () => doProxyHeader(env);
 
   if (path === '/v1/chat/completions') {
@@ -1416,7 +1423,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/chat/sync') {
     if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
-    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const doState = state();
     let parsedPost = null;
     if (request.method === 'POST') {
@@ -1446,7 +1453,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/analytics/report') {
     if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
-    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const doState = state();
     const format = String(url.searchParams.get('format') || 'json').toLowerCase();
     if (typeof doState.fetch === 'function') {
@@ -1487,7 +1494,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/clients/profile') {
     if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
-    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const doState = state();
     let parsedPost = null;
     if (request.method === 'POST') {
@@ -1519,7 +1526,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/clients/plans') {
     if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
-    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const doState = state();
     let parsedPost = null;
     if (request.method === 'POST') {
@@ -1552,7 +1559,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/provider-health') {
     if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
-    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const doState = state();
     let parsedPost = null;
     if (request.method === 'POST') {
@@ -1577,7 +1584,7 @@ export async function handleIngress(request, env, ctx = null) {
   if (path === '/analytics/users' || path.startsWith('/analytics/users/') || path === '/analytics/preferences' || path === '/analytics/recommendations' || path === '/analytics/cross-channel') {
     const allowedMethod = (path.startsWith('/analytics/users') ? request.method === 'GET' : ['GET', 'POST'].includes(request.method));
     if (!allowedMethod) return new Response(null, { status: 405, headers: { Allow: path.startsWith('/analytics/users') ? 'GET' : 'GET, POST' } });
-    if (!daemonOrMasterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const authHeaders = proxyHeaders();
     const analyticsAuth = authHeaders.authorization || (request.headers.get('authorization') || '');
     return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: analyticsAuth, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(request.method === 'POST' ? { body: await request.arrayBuffer() } : {}) }));

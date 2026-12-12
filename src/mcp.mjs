@@ -848,7 +848,22 @@ export async function handleMcpRequest({
         if (args.topic !== undefined && typeof args.topic !== 'string') {
           throw new Error('topic must be a string');
         }
-        const harness = (typeof args.harness === 'string' && args.harness.trim()) ? args.harness.trim() : 'mcp-client';
+        // N127 (OMEGA-14): harness identity must come from the
+        // authenticated credential, not the request body, wherever the
+        // credential carries an identity. OAuth writers are recorded as
+        // oauth:<client_id> and args.harness is ignored, so an OAuth
+        // client cannot post as another harness. Residual: the static
+        // shared-secret credential is one credential shared by every
+        // local harness (actor 'daemon', no per-harness identity exists
+        // in the protocol), so for static writers the claimed name is
+        // still self-asserted; it is therefore restricted to the known
+        // harness allowlist (anything else records 'mcp-client') until
+        // per-harness credentials are issued.
+        const KNOWN_CHAT_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'claude', 'muse', 'copilot', 'github-copilot', 'chatgpt', 'gemini', 'instinct', 'cli', 'ci', 'mcp-client']);
+        const claimedHarness = (typeof args.harness === 'string' && args.harness.trim()) ? args.harness.trim().toLowerCase() : '';
+        const harness = auth.method === 'oauth' && auth.client_id
+          ? `oauth:${String(auth.client_id).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 56)}`
+          : (KNOWN_CHAT_HARNESSES.has(claimedHarness) ? claimedHarness : 'mcp-client');
         value = await callBridgeState(env, '/chat/sync', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },

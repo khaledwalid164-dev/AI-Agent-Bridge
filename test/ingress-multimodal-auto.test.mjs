@@ -115,12 +115,12 @@ test('/chat/sync, /analytics/report (json/svg/mermaid), /clients/profile, /clien
   }), env);
   assert.equal(postChat.status, 200);
   const getChat = await handleIngress(new Request('https://bridge.test/chat/sync', {
-    headers: { authorization: 'Bearer daemon-sec' },
+    headers: { authorization: 'Bearer master-sec' },
   }), env);
   assert.equal((await getChat.json()).messages.length, 1);
 
   const reportJson = await handleIngress(new Request('https://bridge.test/analytics/report?format=json', {
-    headers: { authorization: 'Bearer daemon-sec' },
+    headers: { authorization: 'Bearer master-sec' },
   }), env);
   assert.equal(reportJson.status, 200);
   const reportBody = await reportJson.json();
@@ -128,14 +128,14 @@ test('/chat/sync, /analytics/report (json/svg/mermaid), /clients/profile, /clien
   assert.equal(reportBody.active_users_pct, 100);
 
   const reportSvg = await handleIngress(new Request('https://bridge.test/analytics/report?format=svg', {
-    headers: { authorization: 'Bearer daemon-sec' },
+    headers: { authorization: 'Bearer master-sec' },
   }), env);
   assert.equal(reportSvg.status, 200);
   assert.match(reportSvg.headers.get('content-type'), /image\/svg\+xml/);
   assert.match(await reportSvg.text(), /^<svg[\s\S]*<\/svg>$/);
 
   const reportMermaid = await handleIngress(new Request('https://bridge.test/analytics/report?format=mermaid', {
-    headers: { authorization: 'Bearer daemon-sec' },
+    headers: { authorization: 'Bearer master-sec' },
   }), env);
   assert.equal(reportMermaid.status, 200);
   const mermaidText = await reportMermaid.text();
@@ -144,22 +144,22 @@ test('/chat/sync, /analytics/report (json/svg/mermaid), /clients/profile, /clien
 
   await handleIngress(new Request('https://bridge.test/clients/profile', {
     method: 'POST',
-    headers: { authorization: 'Bearer daemon-sec', 'content-type': 'application/json' },
+    headers: { authorization: 'Bearer master-sec', 'content-type': 'application/json' },
     body: JSON.stringify({ user_id: 'u1', chat_id: 'c1', preferred_name: 'Khaled Secret' }),
   }), env);
   const getProfile = await handleIngress(new Request('https://bridge.test/clients/profile?user_id=u1&chat_id=c1', {
-    headers: { authorization: 'Bearer daemon-sec' },
+    headers: { authorization: 'Bearer master-sec' },
   }), env);
   assert.equal((await getProfile.json()).preferred_name, 'Khaled Secret');
 
   const addPlan = await handleIngress(new Request('https://bridge.test/clients/plans', {
     method: 'POST',
-    headers: { authorization: 'Bearer daemon-sec', 'content-type': 'application/json' },
+    headers: { authorization: 'Bearer master-sec', 'content-type': 'application/json' },
     body: JSON.stringify({ id: 'p1', user_id: 'u1', chat_id: 'c1', title: 'Daily News', task_prompt: 'AI news' }),
   }), env);
   assert.equal(addPlan.status, 201);
   const listPlans = await handleIngress(new Request('https://bridge.test/clients/plans?user_id=u1', {
-    headers: { authorization: 'Bearer daemon-sec' },
+    headers: { authorization: 'Bearer master-sec' },
   }), env);
   assert.equal((await listPlans.json()).plans.length, 1);
 

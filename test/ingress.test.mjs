@@ -159,12 +159,12 @@ test('Telegram media downloads stay on Telegram, reject redirects, and attach tr
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('analytics routes require daemon bearer and public status exposes only redacted counts', async () => {
+test('analytics routes require master bearer (N125) and public status exposes only redacted counts', async () => {
   const profile = { user_id: 'private-user-id', chat_id: 'private-chat', handle_masked: 'user****xy', activity_status: 'regular' };
   const state = { fetch: async request => request.url.endsWith('/analytics/users') ? Response.json([profile]) : Response.json(profile), getTelegramUserAnalytics: async () => [profile], status: async () => ({ telegram_users: [profile] }) };
-  const env = { CF_WEBHOOK_SHARED_SECRET: 'daemon-secret', BRIDGE_STATE: { getByName: () => state } };
+  const env = { CF_WEBHOOK_SHARED_SECRET: 'daemon-secret', BRIDGE_MASTER_TOKEN: 'n125-master-fixture', BRIDGE_STATE: { getByName: () => state } };
   assert.equal((await handleIngress(new Request('https://bridge.test/analytics/users'), env)).status, 401);
-  const authorized = await handleIngress(new Request('https://bridge.test/analytics/users?activity_status=regular&topic=code&limit=7', { headers: { authorization: 'Bearer daemon-secret' } }), env);
+  const authorized = await handleIngress(new Request('https://bridge.test/analytics/users?activity_status=regular&topic=code&limit=7', { headers: { authorization: 'Bearer n125-master-fixture' } }), env);
   assert.equal(authorized.status, 200);
   assert.match(authorized.url || 'ok', /ok/);
   const publicStatus = await (await handleIngress(new Request('https://bridge.test/status'), env)).json();
