@@ -1,5 +1,4 @@
-import { timingSafeEqual } from './security.mjs';
-import { redactSensitiveText } from './security.mjs';
+import { readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 
 const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite', 'gemma-4-31b-it', 'gemini-3.6-flash'];
 const ALLOWED_STANDALONE_MODES = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'ask', 'review', 'code', 'ops', 'linear', 'research']);
@@ -48,7 +47,7 @@ export async function executeAntigravityCloud({ prompt, messages = null, systemI
         errors.push(`${candidate}: HTTP ${resp.status}`);
         continue;
       }
-      const data = await resp.json();
+      const data = JSON.parse(await readBoundedTextBody(resp, 262144)); // round5/6 upstream cap
       const output = (data?.candidates?.[0]?.content?.parts?.map(p => p.text ?? '').join('') ?? '').trim();
       if (!output) {
         errors.push(`${candidate}: empty candidate text`);
@@ -136,7 +135,8 @@ export function createStandaloneMcpA2aHandler(env = {}) {
       const expected = typeof env.ANTIGRAVITY_STANDALONE_TOKEN === 'string' ? env.ANTIGRAVITY_STANDALONE_TOKEN.trim() : '';
       const presented = /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
       if (!expected || !timingSafeEqual(presented, expected)) return Response.json({ error: 'unauthorized' }, { status: 401 });
-      const body = await request.json().catch(() => null);
+      let body = null;
+      try { body = JSON.parse(await readBoundedTextBody(request, 65536) || 'null'); } catch (err) { if (err?.code === 'PAYLOAD_TOO_LARGE') return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Payload too large' } }, { status: 413 }); }
       if (!body || body.jsonrpc !== '2.0') {
         return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request' } }, { status: 400 });
       }

@@ -760,7 +760,7 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
   if (!response.ok) return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   const contentType = response.headers.get('content-type') || '';
   if (/^application\/json\b/i.test(contentType)) {
-    const metadata = await response.json().catch(() => null);
+    const metadata = await readBoundedJson(response, 13 * 1024 * 1024); // round5/6 cap (base64 img <=12M chars)
     const image = metadata?.generation?.img;
     if (typeof image === 'string' && image.length <= 12 * 1024 * 1024) {
       try {

@@ -1673,8 +1673,8 @@ export async function handleIngress(request, env, ctx = null) {
     if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const authHeaders = proxyHeaders();
     const analyticsAuth = authHeaders.authorization || (request.headers.get('authorization') || '');
-    const analyticsBody = request.method === 'POST' ? await request.text() : null; // N149 bounded
-    if (analyticsBody && analyticsBody.length > 32768) return Response.json({ error: 'payload_too_large' }, { status: 413 });
+    let analyticsBody = null; // round5/6: streaming cap, was full-buffer then length check
+    if (request.method === 'POST') { try { analyticsBody = await readBoundedBody(request, 32768); } catch { return Response.json({ error: 'payload_too_large' }, { status: 413 }); } }
     return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: analyticsAuth, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(analyticsBody ? { body: analyticsBody } : {}) }));
   }
 

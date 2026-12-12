@@ -1,6 +1,6 @@
 # GPT-4 — Honesty audit: CLAIMS.md and Notion Hub, final state
 
-> **Historical / superseded (2026-12-12 evening):** deploy target, suite counts, and CI statements below are a dated snapshot. Current facts: pin `014b835` deployed (Version `49095077-704a-4e60-8e25-b386f163c9ae`), `main` `fc40572` suite 672/661/0/11, required checks `ci` + `evals` + `guardian`, branch protection not yet enabled. See `docs/CLAIMS.md` + `docs/roadmap-to-100.md` for current state; do not follow deploy instructions in this file.
+> **Historical / superseded (2026-12-12 evening):** deploy target, suite counts, and CI statements below are a dated snapshot. Current facts: pin `014b835` deployed (Version `49095077-704a-4e60-8e25-b386f163c9ae`), `main` `e18fc2e` suite 674/663/0/11, required checks `ci` + `evals` + `guardian`, branch protection not yet enabled. See `docs/CLAIMS.md` + `docs/roadmap-to-100.md` for current state; do not follow deploy instructions in this file.
 
 **Date:** 2026-12-12. **Scope:** `docs/CLAIMS.md`,
 `.agents/PROJECT_MEMORY.md`, `AGENTS.md`, and the Notion

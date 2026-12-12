@@ -1,4 +1,4 @@
-import { assertPublicUrl, timingSafeEqual } from './security.mjs';
+import { assertPublicUrl, readBoundedTextBody, timingSafeEqual } from './security.mjs';
 
 const enc = new TextEncoder();
 const CODE_TTL_MS = 180 * 1000;
@@ -435,8 +435,7 @@ function oauthJson(data, status = 200, extraHeaders = {}) {
 
 async function parseOAuthBody(request) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
-  const raw = await request.text();
-  if (raw.length > 32768) throw new Error('Payload too large');
+  const raw = await readBoundedTextBody(request, 32768); // round5/6 streaming cap (was full-buffer then check)
   let parsed;
   if (contentType.includes('application/x-www-form-urlencoded') || (raw.trim() && !raw.trim().startsWith('{') && !raw.trim().startsWith('['))) {
     parsed = Object.fromEntries(new URLSearchParams(raw).entries());

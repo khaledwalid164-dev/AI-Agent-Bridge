@@ -211,6 +211,37 @@ export function assertPublicUrl(rawUrl) {
   return url.toString();
 }
 
+// Track-B round5/6: streaming byte-capped body read. Several surfaces
+// previously awaited request.text()/json() fully and only then checked
+// length, so an oversized (OAuth: unauthenticated) body was buffered
+// whole before rejection. This cancels the stream as soon as the cap
+// is exceeded. Non-fatal UTF-8 decode preserves text() semantics.
+export async function readBoundedTextBody(source, limit) {
+  const tooLarge = () => Object.assign(new Error('Payload too large'), { code: 'PAYLOAD_TOO_LARGE', status: 413 });
+  const reader = source?.body?.getReader?.();
+  if (!reader) {
+    if (typeof source?.text !== 'function') return '';
+    const text = await source.text();
+    if (enc.encode(text).byteLength > limit) throw tooLarge();
+    return text;
+  }
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let size = 0;
+  let body = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return body + decoder.decode();
+      size += value.byteLength;
+      if (size > limit) throw tooLarge();
+      body += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export async function safeFetch(url, init = {}) {
   const signal = init.signal ?? (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(10_000) : undefined);
   return fetch(assertPublicUrl(url), { ...init, ...(signal ? { signal } : {}), redirect: 'manual' });

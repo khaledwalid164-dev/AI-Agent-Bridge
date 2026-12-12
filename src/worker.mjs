@@ -9,7 +9,7 @@ import migrations0005 from '../migrations/0007-user-interests-and-recommendation
 import conversationParity from '../migrations/0008-conversation-parity.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
-import { canonicalJsonStringify, redactSensitiveText, timingSafeEqual } from './security.mjs';
+import { canonicalJsonStringify, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
@@ -1239,7 +1239,7 @@ export class BridgeState extends OAuthState {
       && timingSafeEqual(authHeader, `Bearer ${internalSecret.trim()}`);
     if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report'].includes(url.pathname)) {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
-      const readJsonBody = async () => { try { return await request.json(); } catch { return {}; } };
+      const readJsonBody = async () => { try { return JSON.parse(await readBoundedTextBody(request, 32768) || '{}'); } catch { return {}; } }; // round5/6 defense-in-depth cap
       if (url.pathname === '/chat/sync') {
         if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode') }));
         if (request.method === 'POST') return Response.json(this.postLiveChat(await readJsonBody()));
@@ -1310,7 +1310,7 @@ export class BridgeState extends OAuthState {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readBody = async () => {
         if (request.method === 'GET') return Object.fromEntries(url.searchParams);
-        try { return await request.json(); } catch { return null; }
+        try { return JSON.parse(await readBoundedTextBody(request, 32768) || 'null'); } catch { return null; } // round5/6 cap
       };
       const body = await readBody();
       if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'invalid_request' }, { status: 400 });
