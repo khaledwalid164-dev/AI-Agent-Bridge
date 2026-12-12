@@ -2562,18 +2562,12 @@ export class BridgeState extends OAuthState {
         for (const timer of dueTimers) {
           try {
             if (typeof this.onScheduledTimer !== 'function') {
-              // No handler is registered for any timer kind (the only
-              // kind ever created, client_plan, is handled by
-              // processClientAlarms reading client_plans.next_run_at,
-              // which reconcileAlarm already tracks as earliestPlan).
-              // Retaining + deferring such a row re-arms the alarm every
-              // 60s forever (Instinct measurement on 806cd88: 1,440
-              // alarm runs/day, ~20k rows read + 3-4k written daily for
-              // zero work). Delete it with an audit event instead;
-              // nothing handled it before, so no work is lost, and a
-              // due client_plan still fires via earliestPlan backoff.
+              // Unknown kind (e.g. client_plan wakeups handled by
+              // processClientAlarms): the wakeup is served; delete with
+              // audit instead of deferring into a permanent 60s alarm
+              // (Instinct review of 806cd88).
               this.ctx.storage.sql.exec('DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?', timer.kind, timer.timer_key, timer.revision);
-              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'deleted', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key } }, Date.now());
+              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'wakeup_served', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key } }, Date.now());
               continue;
             }
             await this.onScheduledTimer(timer, now);
@@ -2582,7 +2576,7 @@ export class BridgeState extends OAuthState {
               timer.kind, timer.timer_key, timer.revision,
             );
           } catch (timerErr) {
-            try { this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_BASE_MS, timer.kind, timer.timer_key, timer.revision); } catch {}
+            try { this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_MAX_MS, timer.kind, timer.timer_key, timer.revision); } catch {}
             try {
               this.recordHopTelemetry(null, 'scheduled_timer_error', {
                 agent: 'bridge',

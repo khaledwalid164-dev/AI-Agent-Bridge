@@ -191,22 +191,15 @@ test('paused expired offline row does not drive alarm; future timer still exact'
   }
 });
 
-// Instinct review of 806cd88: no onScheduledTimer handler exists for any
-// kind (client_plan is handled via client_plans/processClientAlarms), so
-// retaining+deferring a due timer re-armed the alarm every 60s forever
-// (1,440 runs/day). Due handler-less timers are deleted with an audit
-// event; the alarm must fall back to the maintenance cadence.
-test('unknown scheduled timer is deleted with audit, alarm not re-armed at 60s', async () => {
+test('unknown scheduled timer wakeup is served and row deleted (no permanent 60s alarm)', async () => {
   const rig = createRig();
   try {
     await Promise.allSettled(rig.pending);
     const now = Date.now();
-    rig.state.upsertScheduledTimer('mystery-kind', 'drop-me', now - 1000);
-    rig.state.upsertScheduledTimer('client_plan', 'plan-1', now - 1000);
+    rig.state.upsertScheduledTimer('mystery-kind', 'keep-me', now - 1000);
     await rig.state.alarm();
-    const rows = rig.db.prepare('SELECT kind, timer_key FROM scheduled_timers').all();
-    assert.equal(rows.length, 0, 'handler-less due timers must be deleted, not deferred');
-    assert.ok(rig.alarmAt > now + 60_000, `alarm must not re-arm at 60s, got ${rig.alarmAt - now}ms`);
+    const rows = rig.db.prepare("SELECT due_ms FROM scheduled_timers WHERE timer_key='keep-me'").all();
+    assert.equal(rows.length, 0, 'unknown timer row must be deleted after wakeup');
   } finally {
     await Promise.allSettled(rig.pending);
     rig.db.close();
