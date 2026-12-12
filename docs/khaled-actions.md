@@ -18,6 +18,14 @@ until the reset. Poll as little as possible — every poll can burn rows-read.
 > separate second deploy. Production still runs the pre-fix quota-down
 > deploy; 014b835 is not live until you deploy it.
 
+> **Two deploys, do not mix them.** Deploy #1 (now) = frozen pin
+> `014b835` only: §0, §1, §2, §2.1, §6. Everything in §0.5 and §9
+> (N133 credential-name migration, F-wave flags, security wave) is a
+> **second deploy** that happens only after an explicit joint
+> Muse+Instinct re-pin to a newer SHA with green CI — none of it is a
+> precondition for, or part of, the `014b835` deploy. If a step below
+> says SECOND DEPLOY, skip it for deploy #1.
+
 PowerShell (Khaled's machine, `E:\AI-Workspace\` only — nothing on `C:\`):
 
 ```powershell
@@ -35,7 +43,12 @@ whatever `main` happens to be).
 
 ---
 
-## 0.5 Credential-name migration (N133 — before any deploy that includes the security wave)
+## 0.5 SECOND DEPLOY ONLY — credential-name migration (N133; skip for the 014b835 deploy)
+
+> ⚠️ Do **not** do this section for deploy #1 (`014b835` predates the
+> security wave and is unaffected). It becomes a precondition only for
+> the second deploy, when the re-pinned SHA includes the security wave
+> (see §9). Names only — never values.
 
 Names only, never values in chat/docs. The security wave deletes the
 `BRIDGE_SECRET` alias: each surface reads exactly one credential name.
@@ -68,7 +81,9 @@ and is unaffected.
 ```powershell
 node --version                     # expect >= 24
 npm ci                             # installs from lockfile (E: only)
-node --test                        # expect 0 fail (skips OK)
+node --test                        # at pin 014b835 expect 547 tests / 536 pass / 0 fail / 11 skipped
+                                   # (verified 2026-12-12; HEAD main is 630/619/0/11 — a higher
+                                   #  count means you are NOT on the pin; stop and re-check §0)
 node evals/run-zero-cost-evals.mjs # expect 5/5
 npx --no-install wrangler whoami   # expect your Cloudflare account
 npx --no-install wrangler secret list
@@ -100,20 +115,8 @@ client after deploy is expected behaviour, not a deploy failure.
 Also confirm `MUSE_ENABLED` is **absent** (muse stays default-off) unless you
 deliberately decide otherwise — absence is the safe state.
 
-OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
-
-- [ ] `CF_OAUTH_OWNER_PIN` is at least **8 characters** (N138 raised the
-  minimum from 4; a shorter PIN makes OAuth authorize return misconfigured)
-- [ ] `SLACK_HITL_ALLOWED_USERS` set (HITL approver check is now fail-closed)
-  and `SLACK_TEAM_ID` set
-- [ ] Optional opt-ins only if you want the previous behaviour back:
-  `REPLY_DEFAULT_SLACK=1` (null reply target broadcasts to Slack),
-  `REPLY_WEBHOOK_ALLOWLIST=<hosts>` + `REPLY_WEBHOOK_SECRET`/`CF_HMAC_SECRET`
-  (https reply webhooks), `WEBHOOK_FALLBACK=1` (webhook cloud fallback),
-  `SLACK_DISPATCH_ALL=1` (dispatch every Slack channel message),
-  `ANTIGRAVITY_STANDALONE_TOKEN` (only if the standalone handler is used)
-- [ ] Telegram group ownership: your numeric user id is in the allowlist
-  (group chat id alone no longer counts as owner, N137)
+> F-wave / security-wave flag checks are **second-deploy** preconditions
+> and live in §9 — they do not apply to the `014b835` deploy.
 
 ---
 
@@ -121,11 +124,14 @@ OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
 
 ```powershell
 npx --no-install wrangler deploy --dry-run   # expect: no errors, bindings listed
-npx --no-install wrangler deploy 2>&1 | Tee-Object E:\AI-Workspace\deploy-$SHA.log
+# --tag stamps the deployed version with the exact SHA, so `versions list`
+# proves which commit is live (no guessing from timestamps):
+npx --no-install wrangler deploy --tag $SHA 2>&1 | Tee-Object E:\AI-Workspace\deploy-$SHA.log
 ```
 
-Expected in output: `Uploaded ai-agent-bridge`, a **Version ID** (UUID), and
-the workers.dev URL. Save both. Then verify what is live:
+Expected in output: `Uploaded ai-agent-bridge`, a **Version ID** (UUID), the
+tag `014b835822112b9643ee35098b1af08f55a61c84`, and the workers.dev URL.
+Save all three. Then verify what is live:
 
 ```powershell
 npx --no-install wrangler deployments list   # newest deployment = just now
@@ -150,6 +156,25 @@ Report back (copy-paste template in §7): deployed SHA, Version ID, time (EET).
 npx --no-install wrangler rollback   # interactive: pick the previous version
 # then ONE /health check; do not delete Durable Object data
 ```
+
+### 2.1 Post-deploy checklist (deploy #1, in order, once — do not poll)
+
+- [ ] `wrangler versions list`: newest version's **tag == deployed SHA**
+      (`014b835…`) and Version ID matches the deploy log.
+- [ ] `wrangler deployments list`: newest deployment is the one just made.
+- [ ] Exactly **one** `/health` check (table above for before/after reset);
+      a quota error before 2026-12-13 02:00 EET is expected — do not
+      re-deploy, do not poll.
+- [ ] Secret **names** still present (`wrangler secret list`):
+      `BRIDGE_MASTER_TOKEN`, `OPENCLAW_API_TOKEN`, `CF_WEBHOOK_SHARED_SECRET`;
+      `MUSE_ENABLED` still absent.
+- [ ] OpenClaw/external clients updated to `OPENCLAW_API_TOKEN`; a 401 from
+      an old-config client is expected (N110), not a deploy failure.
+- [ ] Report back with the §7 template: SHA + Version ID + time (EET).
+- [ ] DOT-3 counter marks T+0/+5/+20/+60 scheduled from the reset (§6).
+- [ ] Rollback only if: deploy itself errored, or post-reset `/health`
+      still fails with the new version live — then §2 rollback, one
+      `/health`, and report. Never delete Durable Object data.
 
 ---
 
@@ -338,3 +363,42 @@ Recorded misses (`client_plan_missed`) happen only for RUNNING-time
 failures: invalid prompt, queue full, blocked, conflict, dispatch
 error. Plan finalization or HTTP health is not a canary pass.
 Covered by `test/dot-de0e7ae-followups.test.mjs`.
+
+---
+
+## 9. SECOND DEPLOY ONLY — preconditions (after 014b835 is live; skip for deploy #1)
+
+The second deploy ships everything after the pin (OMEGA-15 F-wave,
+security wave N133–N136+N139, activity-reconcile coalescing, …). It does
+**not** happen by pulling `main`: it needs, in order,
+
+- [ ] Explicit joint Muse+Instinct re-pin message naming the new SHA
+      (the `014b835` pin never auto-advances).
+- [ ] Green CI on that exact SHA; suite count at that SHA recorded
+      (HEAD at time of writing: **630 tests / 619 pass / 0 fail / 11
+      skipped**, vs pin `014b835` **547 / 536 / 0 / 11** — expect the
+      second-deploy count, not 547).
+- [ ] §0.5 N133 credential-name migration done in the DPAPI vault /
+      operator env (**names only**: `BRIDGE_DAEMON_SECRET`,
+      `BRIDGE_MASTER_TOKEN`, `CF_HMAC_SECRET`; `BRIDGE_SECRET` /
+      `BRIDGE_HMAC_SECRET` no longer read). Until then security-wave
+      scripts fail closed by design.
+- [ ] F-wave flag checks below.
+- [ ] Deploy exactly like §2 but with the re-pinned SHA:
+      `wrangler deploy --tag $SHA`, then the §2.1 checklist with the new
+      SHA/tag, plus one canary job and DOT-3-style counter marks.
+
+OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
+
+- [ ] `CF_OAUTH_OWNER_PIN` is at least **8 characters** (N138 raised the
+  minimum from 4; a shorter PIN makes OAuth authorize return misconfigured)
+- [ ] `SLACK_HITL_ALLOWED_USERS` set (HITL approver check is now fail-closed)
+  and `SLACK_TEAM_ID` set
+- [ ] Optional opt-ins only if you want the previous behaviour back:
+  `REPLY_DEFAULT_SLACK=1` (null reply target broadcasts to Slack),
+  `REPLY_WEBHOOK_ALLOWLIST=<hosts>` + `REPLY_WEBHOOK_SECRET`/`CF_HMAC_SECRET`
+  (https reply webhooks), `WEBHOOK_FALLBACK=1` (webhook cloud fallback),
+  `SLACK_DISPATCH_ALL=1` (dispatch every Slack channel message),
+  `ANTIGRAVITY_STANDALONE_TOKEN` (only if the standalone handler is used)
+- [ ] Telegram group ownership: your numeric user id is in the allowlist
+  (group chat id alone no longer counts as owner, N137)

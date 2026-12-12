@@ -745,6 +745,25 @@ export class BridgeState extends OAuthState {
     const eventId = String(activity.event_id ?? `tg-${userId}-${chatId}-${now}`).slice(0, 160);
     const activityResult = this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql.exec('SELECT * FROM telegram_users WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
+      // dot quota follow-up: snapshot digest eligibility BEFORE this
+      // activity writes, in one PK lookup, so the alarm is re-evaluated
+      // only on a meaningful transition (below) instead of running the
+      // full reconcileAlarm MIN() sweep on every Telegram message.
+      // Eligibility mirrors reconcileAlarm/processClientAlarms exactly:
+      // profile digest_enabled=1 AND telegram_users row AND a recent
+      // (90d) interest. Activity never writes digest_enabled/cadence/
+      // last_digest_at/digest_next_attempt_at, so the deadline can only
+      // move when eligibility itself flips (or is already overdue).
+      const digestBefore = this.ctx.storage.sql.exec(
+        `SELECT p.digest_enabled AS digest_enabled, p.digest_cadence_hours AS digest_cadence_hours,
+                p.last_digest_at AS last_digest_at, p.digest_next_attempt_at AS digest_next_attempt_at,
+                EXISTS(SELECT 1 FROM telegram_user_interests i
+                       WHERE i.user_id=p.user_id AND i.chat_id=p.chat_id AND i.last_seen_at>=?) AS recent_interest
+         FROM client_profiles p WHERE p.user_id=? AND p.chat_id=?`,
+        now - 90 * 24 * 60 * 60 * 1000, userId, chatId,
+      ).toArray()[0] ?? null;
+      const eligibleBefore = Boolean(existing && digestBefore
+        && Number(digestBefore.digest_enabled) === 1 && Number(digestBefore.recent_interest) === 1);
       const newDay = !existing || existing.last_active_day !== day;
       const activeDays = Number(existing?.active_days_count ?? 0) + (newDay ? 1 : 0);
       const streak = newDay && existing?.last_active_day === new Date(now - 86400000).toISOString().slice(0, 10)
@@ -809,12 +828,39 @@ export class BridgeState extends OAuthState {
           created_at: now,
         }, { inTransaction: true });
       }
-      return { activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays };
+      // After-state: user+profile rows now exist (digest_enabled keeps
+      // its stored value, default 1 for a fresh profile); a recent
+      // interest exists iff one already did or this message minted one.
+      const digestEnabledAfter = digestBefore ? Number(digestBefore.digest_enabled) === 1 : true;
+      const eligibleAfter = digestEnabledAfter
+        && (topics.length > 0 || Number(digestBefore?.recent_interest ?? 0) === 1);
+      const digestDeadline = !eligibleAfter ? null
+        : digestBefore?.digest_next_attempt_at != null ? Number(digestBefore.digest_next_attempt_at)
+        : digestBefore?.last_digest_at != null
+          ? Number(digestBefore.last_digest_at) + Math.max(1, Number(digestBefore.digest_cadence_hours ?? 24)) * 3600000
+          : now + CLIENT_ALARMS_INTERVAL_MS;
+      return {
+        activity_status: activityStatus, message_count: messageCount, active_days_count: activeDays,
+        digest_eligible_before: eligibleBefore, digest_eligible_after: eligibleAfter, digest_deadline: digestDeadline,
+      };
     });
-    // N141: telegram user/interest rows just changed digest eligibility;
-    // re-evaluate the alarm so a newly eligible profile is scheduled.
-    this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
-    return activityResult;
+    // dot quota follow-up: re-arm ONLY on a meaningful transition —
+    // ineligible -> eligible (first activity with topics, stale-interest
+    // revival, first topic after topic-less messages) — so a newly
+    // eligible profile is scheduled immediately (N141), while steady-
+    // state activity and digest-off profiles cost zero reconcile scans.
+    // An already-eligible profile whose deadline is overdue (alarm
+    // consumed without clearing it) re-arms at most once per client-
+    // alarms interval per DO instance: bounded, never per-message.
+    const transition = !activityResult.digest_eligible_before && activityResult.digest_eligible_after;
+    const overdueCoalesce = activityResult.digest_eligible_before && activityResult.digest_eligible_after
+      && activityResult.digest_deadline != null && activityResult.digest_deadline <= now
+      && now - (this._lastActivityReconcileAt ?? -Infinity) >= CLIENT_ALARMS_INTERVAL_MS;
+    if (transition || overdueCoalesce) {
+      this._lastActivityReconcileAt = now;
+      this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
+    }
+    return { ...activityResult, digest_rearm: Boolean(transition || overdueCoalesce) };
   }
 
   recordConversationTurn(
