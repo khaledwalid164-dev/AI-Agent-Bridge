@@ -1,5 +1,7 @@
 # Implementation report
 
+> **Historical / superseded (2026-12-12 evening):** deploy target, suite counts, and CI statements below are a dated snapshot. Current facts: pin `014b835` deployed (Version `49095077-704a-4e60-8e25-b386f163c9ae`), `main` `164aad8` suite 646/635/0/11, required checks `ci` + `evals` + `guardian`, branch protection not yet enabled. See `docs/CLAIMS.md` + `docs/roadmap-to-100.md` for current state; do not follow deploy instructions in this file.
+
 ## 2026-11-28
 
 - BRIDGE-005A acknowledgment posted in [the project Slack thread](https://khaled-87q9702.slack.com/archives/C0CML04BXS6/p1795828791199039). Slack attributed the post to the owner through the ChatGPT connector. A distinct ChatGPT response has not been verified.

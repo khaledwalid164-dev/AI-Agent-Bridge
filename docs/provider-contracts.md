@@ -1,6 +1,6 @@
 # Gemini and Antigravity integration contracts
 
-Both adapters are disabled until their account access, endpoint, and free-tier eligibility are verified. The bridge interface is defined in [providers.mjs](../src/providers.mjs). A start request returns a provider execution ID. Completion must map back to the same bridge task, correlation ID, and execution ID before the result can be applied. Provider responses are untrusted data.
+Both adapters are disabled until their account access, endpoint, and free-tier eligibility are verified. (Date-stamped 2026-12-12 evening: this describes the direct Gemini/Antigravity adapter contracts, not the mesh/local-CLI routing described in README.md, which is main-code behaviour; deployed pin `014b835` predates current `main`.) The bridge interface is defined in [providers.mjs](../src/providers.mjs). A start request returns a provider execution ID. Completion must map back to the same bridge task, correlation ID, and execution ID before the result can be applied. Provider responses are untrusted data.
 
 ## Gemini AI Studio
 

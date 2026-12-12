@@ -95,5 +95,8 @@ git push
 
 Then in GitHub Settings → Branches → branch protection for `main`:
 require status checks **`ci`, `evals`, and `guardian`** (all three),
-require PR reviews, block force-push. Delete this file once applied and
+require a PR with **0 required approvals** (single-owner; the gate is CI,
+not self-review — unified policy with docs/gpt2-ci-discipline.md and
+docs/khaled-actions.md §4), strict up-to-date branches, conversation
+resolution, empty bypass list, block force-push + deletion. Delete this file once applied and
 the three checks are visible green on a PR.

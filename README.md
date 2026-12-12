@@ -2,6 +2,8 @@
 
 AI-Agent-Bridge is a single-owner, event-driven control plane for authenticated agent tasks. The current public `main` branch includes durable SQLite task/lease tracking (`BridgeState` + isolated `OAuthState` Durable Objects) and optional provider routing across Codex, Goose, Gemini, DeepSeek, Z.ai, Groq, and Cloudflare Workers AI. Git stores code and approved decisions; Cloudflare SQLite Durable Objects store operational state. Slack, Notion, Linear, Telegram, and signed email triggers can act as ingress sources when configured. The local Windows setup in this repository uses `E:\AI-Workspace` and DPAPI for runtime data and secrets. The project targets $0 usage on eligible free tiers; provider quotas, availability, and optional account requirements still apply. See [docs/CLAIMS.md](docs/CLAIMS.md) for verified capabilities and limits.
 
+> **Status (2026-12-12 evening):** maintainer instance runs deployed pin `014b835` (Version `49095077-704a-4e60-8e25-b386f163c9ae`); `main` (`164aad8`, suite 646/635/0/11) is ahead of production and main-only until a second, re-pinned deploy. Durable Objects rows-read quota is exhausted until reset 2026-12-13 02:00 EET, and Notion webhook delivery is paused since 2026-12-12 11:11 EET (Resume only after reset + endpoint verification). Architecture/routing below describes `main` code; live behaviour is the deployed pin. `MUSE_ENABLED` is default-off; OpenClaw external clients on the shared secret get 401 post-deploy and must present `OPENCLAW_API_TOKEN`. B4 (live injection probing) is open pending owner decision.
+
 ## Architecture
 
 ```mermaid
@@ -15,7 +17,7 @@ flowchart LR
   Router --> DSH[DeepSeek Harness dsh]
   Router --> Gemini[Gemini API & Mesh]
   Goose[Goose CLI & recipes] --> Router
-  Git[GitHub repository] --> Actions[Free Gemini diff review]
+  Git[GitHub repository] --> Actions[Free Gemini diff review - manual only]
   Actions --> Git
   State --> Projection[Notion read-only projections]
 ```
@@ -27,7 +29,7 @@ flowchart LR
 | Cloudflare Workers | Signed ingress and agent card | Workers Free limits; no paid Containers |
 | SQLite Durable Objects | Deduplication and task ledger | Existing `BridgeState` binding and migrations |
 | GitHub Actions | Diff review | Public/free allowance; workflow retries capped at two |
-| Gemini API | Optional CI reviewer | Requires owner-provided free-tier key |
+| Gemini API | Optional CI reviewer (manual `workflow_dispatch` only, not automatic) | Requires owner-provided free-tier key |
 | Local CLIs | Agent execution | Uses separately installed tools and subscriptions |
 
 No paid API, Zapier, or Container service is required. Provider availability and quotas are account-specific.
@@ -40,8 +42,8 @@ No paid API, Zapier, or Container service is required. Provider availability and
 | Goose | Local recipes and scheduled jobs |
 | Codex | Primary implementation agent (gpt-6-luna, low effort) |
 | Antigravity | Optional quota fallback (`agy -p`) |
-| DeepSeek dsh | Optional two-tier routing ($0 strongest/unlimited, opt-in NIM) |
-| Gemini | Optional fallback and clean-context CI reviewer |
+| DeepSeek dsh | Optional two-tier routing ($0 strongest, quota/credit-limited, opt-in NIM; not live-proven) |
+| Gemini | Optional fallback and clean-context CI reviewer (manual `workflow_dispatch` only) |
 | Instinct | Email-trigger source; credentials remain local |
 | Local skills | Optional Graphify, Obsidian, and council workflows |
 
@@ -72,7 +74,7 @@ For a self-hosted Worker, authenticate with `npx wrangler login`, configure only
 - Admin audit logs (authenticated): `GET /admin/audits?limit=50&offset=0`
 - Slack ingress: `/webhooks/slack`
 - Email ingress: `/webhooks/email`
-- Notion ingress: `/webhooks/notion`
+- Notion ingress: `/webhooks/notion` (delivery currently PAUSED since 2026-12-12 11:11 EET; see status note above)
 - Linear ingress: `/webhooks/linear`
 - Single command inbox: `/inbox`; operational dashboard: `/status`; signed email lease: `/email/route`.
 
@@ -117,7 +119,7 @@ The Worker serves MCP Streamable HTTP JSON-RPC and OAuth 2.1 discovery/PKCE endp
 | Path | Role | Availability and cost guardrail |
 |---|---|---|
 | Cloudflare Edge + SQLite Durable Object | Signed ingress, OAuth MCP, durable queue, Workers AI fallback | Free-tier quotas apply; no paid Workers plan assumed |
-| GitHub Actions cloud runner | Optional dispatched Gemini or ChemEng execution | Private repository Actions minutes are finite; this is event-driven, not an always-on VM |
+| GitHub Actions cloud runner | Optional dispatched Gemini or ChemEng execution | This repository is public; Actions usage is still quota/fair-use bound and event-driven, not an always-on VM (a private fork's Actions minutes are finite) |
 | Native Windows daemon | Local Codex, Goose, Gemini, and other installed CLIs | Runs only while the PC is on and signed-in providers are available |
 | Optional Oracle VM | Local daemon on an Always Free eligible ARM instance | Requires an available free instance and the owner's own authenticated CLI sessions; no availability guarantee |
 | ChatGPT custom MCP | OAuth access to Bridge tools | Current OpenAI documentation requires a supported Business or Enterprise/Edu workspace; Plus alone is insufficient |

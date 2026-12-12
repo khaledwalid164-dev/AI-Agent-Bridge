@@ -9,4 +9,6 @@ Never commit credentials, tokens, OAuth files, `.env` files, or local runtime st
 - **Fail-Closed Ingress:** All webhook endpoints validate cryptographic HMAC signatures (`verifyBridgeHmac`, `verifySlackSignature`, `verifyNotionSignature`, Linear SHA-256 hex) and 32 KiB body caps before Durable Object storage.
 - **SSRF Protection:** `assertPublicUrl()` + manual redirects reject private, loopback, link-local, metadata, and IPv4-mapped IPv6 targets.
 - **Monotonic Lease Fencing:** `claimNextJob()` issues a monotonically increasing `lease_token` verified on `/jobs/complete` to prevent stale daemon attempts from overwriting reclaimed jobs.
+- **B4 residual risk (open):** live prompt-injection probing (B4) has not been performed and is not performed without the owner's explicit order; injection defense is verified from code/unit tests only. B4 awaits the owner's accepted-risk decision (score ceiling 99 until recorded).
+- **Notion delivery paused:** Notion webhook delivery has been paused since 2026-12-12 11:11 EET (quota outage); Resume only after the 2026-12-13 02:00 EET quota reset + endpoint verification. HMAC validation above applies when delivery resumes.
 - **Secret Hygiene:** `redactSensitiveText()` strips tokens/keys from SQLite error records, Slack completion posts, and rotating logs on `E:\AI-Workspace\logs`.

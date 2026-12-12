@@ -2,9 +2,16 @@
 
 Prepared 2026-12-12 (executor C draft; committed by OMEGA-15 Executor F). $0 only. Secret **names only** — never
 paste a secret value into chat, Notion, Slack, Linear, or GitHub.
-Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; deploying
-before the reset is approved, but the Worker may still return quota errors
-until the reset. Poll as little as possible — every poll can burn rows-read.
+> ✅ **DONE 2026-12-12 ~18:25 EET:** pin `014b835` deployed, Version
+> `49095077-704a-4e60-8e25-b386f163c9ae`. §0–§2.1 are executed — do not re-deploy the pin. Remaining:
+> quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
+> Notion Resume (§6.1, only after reset + endpoint verification),
+> branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
+> Current `main` is `164aad8` (suite 646/635/0/11) and is NOT deployed.
+
+Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; the
+deployed Worker may still return quota errors until the reset. Poll as
+little as possible — every poll can burn rows-read.
 
 ---
 
@@ -12,13 +19,15 @@ until the reset. Poll as little as possible — every poll can burn rows-read.
 
 > **Deploy pin FROZEN: `014b835822112b9643ee35098b1af08f55a61c84`**
 > (`fb0c658` fallback only; `e548730`/`fd64b76` do not deploy). Deploy
-> 014b835 now — do not wait for OMEGA-15. The pin does NOT auto-advance
+> 014b835 was deployed 2026-12-12 ~18:25 EET (Version
+> `49095077-704a-4e60-8e25-b386f163c9ae`) — §0–§2.1 DONE, do not redo.
+> The pin does NOT auto-advance
 > with OMEGA-15 pushes; any re-pin happens only by explicit joint
 > Muse+Instinct message after review + green CI on the new SHA, as a
-> separate second deploy. Production still runs the pre-fix quota-down
-> deploy; 014b835 is not live until you deploy it.
+> separate second deploy. Production runs pin `014b835` (quota-down
+> until the 2026-12-13 02:00 EET reset).
 
-> **Two deploys, do not mix them.** Deploy #1 (now) = frozen pin
+> **Two deploys, do not mix them.** Deploy #1 (DONE) = frozen pin
 > `014b835` only: §0, §1, §2, §2.1, §6. Everything in §0.5 and §9
 > (N133 credential-name migration, F-wave flags, security wave) is a
 > **second deploy** that happens only after an explicit joint
@@ -82,7 +91,7 @@ and is unaffected.
 node --version                     # expect >= 24
 npm ci                             # installs from lockfile (E: only)
 node --test                        # at pin 014b835 expect 547 tests / 536 pass / 0 fail / 11 skipped
-                                   # (verified 2026-12-12; HEAD main is 630/619/0/11 — a higher
+                                   # (verified 2026-12-12; HEAD main is 646/635/0/11 at `164aad8` — a higher
                                    #  count means you are NOT on the pin; stop and re-check §0)
 node evals/run-zero-cost-evals.mjs # expect 5/5
 npx --no-install wrangler whoami   # expect your Cloudflare account
@@ -180,51 +189,20 @@ npx --no-install wrangler rollback   # interactive: pick the previous version
 
 ## 3. CI aggregate gate (apply once, from your local checkout)
 
-Source: `docs/ci-aggregate-gate.md` in the repo (agent GitHub integration got
-403 pushing workflow files, so this must be applied by you/Codex). On `main`,
-in a normal (non-detached) checkout:
+> **Updated 2026-12-12 evening:** branch protection is NOT enabled and the
+> aggregate `ci` job is not yet in the workflows. The current workflow
+> patch is posted on **Issue #162 comment 7655918619** for Codex Computer
+> (aggregate `ci` + `merge_group` on all three required-check workflows,
+> plus F2/F5/F6/F8/F9/F10). It already contains the regenerated aggregate
+> gate from `docs/ci-aggregate-gate.md` — apply that patch **or** the
+> standalone doc patch, never both. The old inline patch that was here
+> (ci as the single required check) is superseded and removed: required
+> checks are **`ci` + `evals` + `guardian`** (§4).
 
-```bash
-git checkout main && git pull
-git apply - <<'PATCH'
-diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
---- a/.github/workflows/test.yml
-+++ b/.github/workflows/test.yml
-@@ -1,6 +1,7 @@
- name: Test bridge protocol
- on:
-   pull_request:
-+  merge_group:
-   push:
-     branches: [main]
- permissions:
-@@ -58,3 +59,16 @@ jobs:
-           echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  /tmp/betterleaks.tar.gz" | sha256sum -c -
-           tar -xzf /tmp/betterleaks.tar.gz -C /tmp betterleaks
-           /tmp/betterleaks dir . --no-banner --exit-code 1
-+  ci:
-+    # Aggregate gate (alls-green pattern): the single required check for
-+    # branch protection. if: always() + explicit result inspection —
-+    # a skipped aggregate must never count as success.
-+    runs-on: ubuntu-latest
-+    timeout-minutes: 5
-+    needs: [test, secret-scan]
-+    if: always()
-+    steps:
-+      - name: Require every needed job to succeed
-+        run: |
-+          test "${{ needs.test.result }}" = "success"
-+          test "${{ needs.secret-scan.result }}" = "success"
-PATCH
-git add .github/workflows/test.yml
-git commit -m "ci: aggregate ci gate + merge_group trigger"
-git push
-```
-
-Expected: the push run shows three jobs — `test`, `secret-scan`, and the new
-aggregate **`ci`** — all green. If `git apply` fails, stop and send the error;
-do not hand-edit the workflow blind. Delete `docs/ci-aggregate-gate.md` in a
-follow-up commit once applied (per that doc).
+Expected after applying: PR runs show `ci`, `evals`, and `guardian` checks,
+all green. If `git apply` fails, stop and send the error; do not hand-edit
+workflows blind. Delete `docs/ci-aggregate-gate.md` in a follow-up commit
+once applied (per that doc).
 
 ---
 
@@ -238,9 +216,12 @@ protection rule (or Rulesets → New ruleset), target branch: **`main`**
   - [ ] Require review from Code Owners — leave OFF for now
 - [x] Require status checks to pass before merging
   - [x] Require branches to be up to date before merging (strict)
-  - Required check: **`ci`** — only this one. Do **not** also require `test` /
-    `secret-scan` separately; the aggregate already fails unless both succeed,
-    and a skipped aggregate never counts as success.
+  - Required checks: **`ci` + `evals` + `guardian`** — all three (unified
+    policy, docs/roadmap-to-100.md + docs/gpt2-ci-discipline.md +
+    docs/ci-aggregate-gate.md). `ci` aggregates `test` + `secret-scan`
+    (do not also require those two separately); `evals` and `guardian` are
+    separate workflows and must be required individually or they stop
+    gating merges.
 - [x] Require conversation resolution before merging
 - [x] Block force pushes
 - [x] Restrict deletions (block branch deletion)
@@ -250,12 +231,14 @@ protection rule (or Rulesets → New ruleset), target branch: **`main`**
   place if you enable it later)
 
 Expected proof it works: open a throwaway PR with a deliberately failing
-test → merge button blocked by required `ci` → close the PR unmerged. From
+test → merge button blocked by required `ci`/`evals`/`guardian` → close the PR unmerged. From
 then on, no more direct pushes to `main` (that was N128: 15 direct pushes in
 the fix wave).
 
-Note: do §3 **before** §4 — `ci` must exist as a check name before GitHub
-lets you require it.
+Note: do §3 **before** §4 — `ci`, `evals`, and `guardian` must exist as
+check names before GitHub lets you require them. As of 2026-12-12 evening
+branch protection is NOT enabled and the aggregate `ci` job is not yet in
+the workflows (patch on Issue #162 comment 7655918619 for Codex Computer).
 
 ---
 
@@ -321,6 +304,23 @@ readings, alarm-cadence evidence, and the canary job id.
 
 ---
 
+## 6.1 Notion webhook Resume — only after reset + endpoint verification
+
+Notion webhook delivery has been **paused since 2026-12-12 11:11 EET**
+(quota-outage failures). ⚠️ Do **not** Resume early: resuming before the
+quota reset + endpoint verification replays deliveries into a quota-down
+Worker and can re-pause the webhook.
+
+Order, strictly:
+1. Wait for quota reset **2026-12-13 02:00 EET** and complete §6
+   post-reset verification (endpoint proven healthy, `bridge_status`
+   succeeds with no rows-read quota error).
+2. Only then: Notion → Settings → Connections/integration for this bridge
+   → Webhooks → **Resume** delivery.
+3. Send/trigger one harmless Notion change and confirm exactly one
+   delivery arrives and is processed; record the result with the DOT-3
+   marks.
+
 ## 7. Report-back template (copy, fill, send)
 
 ```text
@@ -350,7 +350,9 @@ DOT-3 counters T+0/T+5/T+20/T+60 (rows read, rows written): … / … / … / �
   thresholds, consistent with that roadmap summary.
 - Notion task page `4341aa68-f3c5-8107-b803-d07ee396951f`: DOT-2 signed off
   by dot 2026-12-12T02:00Z; DOT-1 fix `fb0c658` posted 02:15Z awaiting dot
-  verification; DOT-3 open pending deployed SHA + counters + canary.
+  verification; DOT-3 open pending counters + canary. Deploy evidence:
+  pin `014b835`, Version `49095077-704a-4e60-8e25-b386f163c9ae`, deployed 2026-12-12 ~18:25 EET (DOT-3
+  starting evidence).
 
 ## 8. PAUSED due-plan policy (explicit, dot de0e7ae review)
 
@@ -375,7 +377,7 @@ security wave N133–N136+N139, activity-reconcile coalescing, …). It does
 - [ ] Explicit joint Muse+Instinct re-pin message naming the new SHA
       (the `014b835` pin never auto-advances).
 - [ ] Green CI on that exact SHA; suite count at that SHA recorded
-      (HEAD at time of writing: **630 tests / 619 pass / 0 fail / 11
+      (HEAD `164aad8` at time of writing: **646 tests / 635 pass / 0 fail / 11
       skipped**, vs pin `014b835` **547 / 536 / 0 / 11** — expect the
       second-deploy count, not 547).
 - [ ] §0.5 N133 credential-name migration done in the DPAPI vault /

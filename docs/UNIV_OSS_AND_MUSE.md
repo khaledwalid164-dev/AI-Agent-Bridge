@@ -1,5 +1,14 @@
 # Universal OSS and Muse Integration
 
+> **Policy note (2026-12-12 evening):** the `muse` target is gated by
+> `MUSE_ENABLED`, **default-off** — muse is not an always-available
+> integrated runner; cloud muse dispatch is rejected unless explicitly
+> enabled + backed (see `docs/gpt3-muse-policy.md`, `docs/CLAIMS.md`).
+> OpenRouter is excluded from the bridge mesh provider policy
+> (`docs/CLAIMS.md`); any local FreeLLMAPI routing that lists OpenRouter
+> free models is a local-harness detail, not a bridge claim, and must
+> stay $0/free-tier only.
+
 ## Overview
 Muse is a local $0 executable task runner integrated into AI-Agent-Bridge, operating via <co>FreeLLMAPI loopback</co: 3:[0]> (`<co>http://127.0.0.1:3131</co: 3:[0]>`) with <co>DPAPI-protected credentials.</co: 3:[0]> It coordinates with Antigravity, Codex, DSH, and PowerShell for <co>continuous audit cycles</co: 1:[0]> and real-time synchronization through `<co>.agents/LIVE_CHAT.md</co: 3:[0]>`.
 
@@ -11,7 +20,7 @@ Muse is a local $0 executable task runner integrated into AI-Agent-Bridge, opera
 - **Live Sync**: Posts concise summaries to `<co>.agents/LIVE_CHAT.md</co: 7:[0]>` via `<co>agent-live-sync.mjs</co: 7:[0]>`
 
 ## RouteLLM / MCP-Scan Integration
-- **RouteLLM**: Muse uses FreeLLMAPI unified key routing through DPAPI, supporting all $0 providers (<co>Gemini, Groq, Z.ai, OpenRouter free, Cloudflare AI</co: 3:[0,4:[0]>)>
+- **RouteLLM**: Muse uses FreeLLMAPI unified key routing through DPAPI, supporting all $0 providers (<co>Gemini, Groq, Z.ai, OpenRouter free (local harness only; excluded from bridge mesh policy — see note above), Cloudflare AI</co: 3:[0,4:[0]>)>
 - **MCP-Scan**: Local Muse tasks expose MCP capabilities via `muse` binary with `<co>--mcp</co: 7:[0]>` flag, scanned by Bridge's `<co>mcp-dynamic-gateway.mjs</co: 3:[0],4:[0]>`
 - **Credentials**: All API keys stored in DPAPI vault, never plaintext on disk
 
