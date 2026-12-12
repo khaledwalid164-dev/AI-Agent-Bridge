@@ -206,3 +206,76 @@ test('unknown scheduled timer wakeup is served and row deleted (no permanent 60s
     rig.db.close();
   }
 });
+
+// dot checklist 2: same-class masking — overdue plan/timer must not hide
+// a future deadline in the same class.
+test('same-class future deadline wakes exactly despite overdue sibling', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.db.prepare(`INSERT INTO client_plans (id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at)
+      VALUES ('plan-overdue','u','c','t','p',60,?,'active',?,?),('plan-future','u','c','t','p',60,?,'active',?,?)`)
+      .run(now - 3_600_000, now, now, now + 20_000, now, now);
+    rig.state.upsertScheduledTimer('test', 'timer-overdue', now - 3_600_000);
+    rig.state.upsertScheduledTimer('test', 'timer-future', now + 25_000);
+    await rig.state.reconcileAlarm(now, null, { force: true });
+    assert.ok(rig.alarmAt <= now + 20_000 && rig.alarmAt > now, `same-class future hidden: alarm in ${rig.alarmAt - now}ms`);
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+// dot checklist 1: PAUSED retains expired offline rows; resume drains once.
+test('paused expired offline row preserved; resume drains exactly once', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.db.prepare(
+      `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, attempts, updated_at, offline_deadline_at, offline_notice_attempts)
+       VALUES ('offline-drain', '{}', '{}', 'queued', 0, ?, ?, 0)`,
+    ).run(now - 3_600_000, now - 3_600_000);
+    rig.state.setControlMode('PAUSED');
+    const paused = await rig.state.expireOfflineTelegramJobs(now);
+    assert.deepEqual(paused, { blocked: 0, notified: 0 });
+    assert.equal(rig.db.prepare("SELECT status FROM jobs WHERE idempotency_key='offline-drain'").get().status, 'queued', 'row preserved while paused');
+    rig.state.setControlMode('RUNNING');
+    await Promise.allSettled(rig.pending); // resume reconcile/drain
+    const first = await rig.state.expireOfflineTelegramJobs(now);
+    assert.ok(first.blocked <= 1);
+    assert.equal(rig.db.prepare("SELECT status FROM jobs WHERE idempotency_key='offline-drain'").get().status, 'blocked', 'resume drained the backlog');
+    const second = await rig.state.expireOfflineTelegramJobs(now);
+    assert.equal(second.blocked, 0, 'drain happens once, no duplicate transition');
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+// dot checklist 3: throwing timer retained ~15m, healthy timer clears once;
+// unsupported kind audited as discarded_unsupported, never wakeup_served.
+test('throwing timer defers, healthy timer clears, unsupported audited honestly', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.state.upsertScheduledTimer('boom', 'bad', now - 1000);
+    rig.state.upsertScheduledTimer('fine', 'good', now - 1000);
+    rig.state.onScheduledTimer = async timer => { if (timer.kind === 'boom') throw new Error('kaboom'); };
+    await rig.state.alarm();
+    const bad = rig.db.prepare("SELECT due_ms FROM scheduled_timers WHERE timer_key='bad'").get();
+    assert.ok(bad && bad.due_ms >= now + 14 * 60_000, 'failed timer retained with ~15m defer');
+    assert.equal(rig.db.prepare("SELECT COUNT(*) AS n FROM scheduled_timers WHERE timer_key='good'").get().n, 0, 'healthy timer cleared');
+    delete rig.state.onScheduledTimer;
+    rig.state.upsertScheduledTimer('mystery-kind', 'discard-me', Date.now() - 1000);
+    await rig.state.alarm();
+    const audit = rig.db.prepare("SELECT detail FROM audit_events WHERE event_type='scheduled_timer_unknown' ORDER BY seq DESC LIMIT 1").get();
+    assert.ok(audit && audit.detail.includes('discarded_unsupported'), `honest audit status, got ${audit?.detail}`);
+    assert.ok(!audit.detail.includes('wakeup_served'));
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});

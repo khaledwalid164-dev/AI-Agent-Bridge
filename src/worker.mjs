@@ -1423,9 +1423,12 @@ export class BridgeState extends OAuthState {
     const earliestMuse = this.ctx.storage.sql.exec(
       "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
     ).toArray()[0]?.next_handoff ?? null;
-    const earliestOffline = this.ctx.storage.sql.exec("SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL").toArray()[0]?.next_deadline ?? null;
-    const earliestNotice = this.ctx.storage.sql.exec("SELECT MIN(next_run_at) AS next_notice FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3").toArray()[0]?.next_notice ?? null;
     const connected = this.activeDaemonSockets(now).length;
+    // dot checklist 1: offline/notice MINs only when eligible (RUNNING +
+    // no daemon) — avoidable rows-read otherwise; rows stay durable.
+    const offlineEligibleEarly = this.controlMode() === 'RUNNING' && connected === 0;
+    const earliestOffline = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL").toArray()[0]?.next_deadline ?? null : null;
+    const earliestNotice = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(next_run_at) AS next_notice FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3").toArray()[0]?.next_notice ?? null : null;
     const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
     const agentFilter = connected === 0
       ? `(target_agent IS NULL OR target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')}))`
@@ -1465,13 +1468,30 @@ export class BridgeState extends OAuthState {
     // would actually act (RUNNING + no daemon socket); otherwise the
     // rows stay durable and must not drive the alarm. Resume and
     // daemon disconnect both reconcile, so nothing is stranded.
-    const offlineEligible = this.controlMode() === 'RUNNING' && connected === 0;
+    const offlineEligible = offlineEligibleEarly;
     if (offlineEligible && earliestOffline != null) backoffCandidates.push(Number(earliestOffline));
     if (offlineEligible && earliestNotice != null) backoffCandidates.push(Number(earliestNotice));
     if (earliestCloudRetry != null) backoffCandidates.push(Number(earliestCloudRetry));
     if (earliestUnclaimedLocal != null) backoffCandidates.push(Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS);
     if (earliestPlan != null) backoffCandidates.push(Number(earliestPlan));
     if (earliestDigest != null) backoffCandidates.push(Number(earliestDigest));
+    // dot checklist 2: same-class masking — a class MIN that is overdue
+    // must not hide a future deadline in the SAME class. Query each
+    // class's earliest FUTURE deadline separately and wake for it exactly.
+    const futureMin = (sql, ...params) => {
+      const v = this.ctx.storage.sql.exec(sql, ...params).toArray()[0]?.v ?? null;
+      if (v != null && Number(v) > now) immediate.push(Number(v));
+    };
+    futureMin('SELECT MIN(due_ms) AS v FROM scheduled_timers WHERE due_ms>?', now);
+    futureMin("SELECT MIN(next_run_at) AS v FROM client_plans WHERE status='active' AND next_run_at>?", now);
+    futureMin('SELECT MIN(last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000) AS v FROM client_profiles WHERE digest_enabled=1 AND last_digest_at IS NOT NULL AND last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000>?', now);
+    if (offlineEligible) {
+      futureMin("SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?", now);
+      futureMin("SELECT MIN(next_run_at) AS v FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at>?", now);
+    }
+    if (this.controlMode() === 'RUNNING') {
+      futureMin(`SELECT MIN(next_run_at) AS v FROM jobs WHERE status='retry_wait' AND next_run_at>? AND ${agentFilter} AND attempts<3`, now);
+    }
     let desired = Math.min(...immediate);
     if (backoffCandidates.length) {
       const futureCandidates = backoffCandidates.filter(t => t > now);
@@ -2567,7 +2587,13 @@ export class BridgeState extends OAuthState {
               // audit instead of deferring into a permanent 60s alarm
               // (Instinct review of 806cd88).
               this.ctx.storage.sql.exec('DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?', timer.kind, timer.timer_key, timer.revision);
-              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'wakeup_served', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key } }, Date.now());
+              // dot checklist 3: honest status — unsupported kind is
+              // discarded, not "wakeup_served". client_plan is a redundant
+              // hint only if its durable row survives; record that proof.
+              const planRowSurvives = timer.kind === 'client_plan'
+                ? this.ctx.storage.sql.exec("SELECT id FROM client_plans WHERE id=? AND status='active'", timer.timer_key).toArray().length > 0
+                : null;
+              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'discarded_unsupported', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key, plan_row_survives: planRowSurvives } }, Date.now());
               continue;
             }
             await this.onScheduledTimer(timer, now);
