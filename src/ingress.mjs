@@ -1629,9 +1629,9 @@ export async function handleIngress(request, env, ctx = null) {
       const full = await state().status();
       return Response.json({ ...full, ...(workerVersion ? { worker_version: workerVersion } : {}) });
     }
-    const users = await state().getTelegramUserAnalytics?.({ limit: 500 }) ?? [];
-    const telegramUsers = users.reduce((counts, user) => { counts[user.activity_status] = (counts[user.activity_status] ?? 0) + 1; return counts; }, {});
-    return Response.json({ ok: true, budget: '$0', ...(Object.keys(telegramUsers).length ? { telegram_users: telegramUsers } : {}), ...(workerVersion ? { worker_version: workerVersion } : {}) });
+    // N121: unauthenticated /status exposes nothing beyond liveness
+    // (also avoids a 500-row analytics scan per anonymous poll).
+    return Response.json({ ok: true, budget: '$0', ...(workerVersion ? { worker_version: workerVersion } : {}) });
   }
   if (request.method === 'GET' && path === '/admin/audits') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });

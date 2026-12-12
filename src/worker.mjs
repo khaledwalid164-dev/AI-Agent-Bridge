@@ -595,7 +595,7 @@ export class BridgeState extends OAuthState {
     // Instinct rows-read audit 2026-12-12: status() email join,
     // earliestNotice MIN, and prune DELETEs must be index range scans.
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_send_log_provider_sent ON email_send_log (provider, sent_at)');
-    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS jobs_blocked_notice ON jobs (next_run_at) WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL");
+    this.ctx.storage.sql.exec('DROP INDEX IF EXISTS jobs_blocked_notice'); // unused (Instinct plan check); write amplification
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_updated ON jobs (status, updated_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS inbound_events_received ON inbound_events (received_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS slack_inbox_received ON slack_inbox (received_at)');
@@ -1145,7 +1145,7 @@ export class BridgeState extends OAuthState {
   }
 
   postLiveChat({ id, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
-    const safe = [String(id || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), String(message).slice(0, 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
+    const safe = [String(id || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO live_chat_messages(id,harness,status,topic,message,peer_id,hlc_ms,created_at) VALUES(?,?,?,?,?,?,?,?)', ...safe);
     return this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
   }
@@ -1449,10 +1449,14 @@ export class BridgeState extends OAuthState {
     // reschedule the alarm 1s later — see PAST_CANDIDATE_BACKOFF_*.
     const immediate = [now + MAINTENANCE_ALARM_MS];
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) immediate.push(Math.max(now + 1000, targetAt));
-    if (earliestTimer != null) immediate.push(Math.max(now + 1000, Number(earliestTimer)));
     if (earliestLease != null) immediate.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
     const backoffCandidates = [];
+    if (earliestTimer != null) {
+      const timerAt = Number(earliestTimer);
+      if (timerAt > now) immediate.push(timerAt);
+      else backoffCandidates.push(timerAt);
+    }
     if (earliestOffline != null) backoffCandidates.push(Number(earliestOffline));
     if (earliestNotice != null) backoffCandidates.push(Number(earliestNotice));
     if (earliestCloudRetry != null) backoffCandidates.push(Number(earliestCloudRetry));
@@ -2319,7 +2323,14 @@ export class BridgeState extends OAuthState {
       this.sweepExpiredLeases(now);
       this.syncEmailInflight(now);
     });
-    const counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+    const cachedCounts = safeJsonParse(this.ctx.storage.sql.exec("SELECT value FROM bridge_meta WHERE key='jobs_status_counts'").toArray()[0]?.value, null);
+    let counts;
+    if (cachedCounts && now - Number(cachedCounts.at || 0) < 60_000) {
+      counts = cachedCounts.rows;
+    } else {
+      counts = this.ctx.storage.sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+      this.ctx.storage.sql.exec("INSERT INTO bridge_meta(key,value) VALUES('jobs_status_counts',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({ at: now, rows: counts }));
+    }
     const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, Date.now() - 86400000).toArray();
     const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
     // Cached by recordHopTelemetry; a COUNT(*) here scans the whole

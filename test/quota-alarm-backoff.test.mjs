@@ -129,3 +129,44 @@ test('heavy alarm sections are throttled across alarm() runs', async () => {
     rig.db.close();
   }
 });
+
+// Instinct sandbox spec 2026-12-12: past-due timer must back off, not 1s.
+test('past-due scheduled timer backs off 60s and escalates after window', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.state.upsertScheduledTimer('test', 'past-due', now - 60_000);
+    await rig.state.reconcileAlarm(now, null, { force: true });
+    assert.ok(rig.alarmAt >= now + 60_000, `expected >=60s, got ${rig.alarmAt - now}ms`);
+    const first = rig.alarmAt;
+    await rig.state.reconcileAlarm(now + 1000, null, { force: true });
+    assert.equal(rig.alarmAt, first, 'immediate second reconcile must not move alarm earlier');
+    await rig.state.reconcileAlarm(now + 61_000, null, { force: true });
+    assert.ok(rig.alarmAt >= now + 61_000 + 120_000, `expected escalated >=120s, got ${rig.alarmAt - (now + 61_000)}ms`);
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+test('status() job counts are cached for 60s (documented staleness)', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const first = rig.state.status();
+    rig.db.prepare(
+      `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, attempts, updated_at)
+       VALUES ('cache-probe', '{}', '{}', 'queued', 0, ?)`,
+    ).run(Date.now());
+    const second = rig.state.status();
+    assert.deepEqual(second.jobs, first.jobs, 'inside TTL counts come from cache');
+    rig.db.prepare("UPDATE bridge_meta SET value=? WHERE key='jobs_status_counts'")
+      .run(JSON.stringify({ at: Date.now() - 61_000, rows: [] }));
+    const third = rig.state.status();
+    assert.equal(third.jobs.queued, 1, 'after TTL counts refresh');
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});

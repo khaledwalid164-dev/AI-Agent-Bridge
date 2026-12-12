@@ -339,7 +339,7 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   }
   const hasOfflineFallback = Boolean(env.GEMINI_API_KEY || hasAnyMeshKey(env) || env.AI);
   if (String(target).toLowerCase() === 'multimodal') return Boolean(hasOfflineFallback);
-  if (String(target).toLowerCase() === 'muse') return Boolean(forceCloudFallback || (daemonsConnected === 0 && hasOfflineFallback));
+  if (String(target).toLowerCase() === 'muse') return Boolean(forceCloudFallback || (daemonsConnected === 0 && fallback !== false && hasOfflineFallback)); // N109 fallback gate
   if (['chat', 'research', 'ask', 'router'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
   if (target === 'goose') {
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));

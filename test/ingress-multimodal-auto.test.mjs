@@ -164,7 +164,7 @@ test('/chat/sync, /analytics/report (json/svg/mermaid), /clients/profile, /clien
   assert.equal((await listPlans.json()).plans.length, 1);
 
   const publicStatus = await (await handleIngress(new Request('https://bridge.test/status'), env)).json();
-  assert.deepEqual(publicStatus.telegram_users, { always_active: 1 });
+  assert.equal(publicStatus.telegram_users, undefined); // N121 unauth /status trimmed
   assert.doesNotMatch(JSON.stringify(publicStatus), /Private Name|Khaled Secret|201001112223/);
 });
 

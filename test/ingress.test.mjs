@@ -168,7 +168,7 @@ test('analytics routes require daemon bearer and public status exposes only reda
   assert.equal(authorized.status, 200);
   assert.match(authorized.url || 'ok', /ok/);
   const publicStatus = await (await handleIngress(new Request('https://bridge.test/status'), env)).json();
-  assert.deepEqual(publicStatus.telegram_users, { regular: 1 });
+  assert.equal(publicStatus.telegram_users, undefined); // N121 unauth /status trimmed
   assert.doesNotMatch(JSON.stringify(publicStatus), /private-user-id|private-chat|user\*\*\*\*xy/);
 });
 
