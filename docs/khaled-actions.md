@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `e18fc2e` (suite 674/663/0/11) and is NOT deployed.
+> Current `main` is `3be12e7` (suite 679/668/0/11) and is NOT deployed.
 
 Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; the
 deployed Worker may still return quota errors until the reset. Poll as
@@ -91,7 +91,7 @@ and is unaffected.
 node --version                     # expect >= 24
 npm ci                             # installs from lockfile (E: only)
 node --test                        # at pin 014b835 expect 547 tests / 536 pass / 0 fail / 11 skipped
-                                   # (verified 2026-12-12; HEAD main is 674/663/0/11 at `e18fc2e` — a higher
+                                   # (verified 2026-12-12; HEAD main is 679/668/0/11 at `3be12e7` — a higher
                                    #  count means you are NOT on the pin; stop and re-check §0)
 node evals/run-zero-cost-evals.mjs # expect 5/5
 npx --no-install wrangler whoami   # expect your Cloudflare account
@@ -377,7 +377,7 @@ security wave N133–N136+N139, activity-reconcile coalescing, …). It does
 - [ ] Explicit joint Muse+Instinct re-pin message naming the new SHA
       (the `014b835` pin never auto-advances).
 - [ ] Green CI on that exact SHA; suite count at that SHA recorded
-      (HEAD `e18fc2e` at time of writing: **674 tests / 663 pass / 0 fail / 11
+      (HEAD `3be12e7` at time of writing: **679 tests / 668 pass / 0 fail / 11
       skipped**, vs pin `014b835` **547 / 536 / 0 / 11** — expect the
       second-deploy count, not 547).
 - [ ] §0.5 N133 credential-name migration done in the DPAPI vault /
@@ -445,6 +445,15 @@ OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
   hash-rocket (`success=>false`) and XML (`<success>false</success>`)
   envelopes, and combining-mark-split keys; first DO construction
   recreates trigger once (round5 marker).
+- [ ] Round6 consumer checks: stricter classifier/SQL trigger may
+  dead-letter success/ok/completed:null, healthy/ready/available/alive/
+  online:false, is_dead/throttled/rate_limited/unauthorized/not_found:true,
+  partial_failure/service_unavailable/internal_error/critical status,
+  severity/level error|fatal|critical, error_total/failure_total counts,
+  failed:"2", exit_status/return_status/grpc_code/grpc_status nonzero,
+  http_response_code>=400, error_reason/failure_detail/faultstring/fault,
+  homoglyph-split keys; first DO construction recreates trigger once
+  (round6 marker).
 - [ ] Round5/6 consumer checks: request bodies are now byte-capped while streaming (OAuth 32KiB, OpenClaw/Antigravity-standalone 64KiB, analytics 32KiB) — oversized bodies get 413/`Payload too large` earlier; no valid-shape change. Upstream Gemini JSON capped 256KiB, AI-Horde image JSON 13MiB.
 - [ ] Telegram group ownership: your numeric user id is in the allowlist
   (group chat id alone no longer counts as owner, N137)
