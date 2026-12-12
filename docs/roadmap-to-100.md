@@ -8,7 +8,7 @@ sections, indexes, cached audit count), classifier shape-independence
 + N118 refinement, muse default-off gate, DO internal-auth
 shared-secret only (N110), caller identity on decisions (N54),
 Telegram failure_reason (N124), daemon inventory (N117), CLAIMS/Hub
-honesty corrections. **Suite at current `main` `e31c1e8`: 667 tests / 656 pass / 0 fail / 11 skipped (Node v24.22.1).** Historical: OMEGA-15 F tree (base `014b835`) 605/594/0/11, evals 5/5. **Pin `014b835` is deployed** (2026-12-12 ~18:25 EET, Version `49095077-704a-4e60-8e25-b386f163c9ae`); `main` is ahead of production — post-pin work is main-only until a second, re-pinned deploy. Production hit the Durable Objects free-tier rows-read quota outage (2026-12-11 21:40 EET; recovered briefly 2026-12-12 02:24 EET, quota re-burned ~20 min later by the alarm loop the fix wave removes); quota remains exhausted until the 2026-12-13 02:00 EET reset.
+honesty corrections. **Suite at current `main` `9852a16`: 670 tests / 659 pass / 0 fail / 11 skipped (Node v24.22.1).** Historical: OMEGA-15 F tree (base `014b835`) 605/594/0/11, evals 5/5. **Pin `014b835` is deployed** (2026-12-12 ~18:25 EET, Version `49095077-704a-4e60-8e25-b386f163c9ae`); `main` is ahead of production — post-pin work is main-only until a second, re-pinned deploy. Production hit the Durable Objects free-tier rows-read quota outage (2026-12-11 21:40 EET; recovered briefly 2026-12-12 02:24 EET, quota re-burned ~20 min later by the alarm loop the fix wave removes); quota remains exhausted until the 2026-12-13 02:00 EET reset.
 
 **Recovery = deploy (DONE 2026-12-12 ~18:25 EET) + 2026-12-13 02:00 EET quota reset + post-reset verification.** Until reset + verification pass, no live claim about the fix wave is valid. $0 budget, no
 secrets in any surface, no Gmail checks until Khaled re-enables them.
@@ -43,5 +43,5 @@ remaining structural deductions are Gmail proof (item 6), B4
 (2026-12-12 evening): code ~91/100, public-ready ~75/100 conditional
 NO-GO. The honest interim statement is: *pin `014b835` deployed
 (Version `49095077-704a-4e60-8e25-b386f163c9ae`), production recovery pending 2026-12-13 02:00 EET
-quota reset + T+60 verification; `main` (`e31c1e8`) ahead of production
+quota reset + T+60 verification; `main` (`9852a16`) ahead of production
 pending a re-pinned second deploy.*
