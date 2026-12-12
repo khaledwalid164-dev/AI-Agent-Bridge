@@ -628,7 +628,7 @@ export class BridgeState extends OAuthState {
     ).toArray()[0]?.sql || '';
     // Round8 marker: recreate once for restored round7 parity +
     // failure_occurred/health-flag parity (1efa719 snapshot regression).
-    if (!triggerSql.includes('"all_good":false')) this.ctx.storage.sql.exec(`
+    if (!triggerSql.includes('"healthy_flag":false')) this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
@@ -1042,6 +1042,14 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"critical_error":"[^"]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"failure":{%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"all_good":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"healthy_flag":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"pass_flag":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"okay":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_okay":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"went_down":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"not_working":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"nonfunctional":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_nonfunctional":true%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"service_up":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"in_service":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"has_issues":true%'

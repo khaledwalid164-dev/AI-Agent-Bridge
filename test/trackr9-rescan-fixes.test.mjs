@@ -69,7 +69,7 @@ function fixture() {
 // Round9 proof tests: round8-extra gaps left unpushed + stale SQL marker.
 test('classifier round9: all_good/has_issues/outage/counts/text escapes invalid, controls valid', () => {
   for (const bad of [
-    '{"all_good":false}','all_good: false','{"service_up":false}','{"in_service":false}',
+    '{"all_good":false}','all_good: false','{"healthy_flag":false}','{"pass_flag":false}','{"okay":false}','{"is_okay":false}','{"went_down":true}','{"not_working":true}','{"nonfunctional":true}','<okay>false</okay>','<not_working>true</not_working>','{"service_up":false}','{"in_service":false}',
     '{"has_issues":true}','has_issues: true','{"issues_found":true}','{"issues_found":2}',
     '{"has_problem":true}','{"outage":true}','{"malfunction":true}',
     '{"status":"unresponsive"}','{"status":"not_running"}','{"status":"crash"}',
@@ -78,7 +78,7 @@ test('classifier round9: all_good/has_issues/outage/counts/text escapes invalid,
     '<all_good>false</all_good>','<has_issues>true</has_issues>','<failure_occurred>true</failure_occurred>',
   ]) assert.equal(detectFalseSuccessOutput(bad).invalid, true, bad);
   for (const good of [
-    '{"all_good":true}','{"service_up":true}','{"has_issues":false}','{"outage":false}',
+    '{"all_good":true}','{"okay":true}','{"healthy_flag":true}','{"went_down":false}','{"not_working":false}','{"service_up":true}','{"has_issues":false}','{"outage":false}',
     '{"status":"stopped"}','{"status":"suspended"}','{"total_error_count":0}','{"stacktrace":""}','{"ok":true}',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);
 });
@@ -88,7 +88,7 @@ test('SQL trigger round9: stringified form blocked, marker all_good, reconstruct
   f.state.setControlMode('RUNNING');
   await f.state.dispatchEvent('r9-job', 'test', { task: 'run' }, { mode: 'router', task: 'run', target_agent: 'codex' });
   for (const bad of [
-    '{"all_good":false}','{"service_up":false}','{"has_issues":true}','{"issues_found":true}',
+    '{"all_good":false}','{"healthy_flag":false}','{"pass_flag":false}','{"okay":false}','{"went_down":true}','{"not_working":true}','{"nonfunctional":true}','{"service_up":false}','{"has_issues":true}','{"issues_found":true}',
     '{"outage":true}','{"malfunction":true}','{"status":"unresponsive"}','{"status":"not_running"}',
     '{"total_error_count":2}','{"fail_count":1}','{"stacktrace":"boom"}','{"ok_flag":false}',
   ]) {
