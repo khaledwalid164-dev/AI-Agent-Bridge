@@ -9,6 +9,7 @@ import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS 
 import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
+import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped provider bodies
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
@@ -59,7 +60,7 @@ export async function runGeminiApi(task, options = {}) {
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 120_000),
   });
   if (!response.ok) throw new Error(`gemini-api HTTP ${response.status}`);
-  const data = await response.json();
+  const data = await readBoundedJsonBody(response, 1_048_576);
   const text = data.candidates?.[0]?.content?.parts?.map(part => part.text ?? '').join('');
   if (!text) throw new Error('gemini-api returned no text');
   return text;
@@ -74,7 +75,7 @@ export async function runLocalLlm(task, options = {}) {
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 120_000),
   });
   if (!response.ok) throw new Error(`local-llm HTTP ${response.status}`);
-  const data = await response.json();
+  const data = await readBoundedJsonBody(response, 1_048_576);
   const text = data.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) throw new Error('local-llm returned no text');
   return text;
@@ -96,7 +97,7 @@ export async function runWorkersAi(task, options = {}) {
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 60_000),
   });
   if (!response.ok) throw new Error(`workers-ai HTTP ${response.status}`);
-  const data = await response.json();
+  const data = await readBoundedJsonBody(response, 1_048_576);
   if (typeof data?.output !== 'string' || !data.output.trim()) throw new Error('workers-ai returned no text');
   return data.output;
 }

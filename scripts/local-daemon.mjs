@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { formatBridgeJobTask, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
+import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const defaultWorkspace = process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.homedir(), 'ai-workspace');
@@ -109,7 +110,7 @@ async function request(route, secret, body = {}) {
     signal: AbortSignal.timeout(20000),
   });
   await log(`${route} HTTP ${response.status}`);
-  const value = await response.json().catch(() => ({}));
+  const value = await readBoundedJsonBody(response, 1_048_576).catch(() => ({}));
   if (!response.ok) throw new Error(`${route} HTTP ${response.status}`);
   return value;
 }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readDaemonSecret } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
+import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 
 const windowsWorkspaceRoot = 'E:\\AI-Workspace';
@@ -184,7 +185,7 @@ export async function bridgeRequest(route, secret, body = {}, request = fetch) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   });
-  const data = await response.json().catch(() => ({}));
+  const data = await readBoundedJsonBody(response, 1_048_576).catch(() => ({}));
   if (!response.ok) {
     const err = new Error(`${route} HTTP ${response.status}`);
     err.status = response.status;

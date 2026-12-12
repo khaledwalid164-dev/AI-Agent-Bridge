@@ -1,4 +1,5 @@
 // Validate credentials before installers or fetch construct HTTP headers. Never echo values.
+import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
 export function validateRunnerEnvironment(env) {
   const target = env.TARGET_AGENT || 'gemini';
   if (!['goose', 'gemini', 'github-runner', 'antigravity-runner', 'chemeng-cloud'].includes(target)) throw new Error('Unsupported cloud runner target');
@@ -34,7 +35,7 @@ async function postBridgeJob(route, body, { secret, request = fetch, endpoint = 
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
         body: JSON.stringify(body),
       });
-      if (response.ok) return response.json();
+      if (response.ok) return readBoundedJsonBody(response, 262_144);
       lastError = new Error(`Bridge ${label} HTTP ${response.status}`);
       if (response.status < 500) throw lastError;
     } catch (error) {

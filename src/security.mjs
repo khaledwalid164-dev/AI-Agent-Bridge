@@ -89,6 +89,10 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\b[cc][ks]_[a-f0-9]{32,}/g, '[API_KEY_REDACTED]') // round11 WooCommerce ck_/cs_ hex
     .replace(/\bsecret-(?:test|live)-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Stytch
     .replace(/\bsk-helicone-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Helicone
+    .replace(/\bglc_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Grafana Cloud
+    .replace(/\bamzn\.mws\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Amazon MWS
+    .replace(/\bamzn1\.application-oa2-client\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round12 Login with Amazon
+    .replace(/\bsk_[A-Za-z0-9]{16,}/g, '[API_KEY_REDACTED]') // round12 WorkOS/Clerk sk_ secret
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
