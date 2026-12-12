@@ -26,7 +26,9 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function safeChildEnv() {
   const env = {};
-  for (const key of ['PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC', 'GITHUB_BASE_REF', 'GITHUB_BASE_SHA', 'GITHUB_EVENT_BEFORE', 'GITHUB_SHA', 'GITHUB_REF']) {
+  // Proxy/CA vars are forwarded so nested gates (drift live-endpoint checks)
+  // keep working behind a corporate/sandbox egress proxy; unset in plain CI.
+  for (const key of ['PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'COMSPEC', 'GITHUB_BASE_REF', 'GITHUB_BASE_SHA', 'GITHUB_EVENT_BEFORE', 'GITHUB_SHA', 'GITHUB_REF', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const pathVal = process.env.PATH ?? process.env.Path;
