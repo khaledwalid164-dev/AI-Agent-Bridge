@@ -85,3 +85,5 @@ observed live.
    verify-codegen CI gate (regenerate → `git status --porcelain`
    diff = fail) so staleness becomes a red check, not an audit
    finding (F117).
+
+> Deploy note: production deploy target is frozen at `e548730` (Khaled deploys that exact SHA detached); this document lands as a follow-up deploy and does not block or retarget it.

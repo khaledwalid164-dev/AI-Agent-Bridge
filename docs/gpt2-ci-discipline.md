@@ -105,3 +105,5 @@ removes the temptation to merge pending.
   checks pass.
 - Weekly: OpenSSF Scorecard Branch-Protection check (free, public
   repo) as an outside witness that settings have not drifted.
+
+> Deploy note: production deploy target is frozen at `e548730` (Khaled deploys that exact SHA detached); this document lands as a follow-up deploy and does not block or retarget it.

@@ -69,3 +69,5 @@ real Muse executor behind it strands in `queued`/
   the defect this policy exists to prevent.
 - Revisit option D (heartbeat-gated admission) after daemon inventory
   is proven live; until then the env var is the operator's assertion.
+
+> Deploy note: production deploy target is frozen at `e548730` (Khaled deploys that exact SHA detached); this document lands as a follow-up deploy and does not block or retarget it.

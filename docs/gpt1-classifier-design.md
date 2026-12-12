@@ -109,3 +109,5 @@ pass summaries, prose + fenced success JSON, ordinary uses of
   carve-out is prose-only `ERROR_CODE:` with the whole-answer rule.
 - Live proof after deploy: each matrix class dead-letters at attempt 1
   on cloud and daemon paths, job ids quoted (roadmap gate).
+
+> Deploy note: production deploy target is frozen at `e548730` (Khaled deploys that exact SHA detached); this document lands as a follow-up deploy and does not block or retarget it.

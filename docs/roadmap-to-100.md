@@ -19,6 +19,13 @@ alarm loop the fix wave removes).
 happen, no live claim about the fix wave is valid. $0 budget, no
 secrets in any surface, no Gmail checks until Khaled re-enables them.
 
+**Deploy target is frozen at `e548730`** — Khaled deploys that exact
+SHA (detached), not whatever `main` has advanced to. These GPT-1..4 /
+roadmap docs (and any later commits) land in production as a
+follow-up deploy; they do not block or retarget the frozen deploy.
+Post-deploy verification (item 2) therefore checks the `e548730`
+build, and the follow-up deploy is verified separately when it ships.
+
 ## Prioritized remaining items
 
 | # | Item | Owner | Exact action | Proof of done |
