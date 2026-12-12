@@ -409,6 +409,7 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
     zai: env.ZAI_MODEL,
     'nvidia-nim': env.NVIDIA_NIM_MODEL,
     sambanova: env.SAMBANOVA_MODEL,
+    cohere: env.COHERE_MODEL,
     groq: env.GROQ_MODEL,
     ovhcloud: env.OVHCLOUD_MODEL,
     llm7: env.LLM7_MODEL,

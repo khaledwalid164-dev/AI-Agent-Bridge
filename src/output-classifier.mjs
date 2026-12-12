@@ -86,22 +86,22 @@ function fencedBlocks(text) {
 
 // Track-C re-scan: completed:false is the same false-success verdict
 // class as success:false (provider envelopes emit both shapes).
-const FLAG_KEYS = new Set(['success', 'ok', 'approved', 'completed']);
+const FLAG_KEYS = new Set(['success', 'ok', 'approved', 'completed', 'passed', 'succeeded', 'is_success']);
 // Inverted flag: failed:true is a failure verdict, failed:false is not.
 const INVERTED_FLAG_KEYS = new Set(['failed']);
 const VERDICT_KEYS = new Set(['status', 'verdict', 'result', 'outcome', 'state']);
 const FLAG_FALSE = new Set(['false', '0', 'fail', 'failed', 'failure', 'denied', 'rejected', 'no']);
 // F5: bareword error values that are verdicts, not code identifiers
 // (error: timeout / error: TimeoutError vs error: err.message).
-const ERROR_BAREWORDS = new Set(['timeout', 'timeouterror', 'failed', 'failure', 'error', 'denied', 'rejected', 'blocked', 'cancelled', 'canceled', 'unauthorized', 'forbidden', 'unavailable', 'exception', 'fatal', 'aborted', 'refused', 'expired', 'invalid', 'notfound', 'not_found', 'quota_exceeded', 'rate_limited']);
+const ERROR_BAREWORDS = new Set(['timeout', 'timeouterror', 'failed', 'failure', 'error', 'denied', 'rejected', 'blocked', 'cancelled', 'canceled', 'unauthorized', 'forbidden', 'unavailable', 'exception', 'fatal', 'aborted', 'refused', 'expired', 'invalid', 'notfound', 'not_found', 'quota_exceeded', 'rate_limited', 'task-failed', 'timed-out', 'timed_out']);
 // F4: noun-phrase continuations that keep a bareword value prose
 // ("success: false alarms were eliminated").
 const PROSE_NOUN_CONTINUATIONS = new Set(['alarms', 'positives', 'negatives', 'rates', 'counts', 'cases', 'attempts', 'stories', 'starts', 'detections', 'readings', 'signals', 'results', 'outcomes']);
-const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked']);
+const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked', 'timeout', 'timed_out', 'timed-out', 'aborted']);
 
 // Evaluate one key/value. value: {kind:'string'|'number'|'bool'|'null'|'array'|'object'|'bare', raw, parsed?}
 function verdictFor(key, value) {
-  const k = key.toLowerCase().replace(/-/g, '_');
+  const k = key.toLowerCase().replace(/[- ]/g, '_');
   if (FLAG_KEYS.has(k)) {
     if (value.kind === 'bool' && value.parsed === false) return 'rejected_or_not_ok';
     if (value.kind === 'number' && value.parsed === 0) return 'rejected_or_not_ok';
@@ -133,7 +133,18 @@ function verdictFor(key, value) {
     if (value.kind === 'object' && value.raw.replace(/[{} \s]/g, '') !== '') return 'provider_error';
     return null;
   }
-  if (k === 'exit_code' || k === 'exitcode') {
+  if (k === 'error_code' || k === 'errorcode') {
+    // Numeric non-zero error_code is a provider error envelope
+    // ({"error_code":500}); 0 / empty stays success-shaped. String
+    // codes are left to the line-anchored EXPLICIT indicator so
+    // documented code names in prose stay valid.
+    const n = value.kind === 'number' ? value.parsed
+      : (value.kind === 'string' || value.kind === 'bare') && /^-?\d+(?:\.\d+)?$/.test(value.raw.trim())
+        ? Number(value.raw.trim()) : null;
+    if (n !== null && n !== 0) return 'provider_error';
+    return null;
+  }
+  if (k === 'exit_code' || k === 'exitcode' || k === 'return_code' || k === 'returncode') {
     const n = value.kind === 'number' ? value.parsed
       : (value.kind === 'string' || value.kind === 'bare') && /^-?\d+(?:\.\d+)?$/.test(value.raw.trim())
         ? Number(value.raw.trim()) : null;
@@ -157,14 +168,14 @@ function parseScalarToken(token) {
 // Scan structured key/value pairs anywhere in normalized text. A pair is
 // structured when the key is quoted, or it follows { , or line-start, or
 // (flag keys only, historical behaviour) follows whitespace mid-prose.
-const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(success|ok|approved|completed|failed|status|verdict|result|outcome|state|error|exit[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:success|ok|approved|completed|failed|status|verdict|result|outcome|state|error|exit[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
+const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(success|ok|approved|completed|passed|succeeded|is[_-]?success|failed|status|verdict|result|outcome|state|error|exit[_ -]?code|return[_-]?code|error[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:success|ok|approved|completed|passed|succeeded|is[_-]?success|failed|status|verdict|result|outcome|state|error|exit[_ -]?code|return[_-]?code|error[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
 
 function scanPairs(normalized) {
   PAIR_RE.lastIndex = 0;
   let m;
   while ((m = PAIR_RE.exec(normalized)) !== null) {
     const [, prefix, quote, key, token] = m;
-    const k = key.toLowerCase();
+    const k = key.toLowerCase().replace(/[- ]/g, '_');
     // Strong = quoted key, brace/comma-adjacent, or line-anchored label
     // (only whitespace before it on its line). Weak = mid-prose flag key
     // or uppercase verdict label.
@@ -279,6 +290,17 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   const isExecutionMode = ['ops', 'code', 'builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
   if (isExecutionMode && /\b(?:cannot|unable to)\s+(?:directly\s+)?(?:execute|run)\s+(?:commands?|shell|terminal|scripts?)\b/i.test(prose)) {
     return { invalid: true, reason: 'simulated_execution' };
+  }
+
+  // Track-C round2 residual prose: anchored short failure statements
+  // only — "error - timeout", "Error: task failed", whole-output
+  // "Task failed." Discussion prose ("task failed earlier but now
+  // succeeds", "error - timeout handling is robust") stays valid
+  // because the tail must end the line / be a short qualifier.
+  if (/^\s*(?:error|failure|fatal)\s*[-\u2013\u2014:]\s*(?:timeout|timed out|task failed|task-failed)(?:\s+after\s+\S+)?\s*[.!]?\s*$/im.test(prose)
+    || /^\s*(?:the\s+)?task\s+(?:has\s+)?failed\s*[:\-\u2013\u2014]\s*\S[^\n]*$/im.test(prose)
+    || /^(?:the\s+)?task\s+(?:has\s+)?failed\s*[.!]?$/i.test(prose)) {
+    return { invalid: true, reason: 'provider_error' };
   }
 
   // Structured verdict table over the whole normalized output (fences and

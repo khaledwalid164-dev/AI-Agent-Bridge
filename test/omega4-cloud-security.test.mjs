@@ -847,9 +847,14 @@ test('issue 26: audit retention is transactionally capped at 1000 rows while tot
       rig.doInstance.recordHopTelemetry(null, `retention_${index}`, { status: 'ok' });
     }
     const retained = rig.db.prepare('SELECT COUNT(*) AS count FROM audit_events').get().count;
-    const totalEver = rig.db.prepare("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").get().value;
+    // F11 (track-C round2): bridge_metrics is a batched durable floor
+    // (persisted every 32 events); exact total_ever is the public
+    // contract via listAudits/status and MAX(seq) reconciliation.
+    const totalEverFloor = rig.db.prepare("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").get().value;
     assert.equal(retained, 1000);
-    assert.equal(totalEver, 1005);
+    assert.equal(rig.doInstance.listAudits({ limit: 1 }).total_ever, 1005);
+    assert.equal(rig.doInstance.status().audit_window.total_ever, 1005);
+    assert.equal(totalEverFloor, 992);
   } finally { rig.close(); }
 });
 

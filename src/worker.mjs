@@ -562,7 +562,7 @@ export class BridgeState extends OAuthState {
       CREATE TABLE IF NOT EXISTS scheduled_timers (kind TEXT NOT NULL, timer_key TEXT NOT NULL, due_ms INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, timer_key));
       CREATE INDEX IF NOT EXISTS idx_scheduled_timers_due_ms ON scheduled_timers (due_ms);
       INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
-      UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever';
+      UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever' AND value < COALESCE((SELECT MAX(seq) FROM audit_events), 0);
     `);
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);
@@ -614,7 +614,14 @@ export class BridgeState extends OAuthState {
     if (!profileCols.some(c => c.name === 'digest_next_attempt_at')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_next_attempt_at INTEGER');
     if (!profileCols.some(c => c.name === 'digest_failures')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_failures INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS client_profiles_digest ON client_profiles (digest_enabled, last_digest_at, digest_next_attempt_at)');
-    this.ctx.storage.sql.exec(`
+    // Track-C round2 quota: recreating the trigger on every DO
+    // construction is a rows-written cost per cold start. Recreate
+    // only when the stored definition lacks the round2 marker
+    // pattern (first construction after deploy, or fresh DB).
+    const triggerSql = this.ctx.storage.sql.exec(
+      "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_no_false_success_update'",
+    ).toArray()[0]?.sql || '';
+    if (!triggerSql.includes('"completed":false')) this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
@@ -728,6 +735,21 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error":[1-9]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":["%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": ["%'
+        -- Track-C round2 backstop parity with output-classifier:
+        -- completed/passed/succeeded/is_success false, failed true,
+        -- timeout verdicts, numeric error_code/return_code.
+        OR LOWER(NEW.result_json) LIKE '%"completed":false%' OR LOWER(NEW.result_json) LIKE '%"completed": false%'
+        OR LOWER(NEW.result_json) LIKE '%"passed":false%' OR LOWER(NEW.result_json) LIKE '%"passed": false%'
+        OR LOWER(NEW.result_json) LIKE '%"succeeded":false%' OR LOWER(NEW.result_json) LIKE '%"succeeded": false%'
+        OR LOWER(NEW.result_json) LIKE '%"is_success":false%' OR LOWER(NEW.result_json) LIKE '%"is_success": false%'
+        OR LOWER(NEW.result_json) LIKE '%"failed":true%' OR LOWER(NEW.result_json) LIKE '%"failed": true%'
+        OR LOWER(NEW.result_json) LIKE '%"status":"timeout"%' OR LOWER(NEW.result_json) LIKE '%"status": "timeout"%'
+        OR LOWER(NEW.result_json) LIKE '%"outcome":"timeout"%' OR LOWER(NEW.result_json) LIKE '%"state":"timeout"%'
+        OR LOWER(NEW.result_json) LIKE '%"outcome":"failure"%' OR LOWER(NEW.result_json) LIKE '%"state":"error"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error_code": [1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error_code":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"return_code": [1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"return_code":[1-9]*'
       )
       BEGIN
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');
@@ -1506,14 +1528,33 @@ export class BridgeState extends OAuthState {
     if (this._auditRowCount == null) {
       this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
     }
+    if (this._auditTotalEver == null) {
+      // F11: exact total lives in memory + MAX(seq) (seq is the rowid
+      // alias and trim deletes only the oldest rows, so MAX(seq) is
+      // monotonic); bridge_metrics is the durable floor for legacy
+      // gaps. Persisting it on every event cost a second rows-written
+      // per telemetry event.
+      const floor = this.ctx.storage.sql.exec(
+        "SELECT MAX(COALESCE((SELECT value FROM bridge_metrics WHERE name='audit_total_ever'), 0), COALESCE((SELECT MAX(seq) FROM audit_events), 0)) AS v",
+      ).toArray()[0]?.v ?? 0;
+      this._auditTotalEver = Math.max(Number(floor) || 0, this._auditRowCount);
+    }
     this.ctx.storage.sql.exec(
       'INSERT INTO audit_events (task_id, event_type, source, detail, recorded_at) VALUES (NULL, ?, ?, ?, ?)',
       event, source, detail, now,
     );
-    this.ctx.storage.sql.exec(
-      "INSERT INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 1) ON CONFLICT(name) DO UPDATE SET value = value + 1",
-    );
     this._auditRowCount += 1;
+    this._auditTotalEver += 1;
+    // F11 batch: persist the floor every 32 events. Between persists
+    // a DO eviction loses nothing exact: reconstruction reconciles
+    // bridge_metrics up to MAX(seq) (constructor) and status/list
+    // read max(in-memory, metrics, retained).
+    if (this._auditTotalEver % 32 === 0) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bridge_metrics(name, value) VALUES ('audit_total_ever', ?) ON CONFLICT(name) DO UPDATE SET value = MAX(value, excluded.value)",
+        this._auditTotalEver,
+      );
+    }
     const excess = this._auditRowCount - MAX_AUDIT_ROWS;
     if (excess > 0) {
       // Indexed PK B-tree head-trim keeps the rolling window exact without per-insert OFFSET scans.
@@ -2280,7 +2321,7 @@ export class BridgeState extends OAuthState {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM audit_events ${where}`, ...params).toArray()[0]?.total ?? 0;
-    const totalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? total;
+    const totalEver = Math.max(this._auditTotalEver ?? 0, this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? total);
     const rows = this.ctx.storage.sql.exec(
       `SELECT seq, event_type, source, detail, recorded_at FROM audit_events ${where} ORDER BY seq DESC LIMIT ? OFFSET ?`,
       ...params, safeLimit, safeOffset,
@@ -2665,7 +2706,7 @@ export class BridgeState extends OAuthState {
     if (!this._statusDetailCache || now - this._statusDetailCache.at >= 15_000) {
       const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, now - 86400000).toArray();
       const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
-      const auditTotalEver = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? null;
+      const auditTotalEver = Math.max(this._auditTotalEver ?? 0, this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? 0) || null;
       this._statusDetailCache = { at: now, email, audits, auditTotalEver };
     }
     const { email, audits } = this._statusDetailCache;
@@ -2748,6 +2789,12 @@ export class BridgeState extends OAuthState {
         key,
       ).toArray()[0];
       if (!row || ['succeeded', 'dead_letter', 'blocked'].includes(row.status)) return null; // N146: cannot fail terminal/blocked jobs
+      // Track-C round2: a job already in retry_wait has consumed this
+      // attempt's failure; a duplicate failJob (same lease holder
+      // retrying the call) must not burn another attempt toward
+      // dead_letter. Next claim moves it to running, where failing
+      // counts again.
+      if (row.status === 'retry_wait') return { updated: false, already_failed: true, attempts: row.attempts, status: row.status };
       const fenced = this._checkLeaseGenerationFence(row, options?.lease_generation ?? options?.leaseGeneration);
       if (fenced) return fenced;
       if (options?.lease_token !== undefined && options?.lease_token !== null && Number(options.lease_token) !== Number(row.lease_token)) {
