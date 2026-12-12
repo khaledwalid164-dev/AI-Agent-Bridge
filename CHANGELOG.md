@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-12 (evening)
+- Round9d parallel deep re-scan merged on `7954be5` (suite 708/697/0/11): classifier success_bool/not_ok/unsuccessful/retcode/errors_found/steps_failed/errno-names/SIG exit strings/HTTP-status-line, SQL-trigger parity (marker success_bool), redaction webhook-URL/Azure/CSRF/header-key/sshpass/curl-u shapes. Main-only; production pin unchanged `014b835`.
 - Pin `014b835` deployed (~18:25 EET, Version `49095077-704a-4e60-8e25-b386f163c9ae`); DO rows-read quota exhausted until reset 2026-12-13 02:00 EET. Notion webhook delivery paused since 11:11 EET.
 - Full-audit code fixes F1–F10 (`f17c7a7`): daemon shared-secret scope narrowed to `mcp:read`/`mcp:write` (`bridge:control` master/OAuth only), random lease token, mesh model allowlist (`*_MODEL` outside allowlist fails), classifier guards, Telegram claim release, quota coalescing.
 - CI fixes (`164aad8`, suite 646/635/0/11): result POST bounded retry, gitleaks allowlist narrowing, dependabot, aggregate-gate doc regenerated (required checks `ci` + `evals` + `guardian`; workflow patch on Issue #162 comment 7655918619, branch protection not yet enabled).

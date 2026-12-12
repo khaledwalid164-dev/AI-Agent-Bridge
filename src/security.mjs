@@ -55,7 +55,8 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bphc_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9b PostHog project key
     .replace(/\bxkeysib-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round9b Brevo
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[0-9a-f]{32}@/gi, '$1[REDACTED]@') // round9b Sentry-DSN-style key userinfo
-    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\s,;]+/gi, 'Authorization: [REDACTED]')
+    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
+    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\bnvapi-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
@@ -66,6 +67,14 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
     .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+  text = text
+    .replace(/\bhttps:\/\/hooks\.slack\.com\/services\/[^\s"'<>]+/gi, 'https://hooks.slack.com/services/[REDACTED]') // round9 Slack webhook URL
+    .replace(/\bhttps:\/\/(?:discord(?:app)?\.com)\/api\/webhooks\/[^\s"'<>]+/gi, 'https://discord.com/api/webhooks/[REDACTED]') // round9 Discord webhook URL
+    .replace(/\b(AccountKey|SharedAccessKey|SharedAccessSignature)(\s*=\s*)[^;\s]+/gi, '$1$2[REDACTED]') // round9 Azure conn string
+    .replace(/\b(csrftoken|csrf_token|xsrf_token|_csrf)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]') // round9 CSRF token
+    .replace(/\b(x-api-key|x-auth-token|api-key)(\s*:\s*)[^\s,;]+/gi, '$1$2[REDACTED]') // round9 header keys
+    .replace(/\bsshpass\s+-p\s+\S+/gi, 'sshpass -p [REDACTED]') // round9 sshpass
+    .replace(/(\bcurl\b[^\n]*?\s-(?:u|-user)\s+[^:\s]+:)[^\s]+/gi, '$1[REDACTED]'); // round9 curl -u user:pass
   // Round8b: generic credential parameter names, long values only.
   text = text.replace(/\b(sig|signature|auth|key|session(?:[_-]?id)?)(["']?\s*[=:]\s*["']?)[^\s,;}"'&]{12,}/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
