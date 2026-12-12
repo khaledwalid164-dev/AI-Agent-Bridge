@@ -238,6 +238,9 @@ export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFe
     url.searchParams.set('per-page', '3');
     url.searchParams.set('select', 'title,publication_year,doi,open_access');
     // N139: API key in a header, never in the URL query string.
+    // Bearer shape verified against OpenAlex docs (help.openalex.org/
+    // api/authentication: api_key param OR Authorization: Bearer,
+    // identical). Fail-closed to '' on any non-OK response.
     const response = await fetchImpl(url.toString(), { method: 'GET', redirect: 'manual', headers: { authorization: `Bearer ${env.OPENALEX_API_KEY.trim()}` }, signal: AbortSignal.timeout(6000) });
     if (!response?.ok) return '';
     const data = JSON.parse(new TextDecoder().decode(await safeResponseBytes(response, 256 * 1024)));

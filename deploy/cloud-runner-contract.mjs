@@ -5,7 +5,7 @@ export function validateRunnerEnvironment(env) {
   if (!env.TASK_TEXT?.trim()) throw new Error('Task text is required');
   if (Buffer.byteLength(env.TASK_TEXT) > 32768) throw new Error('Task exceeds 32 KiB');
   if (env.GITHUB_EVENT_NAME === 'repository_dispatch') {
-    if (!env.BRIDGE_SECRET || !/^[A-Za-z0-9._~+\/-]+=*$/.test(env.BRIDGE_SECRET)) {
+    if (!env.CF_WEBHOOK_SHARED_SECRET || !/^[A-Za-z0-9._~+\/-]+=*$/.test(env.CF_WEBHOOK_SHARED_SECRET)) {
       throw new Error('CF_WEBHOOK_SHARED_SECRET must contain a valid ASCII bearer credential; securely rebind the Actions secret from the vault');
     }
     if (!env.JOB_KEY?.trim() || !Number.isSafeInteger(Number(env.LEASE_TOKEN)) || Number(env.LEASE_TOKEN) < 1) throw new Error('Bridge job key or positive lease token is missing');

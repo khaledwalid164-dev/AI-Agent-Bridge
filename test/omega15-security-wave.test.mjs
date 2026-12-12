@@ -206,6 +206,13 @@ test('panic anchor: quoted mid-sentence panic is valid JS+SQL; line-start panic 
   assert.throws(() => succeed('panic-newline'), /FALSE_SUCCESS_REJECTED/);
   insert('panic-newline-space', 'summary line\n  panic: runtime error');
   assert.throws(() => succeed('panic-newline-space'), /FALSE_SUCCESS_REJECTED/);
+  // deep-exam widening: arbitrary indent after newline (SQL backstop)
+  insert('panic-deep-indent', 'summary line\n      panic: runtime error');
+  assert.throws(() => succeed('panic-deep-indent'), /FALSE_SUCCESS_REJECTED/);
+  insert('panic-tab-mix', 'summary line\n \t  panic: runtime error');
+  assert.throws(() => succeed('panic-tab-mix'), /FALSE_SUCCESS_REJECTED/);
+  insert('panic-quoted-later-line', 'first line\nhe said panic: was the crash, fixed it');
+  succeed('panic-quoted-later-line'); // mid-sentence on a later line stays valid
   // end-to-end through completeJob: quoted panic completes
   f.state.setControlMode('RUNNING');
   await f.state.dispatchEvent('panic-e2e', 'test', { task: 't' }, { mode: 'router', task: 't' });

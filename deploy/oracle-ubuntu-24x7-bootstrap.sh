@@ -49,5 +49,5 @@ if [ -s "$HOME/ai-workspace/bridge.env" ]; then
   sudo systemctl start ai-agent-bridge
   echo "Bridge service started; verify status with systemctl status ai-agent-bridge."
 else
-  echo "Bridge service installed but not started. Add BRIDGE_SECRET to $HOME/ai-workspace/bridge.env and start it."
+  echo "Bridge service installed but not started. Add BRIDGE_DAEMON_SECRET to $HOME/ai-workspace/bridge.env and start it."
 fi

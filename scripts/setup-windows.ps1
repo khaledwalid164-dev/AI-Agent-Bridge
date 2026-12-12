@@ -107,7 +107,7 @@ if (-not $nodeExe) {
   $quotedNode = $nodeExe.Replace("'", "''")
   $quotedDaemon = $daemonScript.Replace("'", "''")
   $quotedWorkspace = $WorkspaceRoot.Replace("'", "''")
-  $cmd = "`$env:AI_BRIDGE_WORKSPACE = '$quotedWorkspace'; . '$quotedLoader' -Name 'BRIDGE_MASTER_TOKEN' -AsEnv; `$env:BRIDGE_SECRET = `$env:BRIDGE_MASTER_TOKEN; & '$quotedNode' '$quotedDaemon'"
+  $cmd = "`$env:AI_BRIDGE_WORKSPACE = '$quotedWorkspace'; . '$quotedLoader' -Name 'BRIDGE_DAEMON_SECRET' -AsEnv; & '$quotedNode' '$quotedDaemon'"
   $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $repoRoot
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
   try {

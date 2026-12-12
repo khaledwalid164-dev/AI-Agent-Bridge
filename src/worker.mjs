@@ -693,6 +693,14 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%' || CHAR(10) || 'panic:%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%' || CHAR(10) || ' panic:%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%' || CHAR(10) || '  panic:%'
+        -- Deep-exam widening: arbitrary indent (>2 spaces / tab mixes)
+        -- after a newline. Whitespace runs are collapsed (tab->space,
+        -- '  '->' ' x6, covers 64+ spaces) before the anchored match,
+        -- so quoted mid-sentence panic: still cannot match: it is
+        -- never immediately after a newline+indent or string start.
+        OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)), CHAR(9), ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ') LIKE '%' || CHAR(10) || ' panic:%'
+        OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(NEW.result_json), '\\t', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ') LIKE '%\\n panic:%'
+        OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(NEW.result_json), '\\t', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ') LIKE '" panic:%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"success":0%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"success": 0%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved":0%'
@@ -1360,8 +1368,15 @@ export class BridgeState extends OAuthState {
 
     const values = [preferredName, preferredModel, firstUseNotifiedAt, onboardingStage, digestEnabled, digestCadenceHours, timezoneOffsetMin, lastDigestAt];
     this.ctx.storage.sql.exec('INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,digest_enabled,digest_cadence_hours,timezone_offset_min,last_digest_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET preferred_name=excluded.preferred_name,preferred_model=excluded.preferred_model,first_use_notified_at=excluded.first_use_notified_at,onboarding_stage=excluded.onboarding_stage,digest_enabled=excluded.digest_enabled,digest_cadence_hours=excluded.digest_cadence_hours,timezone_offset_min=excluded.timezone_offset_min,last_digest_at=excluded.last_digest_at,updated_at=excluded.updated_at', userId, chatId, ...values, now);
-    // N141: digest_enabled/cadence/last_digest_at changed eligibility.
-    this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
+    // N141 + deep-exam coalesce: reconcile only when a digest-relevant
+    // field actually changed (or the profile is new). A name/model/
+    // onboarding-only upsert cannot move eligibility or the deadline,
+    // so it must not pay the full reconcileAlarm MIN() sweep.
+    const digestChanged = !current
+      || Number(current.digest_enabled ?? 1) !== digestEnabled
+      || Number(current.digest_cadence_hours ?? 24) !== digestCadenceHours
+      || (current.last_digest_at ?? null) !== lastDigestAt;
+    if (digestChanged) this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
     return this.getClientProfile(userId, chatId);
   }
 

@@ -5,7 +5,7 @@ import { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult, bound
 import { createStandaloneMcpA2aHandler, dispatchGitHubCloudRunner, executeAntigravityCloud } from '../src/antigravity-adapter.mjs';
 import { deliverReplyTarget } from '../src/ingress.mjs';
 
-const fixture = { TARGET_AGENT: 'chemeng-cloud', TASK_TEXT: 'fixture', GITHUB_EVENT_NAME: 'repository_dispatch', BRIDGE_SECRET: 'fixture-bearer', JOB_KEY: 'job-1', LEASE_TOKEN: '1' };
+const fixture = { TARGET_AGENT: 'chemeng-cloud', TASK_TEXT: 'fixture', GITHUB_EVENT_NAME: 'repository_dispatch', CF_WEBHOOK_SHARED_SECRET: 'fixture-bearer', JOB_KEY: 'job-1', LEASE_TOKEN: '1' };
 
 test('GitHub dispatch produces an accepted runner contract and requires HTTP 204', async () => {
   const env = { GITHUB_DISPATCH_TOKEN: 'fixture', GITHUB_REPO: 'owner/repo' };
@@ -83,7 +83,7 @@ test('Linear replies require GraphQL mutation success and provider replies disal
 test('cloud runner rejects non-ASCII credentials without exposing their contents', () => {
   assert.deepEqual(validateRunnerEnvironment(fixture), { target: 'chemeng-cloud', bridgeJob: true });
   const privateValue = 'fixture-م-secret';
-  assert.throws(() => validateRunnerEnvironment({ ...fixture, BRIDGE_SECRET: privateValue }), e => /ASCII bearer/.test(e.message) && !e.message.includes(privateValue));
+  assert.throws(() => validateRunnerEnvironment({ ...fixture, CF_WEBHOOK_SHARED_SECRET: privateValue }), e => /ASCII bearer/.test(e.message) && !e.message.includes(privateValue));
   for (const lease of ['0', '-1', 'NaN', '1.5']) assert.throws(() => validateRunnerEnvironment({ ...fixture, LEASE_TOKEN: lease }), /lease/);
   assert.throws(() => validateRunnerEnvironment({ ...fixture, TARGET_AGENT: 'unknown' }), /Unsupported/);
 });
