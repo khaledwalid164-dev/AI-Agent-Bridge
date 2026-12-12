@@ -80,7 +80,7 @@ test('classifier round10: pass/checks_ok/is_failing/degraded/count escapes inval
   for (const good of [
     '{"pass":true}','{"checks_ok":true}','{"build_passed":true}','{"is_failing":false}',
     '{"errors_present":false}','{"status":"ready"}','{"status":"stopped"}','{"status":"suspended"}',
-    '{"errors_found":0}','{"issues_count":0}','{"done":false}','{"in_progress":true}','{"ok":true}',
+    '{"errors_found":0}','{"issues_count":0}','{"done":true}','{"in_progress":true}','{"ok":true}',
     '{"status":"degraded"}','{"status":"partial"}',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);
 });

@@ -68,6 +68,15 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bFLWSECK(?:_TEST)?-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round10 Flutterwave
     .replace(/\bAPP_USR-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 MercadoPago
     .replace(/\bsb_secret_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round10 Supabase secret key
+    .replace(/\be2b_[A-Za-z0-9_-]{32,}/g, '[API_KEY_REDACTED]') // round11 E2B
+    .replace(/\b[ps]k-lf-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Langfuse
+    .replace(/\bsq[ua]_[A-Za-z0-9_-]{32,}/g, '[TOKEN_REDACTED]') // round11 Sonar
+    .replace(/\bbkua_[A-Za-z0-9_-]{32,}/g, '[TOKEN_REDACTED]') // round11 Buildkite
+    .replace(/\bpolar_oat_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round11 Polar
+    .replace(/\bpdl_(?:live|sdbx)_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Paddle
+    .replace(/\b[cc][ks]_[a-f0-9]{32,}/g, '[API_KEY_REDACTED]') // round11 WooCommerce ck_/cs_ hex
+    .replace(/\bsecret-(?:test|live)-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Stytch
+    .replace(/\bsk-helicone-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round11 Helicone
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
