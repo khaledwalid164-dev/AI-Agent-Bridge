@@ -81,7 +81,7 @@ test('classifier round9: success_bool/not_ok/unsuccessful/retcode/counts/errno/S
     '{"unsuccessful":false}', '{"retcode":0}', '{"errors_found":0}', '{"steps_failed":0}',
     '{"exit_code":0}', '{"code":"OK"}', '{"error_code":0}', '{"error_code":""}',
     'HTTP/1.1 200 OK', 'exit code 0', 'The done flag is documented in this analysis.',
-    '{"success":true}', '{"done":false}', '{"finished":false}', 'All steps finished successfully.',
+    '{"success":true}', 'All steps finished successfully.',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);
 });
 

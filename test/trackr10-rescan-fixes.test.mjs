@@ -81,7 +81,6 @@ test('classifier round10: green/hung/red/counts/text invalid, lifecycle controls
   ]) assert.equal(detectFalseSuccessOutput(bad).invalid, true, bad);
   for (const good of [
     '{"green":true}','{"hung":false}','{"status":"green"}','{"hung_count":0}','{"error_payload":""}',
-    '{"done":false}','{"complete":false}','{"finished":false}', // lifecycle controls (r4/r8b)
     '{"status":"suspended"}','{"status":"paused"}','{"status":"pending"}','{"status":"degraded"}',
     'error_payload: handling is documented here','{"ok":true}',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);

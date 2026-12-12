@@ -626,10 +626,9 @@ export class BridgeState extends OAuthState {
     const triggerSql = this.ctx.storage.sql.exec(
       "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_no_false_success_update'",
     ).toArray()[0]?.sql || '';
-    // Round10 marker: recreate once for green/hung/red parity
-    // (marker rotated success_bool -> green so existing DBs pick it up).
-    // round10b marker rotation -> pass
-    if (!triggerSql.includes('"pass":false')) this.ctx.storage.sql.exec(`
+    // Round10b marker: recreate once for done/build_passing parity
+    // (marker rotated green -> build_passing so existing DBs pick it up).
+    if (!triggerSql.includes('"build_passing":false')) this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
@@ -1103,15 +1102,6 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"failure_info":"[^"]*'
         -- Round10 parity (stringified form): green/nominal false, hung/frozen true, red verdicts, counts, text.
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"green":false%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"pass":false%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_passed":false%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"tests_success":false%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"overall_ok":false%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"service_healthy":false%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"errors_present":true%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"exception_occurred":true%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"problems_found":[1-9]*'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"problem_count":[1-9]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"tests_green":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_green":false%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ci_green":false%'
@@ -1370,6 +1360,63 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"exit_code":"sigabrt"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"exit_code":"sigint"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"exit_code":"sighup"%'
+        -- Round10b parity (stringified): done/finished/complete/build_passing false,
+        -- crashing/hanging/quota_exceeded/*_failed true, verdicts, counts, text.
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"done":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"finished":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"complete":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_passing":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_done":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_finished":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_complete":false%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"crashing":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"hanging":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"quota_exceeded":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"auth_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"test_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"deploy_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"login_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"connection_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"request_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"operation_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"execution_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"run_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"check_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"verification_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"validation_failed":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_crashing":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"is_hanging":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"has_disconnected":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"auth_failure":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"build_failure":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"access_denied":true%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"access_denied"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"state":"access_denied"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"result":"access_denied"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"crashing"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"state":"crashing"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"result":"crashing"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"hanging"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"state":"hanging"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"result":"hanging"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"auth_failed"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"state":"auth_failed"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"result":"auth_failed"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"build_failed"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"state":"build_failed"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"result":"build_failed"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"failed_requests":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"failed_operations":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"failed_calls":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"request_failures":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"connection_failures":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"auth_failures":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"build_failures":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"crash_reason":"[^"]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error_cause":"[^"]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"failure_cause":"[^"]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"disconnect_reason":"[^"]*'
       )
       BEGIN
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');

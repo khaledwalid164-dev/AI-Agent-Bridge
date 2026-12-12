@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-12 (evening)
+- Round10b deep re-scan on `d2c623a` (suite 713/702/0/11): classifier done/finished/complete/build_passing:false (supersedes lifecycle controls), crashing/hanging/quota_exceeded/auth_failed/build_failed + *_failed kin:true, access_denied/crashing/hanging verdicts, failed_requests counts, crash_reason/error_cause text; PAIR_RE+XML+SQL parity (marker build_passing); status degraded/partial stay valid. Main-only; production pin unchanged `014b835`.
 - Round9d parallel deep re-scan merged on `7954be5` (suite 708/697/0/11): classifier success_bool/not_ok/unsuccessful/retcode/errors_found/steps_failed/errno-names/SIG exit strings/HTTP-status-line, SQL-trigger parity (marker success_bool), redaction webhook-URL/Azure/CSRF/header-key/sshpass/curl-u shapes. Main-only; production pin unchanged `014b835`.
 - Pin `014b835` deployed (~18:25 EET, Version `49095077-704a-4e60-8e25-b386f163c9ae`); DO rows-read quota exhausted until reset 2026-12-13 02:00 EET. Notion webhook delivery paused since 11:11 EET.
 - Full-audit code fixes F1–F10 (`f17c7a7`): daemon shared-secret scope narrowed to `mcp:read`/`mcp:write` (`bridge:control` master/OAuth only), random lease token, mesh model allowlist (`*_MODEL` outside allowlist fails), classifier guards, Telegram claim release, quota coalescing.

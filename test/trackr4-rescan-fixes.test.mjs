@@ -93,7 +93,6 @@ test('classifier trackr4: structured escapes invalid, controls valid', () => {
     'error_text: handling is covered',
     'failure_reason: timeout handling is documented',
     '{"note":"the meeting starts at 10:30"}',
-    '{"done":false}',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);
 });
 

@@ -102,7 +102,6 @@ test('classifier round5: structured escapes invalid, controls valid', () => {
     'The health check design: health: unhealthy handling is documented here in detail.',
     'conclusion: failure modes are analysed in this report at length here.',
     'error_description: handling is covered in the docs',
-    '{"done":false}',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);
 });
 

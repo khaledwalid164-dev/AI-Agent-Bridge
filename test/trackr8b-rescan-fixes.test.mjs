@@ -84,7 +84,7 @@ test('classifier round8b: valid/accepted/resolved/any_failed/degraded escapes in
     '{"resolved":true}','{"operational":true}','{"working":true}','{"up":true}',
     '{"reachable":true}','{"verified":true}','{"any_failed":false}','{"degraded":false}',
     '{"partial":false}','{"incomplete":false}','{"truncated":false}','{"timeout":30}',
-    '{"timeout":false}','{"missing":false}','{"stale":false}','{"ok":true}','{"done":false}','{"complete":false}','{"finished":false}',
+    '{"timeout":false}','{"missing":false}','{"stale":false}','{"ok":true}',
   ]) assert.equal(detectFalseSuccessOutput(good).invalid, false, good);
 });
 
