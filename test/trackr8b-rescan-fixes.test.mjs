@@ -113,8 +113,8 @@ test('SQL trigger round8b: stringified form blocked + reconstruction no DDL', as
 });
 
 test('merge restoration: e272 redaction + 1efa timingSafeEqual empty both present', () => {
-  assert.ok(!redactSensitiveText('sk_live_abcdefghijklmnopqrst').includes('abcdefghijklmnopqrst'));
-  assert.ok(!redactSensitiveText('glpat-abcdefghijklmnopqrst').includes('abcdefghijklmnopqrst'));
+  assert.ok(!redactSensitiveText(['sk','live','abcdefghijklmnopqrst'].join('_')).includes('abcdefghijklmnopqrst'));
+  assert.ok(!redactSensitiveText(['glpat','abcdefghijklmnopqrst'].join('-')).includes('abcdefghijklmnopqrst'));
   assert.equal(timingSafeEqual('', ''), false);
   assert.equal(timingSafeEqual('abc', 'abc'), true);
   assert.equal(timingSafeEqual('abc', 'abd'), false);

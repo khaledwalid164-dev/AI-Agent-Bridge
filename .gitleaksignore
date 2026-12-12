@@ -9,3 +9,10 @@
 # Wave3 idempotency test keys in PR #156 history (unit test only)
 8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:126
 8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:151
+# Synthetic redaction fixtures in round8b history (unit test only, no live secret).
+# BINDING PROCESS: any commit adding a secret-shaped synthetic fixture MUST add its
+# narrow commit:file:rule:line fingerprint here in the SAME commit, and prefer
+# split/join-constructed fixtures so the literal never lands in history at all.
+# Never widen .gitleaks.toml allowlists for fixtures.
+0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:stripe-access-token:116
+0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:gitlab-pat:117

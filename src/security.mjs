@@ -10,7 +10,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
   text = text
     .replace(PEM_KEY_RE, '[PRIVATE_KEY_REDACTED]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+/gi, '$1 [REDACTED]')
-    .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
+    .replace(/\b(?:xapp|xoxe(?:\.xoxp)?|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]') // round9b xoxe config token
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\b(?:xai-|r8_|hf_|pplx-)[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // N149
@@ -19,7 +19,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round7 GitLab
     .replace(/\bpypi-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round7 PyPI
     .replace(/\bnpm_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round7 npm
-    .replace(/\bdop_v1_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round7 DigitalOcean
+    .replace(/\bdo[opr]_v1_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round9b DigitalOcean dop/doo/dor // round7
     .replace(/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 SendGrid
     .replace(/\b(?:shpat|shppa|shpss|shpca)_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Shopify
     .replace(/\bsq0(?:atp|csp)-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Square
@@ -52,6 +52,9 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bCFPAT-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 Contentful
     .replace(/\bgldt-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9 GitLab deploy token
     .replace(/\b(connection[_-]?string|dsn)(["']?\s*[=:]\s*["']?)[^\s"']+/gi, '$1$2[REDACTED]') // round9 whole-value connection string
+    .replace(/\bphc_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round9b PostHog project key
+    .replace(/\bxkeysib-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round9b Brevo
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[0-9a-f]{32}@/gi, '$1[REDACTED]@') // round9b Sentry-DSN-style key userinfo
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\s,;]+/gi, 'Authorization: [REDACTED]')
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
