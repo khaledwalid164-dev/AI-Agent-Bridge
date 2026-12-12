@@ -1302,10 +1302,11 @@ test('Edge audit hardening: SSRF/redaction, OAuthState telemetry+alarm+revoke, c
     assert.equal(nonStrComplete.invalid_success, true);
     assert.equal(nonStrComplete.reason, 'non_string_output');
 
+    // OMEGA-15 N131: {"error":""} is success-shaped — empty error must not
+    // be rejected as a false success (former empty_error_field FP).
     const cEmptyErr = rig.doInstance.completeJob('non-str-1', { ok: true, output: '{"error":""}', provider: 'codex', lease_token: cNonStr.lease_token });
-    assert.equal(cEmptyErr.updated, false);
-    assert.equal(cEmptyErr.invalid_success, true);
-    assert.equal(cEmptyErr.reason, 'empty_error_field');
+    assert.equal(cEmptyErr.updated, true);
+    assert.equal(cEmptyErr.status, 'succeeded');
   } finally {
     globalThis.fetch = origFetch;
     oauthRig.close();

@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
+import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
@@ -20,11 +21,19 @@ const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
 export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^\s*CRITICAL(?:[_ -]+)FAILURE\s*:|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b/im;
 const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|local execution helper exited|before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
 
-function assertValidOutput(providerName, stdout, stderr = '') {
+// N132 parity: router validates with the same shared classifier as
+// cloud/worker/daemon — no router-only shape list.
+export function assertValidOutput(providerName, stdout, stderr = '') {
   const out = String(stdout ?? '').trim();
   const err = String(stderr ?? '').trim();
   if (RUNTIME_FAILURE_RE.test(out)) {
     throw new Error(`${providerName} runtime error: ${out.slice(0, 300)}`);
+  }
+  if (out) {
+    const verdict = detectFalseSuccessOutput(out);
+    if (verdict.invalid) {
+      throw new Error(`${providerName} false-success output (${verdict.reason}): ${out.slice(0, 300)}`);
+    }
   }
   if (!out && STDERR_FAILURE_RE.test(err)) {
     throw new Error(`${providerName} runtime error: ${err.slice(0, 300)}`);

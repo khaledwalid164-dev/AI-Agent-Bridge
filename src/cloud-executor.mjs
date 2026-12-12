@@ -55,164 +55,14 @@ export const VALID_TARGET_AGENTS = Object.freeze([...new Set([
   ...CLOUD_ONLY_TARGET_AGENTS
 ])]);
 
-export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
-
-export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bCould not find ['"`][^'"`\n]+['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*|\b[A-Za-z]*Error\s*\[ERR_[A-Z_]+\]|\bnode:internal\/[a-z_]+\/[a-z_]+:\d+/im;
-// Hypothetical/simulated execution framing (OMEGA-11 errtrigger escape,
-// OMEGA-12 shape-5): describing what output *would* be instead of running.
-export const HYPOTHETICAL_EXECUTION_RE = /\bwhen (?:you )?(?:running|run)\b[^.\n]{0,160}\boutput (?:is|would be) as follows\b|\breturns the following exact output\b|\bthe output (?:would be|is as follows)\b[^.\n]{0,80}\b(?:error|does not exist|not found)\b|\bline numbers?\b[^.\n]{0,60}\bmay vary\b[^.\n]{0,60}\bversion\b/i;
-export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im;
-export const ERROR_TRIGGER_RE = /^\s*(?:\[\s*)?(?:err(?:or)?[ _-]?trigger|trigger[ _-]?error|false[ _-]?(?:success|error)[ _-]?trigger)(?:\s*\])?(?:\s*[:=-]|\s+|$)/im;
-
-function errorTriggerInProse(text) {
-  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
-  if (!prose) return false;
-  if (prose.length > 600) return false;
-  return ERROR_TRIGGER_RE.test(prose);
-}
-const PI_AI_ERROR_MARKER_RE = /(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)/i;
-const SENTINEL_FAILURE_RE = /(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$)))/i;
-export const SIMULATED_EXECUTION_RE = /\b(?:simulated|simulating)\s+(?:command\s+)?(?:execution|output|run)\b|\b(?:here is|this is)\s+(?:a\s+)?simulated\s+(?:execution|output|command run)\b|\bsimulated\s+(?:command\s+)?output\s*:|\b(?:cannot|unable to)\s+(?:actually\s+)?(?:run|execute)\s+(?:commands?|shell|terminal|scripts?)[^.\n]*,?\s+(?:so|here|i am simulating)\b/i;
-export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to))\s+(?:complete|fulfill|perform|execute|run|access|assist)/i;
-export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+(?:i\s+)?(?:cannot|can't|am unable to|do not have the ability to))\s+(?:execute|run|perform|access)\s+(?:commands?|scripts?|code|tools?|terminal|system)|\bi\s+(?:do not|don't)\s+have (?:the (?:ability|capability) to|access to)\s+(?:execute|run|perform)\s+(?:commands?|scripts?|code|terminal|shell))\b/i;
-
-function explicitErrorIndicatorInProse(text) {
-  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
-  return EXPLICIT_ERROR_INDICATOR_RE.test(prose);
-}
-
-export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bENOENT:\s*no such file or directory\b|(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured|(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$))))/i;
-
-function isFalseLikeFlag(val) {
-  return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
-}
-
-export function detectFalseSuccessOutput(output, { mode = null } = {}) {
-  // Cloud fallbacks wrap provider output for provenance. Classification must see
-  // the provider payload too; a prefix must never turn a rejected review into success.
-  const text = String(output ?? '').replace(/^(?:\s*\[Cloud fallback:[^\]]*\]\s*)+/i, '');
-  const visible = text.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0\s]/g, '');
-  if (!visible) return { invalid: true, reason: 'empty_output' };
-  if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
-  if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
-  if (explicitErrorIndicatorInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
-  if (errorTriggerInProse(text)) return { invalid: true, reason: 'explicit_error_indicator' };
-  const prose = text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
-  if (SENTINEL_FAILURE_RE.test(prose)) return { invalid: true, reason: 'runtime_error_in_output' };
-  if (PI_AI_ERROR_MARKER_RE.test(prose) && !/"error"\s*:/i.test(prose)) {
-    return { invalid: true, reason: 'explicit_error_indicator' };
-  }
-  if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
-    return { invalid: true, reason: 'model_refusal' };
-  }
-  if (SIMULATED_EXECUTION_RE.test(prose)) {
-    return { invalid: true, reason: 'simulated_execution' };
-  }
-  if (HYPOTHETICAL_EXECUTION_RE.test(text)) {
-    return { invalid: true, reason: 'simulated_execution' };
-  }
-  // Embedded error envelope anywhere (unfenced prose JSON included):
-  // shape must not matter, same as success:false above.
-  if (/"error"\s*:\s*"(?!\s*")[^"]+"/i.test(text) || /"error"\s*:\s*\{[^}]*"(?:message|code)"\s*:/i.test(text)) {
-    return { invalid: true, reason: 'provider_error' };
-  }
-  const isExecutionMode = ['ops', 'code', 'builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
-  if (isExecutionMode && /\b(?:cannot|unable to)\s+(?:directly\s+)?(?:execute|run)\s+(?:commands?|shell|terminal|scripts?)\b/i.test(prose)) {
-    return { invalid: true, reason: 'simulated_execution' };
-  }
-  // Text and fenced/prose output are common from model runners. Check semantic
-  // rejection markers anywhere, while avoiding matching ordinary words.
-  if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(text)) {
-    return { invalid: true, reason: 'rejected_or_not_ok' };
-  }
-  if (/"(?:approved|ok)"\s*:\s*false\b/i.test(text) || /"(?:approved|ok)"\s*:\s*"false"/i.test(text)) {
-    return { invalid: true, reason: 'rejected_or_not_ok' };
-  }
-  if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(text)) {
-    return { invalid: true, reason: 'nonzero_exit_code' };
-  }
-  // N118: no label exemption — an "Example response:" prefix must not
-  // bypass the fenced scan; labelled error payloads are still failures.
-  {
-    const fencedRegex = /```(?:[a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
-    let match;
-    while ((match = fencedRegex.exec(text)) !== null) {
-      const block = match[1];
-      const blockTrimmed = block.trim();
-      if (!blockTrimmed) continue;
-      try {
-        const parsedBlock = JSON.parse(blockTrimmed);
-        if (parsedBlock && typeof parsedBlock === 'object') {
-          const bci = Object.fromEntries(Object.entries(parsedBlock).map(([k, v]) => [k.toLowerCase(), v]));
-          if (isFalseLikeFlag(bci.approved) || isFalseLikeFlag(bci.ok) || isFalseLikeFlag(bci.success)) {
-            return { invalid: true, reason: 'rejected_or_not_ok' };
-          }
-          if (bci.error != null && bci.error !== false && String(bci.error).trim() !== '') {
-            return { invalid: true, reason: 'provider_error' };
-          }
-          if (typeof bci.exit_code === 'number' && bci.exit_code !== 0) {
-            return { invalid: true, reason: 'nonzero_exit_code' };
-          }
-          const bVerdict = String(bci.verdict ?? bci.status ?? '').toLowerCase();
-          if (['rejected', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled'].includes(bVerdict)) {
-            return { invalid: true, reason: `verdict_${bVerdict}` };
-          }
-        }
-      } catch {}
-      if (/(?:^|[,\s{])"?success"?\s*:\s*(?:false\b|"false")\s*(?:[.,;\r\n}\]]|$)/i.test(block)) {
-        return { invalid: true, reason: 'rejected_or_not_ok' };
-      }
-      if (/"(?:approved|ok)"\s*:\s*false\b/i.test(block) || /"(?:approved|ok)"\s*:\s*"false"/i.test(block)) {
-        return { invalid: true, reason: 'rejected_or_not_ok' };
-      }
-      if (/"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(block)) {
-        return { invalid: true, reason: 'nonzero_exit_code' };
-      }
-      if (/\b(?:VERDICT|STATUS)\s*:\s*(?:REJECTED|FAILED|FAILURE|ERROR)\b/i.test(block)) {
-        return { invalid: true, reason: 'review_rejected' };
-      }
-      if (HELPER_FAILURE_RE.test(block)) {
-        return { invalid: true, reason: 'helper_failure' };
-      }
-      if (PROSE_RUNTIME_FAILURE_RE.test(block)) {
-        return { invalid: true, reason: 'runtime_error_in_output' };
-      }
-      // N118 refinement (Instinct, 2026-12-12): ERROR_CODE is scanned in
-      // prose only — a quoted example inside a fenced block must not fail a
-      // valid answer, unless the block IS the whole answer (no prose).
-      // CRITICAL_FAILURE stays a failure marker anywhere.
-      if (ERROR_TRIGGER_RE.test(block)
-        || /^\s*CRITICAL_FAILURE\s*:\s*\S/im.test(block)
-        || (!prose && EXPLICIT_ERROR_INDICATOR_RE.test(block))) {
-        return { invalid: true, reason: 'explicit_error_indicator' };
-      }
-    }
-  }
-  if (/\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(text)) {
-    return { invalid: true, reason: 'review_rejected' };
-  }
-  try {
-    const fenced = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
-    const parsed = JSON.parse(fenced?.[1] ?? text);
-    if (parsed === null || parsed === '') return { invalid: true, reason: 'empty_json_output' };
-    if (Array.isArray(parsed)) {
-      if (parsed.length === 0) return { invalid: true, reason: 'empty_json_output' };
-    } else if (typeof parsed === 'object') {
-      const entries = Object.entries(parsed);
-      if (entries.length === 0) return { invalid: true, reason: 'empty_json_output' };
-      const ci = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
-      if (isFalseLikeFlag(ci.success)) return { invalid: true, reason: 'rejected_or_not_ok' };
-      if (isFalseLikeFlag(ci.approved) || isFalseLikeFlag(ci.ok)) return { invalid: true, reason: 'rejected_or_not_ok' };
-      if (ci.error != null && ci.error !== false && String(ci.error).trim() !== '') return { invalid: true, reason: 'provider_error' };
-      if (typeof ci.exit_code === 'number' && ci.exit_code !== 0) return { invalid: true, reason: 'nonzero_exit_code' };
-      const verdict = String(ci.verdict ?? ci.status ?? '').toLowerCase();
-      if (['rejected', 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled'].includes(verdict)) {
-        return { invalid: true, reason: `verdict_${verdict}` };
-      }
-    }
-  } catch {}
-  return { invalid: false };
-}
+// False-success classification lives in the shared structured classifier
+// (OMEGA-15 N131/N132); re-exported here for existing importers.
+export {
+  detectFalseSuccessOutput, HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE,
+  HYPOTHETICAL_EXECUTION_RE, EXPLICIT_ERROR_INDICATOR_RE, ERROR_TRIGGER_RE,
+  SIMULATED_EXECUTION_RE, MODEL_REFUSAL_RE, AI_INABILITY_RE, TERMINAL_FAILURE_RE,
+} from './output-classifier.mjs';
+import { detectFalseSuccessOutput, TERMINAL_FAILURE_RE } from './output-classifier.mjs';
 
 export function isTerminalFailure({ error = '', error_details = null, output = '', terminal = false } = {}) {
   if (terminal === true) return true;
@@ -238,8 +88,12 @@ export function classifyDeterministicFailure({ error = '', error_details = null,
     return { deterministic: true, code: 'EXHAUSTED_QUOTA' };
   }
 
-  // Schema/verdict rejections
-  if (/schema validation failed|verdict rejected|rejected by schema|schema violation|invalid schema|FALSE_SUCCESS_REJECTED|\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b|"(?:verdict|status)"\s*:\s*"rejected"|"(?:success|approved|ok)"\s*:\s*(?:false|"false")/i.test(combined)) {
+  // Schema/verdict rejections — shared classifier verdict table (N131),
+  // so every shape family counts, not only quoted false/rejected.
+  const verdict = output ? detectFalseSuccessOutput(output) : { invalid: false };
+  if (/schema validation failed|verdict rejected|rejected by schema|schema violation|invalid schema|FALSE_SUCCESS_REJECTED/i.test(combined)
+    || (verdict.invalid && ['rejected_or_not_ok', 'review_rejected'].includes(verdict.reason))
+    || (verdict.invalid && String(verdict.reason).startsWith('verdict_'))) {
     return { deterministic: true, code: 'SCHEMA_REJECTION' };
   }
 

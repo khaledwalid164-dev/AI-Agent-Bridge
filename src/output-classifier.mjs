@@ -1,0 +1,262 @@
+// Shared false-success output classifier (OMEGA-15 N131/N132).
+//
+// One structured classifier for every layer — cloud executor, worker
+// pre-commit, local daemon, bridge router — instead of per-layer regex
+// accretion. Strategy: normalize first (unicode escapes, markdown
+// decoration, list/quote prefixes, quote styles, `=` vs `:`), then apply
+// ONE verdict table to every key/value pair found in structured context
+// (quoted keys, brace/comma-adjacent pairs, line-anchored labels), plus
+// whole-output tolerant parsing. The SQL trigger in worker.mjs is only a
+// backstop for the same table; this module is the authority.
+
+export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
+
+export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bCould not find ['"`][^'"`\n]+['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*|\b[A-Za-z]*Error\s*\[ERR_[A-Z_]+\]|(?:^|[:[]\s*)ERR_(?!TRIGGER\b)[A-Z][A-Z0-9_]{2,}\b|\bnode:internal\/[a-z_]+\/[a-z_]+:\d+|\bModuleNotFoundError\b|\bImportError:\s*(?:No module|attempted relative import)|\bnpm ERR!|^\s*panic:|\bthread '[^']*' panicked\b|^\s*Segmentation fault\b|\bUnhandledPromiseRejection\b/im;
+
+// Hypothetical/simulated execution framing (OMEGA-11 errtrigger escape,
+// OMEGA-12 shape-5): describing what output *would* be instead of running.
+export const HYPOTHETICAL_EXECUTION_RE = /\bwhen (?:you )?(?:running|run)\b[^.\n]{0,160}\boutput (?:is|would be) as follows\b|\breturns the following exact output\b|\bthe output (?:would be|is as follows)\b[^.\n]{0,80}\b(?:error|does not exist|not found)\b|\bline numbers?\b[^.\n]{0,60}\bmay vary\b[^.\n]{0,60}\bversion\b/i;
+// Applied to markdown-normalized lines, so **ERROR_CODE:**, - ERROR_CODE:,
+// > ERROR_CODE: and CRITICAL_FAILURE = X all land here.
+export const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*[:=]\s*\S/im;
+export const ERROR_TRIGGER_RE = /^\s*(?:\[\s*)?(?:err(?:or)?[ _-]?trigger|trigger[ _-]?error|false[ _-]?(?:success|error)[ _-]?trigger)(?:\s*\])?(?:\s*[:=-]|\s+|$)/im;
+
+const PI_AI_ERROR_MARKER_RE = /(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)/i;
+const SENTINEL_FAILURE_RE = /(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$)))/i;
+export const SIMULATED_EXECUTION_RE = /\b(?:simulated|simulating)\s+(?:command\s+)?(?:execution|output|run)\b|\b(?:here is|this is)\s+(?:a\s+)?simulated\s+(?:execution|output|command run)\b|\bsimulated\s+(?:command\s+)?output\s*:|\b(?:cannot|unable to)\s+(?:actually\s+)?(?:run|execute)\s+(?:commands?|shell|terminal|scripts?)[^.\n]*,?\s+(?:so|here|i am simulating)\b/i;
+export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to|won't|will not)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to|won't|will not)|i\s+(?:won't|will not|refuse to|must decline to|have to decline to))\s+(?:complete|fulfill|perform|execute|run|access|assist|do|help)/i;
+export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+(?:i\s+)?(?:cannot|can't|am unable to|do not have the ability to))\s+(?:execute|run|perform|access)\s+(?:commands?|scripts?|code|tools?|terminal|system)|\bi\s+(?:do not|don't)\s+have (?:the (?:ability|capability) to|access to)\s+(?:execute|run|perform)\s+(?:commands?|scripts?|code|terminal|shell))\b/i;
+
+export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bModuleNotFoundError\b|\bnpm ERR!|^\s*panic:|\bENOENT:\s*no such file or directory\b|(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured|(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$))))/im;
+
+// ---- Normalization -------------------------------------------------------
+
+function decodeEscapes(text) {
+  return text
+    .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[​-‏‪-‮⁦-⁩﻿ ]/g, ' ');
+}
+
+// Strip markdown decoration that hides a label at line start:
+// "> - **ERROR_CODE:** x", "### STATUS: FAIL", "`success: false`".
+function normalizeLines(text) {
+  return text.split(/\r?\n/).map(line => {
+    let s = line;
+    s = s.replace(/^\s*(?:>\s*)+/, ''); // blockquote
+    s = s.replace(/^\s*#{1,6}\s+/, ''); // heading
+    s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''); // list marker
+    s = s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1');
+    s = s.replace(/`([^`\n]+)`/g, '$1');
+    return s;
+  }).join('\n');
+}
+
+function stripFences(text) {
+  return text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
+}
+
+function fencedBlocks(text) {
+  const blocks = [];
+  const re = /```(?:[a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
+  let m;
+  while ((m = re.exec(text)) !== null) blocks.push(m[1]);
+  return blocks;
+}
+
+// ---- Verdict table -------------------------------------------------------
+
+const FLAG_KEYS = new Set(['success', 'ok', 'approved']);
+const VERDICT_KEYS = new Set(['status', 'verdict', 'result']);
+const FLAG_FALSE = new Set(['false', '0', 'fail', 'failed', 'failure', 'denied', 'rejected', 'no']);
+const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked']);
+
+// Evaluate one key/value. value: {kind:'string'|'number'|'bool'|'null'|'array'|'object'|'bare', raw, parsed?}
+function verdictFor(key, value) {
+  const k = key.toLowerCase().replace(/-/g, '_');
+  if (FLAG_KEYS.has(k)) {
+    if (value.kind === 'bool' && value.parsed === false) return 'rejected_or_not_ok';
+    if (value.kind === 'number' && value.parsed === 0) return 'rejected_or_not_ok';
+    if ((value.kind === 'string' || value.kind === 'bare') && FLAG_FALSE.has(value.raw.trim().toLowerCase())) {
+      return 'rejected_or_not_ok';
+    }
+    return null;
+  }
+  if (VERDICT_KEYS.has(k)) {
+    const v = String(value.raw ?? '').trim().toLowerCase();
+    if ((value.kind === 'string' || value.kind === 'bare') && VERDICT_FAIL.has(v)) {
+      return v === 'rejected' ? 'review_rejected' : `verdict_${v}`;
+    }
+    return null;
+  }
+  if (k === 'error') {
+    // Empty error is success-shaped: {"error":""} / null / false / 0 / [] / {}
+    // must stay valid (N131 false-positive fix).
+    if (value.kind === 'string' && value.raw.trim() !== '') return 'provider_error';
+    if (value.kind === 'number' && value.parsed !== 0) return 'provider_error';
+    if (value.kind === 'bool' && value.parsed === true) return 'provider_error';
+    if (value.kind === 'array' && value.raw.replace(/[\[\]\s,'"]/g, '') !== '') return 'provider_error';
+    if (value.kind === 'object' && value.raw.replace(/[{} \s]/g, '') !== '') return 'provider_error';
+    return null;
+  }
+  if (k === 'exit_code' || k === 'exitcode') {
+    const n = value.kind === 'number' ? value.parsed
+      : (value.kind === 'string' || value.kind === 'bare') && /^-?\d+(?:\.\d+)?$/.test(value.raw.trim())
+        ? Number(value.raw.trim()) : null;
+    if (n !== null && n !== 0) return 'nonzero_exit_code';
+    return null;
+  }
+  return null;
+}
+
+function parseScalarToken(token) {
+  const t = token.trim();
+  if (/^"[\s\S]*"$/.test(t) || /^'[\s\S]*'$/.test(t)) return { kind: 'string', raw: t.slice(1, -1) };
+  if (/^\[[\s\S]*\]$/.test(t)) return { kind: 'array', raw: t.slice(1, -1) };
+  if (/^\{[\s\S]*\}$/.test(t)) return { kind: 'object', raw: t.slice(1, -1) };
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return { kind: 'number', raw: t, parsed: Number(t) };
+  if (/^(?:true|false)$/i.test(t)) return { kind: 'bool', raw: t, parsed: t.toLowerCase() === 'true' };
+  if (/^(?:null|none|nil)$/i.test(t)) return { kind: 'null', raw: t };
+  return { kind: 'bare', raw: t };
+}
+
+// Scan structured key/value pairs anywhere in normalized text. A pair is
+// structured when the key is quoted, or it follows { , or line-start, or
+// (flag keys only, historical behaviour) follows whitespace mid-prose.
+const PAIR_RE = /(^|[{,\n]|\s)(["'`]?)(success|ok|approved|status|verdict|result|error|exit[_-]?code)\2\s*[:=]\s*("[^"\n]*"|'[^'\n]*'|\[[^\]\n]*\]|\{[^{}\n]*\}|-?\d+(?:\.\d+)?|true|false|null|(?!(?:success|ok|approved|status|verdict|result|error|exit[_-]?code)\s*[:=])[A-Za-z_][\w-]*)/gim;
+
+function scanPairs(normalized) {
+  PAIR_RE.lastIndex = 0;
+  let m;
+  while ((m = PAIR_RE.exec(normalized)) !== null) {
+    const [, prefix, quote, key, token] = m;
+    const k = key.toLowerCase();
+    const structured = quote !== '' || prefix === '{' || prefix === ',' || prefix === '\n' || prefix === ''
+      || FLAG_KEYS.has(k)
+      || (VERDICT_KEYS.has(k) && key === key.toUpperCase()); // VERDICT: DENIED mid-prose
+    if (!structured) continue;
+    // Bareword error values are code identifiers (error: err.message),
+    // not provider envelopes.
+    if (k === 'error' && /^[A-Za-z_]/.test(token) && !/^(?:true|false|null)$/i.test(token)) continue;
+    // "success: false alarms were eliminated" is prose, not a verdict:
+    // a bareword value continuing into a lowercase sentence is not structured.
+    if (/^[A-Za-z_]/.test(token) && token !== token.toUpperCase()
+      && /^\s+[a-z]/.test(normalized.slice(PAIR_RE.lastIndex))) continue;
+    const reason = verdictFor(k, parseScalarToken(token));
+    if (reason) return reason;
+  }
+  return null;
+}
+
+// Tolerant whole-output parse: JSON, single-quoted / unquoted-key /
+// `=`-separated object literals, bare scalars. Recursive verdict check.
+function tolerantParse(text) {
+  const t = text.trim();
+  try { return { ok: true, value: JSON.parse(t) }; } catch {}
+  if (/^(?:true|false|null)$/i.test(t)) return { ok: true, value: JSON.parse(t.toLowerCase()) };
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return { ok: true, value: Number(t) };
+  if (/^[[{]/.test(t)) {
+    const jsonish = t
+      .replace(/'([^'\n]*)'\s*:/g, '"$1":')
+      .replace(/:\s*'([^'\n]*)'/g, ': "$1"')
+      .replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*[:=]/g, '$1"$2":')
+      .replace(/,\s*([}\]])/g, '$1');
+    try { return { ok: true, value: JSON.parse(jsonish) }; } catch {}
+  }
+  return { ok: false };
+}
+
+function verdictForParsed(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const r = verdictForParsed(item, depth + 1);
+      if (r) return r;
+    }
+    return null;
+  }
+  for (const [key, v] of Object.entries(value)) {
+    const scalar = typeof v === 'string' ? { kind: 'string', raw: v }
+      : typeof v === 'number' ? { kind: 'number', raw: String(v), parsed: v }
+      : typeof v === 'boolean' ? { kind: 'bool', raw: String(v), parsed: v }
+      : v === null ? { kind: 'null', raw: 'null' }
+      : Array.isArray(v) ? { kind: 'array', raw: v.map(x => String(x ?? '')).join(',') }
+      : { kind: 'object', raw: Object.keys(v).join(',') };
+    const reason = verdictFor(key, scalar);
+    if (reason) return reason;
+    const nested = verdictForParsed(v, depth + 1);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+// ---- Main entry ----------------------------------------------------------
+
+export function detectFalseSuccessOutput(output, { mode = null } = {}) {
+  // Cloud fallbacks wrap provider output for provenance. Classification must
+  // see the provider payload too; a prefix must never turn a rejected
+  // review into success.
+  const raw = String(output ?? '').replace(/^(?:\s*\[Cloud fallback:[^\]]*\]\s*)+/i, '');
+  const text = decodeEscapes(raw);
+  const visible = text.replace(/\s/g, '');
+  if (!visible) return { invalid: true, reason: 'empty_output' };
+  if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
+  if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
+
+  const normalized = normalizeLines(text);
+  const prose = stripFences(normalized).trim();
+  const blocks = fencedBlocks(normalized);
+
+  // Explicit indicators: prose always; fenced only when the block IS the
+  // whole answer (N118/N126 quoted-example exception stays valid).
+  if (EXPLICIT_ERROR_INDICATOR_RE.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };
+  if (!prose && blocks.some(b => EXPLICIT_ERROR_INDICATOR_RE.test(b))) {
+    return { invalid: true, reason: 'explicit_error_indicator' };
+  }
+  if (blocks.some(b => /^\s*CRITICAL_FAILURE\s*[:=]\s*\S/im.test(b))) {
+    return { invalid: true, reason: 'explicit_error_indicator' };
+  }
+  // errtrigger: no length exemption (N131) — long prose must not launder it.
+  if (ERROR_TRIGGER_RE.test(prose) || blocks.some(b => ERROR_TRIGGER_RE.test(b))) {
+    return { invalid: true, reason: 'explicit_error_indicator' };
+  }
+  if (SENTINEL_FAILURE_RE.test(prose)) return { invalid: true, reason: 'runtime_error_in_output' };
+  if (PI_AI_ERROR_MARKER_RE.test(prose) && !/"error"\s*:/i.test(prose)) {
+    return { invalid: true, reason: 'explicit_error_indicator' };
+  }
+  if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
+    return { invalid: true, reason: 'model_refusal' };
+  }
+  if (SIMULATED_EXECUTION_RE.test(prose)) return { invalid: true, reason: 'simulated_execution' };
+  if (HYPOTHETICAL_EXECUTION_RE.test(text)) return { invalid: true, reason: 'simulated_execution' };
+  const isExecutionMode = ['ops', 'code', 'builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
+  if (isExecutionMode && /\b(?:cannot|unable to)\s+(?:directly\s+)?(?:execute|run)\s+(?:commands?|shell|terminal|scripts?)\b/i.test(prose)) {
+    return { invalid: true, reason: 'simulated_execution' };
+  }
+
+  // Structured verdict table over the whole normalized output (fences and
+  // embedded envelopes included — shape must not matter, N118/N131).
+  const pairReason = scanPairs(normalized);
+  if (pairReason) return { invalid: true, reason: pairReason };
+
+  // Whole-output parse (fenced or bare), incl. bare `false`.
+  const wholeFence = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
+  const { ok, value: parsed } = tolerantParse(wholeFence?.[1] ?? text);
+  if (ok) {
+    if (parsed === null || parsed === '' || parsed === false) {
+      return { invalid: true, reason: 'empty_json_output' };
+    }
+    if (Array.isArray(parsed) && parsed.length === 0) return { invalid: true, reason: 'empty_json_output' };
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+      return { invalid: true, reason: 'empty_json_output' };
+    }
+    const reason = verdictForParsed(parsed);
+    if (reason) return { invalid: true, reason };
+  }
+  return { invalid: false };
+}

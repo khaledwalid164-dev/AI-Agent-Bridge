@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { formatBridgeJobTask, sanitizeProviderError } from '../local/lib/resilience.mjs';
+import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 
 const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const defaultWorkspace = process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.homedir(), 'ai-workspace');
@@ -110,6 +111,15 @@ async function request(route, secret, body = {}) {
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(`${route} HTTP ${response.status}`);
   return value;
+}
+
+// N132 parity: daemon validates with the same shared classifier as
+// cloud/worker/router — no daemon-only shape list.
+export function validateDaemonOutput(output) {
+  const cleaned = String(output ?? '').replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '').trim();
+  if (!cleaned) return { invalid: true, reason: 'empty_output' };
+  if (RUNTIME_FAILURE_RE.test(cleaned)) return { invalid: true, reason: 'runtime_error_in_output' };
+  return detectFalseSuccessOutput(cleaned);
 }
 
 export async function processOne(secret, options = {}) {
@@ -216,26 +226,16 @@ export async function processOne(secret, options = {}) {
         errorDetails = { provider, stage: 'local-exec', exit_code: Number(exitCode), stderr_tail: diagnostic(routed.stderr ?? output).slice(0, 800) };
         throw new Error(diagnostic(routed.error || `Provider exited with status ${exitCode}: ${output}`));
       }
-      if (routed.ok === false || routed.approved === false || routed.status === 'blocked') {
+      if (routed.ok === false || routed.approved === false || routed.success === false || ['blocked', 'failed', 'fail', 'denied', 'rejected', 'error'].includes(String(routed.status ?? '').toLowerCase())) {
         throw new Error(String(routed.error ?? routed.feedback ?? 'Provider did not approve the task'));
       }
     } else {
       output = String(routed ?? '');
     }
     if (!output.trim()) throw new Error('Router returned empty output');
-    const cleanedOut = output.replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '').trim();
-    if (RUNTIME_FAILURE_RE.test(cleanedOut) || /^\s*(?:CRITICAL_FAILURE|ERROR_CODE)\s*:\s*\S/im.test(cleanedOut) || /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(cleanedOut)) {
-      throw new Error(`Router returned provider runtime error: ${diagnostic(cleanedOut)}`);
-    }
-    const fencedJson = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(cleanedOut);
-    const envelopeText = (fencedJson?.[1] ?? cleanedOut).trim();
-    try {
-      const parsedOut = JSON.parse(envelopeText);
-      if (parsedOut === null || parsedOut === '' || (Array.isArray(parsedOut) && parsedOut.length === 0) || (typeof parsedOut === 'object' && !Array.isArray(parsedOut) && (Object.keys(parsedOut).length === 0 || parsedOut.approved === false || parsedOut.ok === false || (parsedOut.error != null && parsedOut.error !== false && String(parsedOut.error).trim() !== '')))) {
-        throw new Error(`Provider envelope declined or reported failure: ${diagnostic(envelopeText)}`);
-      }
-    } catch (jsonErr) {
-      if (jsonErr instanceof Error && jsonErr.message.startsWith('Provider envelope')) throw jsonErr;
+    const verdict = validateDaemonOutput(output);
+    if (verdict.invalid) {
+      throw new Error(`Router returned provider runtime error: provider envelope declined (${verdict.reason}): ${diagnostic(output)}`);
     }
     ok = true;
   } catch (cause) {

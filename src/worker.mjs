@@ -130,50 +130,11 @@ function classifyJobFailure({ error = '', error_details = null, output = '', ter
   return { deterministic: false, code: null };
 }
 
-function verifyPreCommitJobOutcome(output, { mode = null } = {}) {
-  const base = detectFalseSuccessOutput(output, { mode });
-  if (base?.invalid) return base;
-
-  const text = String(output ?? '').replace(/^(?:\s*\[Cloud fallback:[^\]]*\]\s*)+/i, '');
-  const trimmed = text.trim();
-  const prose = text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
-
-  // Bare or inline JSON {"success": false} / {"success": "false"}
-  if (/^\s*\{[\s\S]*"success"\s*:\s*(?:false|"false")[\s\S]*\}\s*$/i.test(trimmed) ||
-      /"(?:success|approved|ok)"\s*:\s*(?:false|"false")/i.test(text)) {
-    return { invalid: true, reason: 'rejected_or_not_ok' };
-  }
-
-  // Prose-wrapped PI_AI_ERROR: / fatal provider error envelopes (outside fenced code examples)
-  if (/\bPI_AI_ERROR\s*[:=]\s*\S/i.test(prose) ||
-      /(?:^|\n)\s*(?:error|fatal|failed|provider[ _]error|api[ _]error)\s*:\s*[^\n]*(?:no credits remaining|insufficient[_ -]?quota|quota exhausted|credits exhausted|invalid[_ ]?(?:api[_ ]?key|token|credentials)|unauthorized|authentication[_ ]?failed|billing (?:required|disabled))/im.test(prose)) {
-    return { invalid: true, reason: 'provider_error' };
-  }
-
-  // Missing-test-file sentinel outputs (avoid false-blocking normal prose mentioning test files)
-  if (/\bMISSING_TEST_FILE\b/.test(prose) ||
-      /^\s*(?:(?:error|fail(?:ed|ure)?|fatal|blocked|rejected|sentinel)\s*:\s*[^\n]*\bmissing test file\b|missing test file\s*(?::|$))/im.test(prose) ||
-      /\bno test files? found\b|\btest file not found\b/i.test(prose)) {
-    return { invalid: true, reason: 'missing_test_file' };
-  }
-
-  // Parsed JSON envelope check (including success: false)
-  try {
-    const fenced = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
-    const parsed = JSON.parse(fenced?.[1] ?? text);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const ci = Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k.toLowerCase(), v]));
-      const isFalseVal = v => v === false || (typeof v === 'string' && v.trim().toLowerCase() === 'false');
-      if (isFalseVal(ci.success) || isFalseVal(ci.approved) || isFalseVal(ci.ok)) {
-        return { invalid: true, reason: 'rejected_or_not_ok' };
-      }
-      if (typeof ci.code === 'string' && ci.code.trim().toUpperCase() === 'MISSING_TEST_FILE') {
-        return { invalid: true, reason: 'missing_test_file' };
-      }
-    }
-  } catch {}
-
-  return { invalid: false };
+// Pre-commit false-success gate. The shared structured classifier
+// (src/output-classifier.mjs, N131/N132) is the single authority for every
+// layer; no worker-only shape list to drift from cloud/daemon/router.
+export function verifyPreCommitJobOutcome(output, { mode = null } = {}) {
+  return detectFalseSuccessOutput(output, { mode });
 }
 
 // Telegram User Intelligence Functions
@@ -651,8 +612,8 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%verdict: rejected%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"rejected"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%status: rejected%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":"%'
-        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": "%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error":"[^"]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error": "[^"]*'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":{%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": {%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":true%'
@@ -663,6 +624,35 @@ export class BridgeState extends OAuthState {
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status": "failure"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"error"%'
         OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status": "error"%'
+        -- N131 backstop: same verdict table as src/output-classifier.mjs.
+        -- JS pre-commit is the authority; SQL catches direct-write bypasses.
+        OR TRIM(LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT))) = 'false'
+        OR LOWER(NEW.result_json) LIKE '%''success'':false%' OR LOWER(NEW.result_json) LIKE '%''success'': false%'
+        OR LOWER(NEW.result_json) LIKE '%''ok'':false%' OR LOWER(NEW.result_json) GLOB '*''error'':''[^'']*'
+        OR LOWER(NEW.result_json) LIKE '%{ok:false%' OR LOWER(NEW.result_json) LIKE '%{ok: false%'
+        OR LOWER(NEW.result_json) LIKE '%success = false%' OR LOWER(NEW.result_json) LIKE '%success=false%'
+        OR LOWER(NEW.result_json) LIKE '%**error_code:**%' OR LOWER(NEW.result_json) LIKE '%error_code =%'
+        OR LOWER(NEW.result_json) LIKE '%critical_failure =%'
+        OR LOWER(NEW.result_json) LIKE '%verdict: denied%' OR LOWER(NEW.result_json) LIKE '%status: fail%'
+        OR LOWER(NEW.result_json) LIKE '%modulenotfounderror%' OR LOWER(NEW.result_json) LIKE '%npm err!%'
+        OR LOWER(NEW.result_json) LIKE '%panic:%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"success":0%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"success": 0%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved":0%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"approved": 0%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ok":0%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"ok": 0%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"fail"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status": "fail"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"status":"denied"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"verdict":"denied"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"verdict": "denied"%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"exitcode": [1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"exitcode":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error": [1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) GLOB '*"error":[1-9]*'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error":["%'
+        OR LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) LIKE '%"error": ["%'
       )
       BEGIN
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');
@@ -2190,13 +2180,6 @@ export class BridgeState extends OAuthState {
             extra: { reason: 'non_zero_exit_code' },
           }, now);
           return { updated: false, invalid_success: true, reason: 'non_zero_exit_code' };
-        }
-        if (/^\s*\{/.test(output) && /"error"\s*:\s*""/i.test(output)) {
-          this.recordHopTelemetry(key, 'invalid_success', {
-            agent: provider ?? row.target_agent ?? 'auto', status: 'rejected', source: plane,
-            extra: { reason: 'empty_error_field' },
-          }, now);
-          return { updated: false, invalid_success: true, reason: 'empty_error_field' };
         }
         const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode });
         if (error || !provider || falseSuccess.invalid) {
