@@ -131,7 +131,7 @@ test('explicit CRITICAL_FAILURE or ERROR_CODE line markers never complete as suc
   }
 });
 
-test('documented fenced ERROR_CODE example is not a live provider failure marker', async t => {
+test('fenced ERROR_CODE example is a failure marker (N118 parity, no label exemption)', async t => {
   const outputDir = await fixture(t);
   let completion;
   const result = await processClaimedJob({
@@ -140,9 +140,8 @@ test('documented fenced ERROR_CODE example is not a live provider failure marker
     outputDir,
     request: async (_endpoint, _secret, body) => { completion = body; return { updated: true, status: 'succeeded' }; },
   });
-  assert.equal(result.status, 'succeeded');
-  assert.equal(completion.ok, true);
-  assert.match(completion.output, /ERROR_CODE: EXAMPLE_ONLY/);
+  assert.notEqual(result.status, 'succeeded');
+  assert.equal(completion.ok, false);
 });
 
 test('quoted approved:false, VERDICT: REJECTED inside JSON, autonomous-pipeline mode, and cloud-only lease release behave reliably', async t => {

@@ -48,8 +48,8 @@ function isFalseLikeFlag(val) {
 }
 
 function explicitErrorIndicatorLine(text) {
-  const prose = String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
-  const m = EXPLICIT_ERROR_INDICATOR_RE.exec(prose);
+  // N108/N118 parity with cloud classifier: fenced/labelled markers count.
+  const m = EXPLICIT_ERROR_INDICATOR_RE.exec(String(text ?? ''));
   return m ? m[0].trim() : null;
 }
 

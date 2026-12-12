@@ -1307,7 +1307,11 @@ export class BridgeState extends OAuthState {
     }
   }
 
-  webSocketClose() {}
+  webSocketClose() {
+    // DOT-1: offline eligibility changes on disconnect; reconcile so
+    // durable offline rows become actionable without waiting 6h.
+    this.ctx.waitUntil?.(this.reconcileAlarm(Date.now(), null, { force: true }).catch(() => {}));
+  }
 
   activeDaemonSockets(now = Date.now()) {
     if (typeof this.ctx.getWebSockets !== 'function') return [];
@@ -1457,17 +1461,23 @@ export class BridgeState extends OAuthState {
       if (timerAt > now) immediate.push(timerAt);
       else backoffCandidates.push(timerAt);
     }
-    if (earliestOffline != null) backoffCandidates.push(Number(earliestOffline));
-    if (earliestNotice != null) backoffCandidates.push(Number(earliestNotice));
+    // DOT-1: offline candidates only when expireOfflineTelegramJobs
+    // would actually act (RUNNING + no daemon socket); otherwise the
+    // rows stay durable and must not drive the alarm. Resume and
+    // daemon disconnect both reconcile, so nothing is stranded.
+    const offlineEligible = this.controlMode() === 'RUNNING' && connected === 0;
+    if (offlineEligible && earliestOffline != null) backoffCandidates.push(Number(earliestOffline));
+    if (offlineEligible && earliestNotice != null) backoffCandidates.push(Number(earliestNotice));
     if (earliestCloudRetry != null) backoffCandidates.push(Number(earliestCloudRetry));
     if (earliestUnclaimedLocal != null) backoffCandidates.push(Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS);
     if (earliestPlan != null) backoffCandidates.push(Number(earliestPlan));
     if (earliestDigest != null) backoffCandidates.push(Number(earliestDigest));
     let desired = Math.min(...immediate);
     if (backoffCandidates.length) {
+      const futureCandidates = backoffCandidates.filter(t => t > now);
+      if (futureCandidates.length) desired = Math.min(desired, Math.min(...futureCandidates));
       const earliestBackoff = Math.min(...backoffCandidates);
       if (earliestBackoff > now) {
-        desired = Math.min(desired, earliestBackoff);
         this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')");
       } else {
         const meta = Object.fromEntries(this.ctx.storage.sql.exec(
@@ -2153,10 +2163,27 @@ export class BridgeState extends OAuthState {
           return { updated: false, invalid_success: true, reason };
         }
         const serializedOutput = JSON.stringify(output);
-        this.ctx.storage.sql.exec(
-          "UPDATE jobs SET status='succeeded',result_json=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,last_error_code=NULL,attempts_summary=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
-          serializedOutput, exit_code, provider, plane, now, key,
-        );
+        try {
+          this.ctx.storage.sql.exec(
+            "UPDATE jobs SET status='succeeded',result_json=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,last_error_code=NULL,attempts_summary=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
+            serializedOutput, exit_code, provider, plane, now, key,
+          );
+        } catch (err) {
+          if (!/FALSE_SUCCESS_REJECTED/.test(String(err?.message ?? err))) throw err;
+          // N120: SQL-trigger backstop rejection must emit the same
+          // invalid_success audit event as classifier rejections and
+          // preserve the provider output for read-back.
+          this.recordHopTelemetry(key, 'invalid_success', {
+            agent: provider ?? row.target_agent ?? 'auto', status: 'rejected', source: plane,
+            extra: { reason: 'sql_trigger_rejected' },
+          }, now);
+          const sanitized = sanitizeDiagnosticError('Rejected false-success output (sql_trigger_rejected)', { stage: 'sql-trigger-verdict', reason: 'sql_trigger_rejected', false_success: true, output_preview: output.slice(0, 1024) }, this.sensitiveValues);
+          this.ctx.storage.sql.exec(
+            'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,next_run_at=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
+            'dead_letter', exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, 'FALSE_SUCCESS', now, key,
+          );
+          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS' };
+        }
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: plane }, now);
         const replyTargetStr = typeof (row.reply_target ?? storedDecision?.reply_target ?? storedPayload?.reply_target) === 'string'
           ? (row.reply_target ?? storedDecision?.reply_target ?? storedPayload?.reply_target)
@@ -2529,14 +2556,20 @@ export class BridgeState extends OAuthState {
         const dueTimers = this.listDueScheduledTimers(now, 50);
         for (const timer of dueTimers) {
           try {
-            if (typeof this.onScheduledTimer === 'function') {
-              await this.onScheduledTimer(timer, now);
+            if (typeof this.onScheduledTimer !== 'function') {
+              // DOT-1: unknown timer kind — retain and defer, never
+              // silently delete work nobody handled.
+              this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_BASE_MS, timer.kind, timer.timer_key, timer.revision);
+              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'deferred', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key } }, Date.now());
+              continue;
             }
+            await this.onScheduledTimer(timer, now);
             this.ctx.storage.sql.exec(
               'DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?',
               timer.kind, timer.timer_key, timer.revision,
             );
           } catch (timerErr) {
+            try { this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_BASE_MS, timer.kind, timer.timer_key, timer.revision); } catch {}
             try {
               this.recordHopTelemetry(null, 'scheduled_timer_error', {
                 agent: 'bridge',
@@ -2561,7 +2594,9 @@ export class BridgeState extends OAuthState {
         }, Date.now());
       } catch {}
     } finally {
-      await this.reconcileAlarm(Date.now(), null, { force: true }).catch(() => {});
+      await this.reconcileAlarm(Date.now(), null, { force: true }).catch(err => {
+        try { this.recordHopTelemetry(null, 'alarm_rearm_error', { agent: 'bridge', status: 'error', source: 'alarm', extra: { message: String(err?.message ?? err).slice(0, 200) } }, Date.now()); } catch {}
+      });
     }
   }
 

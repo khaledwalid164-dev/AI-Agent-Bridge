@@ -10,7 +10,7 @@
     "self-heal": "node scripts/self-heal.mjs --mode=repair"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "devDependencies": {
     "wrangler": "^4.169.1"

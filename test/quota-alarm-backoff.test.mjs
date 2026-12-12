@@ -170,3 +170,39 @@ test('status() job counts are cached for 60s (documented staleness)', async () =
     rig.db.close();
   }
 });
+
+// DOT-1 acceptance: paused expired offline row must not hide future work.
+test('paused expired offline row does not drive alarm; future timer still exact', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.db.prepare(
+      `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, attempts, next_run_at, updated_at, offline_deadline_at, offline_notice_attempts)
+       VALUES ('paused-notice', '{}', '{}', 'blocked', 0, ?, ?, ?, 0)`,
+    ).run(now - 3_600_000, now - 3_600_000, now - 3_600_000);
+    rig.state.setControlMode('PAUSED');
+    rig.state.upsertScheduledTimer('test', 'future-30s', now + 30_000);
+    await rig.state.reconcileAlarm(now, null, { force: true });
+    assert.ok(rig.alarmAt <= now + 30_000 && rig.alarmAt > now, `future deadline hidden: alarm in ${rig.alarmAt - now}ms`);
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
+
+test('unknown scheduled timer is retained and deferred, not deleted', async () => {
+  const rig = createRig();
+  try {
+    await Promise.allSettled(rig.pending);
+    const now = Date.now();
+    rig.state.upsertScheduledTimer('mystery-kind', 'keep-me', now - 1000);
+    await rig.state.alarm();
+    const rows = rig.db.prepare("SELECT due_ms FROM scheduled_timers WHERE timer_key='keep-me'").all();
+    assert.equal(rows.length, 1, 'unknown timer must be retained');
+    assert.ok(rows[0].due_ms >= now + 60_000, 'unknown timer must be deferred >=60s');
+  } finally {
+    await Promise.allSettled(rig.pending);
+    rig.db.close();
+  }
+});
