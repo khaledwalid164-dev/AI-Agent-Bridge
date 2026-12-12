@@ -377,3 +377,57 @@ test('throttled due client plan is served within stated 120s bound', async () =>
     rig.db.close();
   }
 });
+
+// dot DOT-1 remaining gap (e548730 review): the 120s client-plan bound
+// must hold even when a due plan skipped by its own 60s throttle inherits
+// an unrelated global alarm_backoff_until (+15min) or an elevated streak.
+// Pin exactly that: existing +15min backoff, due plan, last_client_alarms_at
+// at T0, no unrelated earlier wake; drive the next alarm from the scheduled
+// timestamp on a fake clock and assert service by T0+120s.
+test('client-plan 120s bound holds against inherited unrelated backoff', async () => {
+  const realNow = Date.now;
+  try {
+    for (const backoffUntilOffset of [15 * 60_000, -1000]) {
+      const rig = createRig();
+      try {
+        await Promise.allSettled(rig.pending);
+        const t0 = 1_800_000_000_000;
+        let fakeNow = t0;
+        Date.now = () => fakeNow;
+        // Due plan, client alarms ran at T0 (throttle skips it until T0+60s).
+        rig.db.prepare(`INSERT INTO client_plans (id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at)
+          VALUES ('plan-bound','u','c','t','',60,?,'active',?,?)`).run(t0 - 1000, t0, t0);
+        // Unrelated past candidate (digest profile processClientAlarms can
+        // never clear without interests) that earned the global backoff.
+        rig.db.prepare(`INSERT INTO client_profiles (user_id,chat_id,digest_enabled,digest_cadence_hours,last_digest_at,updated_at)
+          VALUES ('u','c',1,24,?,?)`).run(t0 - 48 * 3_600_000, t0);
+        const meta = rig.db.prepare("INSERT INTO bridge_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+        meta.run('last_client_alarms_at', String(t0));
+        meta.run('alarm_backoff_streak', '10');
+        meta.run('alarm_backoff_until', String(t0 + backoffUntilOffset));
+
+        await rig.state.reconcileAlarm(t0, null, { force: true });
+        assert.equal(rig.alarmAt, t0 + 60_000,
+          `next eligible client-plan service time must compete with unrelated backoff (until offset ${backoffUntilOffset}), got alarm in ${rig.alarmAt - t0}ms`);
+        assert.ok(rig.alarmAt <= t0 + 120_000, 'scheduled wake inside the 120s bound');
+
+        // Drive the next alarm from the scheduled timestamp (fake clock).
+        fakeNow = rig.alarmAt;
+        await rig.state.alarm();
+        const plan = rig.db.prepare("SELECT last_run_at, next_run_at FROM client_plans WHERE id='plan-bound'").get();
+        assert.equal(plan.last_run_at, t0 + 60_000, 'due plan serviced at the scheduled wake');
+        assert.ok(plan.last_run_at <= t0 + 120_000, 'plan service by T0+120s');
+        assert.ok(plan.next_run_at > plan.last_run_at);
+        // Unrelated class keeps its backoff: no 1s/60s idle loop reopened.
+        assert.equal(rig.alarmAt, t0 + 15 * 60_000,
+          `unrelated backoff preserved after plan service, got alarm in ${rig.alarmAt - t0}ms`);
+      } finally {
+        Date.now = realNow;
+        await Promise.allSettled(rig.pending);
+        rig.db.close();
+      }
+    }
+  } finally {
+    Date.now = realNow;
+  }
+});

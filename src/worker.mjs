@@ -1518,6 +1518,27 @@ export class BridgeState extends OAuthState {
         if (v != null) immediate.push(Number(v) + UNCLAIMED_LOCAL_FAILOVER_MS);
       }
     }
+    // dot DOT-1 (e548730 review): client-plan service bound. A due plan
+    // skipped by the 60s client-alarms throttle must be serviced within
+    // 120s even if it inherits an unrelated global alarm_backoff_until or
+    // elevated streak (+15min cap) from another class. The next eligible
+    // service time — max(plan due, last_client_alarms_at + interval) —
+    // therefore competes directly as an immediate candidate instead of
+    // only entering the shared backoff pool. Already-eligible due plans
+    // floor at one interval (never a 1s wake); after service the throttle
+    // timestamp has advanced, so a still-due plan re-arms at most once per
+    // interval and unrelated classes keep their backoff — no idle loop.
+    // One bridge_meta PK lookup, only when a plan exists.
+    if (earliestPlan != null) {
+      const lastClientAlarmsAt = Number(this.ctx.storage.sql.exec(
+        "SELECT value FROM bridge_meta WHERE key='last_client_alarms_at'",
+      ).toArray()[0]?.value) || 0;
+      const serviceAt = Math.max(
+        Number(earliestPlan),
+        lastClientAlarmsAt ? lastClientAlarmsAt + CLIENT_ALARMS_INTERVAL_MS : 0,
+      );
+      immediate.push(serviceAt > now ? serviceAt : now + CLIENT_ALARMS_INTERVAL_MS);
+    }
     let desired = Math.min(...immediate);
     if (backoffCandidates.length) {
       const futureCandidates = backoffCandidates.filter(t => t > now);
