@@ -1,4 +1,4 @@
-import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, safeFetch } from './security.mjs';
+import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
 const TELEGRAM_RETRY_BUDGET_MS = 5000;
@@ -73,7 +73,7 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget) {
       };
     }
 
-    const telegramJson = await telegramRes.json().catch(() => ({}));
+    const telegramJson = await readBoundedJsonBody(telegramRes).catch(() => ({}));
     if (telegramRes.ok && telegramJson?.ok === true) {
       return {
         ok: true,
@@ -282,7 +282,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         headers: { authorization: env.LINEAR_API_KEY, 'content-type': 'application/json' },
         body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: redactSensitiveText(`[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}`, secrets.length ? secrets : envSecrets(env), 8000) } }),
       });
-      const result = res.ok ? await res.json() : null;
+      const result = res.ok ? await readBoundedJsonBody(res) : null;
       return { delivered: result?.data?.commentCreate?.success === true && !result.errors?.length, channel: 'linear' };
     } catch {
       return { delivered: false, channel: 'linear' };
@@ -360,7 +360,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
               body: JSON.stringify(noticePayload),
               signal: AbortSignal.timeout(5000),
             });
-            const noticeJson = await noticeRes.json().catch(() => ({}));
+            const noticeJson = await readBoundedJsonBody(noticeRes).catch(() => ({}));
             recovery_notice_sent = Boolean(noticeRes.ok && noticeJson?.ok === true);
           } catch {
             recovery_notice_sent = false;
@@ -434,7 +434,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           }),
           signal: AbortSignal.timeout(8000),
         });
-        const slackJson = await slackRes.json().catch(() => ({}));
+        const slackJson = await readBoundedJsonBody(slackRes).catch(() => ({}));
         if (!slackRes.ok || slackJson?.ok !== true) {
           const errReason = slackJson?.error || (!slackRes.ok ? `http_${slackRes.status}` : null);
           if (errReason) {
@@ -566,7 +566,7 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
     } catch {
       return { delivered: false, error: 'delivery_failed' };
     }
-    const result = await response.json().catch(() => ({}));
+    const result = await readBoundedJsonBody(response).catch(() => ({}));
     if (response.ok && result.ok === true) return { delivered: true };
 
     if (response.status === 429) {

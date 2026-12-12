@@ -14,6 +14,13 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\b(?:xai-|r8_|hf_|pplx-)[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // N149
+    .replace(/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, '[API_KEY_REDACTED]') // round7 Stripe
+    .replace(/\bwhsec_[A-Za-z0-9]{16,}\b/g, '[API_KEY_REDACTED]') // round7 Stripe webhook
+    .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round7 GitLab
+    .replace(/\bpypi-[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round7 PyPI
+    .replace(/\bnpm_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round7 npm
+    .replace(/\bdop_v1_[A-Za-z0-9]{16,}\b/g, '[TOKEN_REDACTED]') // round7 DigitalOcean
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:\/@]*):[^\s\/@]+@/gi, '$1:[REDACTED]@') // round7 URL credentials
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\s,;]+/gi, 'Authorization: [REDACTED]')
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
@@ -24,7 +31,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
-    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|passphrase|pin|owner[_-]?pin|code[_-]?verifier|private[_-]?key|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
 }
 
@@ -240,6 +247,17 @@ export async function readBoundedTextBody(source, limit) {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+// Round7: capped JSON read for upstream (Telegram/Slack/Notion/Linear/
+// provider) responses — response.json() buffered the whole body before
+// any size check. Streaming cap via readBoundedTextBody; json()-only
+// test doubles keep working through the fallback.
+export async function readBoundedJsonBody(source, limit = 65_536) {
+  if (!source?.body?.getReader && typeof source?.text !== 'function' && typeof source?.json === 'function') {
+    return source.json();
+  }
+  return JSON.parse(await readBoundedTextBody(source, limit));
 }
 
 export async function safeFetch(url, init = {}) {

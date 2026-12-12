@@ -1,5 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { assertPublicUrl, hmacSha256Hex, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
@@ -246,7 +246,7 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
         body: JSON.stringify(currentPayload),
         signal: AbortSignal.timeout(8000),
       });
-      let data = await response.json().catch(() => ({}));
+      let data = await readBoundedJsonBody(response).catch(() => ({}));
 
       // Fallback 1: parse_mode failure (e.g. invalid entities/formatting)
       if ((!response.ok || data?.ok !== true) && currentPayload.parse_mode) {
@@ -256,7 +256,7 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
           body: JSON.stringify(currentPayload),
           signal: AbortSignal.timeout(8000),
         });
-        data = await response.json().catch(() => ({}));
+        data = await readBoundedJsonBody(response).catch(() => ({}));
       }
 
       // Fallback 2: reply_to_message_id failure (e.g. message deleted/synthetic/not found)
@@ -268,7 +268,7 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
           body: JSON.stringify(currentPayload),
           signal: AbortSignal.timeout(8000),
         });
-        data = await response.json().catch(() => ({}));
+        data = await readBoundedJsonBody(response).catch(() => ({}));
       }
 
       // Fallback 3: message_thread_id failure (e.g. forum thread not found)
@@ -279,7 +279,7 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
           body: JSON.stringify(currentPayload),
           signal: AbortSignal.timeout(8000),
         });
-        data = await response.json().catch(() => ({}));
+        data = await readBoundedJsonBody(response).catch(() => ({}));
       }
 
       if (!response.ok || data?.ok !== true) return false;
@@ -345,7 +345,7 @@ export async function sendTelegramChatAction(env, chatId, action = 'typing', thr
       body: JSON.stringify({ chat_id: String(chatId), action, ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
       signal: AbortSignal.timeout(2500),
     });
-    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+    return Boolean(response.ok && (await readBoundedJsonBody(response).catch(() => ({}))).ok === true);
   } catch { return false; }
 }
 
@@ -357,7 +357,7 @@ async function answerTelegramCallback(env, callbackId, text = '') {
       body: JSON.stringify({ callback_query_id: String(callbackId).slice(0, 200), ...(text ? { text: String(text).slice(0, 180) } : {}) }),
       signal: AbortSignal.timeout(2500),
     });
-    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+    return Boolean(response.ok && (await readBoundedJsonBody(response).catch(() => ({}))).ok === true);
   } catch { return false; }
 }
 
@@ -388,7 +388,7 @@ async function sendTelegramMultipart(env, method, fields = {}, fileField, bytes,
       body: form,
       signal: AbortSignal.timeout(10000),
     });
-    return Boolean(response.ok && (await response.json().catch(() => ({}))).ok === true);
+    return Boolean(response.ok && (await readBoundedJsonBody(response).catch(() => ({}))).ok === true);
   } catch {
     return false;
   }
@@ -672,7 +672,7 @@ export async function callGeminiInline(env, bytes, mimeType, prompt) {
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok || res.status >= 300) return null;
-    const json = await res.json().catch(() => null);
+    const json = await readBoundedJsonBody(res, 262144).catch(() => null);
     const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
     return text ? redactSensitiveText(text, envSecrets(env), 4000) : null;
   } catch { return null; }
@@ -708,7 +708,7 @@ async function describeMediaWithFreeVision(bytes, media, env, prompt = null) {
         signal: AbortSignal.timeout(12000),
       });
       if (res.ok) {
-        const data = await res.json().catch(() => null);
+        const data = await readBoundedJsonBody(res, 262144).catch(() => null);
         const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
         if (text) return text.slice(0, 4000);
       }
@@ -746,7 +746,7 @@ async function getTelegramMediaBytes(mediaOrFileId, env) {
   const metaUrl = new URL(`https://api.telegram.org/bot${token}/getFile`);
   metaUrl.searchParams.set('file_id', fileId);
   const metaResponse = await fetch(metaUrl, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
-  const meta = metaResponse.ok && metaResponse.status < 300 ? await metaResponse.json().catch(() => null) : null;
+  const meta = metaResponse.ok && metaResponse.status < 300 ? await readBoundedJsonBody(metaResponse).catch(() => null) : null;
   const filePath = meta?.result?.file_path;
   const size = Number(meta?.result?.file_size ?? 0);
   const cap = TELEGRAM_MAX_MEDIA_BYTES;
@@ -819,7 +819,7 @@ async function processTelegramMedia(media, env, userPrompt = null, from = null) 
       try {
         const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
         const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(15000) });
-        if (res.ok && res.status < 300) transcript = String((await res.json().catch(() => ({}))).text ?? '').slice(0, 12000);
+        if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').slice(0, 12000);
       } catch {}
     }
     if (!transcript && env.GEMINI_API_KEY) {
@@ -913,7 +913,7 @@ async function callDoAnalytics(env, doState, path, method = 'GET', body = null) 
       console.warn?.('do_analytics_failed', { path, status: res.status });
       return null;
     }
-    return await res.json().catch(() => null);
+    return await readBoundedJsonBody(res, 262144).catch(() => null);
   } catch {
     return null;
   }
@@ -1497,7 +1497,7 @@ export async function handleIngress(request, env, ctx = null) {
   if (path === '/hooks/agent') {
     const res = await handleOpenClawHookAgent(request, env, ctx, state);
     if (res.status === 202) {
-      const data = await res.clone().json().catch(() => null);
+      const data = await readBoundedJsonBody(res.clone()).catch(() => null);
       if (data?.idempotency_key && data?.result) {
         const key = `openclaw:${data.idempotency_key}`;
         const decision = { mode: data.mode || 'router', source: 'openclaw', target_agent: 'llm-mesh', fallback: true };
@@ -2084,7 +2084,7 @@ export async function handleIngress(request, env, ctx = null) {
       }),
       signal: AbortSignal.timeout(8000),
     });
-    const slackJson = await slackRes.json().catch(() => ({}));
+    const slackJson = await readBoundedJsonBody(slackRes).catch(() => ({}));
     if (!slackRes.ok || !slackJson?.ok || !slackJson.ts) {
       return Response.json({ error: 'Failed to post Slack approval message' }, { status: 502 });
     }
@@ -2435,7 +2435,7 @@ export async function handleIngress(request, env, ctx = null) {
               signal: AbortSignal.timeout(5000),
             });
             if (cRes.ok) {
-              const cJson = await cRes.json().catch(() => null);
+              const cJson = await readBoundedJsonBody(cRes).catch(() => null);
               hydratedText = (cJson?.rich_text || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 4000);
             }
           } else if (payload.entity?.type === 'page') {
@@ -2446,7 +2446,7 @@ export async function handleIngress(request, env, ctx = null) {
               signal: AbortSignal.timeout(5000),
             });
             if (pRes.ok) {
-              const pJson = await pRes.json().catch(() => null);
+              const pJson = await readBoundedJsonBody(pRes).catch(() => null);
               const titleProp = Object.values(pJson?.properties || {}).find(prop => prop?.type === 'title');
               hydratedText = (titleProp?.title || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 1000);
             }
