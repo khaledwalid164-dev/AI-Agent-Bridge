@@ -245,10 +245,14 @@ const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_SECR
 const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY|OPENROUTER_API_KEY|COHERE_API_KEY|CLOUDFLARE_AI_API_TOKEN)$/i;
 const CLAUDE_ONLY_ENV_RE = /^(?:ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY)$/i;
 
+const CHILD_ENV_ALLOW_RE = /^(?:PATH|Path|HOME|USERPROFILE|USERNAME|TEMP|TMP|TMPDIR|SystemRoot|WINDIR|COMSPEC|PATHEXT|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|LANG|LC_ALL|TERM|SHELL|CODEX_HOME|GOOSE_.*|GEMINI_.*|BRIDGE_(?:STATE_DIR|WORKTREE_DIR|TEMP_DIR|GEMINI_MODEL|ALLOW_WRITE|COOLDOWN_FILE))$/i;
 export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
   const env = {};
   for (const [k, v] of Object.entries({ ...process.env, ...extraEnv })) {
     if (v === undefined) continue;
+    // N147: allowlist, not denylist — unknown secrets never reach child.
+    const providerKey = DSH_ONLY_LLM_ENV_RE.test(k) || CLAUDE_ONLY_ENV_RE.test(k) || k === 'FREELLMAPI_UNIFIED_KEY' || k === 'GEMINI_API_KEY';
+    if (!CHILD_ENV_ALLOW_RE.test(k) && !providerKey) continue;
     if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
     if (DSH_ONLY_LLM_ENV_RE.test(k) && providerName !== 'dsh') continue;
     if (k === 'FREELLMAPI_UNIFIED_KEY' && !['dsh', 'claude-code'].includes(providerName)) continue;

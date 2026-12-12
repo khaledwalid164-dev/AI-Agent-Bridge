@@ -399,12 +399,12 @@ test('9. standalone antigravity-adapter serves A2A card and MCP tools with zero 
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'STANDALONE-OK' }] } }] }), { status: 200 });
   try {
-    const handler = createStandaloneMcpA2aHandler({ GEMINI_API_KEY: 'test-key' });
+    const handler = createStandaloneMcpA2aHandler({ GEMINI_API_KEY: 'test-key', ANTIGRAVITY_STANDALONE_TOKEN: 'standalone-test-token' });
     const cardRes = await handler(new Request('https://agy.local/.well-known/agent-card.json'));
     assert.equal(cardRes.status, 200);
     const mcpRes = await handler(new Request('https://agy.local/mcp', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: 'Bearer standalone-test-token' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'antigravity_execute', arguments: { prompt: 'hi' } } }),
     }));
     assert.equal(mcpRes.status, 200);

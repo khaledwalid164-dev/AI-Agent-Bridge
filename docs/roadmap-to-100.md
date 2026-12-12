@@ -8,8 +8,7 @@ sections, indexes, cached audit count), classifier shape-independence
 + N118 refinement, muse default-off gate, DO internal-auth
 shared-secret only (N110), caller identity on decisions (N54),
 Telegram failure_reason (N124), daemon inventory (N117), CLAIMS/Hub
-honesty corrections. **CI green; suite 538 tests / 527 pass / 0 fail /
-11 skipped; mutations 17/17.** None of it is in production yet:
+honesty corrections. **Suite measured 2026-12-12 on OMEGA-15 F tree (base `014b835`): 605 tests / 594 pass / 0 fail / 11 skipped; evals 5/5. CI for the newest commit must be verified on GitHub — not claimed green here.** None of it is in production yet:
 prod still runs the pre-fix deploy and hit the Durable Objects
 free-tier rows-read quota outage (2026-12-11 21:40 EET; recovered
 briefly 2026-12-12 02:24 EET, quota re-burned ~20 min later by the
@@ -19,12 +18,7 @@ alarm loop the fix wave removes).
 happen, no live claim about the fix wave is valid. $0 budget, no
 secrets in any surface, no Gmail checks until Khaled re-enables them.
 
-**Deploy target is frozen at `e548730`** — Khaled deploys that exact
-SHA (detached), not whatever `main` has advanced to. These GPT-1..4 /
-roadmap docs (and any later commits) land in production as a
-follow-up deploy; they do not block or retarget the frozen deploy.
-Post-deploy verification (item 2) therefore checks the `e548730`
-build, and the follow-up deploy is verified separately when it ships.
+**Deploy pin is frozen at `014b835`** (`fb0c658` fallback only; supersedes `e548730`/`fd64b76`) — Khaled deploys that exact SHA (detached) now and does not wait for OMEGA-15. Any re-pin to an OMEGA-15 commit happens only by explicit joint message after Instinct review + green CI, as a separate second deploy (see `docs/khaled-actions.md`). Post-deploy verification (item 2) checks whichever exact SHA was deployed.
 
 ## Prioritized remaining items
 

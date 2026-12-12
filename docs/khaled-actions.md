@@ -1,0 +1,300 @@
+# Khaled actions — AI-Agent-Bridge deploy + settings (copy-paste ready)
+
+Prepared 2026-12-12 (executor C draft; committed by OMEGA-15 Executor F). $0 only. Secret **names only** — never
+paste a secret value into chat, Notion, Slack, Linear, or GitHub.
+Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; deploying
+before the reset is approved, but the Worker may still return quota errors
+until the reset. Poll as little as possible — every poll can burn rows-read.
+
+---
+
+## 0. Deploy SHA pin
+
+> **Deploy pin FROZEN: `014b835822112b9643ee35098b1af08f55a61c84`**
+> (`fb0c658` fallback only; `e548730`/`fd64b76` do not deploy). Deploy
+> 014b835 now — do not wait for OMEGA-15. The pin does NOT auto-advance
+> with OMEGA-15 pushes; any re-pin happens only by explicit joint
+> Muse+Instinct message after review + green CI on the new SHA, as a
+> separate second deploy. Production still runs the pre-fix quota-down
+> deploy; 014b835 is not live until you deploy it.
+
+PowerShell (Khaled's machine, `E:\AI-Workspace\` only — nothing on `C:\`):
+
+```powershell
+$SHA = "014b835822112b9643ee35098b1af08f55a61c84"  # frozen pin; fb0c658 fallback only
+cd E:\AI-Workspace\AI-Agent-Bridge # <-- your existing checkout path
+git fetch origin
+git checkout --detach $SHA
+git rev-parse HEAD                 # MUST print the filled SHA
+git status --short                 # MUST be clean; stop if not
+```
+
+Expected: `HEAD` equals the filled SHA, working tree clean, detached HEAD
+(that is intentional — you are deploying an exact reviewed commit, not
+whatever `main` happens to be).
+
+---
+
+## 1. Pre-flight checks (names only, no values)
+
+```powershell
+node --version                     # expect >= 24
+npm ci                             # installs from lockfile (E: only)
+node --test                        # expect 0 fail (skips OK)
+node evals/run-zero-cost-evals.mjs # expect 5/5
+npx --no-install wrangler whoami   # expect your Cloudflare account
+npx --no-install wrangler secret list
+```
+
+From `wrangler secret list` output, confirm these **names** exist on the
+Worker (values are never shown — that is correct):
+
+- [ ] `BRIDGE_MASTER_TOKEN` — **must exist** (master-token surface)
+- [ ] `OPENCLAW_API_TOKEN` — OpenClaw clients must use this after deploy
+- [ ] `CF_WEBHOOK_SHARED_SECRET` — shared-secret surface (DO internal auth)
+
+If a name is missing, add it interactively (prompt hides the value; do this
+**before** deploying, `secret put` publishes a new Worker version):
+
+```powershell
+npx --no-install wrangler secret put BRIDGE_MASTER_TOKEN
+npx --no-install wrangler secret put OPENCLAW_API_TOKEN
+# only the missing ones; generate/store the value in your vault, never in chat
+npx --no-install wrangler secret list   # re-check names only
+```
+
+⚠️ After this deploy, external/OpenClaw clients still presenting the old
+shared secret will get **401** (OpenClaw tightening, N110). Update each
+OpenClaw client's config to present `OPENCLAW_API_TOKEN` (name only here —
+set the value in the client's own secret store). A 401 from an old-config
+client after deploy is expected behaviour, not a deploy failure.
+
+Also confirm `MUSE_ENABLED` is **absent** (muse stays default-off) unless you
+deliberately decide otherwise — absence is the safe state.
+
+OMEGA-15 F-wave pre-deploy checks (names/flags only, no values in chat):
+
+- [ ] `CF_OAUTH_OWNER_PIN` is at least **8 characters** (N138 raised the
+  minimum from 4; a shorter PIN makes OAuth authorize return misconfigured)
+- [ ] `SLACK_HITL_ALLOWED_USERS` set (HITL approver check is now fail-closed)
+  and `SLACK_TEAM_ID` set
+- [ ] Optional opt-ins only if you want the previous behaviour back:
+  `REPLY_DEFAULT_SLACK=1` (null reply target broadcasts to Slack),
+  `REPLY_WEBHOOK_ALLOWLIST=<hosts>` + `REPLY_WEBHOOK_SECRET`/`CF_HMAC_SECRET`
+  (https reply webhooks), `WEBHOOK_FALLBACK=1` (webhook cloud fallback),
+  `SLACK_DISPATCH_ALL=1` (dispatch every Slack channel message),
+  `ANTIGRAVITY_STANDALONE_TOKEN` (only if the standalone handler is used)
+- [ ] Telegram group ownership: your numeric user id is in the allowlist
+  (group chat id alone no longer counts as owner, N137)
+
+---
+
+## 2. Deploy (exact SHA) + capture version id
+
+```powershell
+npx --no-install wrangler deploy --dry-run   # expect: no errors, bindings listed
+npx --no-install wrangler deploy 2>&1 | Tee-Object E:\AI-Workspace\deploy-$SHA.log
+```
+
+Expected in output: `Uploaded ai-agent-bridge`, a **Version ID** (UUID), and
+the workers.dev URL. Save both. Then verify what is live:
+
+```powershell
+npx --no-install wrangler deployments list   # newest deployment = just now
+npx --no-install wrangler versions list      # newest version id = the one above
+Invoke-WebRequest 'https://ai-agent-bridge.khaledwalid164.workers.dev/health' -UseBasicParsing
+```
+
+Expected results:
+
+| Check | Before 2026-12-13 02:00 EET | After reset |
+|---|---|---|
+| `wrangler deploy` | succeeds, Version ID printed | same |
+| `/health` | may still fail / quota error (old quota exhausted) — **do not re-deploy or poll repeatedly** | `200` ok |
+| `/status` (unauthenticated) | liveness only (trimmed, N121) | liveness only |
+
+Report back (copy-paste template in §7): deployed SHA, Version ID, time (EET).
+
+**Rollback if needed** (previous production version was reported as
+`b797017a`; confirm in `versions list` before using):
+
+```powershell
+npx --no-install wrangler rollback   # interactive: pick the previous version
+# then ONE /health check; do not delete Durable Object data
+```
+
+---
+
+## 3. CI aggregate gate (apply once, from your local checkout)
+
+Source: `docs/ci-aggregate-gate.md` in the repo (agent GitHub integration got
+403 pushing workflow files, so this must be applied by you/Codex). On `main`,
+in a normal (non-detached) checkout:
+
+```bash
+git checkout main && git pull
+git apply - <<'PATCH'
+diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+--- a/.github/workflows/test.yml
++++ b/.github/workflows/test.yml
+@@ -1,6 +1,7 @@
+ name: Test bridge protocol
+ on:
+   pull_request:
++  merge_group:
+   push:
+     branches: [main]
+ permissions:
+@@ -58,3 +59,16 @@ jobs:
+           echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  /tmp/betterleaks.tar.gz" | sha256sum -c -
+           tar -xzf /tmp/betterleaks.tar.gz -C /tmp betterleaks
+           /tmp/betterleaks dir . --no-banner --exit-code 1
++  ci:
++    # Aggregate gate (alls-green pattern): the single required check for
++    # branch protection. if: always() + explicit result inspection —
++    # a skipped aggregate must never count as success.
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    needs: [test, secret-scan]
++    if: always()
++    steps:
++      - name: Require every needed job to succeed
++        run: |
++          test "${{ needs.test.result }}" = "success"
++          test "${{ needs.secret-scan.result }}" = "success"
+PATCH
+git add .github/workflows/test.yml
+git commit -m "ci: aggregate ci gate + merge_group trigger"
+git push
+```
+
+Expected: the push run shows three jobs — `test`, `secret-scan`, and the new
+aggregate **`ci`** — all green. If `git apply` fails, stop and send the error;
+do not hand-edit the workflow blind. Delete `docs/ci-aggregate-gate.md` in a
+follow-up commit once applied (per that doc).
+
+---
+
+## 4. Branch protection — exact settings (GitHub UI, once)
+
+Repo `khaledwalid164-dev/AI-Agent-Bridge` → Settings → Branches → Add branch
+protection rule (or Rulesets → New ruleset), target branch: **`main`**
+
+- [x] Require a pull request before merging
+  - Required approvals: **0** (solo owner; raise later if a second reviewer joins)
+  - [ ] Require review from Code Owners — leave OFF for now
+- [x] Require status checks to pass before merging
+  - [x] Require branches to be up to date before merging (strict)
+  - Required check: **`ci`** — only this one. Do **not** also require `test` /
+    `secret-scan` separately; the aggregate already fails unless both succeed,
+    and a skipped aggregate never counts as success.
+- [x] Require conversation resolution before merging
+- [x] Block force pushes
+- [x] Restrict deletions (block branch deletion)
+- Bypass list: **empty** (nobody bypasses, including admins — uncheck
+  "Allow specified actors to bypass" / do not add yourself)
+- [ ] Require merge queue — leave OFF for now (`merge_group` trigger is in
+  place if you enable it later)
+
+Expected proof it works: open a throwaway PR with a deliberately failing
+test → merge button blocked by required `ci` → close the PR unmerged. From
+then on, no more direct pushes to `main` (that was N128: 15 direct pushes in
+the fix wave).
+
+Note: do §3 **before** §4 — `ci` must exist as a check name before GitHub
+lets you require it.
+
+---
+
+## 5. B4 decision — injection accepted risk (your call, pick one)
+
+B4 (live prompt-injection probing of production) is untested **by design**
+under the standing no-probes rule, so audits keep deducting for it and the
+score ceiling sits at 99/100 until you record a decision. Same for N126 (a
+quoted fenced `ERROR_CODE:` example surrounded by prose is valid by design;
+`CRITICAL_FAILURE` and all JSON/runtime failure shapes still fail).
+
+**Option A — Accept (recommended).** Reply with / record verbatim:
+
+> B4 accepted risk (Khaled, 2026-12-__): live injection probing of production
+> stays prohibited; injection defense is verified from code + tests only.
+> N126 quoted-example exception is an accepted residual. Future audits score
+> B4/N126 as documented accepted risk, not as open holes. Revisit only if the
+> threat model changes.
+
+**Option B — Reject.** Keep the 99/100 ceiling; B4 stays an open deduction
+and every audit re-flags it. No action needed, but say so explicitly.
+
+**Option C — Defer.** No decision recorded; same scoring as B until you
+decide. Say "defer B4" so it stops being chased every wave.
+
+Whichever you pick, Muse records it in the repo/Notion — you only choose.
+
+---
+
+## 6. Post-reset verification — DOT-3 (2026-12-13, from 02:00 EET)
+
+Quota resets **2026-12-13 00:00 UTC / 02:00 EET**. DOT-3 closes only with
+deployed-SHA + counter evidence, not argument. Muse's live watch collects
+most of this; your part is the Cloudflare dashboard numbers (agents have no
+Cloudflare access). Keep polling minimal — the watch does the probing.
+
+At each mark, record: time, deployed Version ID (unchanged?), Durable
+Objects **rows read / rows written** (Cloudflare dashboard → Workers &
+Pages → ai-agent-bridge → Metrics / DO usage), and any quota error seen.
+
+| Mark | EET | What to check | Expected result |
+|---|---|---|---|
+| T+0 | 02:00 | `/health` once; dashboard counters baseline | `200` ok; counters reset near 0 |
+| T+5m | 02:05 | counters again; one canary job via bridge | job reaches terminal state; reads/writes small, no quota error |
+| T+20m | 02:20 | counters; alarm cadence (watch reports) | no repeating near-1s idle wakes; backlog draining or empty |
+| T+60m | 03:00 | counters; project the day rate | projected baseline ≤ 3.5M rows-read/day and ≤ 70k rows-written/day |
+
+Escalate immediately (tell Muse + Instinct in Slack) if any of:
+
+- ≥3 repeated sub-5s alarm wakes with an unchanged backlog, or
+- projected baseline > 3.5M reads/day or > 70k writes/day sustained over two
+  comparable windows (compare idle windows separately from the intended
+  drain / index-build burst right after reset), or
+- fresh quota errors, or due jobs stranded (due time passed, never run).
+
+Also in the first hour, the watch re-runs the probe set on the new deploy
+(fenced, success-false, prose+fenced, errtrigger shapes, paused-trap, race,
+STOPPED, 413, HITL, email lease) — no action from you; results come to you
+only on change. Gmail checks stay OFF per your 2026-12-12 instruction.
+
+DOT-3 sign-off needs: exact deployed SHA + Version ID, the four counter
+readings, alarm-cadence evidence, and the canary job id.
+
+---
+
+## 7. Report-back template (copy, fill, send)
+
+```text
+Deploy: SHA=<filled SHA>  Version ID=<uuid>  time=<HH:MM EET>
+Secret names present: BRIDGE_MASTER_TOKEN yes/no, OPENCLAW_API_TOKEN yes/no,
+  CF_WEBHOOK_SHARED_SECRET yes/no, MUSE_ENABLED absent/present
+OpenClaw clients updated to OPENCLAW_API_TOKEN: yes/no
+CI aggregate applied + ci check green: yes/no
+Branch protection on main (require ci, strict, no force-push, empty bypass): yes/no
+B4 decision: A accept / B reject / C defer
+DOT-3 counters T+0/T+5/T+20/T+60 (rows read, rows written): … / … / … / …
+```
+
+---
+
+### Sources used for this draft
+
+- Repo clone `quota-investigation/repo` @ `e548730` (read-only):
+  `docs/ci-aggregate-gate.md` (patch + settings, verbatim in §3),
+  `DEPLOYMENT.md`, `wrangler.jsonc` (Worker name `ai-agent-bridge`),
+  `package.json` (Node ≥24, wrangler devDependency).
+- `docs/roadmap-to-100.md` was **not in this clone** (clone predates it;
+  Notion thread records it landed on main in `70ca2fa`/`99480fb` with owners:
+  deploy Khaled/Codex, branch protection Khaled, CI aggregate, Gmail proof,
+  B4, T+0/+5/+20/+60, dot sign-off, rows_written). §4–§6 follow
+  `phase-omega14-report.md` §7 + dot's DOT-3 comment (2026-12-12T01:03Z)
+  thresholds, consistent with that roadmap summary.
+- Notion task page `4341aa68-f3c5-8107-b803-d07ee396951f`: DOT-2 signed off
+  by dot 2026-12-12T02:00Z; DOT-1 fix `fb0c658` posted 02:15Z awaiting dot
+  verification; DOT-3 open pending deployed SHA + counters + canary.

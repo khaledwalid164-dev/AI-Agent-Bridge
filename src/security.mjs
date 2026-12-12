@@ -13,6 +13,9 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\b(?:xapp|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]')
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
+    .replace(/\b(?:xai-|r8_|hf_|pplx-)[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // N149
+    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\s,;]+/gi, 'Authorization: [REDACTED]')
+    .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\bnvapi-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,}|ab_oauth_(?:refresh_)?[A-Za-z0-9_-]{16,})/g, '[TOKEN_REDACTED]')
@@ -20,7 +23,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[AWS_KEY_REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
-    .replace(/\b[\da-f]{32,}\b/gi, '[HEX_SECRET_REDACTED]')
+    .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
     .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|passphrase|pin|owner[_-]?pin|code[_-]?verifier|private[_-]?key|api[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
   return Number.isFinite(maxLength) ? text.slice(0, maxLength) : text;
 }
@@ -29,10 +32,11 @@ export function timingSafeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const left = enc.encode(a);
   const right = enc.encode(b);
-  const len = Math.max(left.length, right.length);
+  const len = Math.max(left.length, right.length, 64); // N149 fixed floor
   let diff = left.length ^ right.length;
   for (let i = 0; i < len; i += 1) {
-    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+    diff |= (left[i % Math.max(1, left.length)] ?? 0) ^ (right[i % Math.max(1, right.length)] ?? 0);
+    if (i >= left.length || i >= right.length) diff |= (left.length ^ right.length) & 1;
   }
   return diff === 0;
 }
@@ -72,7 +76,7 @@ export function canonicalJsonStringify(value) {
 }
 
 const cardSignatureCache = new Map();
-const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+const base64url = bytes => { let bin=''; for (let i=0;i<bytes.length;i+=8192) bin += String.fromCharCode(...bytes.subarray(i,i+8192)); return btoa(bin).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_'); }; // N149 no spread overflow
 
 export function canonicalJcs(value) {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
@@ -98,7 +102,7 @@ export async function signAgentCard(card, privateJwkText, publicJwkText) {
   if (!kid) throw new Error('A2A JWK kid is required');
   const protectedHeader = base64url(enc.encode(JSON.stringify({ alg: 'ES256', kid, typ: 'JOSE' })));
   const payload = base64url(enc.encode(canonicalJcs(card)));
-  const cacheKey = `${kid}:${payload}`;
+  const cacheKey = `${kid}:${publicJwk.x}:${publicJwk.y}:${payload}`; // N149 rotation-safe
   if (cardSignatureCache.has(cacheKey)) return cardSignatureCache.get(cacheKey);
   const key = await crypto.subtle.importKey('jwk', privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(`${protectedHeader}.${payload}`)));

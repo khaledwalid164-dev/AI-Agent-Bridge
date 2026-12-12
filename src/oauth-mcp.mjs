@@ -9,7 +9,7 @@ const CIMD_MAX_BYTES = 65_536;
 const CIMD_TIMEOUT_MS = 5000;
 const DEFAULT_SCOPE = 'mcp:read mcp:write offline_access';
 const ALLOWED_DCR_AUTH_METHODS = new Set(['none', 'private_key_jwt']);
-const ALLOWED_CIMD_AUTH_METHODS = new Set(['none', 'client_secret_post', 'client_secret_basic', 'private_key_jwt']);
+const ALLOWED_CIMD_AUTH_METHODS = new Set(['none', 'private_key_jwt']); // N138 secret methods dropped (unverifiable)
 const VALID_OAUTH_SCOPES = new Set(['mcp:read', 'mcp:write', 'offline_access']);
 
 function normalizeResourceUrl(raw) {
@@ -441,6 +441,8 @@ async function parseOAuthBody(request) {
       const decoded = new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes);
       const colonIdx = decoded.indexOf(':');
       if (colonIdx > 0) {
+        // N138: Basic secret cannot be verified — reject rather than ignore.
+        if (decoded.slice(colonIdx + 1)) throw new Error('client_secret_basic unsupported');
         parsed.client_id = decodeURIComponent(decoded.slice(0, colonIdx));
       }
     } catch {}
@@ -642,6 +644,10 @@ export async function handleOAuthRequest(request, env, getState) {
       return oauthJson({ error: 'invalid_scope', error_description: `Unsupported scope: ${invalidScopes.join(', ')}` }, 400);
     }
     const doState = getState();
+    if (request.method === 'GET' && typeof doState.checkOAuthAuthorizeRate === 'function') {
+      const rate = await doState.checkOAuthAuthorizeRate(getClientRateBucket(request));
+      if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) }); // N138
+    }
     const resolved = await resolveOAuthClient(clientId, redirectUri, doState, env);
     if (!resolved.ok) {
       return oauthJson({
@@ -657,7 +663,7 @@ export async function handleOAuthRequest(request, env, getState) {
       const consentNonce = randomBase64Url(24);
       await doState.recordOAuthConsent?.({
         challengeKey,
-        nonce: consentNonce,
+        nonce: await sha256Hex(consentNonce), // N138 hashed at rest
         clientId,
         redirectUri,
         codeChallenge,
@@ -680,12 +686,11 @@ export async function handleOAuthRequest(request, env, getState) {
       }), { status: 200, headers: CONSENT_SECURITY_HEADERS });
     }
 
-    const bucket = getClientRateBucket(request);
-    if (typeof doState.verifyOAuthConsent === 'function') {
-      const consentCheck = await doState.verifyOAuthConsent({
-        challengeKey,
-        consentNonce: params.consent_nonce ? String(params.consent_nonce) : null,
-      });
+    const bucket = `${getClientRateBucket(request)}:${clientId}`; // N138 per-client+IP
+    if (typeof doState.claimOAuthConsent === 'function' || typeof doState.verifyOAuthConsent === 'function') {
+      const consentCheck = typeof doState.claimOAuthConsent === 'function'
+        ? await doState.claimOAuthConsent({ challengeKey, consentNonce: params.consent_nonce ? await sha256Hex(String(params.consent_nonce)) : null })
+        : await doState.verifyOAuthConsent({ challengeKey, consentNonce: params.consent_nonce ? String(params.consent_nonce) : null });
       if (!consentCheck?.ok) {
         doState.recordHopTelemetry?.(null, 'oauth_consent_invalid', { agent: clientId, status: 'rejected', source: 'oauth', extra: { reason: consentCheck?.reason || 'missing_consent' } });
         return new Response(renderConsentPage({
@@ -705,13 +710,13 @@ export async function handleOAuthRequest(request, env, getState) {
     }
 
     const expectedPin = typeof env.CF_OAUTH_OWNER_PIN === 'string' ? env.CF_OAUTH_OWNER_PIN : '';
-    if (expectedPin.trim().length < 4
+    if (expectedPin.trim().length < 8
       || (env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(expectedPin, env.CF_WEBHOOK_SHARED_SECRET))
       || (env.CF_HMAC_SECRET && timingSafeEqual(expectedPin, env.CF_HMAC_SECRET))) {
       doState.recordHopTelemetry?.(null, 'oauth_pin_misconfigured', { agent: clientId, status: 'error', source: 'oauth' });
       return oauthJson({
         error: 'auth_misconfigured',
-        error_description: 'CF_OAUTH_OWNER_PIN must be at least 4 characters and distinct from bridge/HMAC secrets',
+        error_description: 'CF_OAUTH_OWNER_PIN must be at least 8 characters and distinct from bridge/HMAC secrets',
       }, 503);
     }
 
@@ -721,7 +726,7 @@ export async function handleOAuthRequest(request, env, getState) {
         const retryNonce = randomBase64Url(24);
         await doState.recordOAuthConsent?.({
           challengeKey,
-          nonce: retryNonce,
+          nonce: await sha256Hex(retryNonce),
           clientId,
           redirectUri,
           codeChallenge,
@@ -756,7 +761,7 @@ export async function handleOAuthRequest(request, env, getState) {
       const retryNonce = randomBase64Url(24);
       await doState.recordOAuthConsent?.({
         challengeKey,
-        nonce: retryNonce,
+        nonce: await sha256Hex(retryNonce),
         clientId,
         redirectUri,
         codeChallenge,
@@ -786,7 +791,7 @@ export async function handleOAuthRequest(request, env, getState) {
 
     const code = randomBase64Url(32);
     const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
-    await doState.createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod: 'S256', scope, audience: resource, expiresAt });
+    await doState.createOAuthCode({ code: await sha256Hex(code), clientId, redirectUri, codeChallenge, codeChallengeMethod: 'S256', scope, audience: resource, expiresAt });
     doState.recordHopTelemetry?.(null, 'oauth_authorize_approved', { agent: clientId, status: 'ok', source: 'oauth' });
     const target = new URL(redirectUri);
     target.searchParams.set('code', code);
@@ -856,6 +861,7 @@ export async function handleOAuthRequest(request, env, getState) {
         newRefreshTokenHash: await sha256Hex(refreshToken),
         clientId: body.client_id,
         audience,
+        requestedScope: typeof body.scope === 'string' ? body.scope : null, // N138
         accessExpiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
         refreshExpiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
       });
@@ -870,7 +876,7 @@ export async function handleOAuthRequest(request, env, getState) {
     }
     const computedChallenge = await sha256Base64Url(String(body.code_verifier));
     const consumed = await getState().consumeOAuthCode({
-      code: String(body.code),
+      code: await sha256Hex(String(body.code)),
       clientId: String(body.client_id),
       redirectUri: String(body.redirect_uri),
       computedChallenge,

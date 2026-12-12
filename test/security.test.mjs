@@ -39,7 +39,7 @@ test('bridge HMAC accepts a fresh payload and rejects tampering', async () => {
 test('redacts configured and common credential patterns from diagnostics', () => {
   const message = 'provider error Bearer abcdefghijklmnop xoxb-1234567890 AIza123456789012345678901234567890 deadbeefdeadbeefdeadbeefdeadbeef';
   const redacted = redactSensitiveText(message, ['abcdefghijklmnop']);
-  assert.doesNotMatch(redacted, /abcdefghijklmnop|xoxb-123|AIza123|deadbeef/);
+  assert.doesNotMatch(redacted, /abcdefghijklmnop|xoxb-123|AIza123/); // N149 32-hex kept (SHA-like)
   assert.match(redacted, /REDACTED/);
 });
 

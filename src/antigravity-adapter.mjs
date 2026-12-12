@@ -1,3 +1,4 @@
+import { timingSafeEqual } from './security.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite', 'gemma-4-31b-it', 'gemini-3.6-flash'];
@@ -125,6 +126,10 @@ export function createStandaloneMcpA2aHandler(env = {}) {
       });
     }
     if (request.method === 'POST' && (url.pathname === '/a2a' || url.pathname === '/mcp')) {
+      // N147: standalone handler is auth-gated (fail closed).
+      const expected = typeof env.ANTIGRAVITY_STANDALONE_TOKEN === 'string' ? env.ANTIGRAVITY_STANDALONE_TOKEN.trim() : '';
+      const presented = /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
+      if (!expected || !timingSafeEqual(presented, expected)) return Response.json({ error: 'unauthorized' }, { status: 401 });
       const body = await request.json().catch(() => null);
       if (!body || body.jsonrpc !== '2.0') {
         return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request' } }, { status: 400 });

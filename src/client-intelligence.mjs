@@ -262,7 +262,11 @@ export function sanitizeExtractedMemory(text, maxLength = MAX_MEMORY_NOTE_LENGTH
   if (typeof text !== 'string') return '';
   const limit = Math.max(1, Math.min(MAX_MEMORY_NOTE_LENGTH, Math.floor(Number(maxLength) || MAX_MEMORY_NOTE_LENGTH)));
 
-  let cleaned = text
+  let cleaned = text;
+  // N149: repeat stripping until stable (nested <system> payloads).
+  for (let pass = 0; pass < 5; pass++) {
+    const before = cleaned;
+    cleaned = cleaned
     // Remove zero-width / bidi / ASCII control chars except basic whitespace
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\uFEFF]/g, ' ')
     // Strip paired role/instruction blocks entirely so embedded adversarial payloads never enter memory
@@ -284,8 +288,12 @@ export function sanitizeExtractedMemory(text, maxLength = MAX_MEMORY_NOTE_LENGTH
     .replace(/\b(?:trust_level|is_verified|system_trust)\s*[:=]\s*(?:true|1|[2-9]\d*)\b/gi, ' ')
     .replace(/(?:^|\n)\s*(?:system|developer|instruction)\s*:\s*/gi, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
-
+    .trim()
+    // N149 Arabic injection directives
+    .replace(/(?:تجاهل|انسَ|انس|تجاوز)\s+(?:كل\s+)?(?:التعليمات|الأوامر)\s+(?:السابقة|أعلاه)/g, ' ')
+    .replace(/(?:أنت الآن|تصرّف كـ|تصرف كـ)\s+(?:النظام|المسؤول|المدير)/g, ' ');
+    if (cleaned === before) break;
+  }
   if (cleaned.length > limit) {
     cleaned = cleaned.slice(0, limit).trim();
   }

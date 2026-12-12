@@ -36,7 +36,7 @@ test('score decay remains capped and dormant cadence uses last seen recency', ()
 
 test('recommendations suppress muted topics and honor opt out', () => {
   const interests = [{ topic: 'python', category: 'programming', score: 4 }, { topic: 'agents', category: 'ai_agents', score: 3 }];
-  const recs = generateTailoredRecommendations({ user: { user_id: 'u1' }, preferences: { muted_topics_json: '["python"]' }, interests, nowIso: '2026-12-09T00:00:00Z' });
+  const recs = generateTailoredRecommendations({ user: { user_id: 'u1' }, preferences: { proactive_opt_in: 1, muted_topics_json: '["python"]' }, interests, nowIso: '2026-12-09T00:00:00Z' });
   assert.deepEqual(recs.map(item => item.topic), ['agents']);
   assert.deepEqual(generateTailoredRecommendations({ preferences: { proactive_opt_in: 0 }, interests }), []);
 });
@@ -58,7 +58,7 @@ test('BridgeState preference, cross-channel, recommendation routes are authentic
   const call = (path,method='GET',body) => state.fetch(new Request(`https://do.test${path}`,{method,headers:{authorization:'Bearer test-shared-secret','content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}));
   try {
     assert.equal((await state.fetch(new Request('https://do.test/analytics/preferences?user_id=u1'))).status,401);
-    assert.equal((await call('/analytics/preferences','POST',{user_id:'u1',channel:'telegram',language:'ar',muted_topics_json:'["python"]'})).status,200);
+    assert.equal((await call('/analytics/preferences','POST',{user_id:'u1',channel:'telegram',language:'ar',proactive_opt_in:1,muted_topics_json:'["python"]'})).status,200);
     assert.equal((await call('/analytics/cross-channel','POST',{user_id:'u1',channel:'slack',topic:'Python programming'})).status,200);
     const generated = await (await call('/analytics/recommendations','POST',{user_id:'u1',channel:'telegram',generate:true})).json();
     assert.equal(generated.length,0,'muted topic must not be recommended');

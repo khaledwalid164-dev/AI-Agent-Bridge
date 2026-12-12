@@ -35,7 +35,7 @@ function env(){
     claimNextJob:async()=>{const job=[...jobs.values()].find(j=>j.status==='queued');if(!job)return null;job.status='running';job.attempts++;return job},
     completeJob:async(key,result)=>{const job=jobs.get(key);if(!job||job.status!=='running')return{updated:false};job.status=result.ok?'succeeded':job.attempts>=3?'dead_letter':'retry_wait';job.output=result.output;job.provider=result.provider??null;return{updated:true,status:job.status,attempts:job.attempts}}
   };
-  return {CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};
+  return {REPLY_WEBHOOK_ALLOWLIST:'example.com',CF_HMAC_SECRET:'reply-test-secret',CF_WEBHOOK_SHARED_SECRET:bridgeSecret,LINEAR_WEBHOOK_SECRET:'linear-test-secret',BRIDGE_STATE:{getByName:()=>doStub}};
 }
 
 test('MCP initialize negotiates a supported protocol version',async()=>{

@@ -222,9 +222,9 @@ test('/webhooks/github verifies x-hub-signature-256, ignores bot loops, downgrad
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0].decision.mode, 'router');
   assert.equal(dispatched[0].decision.privilege_downgraded, true);
-  assert.equal(dispatched[0].decision.autonomous_participation, true);
+  assert.equal(dispatched[0].decision.autonomous_participation, false); // N145
   assert.equal(dispatched[0].decision.untrusted_source, true);
-  assert.equal(dispatched[0].decision.reply_target, 'github:khaledwalid164-dev/AI-Agent-Bridge#42');
+  assert.equal(dispatched[0].decision.reply_target ?? null, null); // N143 github target unsupported
 });
 
 test('Telegram transparent first-use onboarding, preferred name update, personal plans, and backed muse routing', async () => {
@@ -307,8 +307,8 @@ test('Telegram transparent first-use onboarding, preferred name update, personal
     }), { ...env, MUSE_ENABLED: '1' });
     assert.equal(museOnRes.status, 200);
     const museOnJson = await museOnRes.json();
-    assert.equal(museOnJson.decision.target_agent, 'muse');
-    assert.equal(museOnJson.decision.caller, 'unknown'); // N54 default
+    assert.equal(museOnJson.decision.target_agent, 'muse'); assert.equal(museOnJson.decision.task, undefined); // N145 minimal
+    
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -354,7 +354,7 @@ test('Telegram extracts safe https URLs, handles stickers & Gemini/Z.ai vision f
     // 1. Safe URL extraction (public https accepted, private 127.0.0.1 ignored safely) + Z.ai vision fallback on static sticker
     const env = {
       TELEGRAM_WEBHOOK_SECRET: 'tg-sec',
-      TELEGRAM_ALLOW_PUBLIC_USERS: '1',
+      TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_ALLOW_URL_FETCH: '1',
       TELEGRAM_BOT_TOKEN: 'bot-tok',
       ZAI_API_KEY: 'zai-test-key',
       BRIDGE_STATE: { getByName: () => state },
@@ -501,7 +501,7 @@ test('Intermediary auto-participation: Slack multi-channel + app_mention, Linear
     const slackJob = dispatched.find(d => d.id === 'EvSlackAuto1');
     assert.equal(slackJob.decision.mode, 'router');
     assert.equal(slackJob.decision.privilege_downgraded, true);
-    assert.equal(slackJob.decision.autonomous_participation, true);
+    assert.equal(slackJob.decision.autonomous_participation, false); // N145
     assert.match(slackJob.decision.reply_target, /^slack:C2:/);
 
     // Linear bot comment ignored to prevent loop
@@ -528,7 +528,7 @@ test('Intermediary auto-participation: Slack multi-channel + app_mention, Linear
     const notionJob = dispatched.find(d => d.id === 'notion:not-cmt-1');
     assert.equal(notionJob.decision.task, 'Please analyze this Notion thread');
     assert.notEqual(notionJob.decision.target_agent, 'muse');
-    assert.equal(notionJob.decision.autonomous_participation, true);
+    assert.equal(notionJob.decision.autonomous_participation, false); // N145
 
     // Gmail/Outlook Instinct authorized sender populates email:<from> reply_target & preserves /code downgrade
     const mailBody = JSON.stringify({ message_id: 'mail-auto-1', sender: 'instinct', original_sender: 'boss@trusted.example', task: '/code delete db' });

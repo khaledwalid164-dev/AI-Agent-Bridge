@@ -75,7 +75,7 @@ test('OAuth refresh omission is bound to the MCP resource audience', async () =>
 });
 
 test('gateway catalog and allowlist include all requested Bridge tools', async () => {
-  const expected = ['bridge_telegram_user_analytics', 'bridge_telegram_user_profile', 'bridge_muse_handoff', 'bridge_user_preferences', 'bridge_user_recommendations', 'bridge_record_feedback', 'bridge_chat_read', 'bridge_chat_post'];
+  const expected = ['bridge_telegram_user_analytics', 'bridge_telegram_user_profile', 'bridge_user_preferences', 'bridge_user_recommendations', 'bridge_record_feedback', 'bridge_chat_read', 'bridge_chat_post'];
   const catalog = await loadCatalog('E:\\AI-Workspace\\state\\missing-registry-for-test.json');
   for (const name of expected) {
     assert.ok(catalog.some(tool => tool.name === name), `${name} catalog`);

@@ -116,10 +116,10 @@ test('Telegram generated media uses multipart delivery and preserves reply/threa
 test('Telegram media URL delivery rejects private targets and supports safe public URLs', async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
-  globalThis.fetch = async (url, init) => { requests.push({ url: String(url), body: JSON.parse(init.body) }); return Response.json({ ok: true }); };
+  globalThis.fetch = async (url, init) => { if (!String(url).includes('api.telegram.org')) return new Response(new Uint8Array([37,80,68,70]), { headers: { 'content-type': 'application/pdf' } }); requests.push({ url: String(url), body: init.body }); return Response.json({ ok: true }); }; // N144 media fetched+validated, uploaded multipart
   try {
     assert.deepEqual(await sendTelegramMedia({ TELEGRAM_BOT_TOKEN: 'fixture-token' }, '123', { kind: 'document', url: 'https://files.example.test/report.pdf' }), { delivered: true });
-    assert.equal(requests[0].body.document, 'https://files.example.test/report.pdf');
+    assert.ok(requests[0].body instanceof FormData); assert.equal(requests[0].body.get('document').name, 'report.pdf');
     assert.deepEqual(await sendTelegramMedia({ TELEGRAM_BOT_TOKEN: 'fixture-token' }, '123', { kind: 'photo', url: 'https://127.0.0.1/private.png' }), { delivered: false, error: 'invalid_media_url' });
   } finally { globalThis.fetch = originalFetch; }
 });

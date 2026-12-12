@@ -100,19 +100,8 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget) {
     }
 
     if (telegramRes.status >= 500 && telegramRes.status <= 599) {
-      const waitMs = Math.min(150 * (transientRetries + 1), budget.remainingMs);
-      if (transientRetries < TELEGRAM_MAX_TRANSIENT_RETRIES && budget.remainingMs > 0) {
-        budget.remainingMs -= waitMs;
-        transientRetries += 1;
-        await sleep(waitMs);
-        continue;
-      }
-      return {
-        ok: false,
-        ambiguous: false,
-        error: telegramJson?.description || `http_${telegramRes.status}`,
-        threadRemoved: false,
-      };
+      // N144: 5xx may follow server-side acceptance — ambiguous, no retry.
+      return { ok: false, ambiguous: true, error: telegramJson?.description || `http_${telegramRes.status}`, threadRemoved: false };
     }
 
     // Specific 400 fallback ladder: preserve message_thread_id strictly unless thread itself is missing.
@@ -152,18 +141,27 @@ export function envSecrets(env) {
     .map(([, value]) => value);
 }
 
-export function validateReplyTarget(replyTarget) {
+export function validateReplyTarget(replyTarget, env = {}) {
   if (replyTarget === undefined || replyTarget === null || replyTarget === '') return null;
   if (typeof replyTarget !== 'string') throw new Error('reply_target must be a string');
   const trimmed = replyTarget.trim();
-  if (/^https?:/i.test(trimmed)) return assertPublicUrl(trimmed);
+  if (/^github:/i.test(trimmed)) throw new Error('github reply_target unsupported; rejected at dispatch (N143)');
+  if (/^https:/i.test(trimmed)) {
+    const url = assertPublicUrl(trimmed);
+    // N143: arbitrary webhook targets require host allowlist when set;
+    // without an allowlist, https targets are refused (fail closed).
+    const allow = String(env?.REPLY_WEBHOOK_ALLOWLIST || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
+    if (!allow.length || !allow.includes(new URL(url).hostname.toLowerCase())) throw new Error('reply webhook host not allowlisted');
+    return url;
+  }
+  if (/^http:/i.test(trimmed)) throw new Error('reply_target https required');
   if (/^(slack:[A-Za-z0-9]+(:\d+\.\d+)?|notion:[A-Za-z0-9-]+|linear:[A-Za-z0-9-]+|telegram:-?\d+(?::\d+)?(?::\d+)?|(?:email|outlook|gmail):[^\s@]+@[^\s@]+|\d+\.\d+)$/i.test(trimmed)) {
     return trimmed;
   }
   throw new Error('Invalid reply_target format');
 }
 
-export async function deliverEmailDigestWebhook({ env, replyTarget = null, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null }) {
+export async function deliverEmailDigestWebhook({ env, replyTarget = null, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, secrets = [] }) {
   if (!env.EMAIL_OUTBOUND_WEBHOOK_URL) return { delivered: false, channel: 'email', error: 'missing_webhook_url' };
   let webhookUrl;
   try {
@@ -178,13 +176,14 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
     reply_target: replyTarget,
     status: statusTag,
     provider,
-    task: taskSummary,
-    summary: resultSummary,
+    task: redactSensitiveText(taskSummary, secrets.length ? secrets : envSecrets(env), 180),
+    summary: redactSensitiveText(resultSummary, secrets.length ? secrets : envSecrets(env), 4000),
     timestamp: new Date().toISOString(),
   };
   const serialized = JSON.stringify(payload);
   const ts = String(Math.floor(Date.now() / 1000));
   const hmacSecret = env.EMAIL_WEBHOOK_SECRET || env.CF_HMAC_SECRET || '';
+  if (!hmacSecret) return { delivered: false, channel: 'email', error: 'missing_hmac_secret' }; // N143 unsigned refused
   const headers = { 'content-type': 'application/json' };
   if (hmacSecret) {
     const signature = await hmacSha256Hex(hmacSecret, `${ts}.${serialized}`);
@@ -221,16 +220,21 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   
   if (replyTarget && /^https:/i.test(replyTarget)) {
     try {
-      const res = await safeFetch(replyTarget, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ idempotency_key: idempotencyKey, status: statusTag, provider, task: taskSummary, summary: resultSummary }),
-      });
+      validateReplyTarget(replyTarget, env); // N143 allowlist re-checked at delivery
+      const serialized = JSON.stringify({ idempotency_key: idempotencyKey, status: statusTag, provider, task: redactSensitiveText(taskSummary, secrets.length ? secrets : envSecrets(env), 180), summary: redactSensitiveText(resultSummary, secrets.length ? secrets : envSecrets(env), 4000) });
+      const headers = { 'content-type': 'application/json' };
+      const hmacSecret = String(env.REPLY_WEBHOOK_SECRET || env.CF_HMAC_SECRET || '').trim();
+      if (!hmacSecret) return { delivered: false, channel: 'webhook', error: 'missing_hmac_secret' };
+      const ts = String(Math.floor(Date.now() / 1000));
+      headers['x-bridge-timestamp'] = ts;
+      headers['x-bridge-signature'] = await hmacSha256Hex(hmacSecret, `${ts}.${serialized}`);
+      const res = await safeFetch(replyTarget, { method: 'POST', headers, body: serialized });
       return { delivered: res.ok, channel: 'webhook', status: res.status };
     } catch {
-      return { delivered: false, channel: 'webhook' };
+      return { delivered: false, channel: 'webhook', error: 'webhook_rejected' };
     }
   }
+  if (/^github:/i.test(replyTarget ?? '')) return { delivered: false, channel: 'github', error: 'unsupported_reply_target' }; // N143 never Slack
   if (/^(?:email|outlook|gmail):/i.test(replyTarget ?? '')) {
     const auditProvider = /outlook/i.test(replyTarget) ? 'outlook' : 'gmail';
     const record = delivered => {
@@ -260,7 +264,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         method: 'POST',
         redirect: 'manual', signal: AbortSignal.timeout(8000),
         headers: { authorization: `Bearer ${env.NOTION_TOKEN}`, 'notion-version': '2022-06-28', 'content-type': 'application/json' },
-        body: JSON.stringify({ parent: { page_id: pageId }, rich_text: [{ type: 'text', text: { content: `[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`.slice(0, 1800) } }] }),
+        body: JSON.stringify({ parent: { page_id: pageId }, rich_text: [{ type: 'text', text: { content: redactSensitiveText(`[Bridge ${statusTag}] ${taskSummary}\n${resultSummary}`, secrets.length ? secrets : envSecrets(env), 1800) } }] }),
       });
       return { delivered: res.ok, channel: 'notion' };
     } catch {
@@ -275,7 +279,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         method: 'POST',
         redirect: 'manual', signal: AbortSignal.timeout(8000),
         headers: { authorization: env.LINEAR_API_KEY, 'content-type': 'application/json' },
-        body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: `[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}` } }),
+        body: JSON.stringify({ query: 'mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}', variables: { issueId, body: redactSensitiveText(`[Bridge ${statusTag}] ${taskSummary}\n\n${resultSummary}`, secrets.length ? secrets : envSecrets(env), 8000) } }),
       });
       const result = res.ok ? await res.json() : null;
       return { delivered: result?.data?.commentCreate?.success === true && !result.errors?.length, channel: 'linear' };
@@ -402,6 +406,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   if (isExplicitSlack && !env.SLACK_BOT_TOKEN) {
     return { delivered: false, channel: 'slack', error: 'missing_token' };
   }
+  if (!trimmedTarget && env.REPLY_DEFAULT_SLACK !== '1') return { delivered: false, channel: null, error: 'no_reply_target' }; // N143
   if (env.SLACK_BOT_TOKEN && (isExplicitSlack || !trimmedTarget)) {
     let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
     let threadTs;
@@ -480,6 +485,8 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
           const location = mediaResponse.headers.get('location');
           if (!location || hop === 3) return { delivered: false, error: 'invalid_media_url' };
           current = assertPublicUrl(new URL(location, current).toString());
+          const rHost = new URL(current).hostname.toLowerCase(); // N144 recheck redirect host
+          if (rHost === 'api.telegram.org' || rHost.endsWith('.telegram.org') || rHost === 't.me' || rHost.endsWith('.t.me')) return { delivered: false, error: 'invalid_media_url' };
           continue;
         }
         if (!mediaResponse.ok) return { delivered: false, error: 'media_fetch_failed' };
@@ -513,21 +520,17 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
         resolvedContentType = mediaResponse.headers.get('content-type') || 'application/octet-stream';
         break;
       }
-    } catch (error) {
-      if (/SSRF_BLOCKED|invalid URL/i.test(String(error?.message || error)) || current !== url || !/^https:\/\//i.test(current)) return { delivered: false, error: 'invalid_media_url' };
-      fallbackToValidatedUrl = true;
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (/private|invalid|not allowed|blocked/i.test(msg)) return { delivered: false, error: 'invalid_media_url' };
+      return { delivered: false, error: 'media_fetch_failed' }; // N144 no Telegram URL-fetch fallback
     }
-    if (!resolvedBytes) {
-      if (fallbackToValidatedUrl) {
-        resolvedUrl = current;
-      } else {
-        return { delivered: false, error: 'invalid_media_url' };
-      }
-    }
+    if (!resolvedBytes) return { delivered: false, error: 'invalid_media_url' };
   }
 
   const ext = kind === 'photo' ? 'jpg' : kind === 'voice' ? 'ogg' : kind === 'audio' ? 'mp3' : kind === 'video' ? 'mp4' : 'bin';
-  const filename = String(mediaResult.filename || `${kind}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  const urlName = (()=>{try{return decodeURIComponent(new URL(mediaResult.url).pathname.split('/').filter(Boolean).pop()||'')}catch{return ''}})();
+  const filename = String(mediaResult.filename || urlName || `${kind}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
 
   const buildRequestInit = (useThreadId, useReplyToId) => {
     const payload = {
@@ -577,14 +580,7 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
     }
 
     if (response.status >= 500 && response.status <= 599) {
-      const waitMs = Math.min(150 * (transientRetries + 1), budget.remainingMs);
-      if (transientRetries < TELEGRAM_MAX_TRANSIENT_RETRIES && budget.remainingMs > 0) {
-        budget.remainingMs -= waitMs;
-        transientRetries += 1;
-        await sleep(waitMs);
-        continue;
-      }
-      return { delivered: false, error: result?.description || 'delivery_failed' };
+      return { delivered: false, ambiguous: true, error: result?.description || 'ambiguous_delivery_failure' }; // N144
     }
 
     if (useReplyToId != null && isTelegramReplyNotFoundError(response, result)) {
@@ -614,9 +610,11 @@ export function splitTelegramReply(text, maxChars = 3500, maxChunks = 6) {
   let codeBlockFence = '```';
 
   while (remaining.length > maxChars && chunks.length < maxChunks - 1) {
-    const newline = remaining.lastIndexOf('\n', maxChars - 1);
-    const space = remaining.lastIndexOf(' ', maxChars - 1);
-    const boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : maxChars);
+    const room = Math.max(1, maxChars - 8); // N144 reserve fence-closure room
+    const newline = remaining.lastIndexOf('\n', room - 1);
+    const space = remaining.lastIndexOf(' ', room - 1);
+    let boundary = newline > 0 ? newline + 1 : (space > 0 ? space + 1 : room);
+    if (boundary > 1 && /[\uD800-\uDBFF]/.test(remaining[boundary - 1])) boundary -= 1; // no surrogate split
     let chunk = remaining.slice(0, boundary);
     remaining = remaining.slice(boundary);
 

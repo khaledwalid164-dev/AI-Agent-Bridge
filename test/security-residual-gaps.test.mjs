@@ -106,7 +106,7 @@ test('OAuth refresh rejects explicit empty resource, defaults omission to /mcp, 
 test('Linear body SHA256 dedup ignores two distinct delivery IDs', async () => {
   const f = fixture({ LINEAR_WEBHOOK_SECRET: 'linear-residual-secret' });
   try {
-    const body = JSON.stringify({ webhookTimestamp: Math.floor(Date.now()/1000), action: 'create', data: { id: 'residual-issue', title: 'dedupe' } });
+    const body = JSON.stringify({ webhookTimestamp: Math.floor(Date.now()/1000), type: 'Issue', action: 'create', data: { id: 'residual-issue', title: 'dedupe' } });
     const signature = createHmac('sha256', 'linear-residual-secret').update(body).digest('hex');
     const send = id => f.call('/webhooks/linear', { method: 'POST', headers: { 'content-type': 'application/json', 'linear-signature': signature, 'linear-delivery': id }, body });
     assert.equal((await (await send('delivery-one')).json()).deduplicated, false);

@@ -362,7 +362,7 @@ test('CIMD rejects SSRF URLs, metadata client_id mismatch, unregistered redirect
   }
 });
 
-test('E2E ChatGPT CIMD with client_secret_post auth method, omitted scope, trailing-slash resource, form token exchange, and /mcp tools/list', async () => {
+test('E2E ChatGPT CIMD with none auth method, omitted scope, trailing-slash resource, form token exchange, and /mcp tools/list', async () => {
   const cimdClientId = 'https://chatgpt.com/connector/oauth/e2e-client.json';
   const cimdCallback = 'https://chatgpt.com/connector/oauth/cb-e2e-001';
   const origFetch = globalThis.fetch;
@@ -372,7 +372,7 @@ test('E2E ChatGPT CIMD with client_secret_post auth method, omitted scope, trail
         client_id: cimdClientId,
         client_name: 'ChatGPT E2E CIMD',
         redirect_uris: [cimdCallback],
-        token_endpoint_auth_method: 'client_secret_post',
+        token_endpoint_auth_method: 'none', // N138 secret methods unverifiable
       });
     }
     throw new Error(`Unexpected fetch: ${url}`);

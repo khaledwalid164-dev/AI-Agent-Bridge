@@ -302,7 +302,7 @@ test('deliverReplyTarget keeps Slack fallback for null replyTarget, supports out
       env: {
         EMAIL_OUTBOUND_WEBHOOK_URL: 'https://outlook.example.com/webhook',
         SLACK_BOT_TOKEN: 'xoxb-test',
-        SLACK_CHANNEL_ID: 'C12345',
+        SLACK_CHANNEL_ID: 'C12345', REPLY_DEFAULT_SLACK: '1',
       },
       replyTarget: null,
       idempotencyKey: 'job-slack-fallback',

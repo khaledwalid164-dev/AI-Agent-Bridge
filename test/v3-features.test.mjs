@@ -64,7 +64,7 @@ test('ws/daemon rejects unauthorized upgrade and /ai/complete calls Workers AI b
 test('Slack HITL interactive action verifies HMAC and resolves stored approval', async () => {
   const slackSecret = 'slack-hitl-secret';
   const ts = String(Math.floor(Date.now() / 1000));
-  const payload = JSON.stringify({ user: { username: 'khaled' }, actions: [{ action_id: 'bridge_hitl_approve', value: 'apr-1' }] });
+  const payload = JSON.stringify({ team: { id: 'T1' }, user: { username: 'khaled' }, actions: [{ action_id: 'bridge_hitl_approve', value: 'apr-1' }] });
   const rawBody = new URLSearchParams({ payload }).toString();
   const sig = `v0=${createHmac('sha256', slackSecret).update(`v0:${ts}:${rawBody}`).digest('hex')}`;
   let resolvedArgs;
@@ -73,7 +73,7 @@ test('Slack HITL interactive action verifies HMAC and resolves stored approval',
     headers: { 'x-slack-request-timestamp': ts, 'x-slack-signature': sig, 'content-type': 'application/x-www-form-urlencoded' },
     body: rawBody,
   }), {
-    SLACK_SIGNING_SECRET: slackSecret,
+    SLACK_TEAM_ID:'T1',SLACK_HITL_ALLOWED_USERS:'khaled,U1,U9',SLACK_SIGNING_SECRET: slackSecret,
     BRIDGE_STATE: {
       getByName: () => ({
         resolveApproval: async (id, info) => { resolvedArgs = { id, ...info }; return { approval_id: id, job_key: 'job-1', action: 'deploy', channel: 'C1', message_ts: '123.456' }; },

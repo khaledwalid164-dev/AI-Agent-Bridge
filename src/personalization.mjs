@@ -15,8 +15,11 @@ const ARABIC_CATEGORY_KEYWORDS = { ai_agents:['ذكاء','وكيل'], chemeng:['
 
 export function classifyTopic(topic) {
   const t = String(topic || '').toLowerCase();
+  const tokens = new Set(t.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
   for (const [cat, words] of Object.entries(CATEGORY_KEYWORDS)) {
-    if (words.some(w => t.includes(w)) || (ARABIC_CATEGORY_KEYWORDS[cat] || []).some(w => t.includes(w))) return cat;
+    // N151 word-boundary match for ASCII keywords (no substring FP)
+    if (words.some(w => { const k=w.trim().toLowerCase(); return /^[a-z0-9]+$/.test(k) ? (tokens.has(k) || tokens.has(k+'s') || tokens.has(k+'es')) : t.includes(k); })
+      || (ARABIC_CATEGORY_KEYWORDS[cat] || []).some(w => t.includes(w))) return cat;
   }
   return 'general';
 }
@@ -45,6 +48,7 @@ export function extractTopics(text, { category = 'general' } = {}) {
   const arabicStopwords = new Set(['ال','في','على','من','إلى','عن','مع','هذا','هذه','ذلك','التي','الذي','أو','و','ثم','لكن','أن','إن','كان','كانت','هو','هي','هم','أنا','نحن','أنت','لا','ما','كيف','لماذا','متى','أين']);
   return unique
     .filter(topic => !isArabicToken(topic) || !arabicStopwords.has(topic))
+    .slice(0, 32)
     .map(topic => {
       const resolvedCategory = category === 'general' ? classifyTopic(topic) : category;
       return { topic, category: resolvedCategory, score: resolvedCategory === 'general' ? 1.0 : 2.0 };
@@ -96,8 +100,8 @@ export function classifyUserActivityCadence(user, nowMs) {
 
 export function generateTailoredRecommendations({ user, preferences, interests, existingRecs, nowIso } = {}) {
   const prefs = preferences || {};
-  const optIn = prefs.proactive_opt_in == null ? 1 : Number(prefs.proactive_opt_in);
-  if (optIn === 0) return [];
+  const optIn = prefs.proactive_opt_in == null ? 0 : Number(prefs.proactive_opt_in); // N151 default off
+  if (optIn !== 1) return [];
   const muted = new Set((prefs.muted_topics_json ? safeParse(prefs.muted_topics_json) : (prefs.muted_topics || [])).map(x => String(x).toLowerCase()));
   const lang = prefs.language || user?.language || 'en';
   const format = prefs.preferred_format || 'concise';

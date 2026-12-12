@@ -5,7 +5,7 @@ refinement `731add8`); production deploy pending (see
 `docs/roadmap-to-100.md`). **Date:** 2026-12-12.
 **Evidence base:** OMEGA-13 (50/100, `a589f93`), fix wave 2026-12-12.
 Suite at time of writing: 538 tests, 527 pass, 0 fail, 11 skipped;
-mutations 17/17 killed; CI green.
+mutations 17/17 killed. (Historical snapshot; CI was red at `dd0f2cb` per OMEGA-15 — check GitHub for current status, suite now 605/594/0/11 on the F-wave tree.)
 
 ## Problem
 

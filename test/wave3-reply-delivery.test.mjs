@@ -37,13 +37,14 @@ test('Wave3 Telegram multi-chunk retries transient 429/5xx within budget and exp
       resultSummary: longAnswer,
       ok: true,
     });
-    assert.deepEqual(res, { delivered: true, channel: 'telegram' });
-    assert.equal(res.chunks_sent, 2);
+    // N144: 503 is ambiguous (may have delivered) -> no retry, partial.
+    assert.equal(res.delivered, false);
+    assert.equal(res.chunks_sent, 1);
     assert.equal(res.total_chunks, 2);
-    assert.equal(res.partial, false);
-    assert.equal(res.sent_message_ids.length, 2);
-    assert.equal(res.sent_message_ids[0], 201);
-    assert.equal(res.unknown_ambiguous_index, null);
+    assert.equal(res.partial, true);
+    assert.deepEqual(res.sent_message_ids, [201]);
+    assert.equal(res.unknown_ambiguous_index, 1);
+    assert.equal(chunk2Attempts, 2); // 429 retried once, 503 not retried
     assert.ok(calls.every(c => c.message_thread_id === 55));
   } finally {
     globalThis.fetch = originalFetch;
@@ -228,7 +229,7 @@ test('Wave3 Email primary webhook failure/throw falls through to HMAC-signed INS
 
     globalThis.fetch = async () => new Response('down', { status: 503 });
     const noFallback = await deliverReplyTarget({
-      env: { EMAIL_OUTBOUND_WEBHOOK_URL: 'https://primary.example.test/outbound' },
+      env: { EMAIL_OUTBOUND_WEBHOOK_URL: 'https://primary.example.test/outbound', CF_HMAC_SECRET: 'w3-secret' },
       replyTarget: 'email:owner@example.test',
       idempotencyKey: 'w3-email-no-fallback',
       taskSummary: 'Task',
@@ -252,7 +253,7 @@ test('Wave3 Slack fixes ok:false null-target asymmetry, missing token surfacing,
   };
   try {
     const failedFallback = await deliverReplyTarget({
-      env: { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_CHANNEL_ID: 'C999' },
+      env: { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_CHANNEL_ID: 'C999', REPLY_DEFAULT_SLACK: '1' },
       replyTarget: null,
       idempotencyKey: 'w3-slack-fail-null',
       taskSummary: 'Nightly build',

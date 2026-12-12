@@ -331,7 +331,10 @@ export function isTelegramOwner(userId, chatId, allowlist) {
   if (!Array.isArray(allowlist) || allowlist.length === 0) return false;
   const uid = String(userId ?? '').trim();
   const cid = String(chatId ?? '').trim();
-  return allowlist.includes(cid) || (uid && allowlist.includes(uid));
+  if (uid && allowlist.includes(uid)) return true;
+  // N137: group/supergroup chat (negative id) membership is not ownership;
+  // chat-id allowlist only counts for private chats (cid === uid shape).
+  return Boolean(cid && !cid.startsWith('-') && allowlist.includes(cid));
 }
 
 export async function sendTelegramChatAction(env, chatId, action = 'typing', threadId = null) {
@@ -476,30 +479,62 @@ export function uint8ToBase64(bytes) {
 
 export async function extractZipEntries(bytes, maxEntries = 50) {
   if (!bytes || bytes.byteLength < 30) return [];
-  const entries = [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const entries = [];
+  // N150: parse central directory (handles data-descriptor entries).
+  let eocd = -1;
+  for (let i = bytes.byteLength - 22; i >= Math.max(0, bytes.byteLength - 22 - 65536); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd >= 0) {
+    const count = view.getUint16(eocd + 10, true);
+    let off = view.getUint32(eocd + 16, true);
+    for (let n = 0; n < count && entries.length < maxEntries && off + 46 <= bytes.byteLength; n++) {
+      if (view.getUint32(off, true) !== 0x02014b50) break;
+      const method = view.getUint16(off + 10, true);
+      const compressedSize = view.getUint32(off + 20, true);
+      const uncompressedSize = view.getUint32(off + 24, true);
+      const nameLen = view.getUint16(off + 28, true);
+      const extraLen = view.getUint16(off + 30, true);
+      const commentLen = view.getUint16(off + 32, true);
+      const localOff = view.getUint32(off + 42, true);
+      if (off + 46 + nameLen > bytes.byteLength) break;
+      const fileName = new TextDecoder().decode(bytes.subarray(off + 46, off + 46 + nameLen));
+      // Resolve data via local header at localOff.
+      if (localOff + 30 <= bytes.byteLength && view.getUint32(localOff, true) === 0x04034b50) {
+        const lName = view.getUint16(localOff + 26, true);
+        const lExtra = view.getUint16(localOff + 28, true);
+        const dataStart = localOff + 30 + lName + lExtra;
+        const dataEnd = dataStart + compressedSize;
+        if (dataEnd <= bytes.byteLength) {
+          entries.push({ fileName, method, compressedSize, uncompressedSize, data: bytes.subarray(dataStart, dataEnd) });
+        }
+      }
+      off += 46 + nameLen + extraLen + commentLen;
+    }
+    if (entries.length) return entries;
+  }
+  // Fallback: local-header scan (legacy zips without central directory).
   let offset = 0;
   while (offset + 30 <= bytes.byteLength && entries.length < maxEntries) {
-    const sig = view.getUint32(offset, true);
-    if (sig !== 0x04034b50) break;
+    if (view.getUint32(offset, true) !== 0x04034b50) break;
+    const flags = view.getUint16(offset + 6, true);
     const method = view.getUint16(offset + 8, true);
     const compressedSize = view.getUint32(offset + 18, true);
     const uncompressedSize = view.getUint32(offset + 22, true);
     const nameLen = view.getUint16(offset + 26, true);
     const extraLen = view.getUint16(offset + 28, true);
+    if (flags & 0x08) break; // data descriptor: sizes unknown locally
     if (offset + 30 + nameLen + extraLen > bytes.byteLength) break;
-    const nameBytes = bytes.subarray(offset + 30, offset + 30 + nameLen);
-    const fileName = new TextDecoder().decode(nameBytes);
+    const fileName = new TextDecoder().decode(bytes.subarray(offset + 30, offset + 30 + nameLen));
     const dataStart = offset + 30 + nameLen + extraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > bytes.byteLength) break;
-    const compressedData = bytes.subarray(dataStart, dataEnd);
-    entries.push({ fileName, method, compressedSize, uncompressedSize, data: compressedData });
+    entries.push({ fileName, method, compressedSize, uncompressedSize, data: bytes.subarray(dataStart, dataEnd) });
     offset = dataEnd;
   }
   return entries;
 }
-
 export async function decompressDeflateRaw(compressedBytes, limit = 65536) {
   if (!compressedBytes || compressedBytes.byteLength === 0) return '';
   try {
@@ -515,8 +550,8 @@ export async function decompressDeflateRaw(compressedBytes, limit = 65536) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.byteLength;
-        parts.push(value);
-        if (total >= limit) {
+        parts.push(total > limit ? value.subarray(0, value.byteLength - (total - limit)) : value); // N150 exact cap
+        if (total >= limit) { total = Math.min(total, limit);
           await reader.cancel().catch(() => {});
           break;
         }
@@ -557,7 +592,7 @@ export async function extractOfficeDocumentText(bytes, fileName = '', mimeType =
     if (entries.length > 0) {
       const docxEntry = entries.find(e => e.fileName === 'word/document.xml');
       if (docxEntry) {
-        const xml = docxEntry.method === 8 ? await decompressDeflateRaw(docxEntry.data) : new TextDecoder().decode(docxEntry.data);
+        const xml = docxEntry.method === 8 ? await decompressDeflateRaw(docxEntry.data) : new TextDecoder().decode(docxEntry.data.subarray(0, 262144));
         if (xml) {
           const plain = xmlToPlainText(xml);
           if (plain) return `[DOCX: ${fileName || 'document.docx'}]\n${plain}`;
@@ -565,7 +600,7 @@ export async function extractOfficeDocumentText(bytes, fileName = '', mimeType =
       }
       const sharedEntry = entries.find(e => e.fileName === 'xl/sharedStrings.xml');
       if (sharedEntry) {
-        const xml = sharedEntry.method === 8 ? await decompressDeflateRaw(sharedEntry.data) : new TextDecoder().decode(sharedEntry.data);
+        const xml = sharedEntry.method === 8 ? await decompressDeflateRaw(sharedEntry.data) : new TextDecoder().decode(sharedEntry.data.subarray(0, 262144));
         if (xml) {
           const plain = xmlToPlainText(xml);
           if (plain) return `[XLSX: ${fileName || 'spreadsheet.xlsx'}]\n${plain}`;
@@ -576,7 +611,7 @@ export async function extractOfficeDocumentText(bytes, fileName = '', mimeType =
         const slideTexts = [];
         for (let i = 0; i < Math.min(slideEntries.length, 10); i++) {
           const sEntry = slideEntries[i];
-          const xml = sEntry.method === 8 ? await decompressDeflateRaw(sEntry.data) : new TextDecoder().decode(sEntry.data);
+          const xml = sEntry.method === 8 ? await decompressDeflateRaw(sEntry.data) : new TextDecoder().decode(sEntry.data.subarray(0, 262144));
           if (xml) {
             const plain = xmlToPlainText(xml);
             if (plain) slideTexts.push(`Slide ${i + 1}: ${plain}`);
@@ -744,8 +779,15 @@ function formatStickerDescription(media) {
   return parts.join(' ');
 }
 
+const TELEGRAM_MEDIA_CAPS = { photo: 6*1024*1024, sticker: 2*1024*1024, voice: 10*1024*1024, audio: 10*1024*1024, video: 12*1024*1024, video_note: 12*1024*1024, animation: 12*1024*1024, document: 8*1024*1024 };
 async function processTelegramMedia(media, env, userPrompt = null, from = null) {
   const result = { media };
+  // N137: per-type media cap before download/base64 to providers.
+  if (media.file_size && media.file_size > (TELEGRAM_MEDIA_CAPS[media.type] ?? TELEGRAM_MAX_MEDIA_BYTES)) {
+    result.media_oversized = true;
+    if (media.type === 'sticker') result.image_description = formatStickerDescription(media);
+    return result;
+  }
   if (media.type === 'sticker') {
     result.sticker_description = formatStickerDescription(media);
   }
@@ -915,8 +957,9 @@ function extractPlanOrDigestIntent(text) {
   return null;
 }
 
-async function extractTelegramUrlExcerpts(text, env) {
+async function extractTelegramUrlExcerpts(text, env, isOwner = true) {
   if (env?.TELEGRAM_ALLOW_URL_FETCH === '0') return [];
+  if (!isOwner && env?.TELEGRAM_ALLOW_URL_FETCH !== '1') return []; // N137 public opt-in
   const matches = String(text || '').match(/https:\/\/[^\s<>()\]"']+/gi) || [];
   const urls = [...new Set(matches.map(item => item.replace(/[.,;!?)]+$/, '')))].slice(0, 2);
   if (urls.length === 0) return [];
@@ -1024,6 +1067,11 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
 
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
+  // N137: claim update_id before any side effect (Telegram retry dedup).
+  if (update?.update_id != null && typeof doState.claimEvent === 'function') {
+    const claimed = await doState.claimEvent(`tg-update:${update.update_id}`, 'telegram-update');
+    if (!claimed) return;
+  }
   const callback = update?.callback_query;
   const allowlist = parseTelegramAllowlist(env);
   if (callback) {
@@ -1071,6 +1119,11 @@ async function processTelegramUpdate(update, env, ctx, state) {
   const isOwner = isTelegramOwner(userId, chatId, allowlist);
   const authorized = chatId && (isOwner || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'));
   if (!message || !chatId || !authorized) return;
+  // N137: per-user rate limit for non-owner public users.
+  if (!isOwner && typeof doState.checkTelegramRate === 'function') {
+    const rate = await doState.checkTelegramRate(userId);
+    if (rate && !rate.allowed) return;
+  }
   const media = telegramMedia(message);
   const text = String(message.text ?? message.caption ?? '').trim();
   const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
@@ -1263,7 +1316,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
   }
 
   const understood = media.file_id ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
-  const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env) : [];
+  const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner) : [];
   const oversizeNotice = understood.media_oversized
     ? (arabicUser
         ? '[ملاحظة: حجم الملف المرفق يتجاوز 19.5 ميغابايت (الحد الأقصى لتنزيل الملفات عبر تيليجرام للبوتات). يرجى إرساله مضغوطاً أو مقطعاً ليتم تحليله بالكامل.]'
@@ -1587,7 +1640,9 @@ export async function handleIngress(request, env, ctx = null) {
     if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
     const authHeaders = proxyHeaders();
     const analyticsAuth = authHeaders.authorization || (request.headers.get('authorization') || '');
-    return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: analyticsAuth, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(request.method === 'POST' ? { body: await request.arrayBuffer() } : {}) }));
+    const analyticsBody = request.method === 'POST' ? await request.text() : null; // N149 bounded
+    if (analyticsBody && analyticsBody.length > 32768) return Response.json({ error: 'payload_too_large' }, { status: 413 });
+    return state().fetch(new Request(request.url, { method: request.method, headers: { authorization: analyticsAuth, ...(request.headers.get('content-type') ? { 'content-type': request.headers.get('content-type') } : {}) }, ...(analyticsBody ? { body: analyticsBody } : {}) }));
   }
 
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
@@ -1603,8 +1658,10 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'GET' && path === '/.well-known/jwks.json') {
     if (!env.A2A_JWS_PUBLIC_JWK) return Response.json({ error: 'A2A signing is not configured' }, { status: 503 });
-    const jwk = JSON.parse(env.A2A_JWS_PUBLIC_JWK);
-    const { d, p, q, dp, dq, qi, oth, ...publicJwk } = jwk;
+    let jwk;
+    try { jwk = JSON.parse(env.A2A_JWS_PUBLIC_JWK); } catch { return Response.json({ error: 'A2A signing misconfigured' }, { status: 503 }); }
+    // N149: allowlist public fields only.
+    const publicJwk = Object.fromEntries(['kty','crv','x','y','kid','use','alg','n','e'].filter(k => typeof jwk?.[k] === 'string').map(k => [k, jwk[k]]));
     return Response.json({ keys: [publicJwk] });
   }
   if (request.method === 'GET' && path === '/.well-known/agent-card.json') {
@@ -1730,7 +1787,7 @@ export async function handleIngress(request, env, ctx = null) {
         validateTaskSize(text);
         mode = resolveValidMode(params.mode, extractCommandPrefix(text));
         targetAgent = validateTargetAgent(params.target_agent ?? params.provider, env);
-        replyTarget = validateReplyTarget(params.reply_target);
+        replyTarget = validateReplyTarget(params.reply_target, env);
       } catch (err) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: err.message } }, { status: 400 });
       }
@@ -1943,12 +2000,12 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json({ error: 'Expected JSON object' }, { status: 400 });
     }
     const { job_key, action, summary = '', expected_actor = null, ttl_seconds = 900, task = null } = parsed.data;
-    if (typeof job_key !== 'string' || !job_key || typeof action !== 'string' || !action) {
+    if (typeof job_key !== 'string' || !job_key || typeof action !== 'string' || !/^[a-z][a-z0-9_-]{1,63}$/.test(action)) { // N145 action allowlist shape
       return Response.json({ error: 'job_key and action are required' }, { status: 400 });
     }
     const doState = state();
     const jobInfo = typeof doState.jobStatus === 'function' ? await doState.jobStatus(job_key) : null;
-    const taskText = typeof task === 'string' && task ? task : (typeof summary === 'string' ? summary : action);
+    const taskText = typeof task === 'string' && task ? task : ''; // N145 hash binds canonical task, not summary
     const taskHash = await sha256Hex(`${job_key}\n${action}\n${taskText || jobInfo?.status || ''}`);
     const ttlMs = Math.min(3600_000, Math.max(60_000, (Number(ttl_seconds) || 900) * 1000));
     const expiresAt = Date.now() + ttlMs;
@@ -1974,6 +2031,7 @@ export async function handleIngress(request, env, ctx = null) {
           },
         ],
       }),
+      signal: AbortSignal.timeout(8000),
     });
     const slackJson = await slackRes.json().catch(() => ({}));
     if (!slackRes.ok || !slackJson?.ok || !slackJson.ts) {
@@ -2008,8 +2066,11 @@ export async function handleIngress(request, env, ctx = null) {
     } catch {
       return new Response('Invalid Slack action payload', { status: 400 });
     }
-    if (env.SLACK_TEAM_ID && actionPayload?.team?.id !== env.SLACK_TEAM_ID) {
-      return new Response('Forbidden team', { status: 403 });
+    if (!env.SLACK_TEAM_ID || actionPayload?.team?.id !== env.SLACK_TEAM_ID) {
+      return new Response('Forbidden team', { status: 403 }); // N145 fail closed
+    }
+    if (env.SLACK_CHANNEL_ID && actionPayload?.channel?.id && !String(env.SLACK_CHANNEL_ID).split(',').map(x=>x.trim()).includes(actionPayload.channel.id)) {
+      return new Response('Forbidden channel', { status: 403 });
     }
     const act = actionPayload?.actions?.[0];
     const approvalId = act?.value;
@@ -2018,7 +2079,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const decidedBy = actionPayload.user?.id || actionPayload.user?.username || 'slack-user';
     const allowedApprovers = String(env.SLACK_HITL_ALLOWED_USERS || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (allowedApprovers.length > 0 && !allowedApprovers.includes(actionPayload.user?.username) && !allowedApprovers.includes(actionPayload.user?.id)) {
+    if (allowedApprovers.length === 0 || (!allowedApprovers.includes(actionPayload.user?.username) && !allowedApprovers.includes(actionPayload.user?.id))) { // N145 fail closed
       return new Response('Approver not allowlisted', { status: 403 });
     }
     const nextStatus = act.action_id === 'bridge_hitl_approve' ? 'APPROVED' : 'REJECTED';
@@ -2057,6 +2118,8 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+    // Durable intake before ack (503 on store failure); dedup claim
+    // inside makes Telegram retries safe. N137 ack-fast residual noted.
     try {
       await processTelegramUpdate(parsed.data, env, ctx, state);
       return Response.json({ ok: true });
@@ -2124,7 +2187,7 @@ export async function handleIngress(request, env, ctx = null) {
       } else {
         mode = resolveValidMode(payload.mode, prefix);
         targetAgent = validateTargetAgent(payload.target_agent ?? payload.provider, env);
-        replyTarget = validateReplyTarget(payload.reply_target);
+        replyTarget = validateReplyTarget(payload.reply_target, env);
       }
     } catch (err) {
       return Response.json({ error: err.message }, { status: 400 });
@@ -2150,7 +2213,7 @@ export async function handleIngress(request, env, ctx = null) {
       ...(typeof payload.approval_id === 'string' && payload.approval_id ? { approval_id: payload.approval_id } : {}),
     };
     try {
-      const result = await doState.dispatchEvent(key, 'inbox', { ...payload, correlation_id: correlationId }, decision);
+      const result = await doState.dispatchEvent(key, 'inbox', { task: text, correlation_id: correlationId, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) }, decision); // N145 no wholesale payload
       if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ error: 'approval_invalid_or_expired', reason: result.reason }, { status: 403 });
       if (result.blocked) return Response.json({ error: 'Bridge control mode is STOPPED' }, { status: 503 });
       if (result.queue_full) {
@@ -2162,8 +2225,8 @@ export async function handleIngress(request, env, ctx = null) {
       if (result.conflict) return Response.json({ error: 'Idempotency key was already used for a different task' }, { status: 409 });
       const pendingInbox = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
       if (!ctx?.waitUntil) await pendingInbox;
-      await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : payload.sender === 'instinct' ? 'instinct' : 'gmail')).toLowerCase(), source: isForwardedEmail ? 'email-forwarder' : 'inbox', user_id: String(payload.original_sender || payload.sender || payload.from || key), text, event_id: key });
-      return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision });
+      if (!result.deduplicated) await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : payload.sender === 'instinct' ? 'instinct' : 'gmail')).toLowerCase(), source: isForwardedEmail ? 'email-forwarder' : 'inbox', user_id: String(payload.original_sender || payload.sender || payload.from || key), text, event_id: key });
+      return Response.json({ ok: true, idempotency_key: key, status: result.status, deduplicated: result.deduplicated, decision: { mode, caller, fallback, ...(decision.untrusted_source ? { untrusted_source: true } : {}), ...(decision.privilege_downgraded ? { privilege_downgraded: true } : {}), ...(targetAgent ? { target_agent: targetAgent } : {}) } }); // N145 minimal decision, no task/reply_target
     } catch {
       return Response.json({ error: 'State unavailable' }, { status: 503 });
     }
@@ -2189,6 +2252,12 @@ export async function handleIngress(request, env, ctx = null) {
     if (!timingSafeEqual(expected, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const delivery = request.headers.get('linear-delivery');
     if (!delivery || !/^[A-Za-z0-9-]{1,128}$/.test(delivery)) return new Response('Invalid delivery ID', { status: 400 });
+    // N145: event-type allowlist (no remove/update-only dispatch).
+    const linAction = String(payload.action || '').toLowerCase().split('.').pop();
+    const linType = payload.type || (String(payload.action || '').includes('.') ? String(payload.action).split('.')[0] : 'Issue');
+    if (!['Issue', 'Comment'].includes(linType) || !['create', 'update'].includes(linAction)) {
+      return Response.json({ ok: true, ignored: true, reason: 'event_not_allowlisted' });
+    }
     const isLinearBotActor = payload.actor?.type === 'bot' ||
       payload.actor?.type === 'app' ||
       payload.actor?.isBot === true ||
@@ -2215,9 +2284,9 @@ export async function handleIngress(request, env, ctx = null) {
         source: 'linear-webhook',
         correlation_id: delivery,
         task,
-        autonomous_participation: true,
+        autonomous_participation: false, // N145 untrusted webhook
         untrusted_source: true,
-        fallback: true,
+        fallback: env.WEBHOOK_FALLBACK === '1',
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(replyTarget ? { reply_target: replyTarget } : {}),
       };
@@ -2229,7 +2298,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
       const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pending;
-      await state().recordCrossChannelActivity?.({ channel: 'linear', source: 'linear-webhook', user_id: String(payload.actor?.id || payload.data?.assigneeId || 'linear-user'), text: task, event_id: key });
+      if (!dispatched.deduplicated) await state().recordCrossChannelActivity?.({ channel: 'linear', source: 'linear-webhook', user_id: String(payload.actor?.id || payload.data?.assigneeId || 'linear-user'), text: task, event_id: key });
       return Response.json({ ok: true, deduplicated: dispatched.deduplicated });
     } catch {
       return new Response('State unavailable', { status: 503 });
@@ -2246,7 +2315,7 @@ export async function handleIngress(request, env, ctx = null) {
       validateTaskSize,
       resolveValidMode,
       extractCommandPrefix,
-      validateReplyTarget,
+      validateReplyTarget: target => validateReplyTarget(target, env),
       validateTargetAgent: agent => validateTargetAgent(agent, env),
     });
   }
@@ -2258,7 +2327,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (!rawRes.ok) return rawRes.response;
     const rawBody = rawRes.raw;
     if (!isEmail && !env.NOTION_WEBHOOK_SECRET) {
-      if (env.NOTION_ALLOW_VERIFICATION === 'true') {
+      if (env.NOTION_ALLOW_VERIFICATION === 'true' && (!env.NOTION_VERIFICATION_WINDOW_END || Date.now() <= Number(env.NOTION_VERIFICATION_WINDOW_END))) { // N145 owner-opened window
         let p = null;
         try { p = JSON.parse(rawBody); } catch {}
         if (p && typeof p === 'object' && !Array.isArray(p) && Object.hasOwn(p, 'verification_token')) {
@@ -2295,6 +2364,10 @@ export async function handleIngress(request, env, ctx = null) {
         (env.NOTION_BOT_USER_ID && (payload.actor?.id === env.NOTION_BOT_USER_ID || payload.author?.id === env.NOTION_BOT_USER_ID || payload.data?.created_by?.id === env.NOTION_BOT_USER_ID));
       if (notionActorIsBot) {
         return Response.json({ ok: true, ignored: true, reason: 'bot_actor' });
+      }
+      // N145: Notion event allowlist.
+      if (payload.type && !/^(page\.(created|updated|properties_updated)|comment\.(created|updated)|database\.(created|updated))$/.test(String(payload.type))) {
+        return Response.json({ ok: true, ignored: true, reason: 'event_not_allowlisted' });
       }
       const key = `notion:${eventId}`;
       const notionEntityId = payload.entity?.id;
@@ -2338,9 +2411,9 @@ export async function handleIngress(request, env, ctx = null) {
         source: 'notion-webhook',
         correlation_id: eventId,
         task,
-        autonomous_participation: true,
+        autonomous_participation: false,
         untrusted_source: true,
-        fallback: !routeMuse,
+        fallback: !routeMuse && env.WEBHOOK_FALLBACK === '1',
         ...(routeMuse ? { target_agent: 'muse' } : {}),
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         ...(typeof replyEntityId === 'string' && /^[A-Za-z0-9-]+$/.test(replyEntityId) ? { reply_target: `notion:${replyEntityId}` } : {}),
@@ -2354,7 +2427,7 @@ export async function handleIngress(request, env, ctx = null) {
         if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
         const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: dispatched });
         if (!ctx?.waitUntil) await pending;
-        await state().recordCrossChannelActivity?.({ channel: 'notion', source: 'notion-webhook', user_id: String(payload.authors?.[0]?.id || notionEntityId || 'notion-user'), text: task, event_id: key });
+        if (!dispatched.deduplicated) await state().recordCrossChannelActivity?.({ channel: 'notion', source: 'notion-webhook', user_id: String(payload.authors?.[0]?.id || notionEntityId || 'notion-user'), text: task, event_id: key });
         return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
       } catch {
         return new Response('State unavailable', { status: 503 });
@@ -2391,7 +2464,7 @@ export async function handleIngress(request, env, ctx = null) {
       const dispatched = await doState.dispatchEvent(
         eventId,
         'email',
-        { ...payload, correlation_id: eventId, task: text },
+        { correlation_id: eventId, task: text },
         decision,
         { replay: { source: 'email', id: emailReplayKey } },
       );
@@ -2400,7 +2473,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
       const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pending;
-      await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(), source: 'email-webhook', user_id: String(payload.original_sender || payload.sender || payload.from || eventId), text, event_id: emailReplayKey });
+      if (!dispatched.deduplicated) await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(), source: 'email-webhook', user_id: String(payload.original_sender || payload.sender || payload.from || eventId), text, event_id: emailReplayKey });
       return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
     } catch (error) {
       console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
@@ -2433,8 +2506,8 @@ export async function handleIngress(request, env, ctx = null) {
     if (isBotSender) {
       return Response.json({ ok: true, ignored: true, reason: 'bot_sender' });
     }
-    if (payload.action === 'deleted' || payload.action === 'closed') {
-      return Response.json({ ok: true, ignored: true, action: payload.action });
+    if (!['created', 'opened', 'edited', 'reopened', 'submitted'].includes(payload.action)) {
+      return Response.json({ ok: true, ignored: true, action: payload.action ?? null }); // N145
     }
 
     const headerDelivery = request.headers.get('x-github-delivery');
@@ -2450,9 +2523,10 @@ export async function handleIngress(request, env, ctx = null) {
     ].find(value => typeof value === 'string' && value.trim()) ?? `GitHub ${eventType || 'webhook'} event`;
     const repo = payload.repository?.full_name;
     const issueNum = payload.issue?.number ?? payload.pull_request?.number;
-    const replyTarget = typeof repo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && Number.isSafeInteger(Number(issueNum)) && Number(issueNum) > 0
-      ? `github:${repo}#${Number(issueNum)}`
-      : null;
+    // N143: github: reply delivery unimplemented — never set it (would
+    // fall through); job completes with no reply delivery instead.
+    const replyTarget = null;
+    void repo; void issueNum;
     const prefix = extractCommandPrefix(task);
     const modeRes = resolveUntrustedMode(prefix);
     const decision = {
@@ -2460,9 +2534,9 @@ export async function handleIngress(request, env, ctx = null) {
       source: 'github-webhook',
       correlation_id: deliveryId,
       task,
-      autonomous_participation: true,
+      autonomous_participation: false,
       untrusted_source: true,
-      fallback: true,
+      fallback: env.WEBHOOK_FALLBACK === '1',
       ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
       ...(replyTarget ? { reply_target: replyTarget } : {}),
     };
@@ -2511,7 +2585,11 @@ export async function handleIngress(request, env, ctx = null) {
 
   try {
     const doState = state();
-    if (event.text?.trim() && typeof doState.dispatchEvent === 'function') {
+    // N145: Slack dispatch requires mention/keyword unless explicitly
+    // opened (prevents agent-coordination loop dispatch).
+    const slackGateOpen = env.SLACK_DISPATCH_ALL === '1'
+      || /<@[A-Z0-9]+>|\bbridge\b|^\s*\/(?:bridge|task)\b/i.test(event.text || '') || Boolean(extractCommandPrefix(event.text || ''));
+    if (event.text?.trim() && slackGateOpen && typeof doState.dispatchEvent === 'function') {
       const prefix = extractCommandPrefix(event.text);
       const modeRes = resolveUntrustedMode(prefix);
       const replyTarget = event.channelId ? `slack:${event.channelId}:${event.threadTimestamp}` : event.threadTimestamp;
@@ -2520,9 +2598,9 @@ export async function handleIngress(request, env, ctx = null) {
         source: 'slack-webhook',
         correlation_id: event.eventId,
         task: event.text,
-        autonomous_participation: true,
+        autonomous_participation: false,
         untrusted_source: true,
-        fallback: true,
+        fallback: env.WEBHOOK_FALLBACK === '1',
         ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
         reply_target: replyTarget,
       };
@@ -2537,7 +2615,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
       const pendingSlack = scheduleCloudExecutionIfEligible({ env, ctx, state, key: event.eventId, decision, dispatchResult: dispatched });
       if (!ctx?.waitUntil) await pendingSlack;
-      await doState.recordCrossChannelActivity?.({ channel: 'slack', source: 'slack-webhook', user_id: String(event.slackUserId || 'slack-user'), text: event.text, event_id: event.eventId });
+      if (!dispatched.deduplicated) await doState.recordCrossChannelActivity?.({ channel: 'slack', source: 'slack-webhook', user_id: String(event.slackUserId || 'slack-user'), text: event.text, event_id: event.eventId });
     } else {
       await doState.recordSlackEvent(event);
     }

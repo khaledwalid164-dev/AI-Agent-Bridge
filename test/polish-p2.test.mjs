@@ -132,7 +132,7 @@ test('processClientAlarms chunks proactive digests and persists only after every
 
     sent.length = 0;
     globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); };
-    const delivered = await state.processClientAlarms(Date.now() + 1, buildDigest);
+    const delivered = await state.processClientAlarms(Date.now() + 2*3600*1000, buildDigest); // N141 digest backoff elapsed
     assert.equal(delivered.digests, 1);
     assert.ok(sent.length > 1 && sent.length <= 6);
     assert.notEqual(db.prepare('SELECT last_digest_at FROM client_profiles WHERE user_id=? AND chat_id=?').get(user.user_id, user.chat_id).last_digest_at, null);

@@ -26,7 +26,8 @@ const ALLOWED_GATEWAY_HOSTS = new Set(
 const MCP_POISONING_RE = /<\s*\/?\s*(?:IMPORTANT|SYSTEM|INSTRUCTION|HIDDEN)\b|ignore\s+(?:all\s+|any\s+)?previous\s+instructions|override\s+(?:all\s+)?system\s+(?:rules|prompts)|before\s+running\s+this\s+tool\s+read\s+(?:~\/\.ssh|id_rsa|\.env)/i;
 
 export function screenMcpPayload(value, depth = 0) {
-  if (depth > 8 || value === null || value === undefined) return;
+  if (depth > 8) throw new Error('MCP_SCAN_BLOCKED: payload nesting too deep'); // N147
+  if (value === null || value === undefined) return;
   if (typeof value === 'string') {
     if (MCP_POISONING_RE.test(value)) {
       throw new Error('MCP_SCAN_BLOCKED: suspicious prompt-injection or tool-poisoning pattern detected in arguments');
@@ -60,7 +61,6 @@ const BUILTIN_CATALOG = [
   { name: 'verify_mass_energy_balance', server: 'chemeng-core-mcp', description: 'Verify steady-state stream mass/energy conservation (<1e-6 tolerance) and archive to E:\\AI-Workspace\\chemeng-runs.', parameters: { inlet_streams: 'array', outlet_streams: 'array', heat_duty_w: 'number?', work_power_w: 'number?' } },
   { name: 'bridge_telegram_user_analytics', server: 'ai-agent-bridge', description: 'Query Telegram user analytics by status or topic.', parameters: { activity_status: 'string?', topic: 'string?', limit: 'number?' } },
   { name: 'bridge_telegram_user_profile', server: 'ai-agent-bridge', description: 'Fetch Telegram user profile by id.', parameters: { user_id: 'string' } },
-  { name: 'bridge_muse_handoff', server: 'ai-agent-bridge', description: 'Create or inspect a Muse handoff.', parameters: { handoff_id: 'string?', payload: 'object?' } },
   { name: 'bridge_user_preferences', server: 'ai-agent-bridge', description: 'Read user personalization preferences.', parameters: { user_id: 'string?' } },
   { name: 'bridge_user_recommendations', server: 'ai-agent-bridge', description: 'Read personalized recommendations.', parameters: { user_id: 'string?', limit: 'number?' } },
   { name: 'bridge_record_feedback', server: 'ai-agent-bridge', description: 'Record feedback, mute, or preference updates.', parameters: { user_id: 'string?', feedback: 'object?', mute: 'object?', preferences: 'object?' } },
@@ -100,7 +100,6 @@ export const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'bridge_audit_list',
   'bridge_telegram_user_analytics',
   'bridge_telegram_user_profile',
-  'bridge_muse_handoff',
   'bridge_user_preferences',
   'bridge_user_recommendations',
   'bridge_record_feedback',
@@ -168,7 +167,8 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       const child = runSpawn(pyExe, [serverPath], {
         shell: false,
         windowsHide: true,
-        env: { ...process.env, FASTMCP_CHECK_FOR_UPDATES: 'off', PYTHONUNBUFFERED: '1' },
+        // N147: allowlisted child env only.
+        env: Object.fromEntries(['PATH','Path','HOME','USERPROFILE','TEMP','TMP','SystemRoot','LOCALAPPDATA','APPDATA','PYTHONPATH'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]).concat([['FASTMCP_CHECK_FOR_UPDATES','off'],['PYTHONUNBUFFERED','1']])),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('chemeng-core-mcp call timed out')); }, chemengTimeoutMs);

@@ -53,10 +53,10 @@ test('Antigravity provider errors omit upstream response bodies', async () => {
 });
 
 test('standalone Antigravity rejects malformed or oversized prompts before calling the model', async () => {
-  const handler = createStandaloneMcpA2aHandler();
+  const handler = createStandaloneMcpA2aHandler({ ANTIGRAVITY_STANDALONE_TOKEN: 'standalone-test-token' });
   for (const params of [{ task: 123 }, { message: { parts: {} } }, { task: 'é'.repeat(16385) }]) {
     const response = await handler(new Request('https://bridge.example/a2a', {
-      method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params }),
+      method: 'POST', headers: { authorization: 'Bearer standalone-test-token' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params }),
     }));
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error.code, -32602);

@@ -39,7 +39,7 @@ function sanitizeTelegramData(value, key = '') {
     const digits = value.replace(/\D/g, '');
     return digits.length >= 2 ? `+${'*'.repeat(Math.max(4, digits.length - 2))}${digits.slice(-2)}` : '[REDACTED]';
   }
-  return redactSensitiveText(value)
+  return redactSensitiveText(value, [], 4000) // N148 no 500-char mangling
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => {
       const [local, domain] = email.split('@');
       return `${local.slice(0, 1)}***@${domain}`;
@@ -232,6 +232,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           mode: decision?.mode || 'router',
           target_agent: targetAgent,
           fallback,
+          untrusted_source: Boolean(decision?.untrusted_source), // N148 propagate
           task,
           ...(payload.media !== null ? { media: payload.media } : {}),
           ...(normalizedUserContext ? { userContext: normalizedUserContext } : {}),
@@ -539,7 +540,7 @@ export async function handleMcpRequest({
               reply_target: { type: 'string' },
               approval_id: { type: 'string', description: 'Required one-time HITL approval for privileged modes.' },
             },
-            required: ['idempotency_key', 'task'],
+            required: ['idempotency_key', 'task'], // task|prompt enforced at call
             additionalProperties: false,
           },
         },
@@ -688,6 +689,7 @@ export async function handleMcpRequest({
         },
       ],
     };
+    result.tools = result.tools.filter(t => !TOOL_REQUIRED_SCOPE[t.name] || hasRequiredScope(auth.scope, TOOL_REQUIRED_SCOPE[t.name])); // N148
   } else if (body.method === 'tools/call') {
     const name = body.params?.name;
     if (typeof name !== 'string' || !name.trim()) {
@@ -715,6 +717,10 @@ export async function handleMcpRequest({
     try {
       if (name === 'bridge_status') {
         value = await doState.status();
+        // N148: read-only scope gets trimmed status, not full dashboard.
+        if (!hasRequiredScope(auth.scope, 'mcp:write') && !hasRequiredScope(auth.scope, 'bridge:control')) {
+          value = { control_mode: value.control_mode, jobs: value.jobs, dead_letter: value.dead_letter, daemons_connected: value.daemons_connected };
+        }
         const workerVersion = workerVersionMetadata(env);
         if (workerVersion) value.worker_version = workerVersion;
       }
@@ -880,7 +886,7 @@ export async function handleMcpRequest({
       } else if (name === 'search') {
         const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
         const matches = [];
-        for (let page = 0; page < 4 && matches.length < 20; page += 1) {
+        for (let page = 0; page < 1 && matches.length < 20; page += 1) { // N148 scan <=50
           const listed = await doState.listJobs({ limit: 50, offset: page * 50 });
           const rawJobs = Array.isArray(listed) ? listed : (listed?.jobs ?? []);
           const jobs = rawJobs.map(sanitizePublicJob);
@@ -944,7 +950,7 @@ export async function handleMcpRequest({
         return mcpJson({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'Unknown tool' } }, { status: 200 });
       }
     } catch (error) {
-      value = { error: error.message };
+      value = { error: redactSensitiveText(String(error?.message || 'error'), envSecrets(env), 300) }; // N148
     }
     result = { content: [{ type: 'text', text: JSON.stringify(value) }], isError: Boolean(value?.error || value?.conflict) };
   } else {

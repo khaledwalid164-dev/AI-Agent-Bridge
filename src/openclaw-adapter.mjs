@@ -14,9 +14,13 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   const dedicated = typeof env.OPENCLAW_API_TOKEN === 'string' ? env.OPENCLAW_API_TOKEN.trim() : '';
   const accepted = dedicated || (typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '');
   if (!accepted || !timingSafeEqual(token, accepted)) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
+  // N149: bound body/messages, role allowlist, mode allowlist.
+  const raw = await request.text().catch(() => '');
+  if (raw.length > 65536) return json({ error: { message: 'Payload too large', type: 'invalid_request_error' } }, 413);
   let body;
-  try { body = await request.json(); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
-  if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.some(m => !m || typeof m.role !== 'string' || typeof m.content !== 'string')) return json({ error: { message: 'messages must be a non-empty array of role/content objects', type: 'invalid_request_error' } }, 400);
+  try { body = JSON.parse(raw || '{}'); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
+  if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.length > 50 || body.messages.some(m => !m || !['user','assistant'].includes(m.role) || typeof m.content !== 'string' || m.content.length > 8000)) return json({ error: { message: 'messages must be <=50 user/assistant role/content objects (<=8000 chars each)', type: 'invalid_request_error' } }, 400);
+  if (body.mode !== undefined && !['solo','router','council','builder-reviewer','parallel-research','autonomous-pipeline'].includes(body.mode)) return json({ error: { message: 'invalid mode', type: 'invalid_request_error' } }, 400);
   const task = body.messages.map(m => `${m.role}: ${m.content}`).join('\n');
   const route = classifyTaskRoute(task);
   let result;
@@ -39,8 +43,10 @@ export async function handleOpenClawHookAgent(request, env = {}, ctx = null, sta
   if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
   const idempotencyKey = request.headers.get('Idempotency-Key')?.trim();
   if (!idempotencyKey || idempotencyKey.length > 200) return json({ error: 'valid Idempotency-Key required' }, 400);
+  const rawHook = await request.text().catch(() => '');
+  if (rawHook.length > 65536) return json({ error: 'payload_too_large' }, 413);
   let body;
-  try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
+  try { body = JSON.parse(rawHook || '{}'); } catch { return json({ error: 'invalid_json' }, 400); }
   const task = typeof body?.message === 'string' ? body.message : typeof body?.task === 'string' ? body.task : '';
   if (!task.trim() || task.length > 20_000) return json({ error: 'message/task required' }, 400);
   const mode = /\b(research|investigate|sources)\b/i.test(task) ? 'parallel-research' : 'router';

@@ -150,7 +150,7 @@ test('past-due scheduled timer backs off 60s and escalates after window', async 
   }
 });
 
-test('status() job counts are cached for 60s (documented staleness)', async () => {
+test('status() job counts are fresh and read-only (N140 no cache write)', async () => {
   const rig = createRig();
   try {
     await Promise.allSettled(rig.pending);
@@ -160,11 +160,9 @@ test('status() job counts are cached for 60s (documented staleness)', async () =
        VALUES ('cache-probe', '{}', '{}', 'queued', 0, ?)`,
     ).run(Date.now());
     const second = rig.state.status();
-    assert.deepEqual(second.jobs, first.jobs, 'inside TTL counts come from cache');
-    rig.db.prepare("UPDATE bridge_meta SET value=? WHERE key='jobs_status_counts'")
-      .run(JSON.stringify({ at: Date.now() - 61_000, rows: [] }));
+    assert.equal(second.jobs.queued, 1, 'counts are fresh, no stale cache');
     const third = rig.state.status();
-    assert.equal(third.jobs.queued, 1, 'after TTL counts refresh');
+    assert.equal(third.jobs.queued, 1);
   } finally {
     await Promise.allSettled(rig.pending);
     rig.db.close();

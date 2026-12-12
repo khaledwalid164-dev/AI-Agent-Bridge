@@ -76,6 +76,19 @@ function isAllowedEmailSender(senderEmail, allowedSendersCsv) {
   return entries.indexOf(senderEmail) !== -1;
 }
 
+function hasPassingAuthResults(message) {
+  // N145: From header alone is spoofable; require SPF or DKIM pass in
+  // Authentication-Results from the raw headers.
+  try {
+    var raw = String(message.getRawContent() || '');
+    var head = raw.split(/\r?\n\r?\n/)[0] || '';
+    var unfolded = head.replace(/\r?\n[ \t]+/g, ' ');
+    var m = unfolded.match(/^Authentication-Results:[^\r\n]*/gim) || [];
+    var joined = m.join(' ').toLowerCase();
+    return /\bspf=pass\b/.test(joined) || /\bdkim=pass\b/.test(joined);
+  } catch (e) { return false; }
+}
+
 function buildInstinctEmailPayload(message) {
   var fromHeader = message.getFrom();
   var originalSender = extractPlainEmailAddress(fromHeader);
@@ -126,7 +139,7 @@ function pollInstinctBridge() {
       var msg = messages[m];
       if (!msg.isUnread()) continue;
       var payload = buildInstinctEmailPayload(msg);
-      if (!isAllowedEmailSender(payload.original_sender, allowedSenders)) {
+      if (!isAllowedEmailSender(payload.original_sender, allowedSenders) || !hasPassingAuthResults(msg)) {
         msg.markRead();
         continue;
       }

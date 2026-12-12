@@ -66,7 +66,7 @@ const fullCatalogBytes = Buffer.byteLength(JSON.stringify(catalog));
 const gatewayTools = await handleGatewayRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
 const gatewayBytes = Buffer.byteLength(JSON.stringify(gatewayTools));
 assert.ok(gatewayBytes < fullCatalogBytes, 'Dynamic gateway schema should be smaller than full catalog');
-assert.ok(catalog.some(t => t.name === 'bridge_muse_handoff'), 'Catalog should include bridge_muse_handoff');
+assert.ok(!catalog.some(t => t.name === 'bridge_muse_handoff'), 'Catalog must not advertise nonexistent bridge_muse_handoff (N147)');
 
 const telegramSearchRes = await handleGatewayRpc({
   jsonrpc: '2.0',

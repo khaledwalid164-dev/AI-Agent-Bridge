@@ -225,7 +225,7 @@ test('email webhook returns retryable backpressure without consuming the event d
 
 test('Slack webhook returns retryable backpressure and does not persist a text event before enqueue', async () => {
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const payload = { ...event, event_id: 'EvSlackBackpressure', event: { ...event.event, ts: `${timestamp}.001`, text: 'please retry' } };
+  const payload = { ...event, event_id: 'EvSlackBackpressure', event: { ...event.event, ts: `${timestamp}.001`, text: 'bridge please retry' } };
   const body = JSON.stringify(payload);
   const signature = `v0=${createHmac('sha256', secret).update(`v0:${timestamp}:${body}`).digest('hex')}`;
   let dispatchCalls = 0;
@@ -278,7 +278,7 @@ test('inbox normalizes /ops mode, enforces 32 KiB limit, and /status redacts ema
   assert.equal(inboxRes.status, 200);
   const inboxJson = await inboxRes.json();
   assert.equal(inboxJson.idempotency_key, 'ops-1');
-  assert.equal(inboxJson.decision.mode, 'router');
+  assert.equal(inboxJson.decision.task, undefined); assert.equal(inboxJson.decision.reply_target, undefined); // N145 minimal decision only
 
   const bigRes = await handleIngress(new Request('https://example.test/inbox', {
     method: 'POST', body: 'x'.repeat(32769), headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig },

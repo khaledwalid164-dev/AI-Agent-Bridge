@@ -285,7 +285,7 @@ test('P0 #3 & P2 #21: TELEGRAM_ALLOW_URL_FETCH=0 disables fetch, no r.jina.ai wi
           document: { file_id: 'doc-big', file_name: 'big.txt', mime_type: 'text/plain' },
         },
       }),
-    }), { TELEGRAM_WEBHOOK_SECRET: 'tg-sec', TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_BOT_TOKEN: 'tok', BRIDGE_STATE: { getByName: () => state } });
+    }), { TELEGRAM_WEBHOOK_SECRET: 'tg-sec', TELEGRAM_ALLOW_URL_FETCH: '1', TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_BOT_TOKEN: 'tok', BRIDGE_STATE: { getByName: () => state } });
     assert.ok(fetchedUrls.includes('https://example.com/article'));
     assert.equal(fetchedUrls.some(u => u.includes('r.jina.ai')), false);
     const taskBytes = new TextEncoder().encode(dispatched[1].task).byteLength;
@@ -522,7 +522,7 @@ test('P1 #8, #9, #11, #13, #14 & P2 #16, #17, #18, #22: profile/pref validation,
 
     // P1 #14: /jobs/complete passes body so media_reply delivers via Telegram sendPhoto
     await rig.state.dispatchEvent('media-complete-1', 'telegram', { task: 'draw' }, { mode: 'router', target_agent: 'codex', task: 'draw', reply_target: 'telegram:12345:9' });
-    const mediaClaim = rig.state.claimNextJob({ targetAgent: 'codex' });
+    let mediaClaim = rig.state.claimNextJob({ targetAgent: 'codex' }); while (mediaClaim && mediaClaim.idempotency_key !== 'media-complete-1') mediaClaim = rig.state.claimNextJob({ targetAgent: 'codex' }); // N145 webhook jobs no longer auto-fallback, may queue ahead
     const mediaComplete = await rig.postJson('/jobs/complete', {
       idempotency_key: 'media-complete-1',
       lease_token: mediaClaim.lease_token,

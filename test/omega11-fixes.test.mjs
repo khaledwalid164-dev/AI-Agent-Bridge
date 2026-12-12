@@ -207,7 +207,7 @@ test('OMEGA-11: gmail: reply target routing and validation', async () => {
     sentUrl = null;
     sentBody = null;
     const digestRes = await deliverReplyTarget({
-      env: { EMAIL_OUTBOUND_WEBHOOK_URL: 'https://digest.example.com/outbound' },
+      env: { EMAIL_OUTBOUND_WEBHOOK_URL: 'https://digest.example.com/outbound', CF_HMAC_SECRET: 'digest-test-secret' }, // N143 HMAC required
       replyTarget: 'gmail:digest@gmail.com',
       idempotencyKey: 'gmail-job-2',
       taskSummary: 'Digest task',
