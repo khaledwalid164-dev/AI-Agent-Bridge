@@ -8,7 +8,7 @@ import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './ll
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, parseTelegramAgentCommand, parseTelegramAgentsCommand, telegramAgentStatus } from './telegram-agents.mjs';
-import { classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
+import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
@@ -919,11 +919,21 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
     // >19.5MiB to 100MiB: accepted as queued reference for local
     // daemon/named agent; cloud Bot API cannot download >20MB.
     result.media_oversized = true;
-    result.media_reference_queued = true;
-    result.media_status = 'reference_queued';
+    // Credential files (.env etc.) are refused, never queued.
+    const queueEntry = buildTelegramMediaQueueEntry({ media, inlineCapBytes: telegramMediaCapBytes(media.type) });
+    if (queueEntry) {
+      result.media_reference_queued = true;
+      result.media_queued = true;
+      result.media_queue_status = 'queued_unread';
+      result.media_queue_entry = queueEntry;
+      result.media_status = 'reference_queued';
+    } else if (isCredentialFileName(media.file_name)) {
+      result.document_refused = true;
+      result.media_status = 'credential_refused';
+    }
     markMediaUnreadable(result, 'oversized');
     if (media.type === 'sticker') result.image_description = formatStickerDescription(media);
-    if (media.thumbnail_file_id) {
+    if (media.thumbnail_file_id && queueEntry) {
       const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
         const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env,
@@ -1192,9 +1202,10 @@ async function extractTelegramUrlExcerpts(text, env, isOwner = true, entities = 
   const urls = extractTelegramUrls(text, entities);
   const excerpts = [];
   for (const rawUrl of urls) {
-    const unreadable = reason => excerpts.push({
+    const unreadable = (reason, queueEntry = null) => excerpts.push({
       url: rawUrl.slice(0, 512), title: '', ok: false,
-      text: `[link_unreadable: ${reason}] The link ${rawUrl.slice(0, 256)} could not be read (${reason}). Tell the user honestly; do not invent its contents.`,
+      ...(queueEntry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: queueEntry } : {}),
+      text: `[link_unreadable: ${reason}] The link ${rawUrl.slice(0, 256)} could not be read (${reason})${queueEntry ? '; it is queued_unread (up to 100MiB) for the owner laptop consumer and has NOT been read yet' : ''}. Tell the user honestly; do not invent its contents.`,
     });
     if (/^http:\/\//i.test(rawUrl)) { unreadable('insecure_http'); continue; }
     if (!/^https:\/\//i.test(rawUrl)) { unreadable('unsupported_scheme'); continue; }
@@ -1215,7 +1226,8 @@ async function extractTelegramUrlExcerpts(text, env, isOwner = true, entities = 
         const content = fetched.text.startsWith('[UNTRUSTED WEB CONTENT]') ? fetched.text : `[UNTRUSTED WEB CONTENT]\n${fetched.text}`;
         excerpts.push({ url: fetched.url, title: fetched.title || '', ok: true, text: `${header}:\n${content.slice(0, 4000)}` });
       } else {
-        unreadable(/SSRF_BLOCKED/.test(fetched?.error || '') ? 'blocked_private_url' : 'fetch_failed');
+        if (/exceeds size limit/i.test(fetched?.error || '')) unreadable('oversized', buildTelegramLinkQueueEntry({ url: rawUrl }));
+        else unreadable(/SSRF_BLOCKED/.test(fetched?.error || '') ? 'blocked_private_url' : 'fetch_failed');
       }
     } catch { unreadable('fetch_failed'); }
   }
@@ -1501,14 +1513,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       agentUnderstood.image_description && `Image description: ${agentUnderstood.image_description}`,
       agentUnderstood.document_excerpt && `Document excerpt: ${agentUnderstood.document_excerpt}`,
       agentUnderstood.thumbnail_description && `Thumbnail description (full file not read): ${agentUnderstood.thumbnail_description}`,
-      agentUnderstood.media_unreadable && `[media_unreadable: ${agentUnderstood.media_unreadable_reason || 'unreadable'}] The attached ${media.type} could not be read${agentUnderstood.media_reference_queued ? '; it is queued as a reference (file_id in payload) for the local daemon/named agent' : ''}; tell the user honestly and do not invent its contents.`,
+      agentUnderstood.media_unreadable && `[media_unreadable: ${agentUnderstood.media_unreadable_reason || 'unreadable'}] The attached ${media.type} could not be read${agentUnderstood.media_reference_queued ? '; it is queued_unread as a reference (file_id in payload) for the owner laptop Local Bot API consumer/local daemon and has NOT been read yet' : ''}; tell the user honestly and do not invent its contents.`,
       ...agentLinks.map(item => item.text),
     ].filter(Boolean).join('\n\n');
     const agentReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
     const dispatchedAgent = await doState.dispatchEvent(
       eventId,
       'telegram',
-      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}) },
+      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: agentUnderstood.media_queue_entry } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) },
       { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget },
       { executionPlane: `${agent}-connector` },
     );
@@ -1746,9 +1758,9 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ...(understood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: understood.media_unreadable_reason || 'unreadable' } : {}),
       ...(understood.media_reference ? { media_reference: understood.media_reference } : {}),
       ...(understood.media_status ? { media_status: understood.media_status } : {}),
-      ...(understood.media_reference_queued ? { media_reference_queued: true } : {}),
+      ...(understood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: understood.media_queue_entry } : {}),
       ...(understood.thumbnail_description ? { thumbnail_description: understood.thumbnail_description } : {}),
-      ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}),
+      ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}),
       ...(genResult.generated_media ? { generated_media: genResult.generated_media } : {}),
       reply_target: replyTarget,
       target_agent: targetAgent,

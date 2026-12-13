@@ -81,7 +81,17 @@ reference** (`media_reference` with file_id/name/MIME/size/thumbnail,
 only): owner media queues to the local daemon (`target_agent=auto`,
 `fallback:false`, 24h TTL `TELEGRAM_MEDIA_REFERENCE_TTL_MS`,
 expiry→blocked), agent captions carry the reference in the named
-agent's handoff job. Above 100MiB: explicit `over_reference_limit`,
+agent's handoff job. The queue entry is `queued_unread` /
+`explicit_unread:true` (`media_queue_entry` in payloads) until the
+owner-laptop consumer `local/telegram-media-consumer.mjs` streams it
+from a self-hosted Local Bot API Server (env names
+`TELEGRAM_LOCAL_BOT_API_BASE_URL`, `TELEGRAM_BOT_TOKEN`; 8MiB chunks,
+hard 100MiB streamed cap, sha256+byte-count proof) and a later
+analysis step runs — queued is not read, and that consumer/server
+are not running by this code wave (Khaled activation, laptop on).
+Oversized direct HTTPS links likewise queue as `queued_unread` link
+references (https+443 only). Credential files (`.env` etc.) are
+refused and never queued. Above 100MiB: explicit `over_reference_limit`,
 not downloaded/read. Parser (`src/telegram-media.mjs`) also preserves
 sticker type/custom_emoji_id/needs_repainting/premium_animation,
 audio performer/title, video cover, paid-media count, story and

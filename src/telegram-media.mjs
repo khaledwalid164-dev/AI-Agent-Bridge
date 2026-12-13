@@ -210,3 +210,66 @@ export function classifyTelegramMediaSize(media = {}) {
   }
   return { ...tiers, status: 'over_reference_limit', reference_queued: false, needs_local_daemon: true };
 }
+
+// --- 100MiB queued-reference consumer contract (union wave) ---
+// Queued != read: entries stay explicit_unread until the laptop
+// consumer (local/telegram-media-consumer.mjs, Local Bot API Server)
+// proves a streamed download (byte count + sha256) and a later
+// analysis step runs. Secret NAMES only; values never in an entry.
+export const TELEGRAM_QUEUE_CHUNK_BYTES = 8 * 1024 * 1024;
+export const TELEGRAM_QUEUE_VERSION = 1;
+const CREDENTIAL_NAME = /(^|\/)\.env(\..*)?$|\.env(\..*)?$|\.(pem|key|p12|pfx|kdbx|keystore|jks)$|(^|\/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\..*)?$|(^|\/)(\.npmrc|\.netrc|\.git-credentials|credentials(\..*)?|secrets?(\..*)?)$/i;
+export function isCredentialFileName(fileName) {
+  return CREDENTIAL_NAME.test(String(fileName ?? '').toLowerCase());
+}
+export function classifyTelegramReferenceSize(fileSize, inlineCapBytes) {
+  const size = cleanNum(fileSize);
+  if (size == null) return 'unknown_size';
+  if (size <= inlineCapBytes) return 'inline';
+  if (size <= TELEGRAM_REFERENCE_MAX_BYTES) return 'queued_reference';
+  return 'over_reference_limit';
+}
+const QUEUE_CONSUMER = Object.freeze({
+  requires: 'local_bot_api_server_on_owner_laptop',
+  module: 'local/telegram-media-consumer.mjs',
+  env_names: ['TELEGRAM_LOCAL_BOT_API_BASE_URL', 'TELEGRAM_BOT_TOKEN'],
+  streaming: true, chunk_bytes: TELEGRAM_QUEUE_CHUNK_BYTES,
+  max_bytes: TELEGRAM_REFERENCE_MAX_BYTES,
+  proof_required: ['streamed_byte_count', 'sha256'],
+});
+// Null when not queueable: inline size, >100MiB, no file_id, or a
+// credential file (refused, contents withheld, never queued).
+export function buildTelegramMediaQueueEntry({ media = {}, inlineCapBytes, targetAgent = null } = {}) {
+  const reference = telegramMediaReference(media);
+  if (!reference?.file_id) return null;
+  if (classifyTelegramReferenceSize(reference.file_size, inlineCapBytes) !== 'queued_reference') return null;
+  if (isCredentialFileName(reference.file_name)) return null;
+  return {
+    kind: 'telegram_media_reference', version: TELEGRAM_QUEUE_VERSION,
+    status: 'queued_unread', explicit_unread: true,
+    reason: 'over_cloud_bot_api_download_ceiling',
+    inline_cap_bytes: inlineCapBytes,
+    ...(targetAgent ? { target_agent: cleanStr(targetAgent, 32) } : {}),
+    reference, consumer: { ...QUEUE_CONSUMER },
+  };
+}
+// Oversized direct-file link: queue URL (https+443 only, credential
+// filenames / telegram file URLs refused) for the same consumer
+// under the 100MiB streamed cap; size unproven until streamed.
+export function buildTelegramLinkQueueEntry({ url, targetAgent = null } = {}) {
+  let parsed;
+  try { parsed = new URL(String(url ?? '')); } catch { return null; }
+  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443')) return null;
+  if (parsed.username || parsed.password) return null;
+  if (/^api\.telegram\.org$/i.test(parsed.hostname)) return null;
+  const fileName = (() => { try { return decodeURIComponent(parsed.pathname.split('/').at(-1) || ''); } catch { return ''; } })();
+  if (isCredentialFileName(fileName)) return null;
+  return {
+    kind: 'telegram_link_reference', version: TELEGRAM_QUEUE_VERSION,
+    status: 'queued_unread', explicit_unread: true,
+    reason: 'over_inline_link_cap',
+    ...(targetAgent ? { target_agent: cleanStr(targetAgent, 32) } : {}),
+    reference: { url: parsed.toString().slice(0, 2048), file_name: cleanStr(fileName, 512) },
+    consumer: { ...QUEUE_CONSUMER, requires: 'owner_laptop_https_stream', env_names: [] },
+  };
+}
