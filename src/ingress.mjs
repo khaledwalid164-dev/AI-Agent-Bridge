@@ -2034,8 +2034,8 @@ export async function handleIngress(request, env, ctx = null) {
       // N125 preserved: master token does not unlock this surface;
       // full status is MCP bridge_status (bridge:control).
       const full = await state().status();
-      const { control_mode, daemons_connected, jobs, dead_letter } = full;
-      return Response.json({ control_mode, daemons_connected, jobs, dead_letter, ...(workerVersion ? { worker_version: workerVersion } : {}) });
+      const { control_mode, daemons_connected, jobs, dead_letter, health } = full;
+      return Response.json({ control_mode, daemons_connected, jobs, dead_letter, ...(health ? { health } : {}), ...(workerVersion ? { worker_version: workerVersion } : {}) });
     }
     // N121: unauthenticated /status exposes nothing beyond liveness
     // (also avoids a 500-row analytics scan per anonymous poll).
@@ -2050,7 +2050,13 @@ export async function handleIngress(request, env, ctx = null) {
     if (typeof doState.listAudits !== 'function') {
       return Response.json({ audits: [], total: 0, limit: 50, offset: 0, has_more: false });
     }
-    return Response.json(await doState.listAudits({ limit, offset, eventType }));
+    const page = await doState.listAudits({ limit, offset, eventType });
+    // ?verify=1: operator-triggered audit hash-chain verification over
+    // the retained window (master-only surface; never on status polls).
+    if (url.searchParams.get('verify') === '1' && typeof doState.verifyAuditWindow === 'function') {
+      return Response.json({ ...page, chain_verification: await doState.verifyAuditWindow() });
+    }
+    return Response.json(page);
   }
   if (request.method === 'POST' && path === '/admin/purge-jobs') {
     if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 }); // N134 operator surface

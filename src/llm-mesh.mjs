@@ -1,4 +1,5 @@
 import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
+import { orderProvidersWithHalfOpen, providerCooldownMs } from './resilience.mjs';
 
 export const BLOCKED_PAID_OR_EXCLUDED_PROVIDERS = Object.freeze([
   'cerebras',
@@ -234,16 +235,7 @@ export function classifyTaskRoute(task, media = null) {
 }
 
 export function selectHealthyProviders(candidates, healthMap = {}, now = Date.now()) {
-  const healthFor = id => healthMap instanceof Map ? healthMap.get(id) : healthMap?.[id];
-  return (Array.isArray(candidates) ? candidates : [])
-    .map((id, index) => ({ id, index, health: healthFor(id) }))
-    .filter(({ health }) => Number(health?.cooldown_until || 0) <= now)
-    .sort((a, b) => {
-      const latencyA = Number(a.health?.avg_latency_ms) > 0 ? Number(a.health.avg_latency_ms) : Number.POSITIVE_INFINITY;
-      const latencyB = Number(b.health?.avg_latency_ms) > 0 ? Number(b.health.avg_latency_ms) : Number.POSITIVE_INFINITY;
-      return latencyA - latencyB || a.index - b.index;
-    })
-    .map(({ id }) => id);
+  return orderProvidersWithHalfOpen(candidates, healthMap, now).healthy;
 }
 
 export function updateLatencyEwma(prevMs, sampleMs) {
@@ -668,7 +660,13 @@ export async function executeLlmMeshCascade({
   const failures = [];
 
   const deadline = Date.now() + Math.max(1, Number(totalBudgetMs) || 22_000);
-  const healthyOrder = selectHealthyProviders(order, healthMap, Date.now());
+  // Circuit breaker: healthy providers first; if every candidate is
+  // ejected (cooling down), admit exactly one half-open probe (the
+  // earliest-expiring ejection) instead of failing with a misleading
+  // "no keys configured" while keyed providers sit in cooldown.
+  const { order: healthyOrder, cooled: cooledProviders } =
+    orderProvidersWithHalfOpen(order, healthMap, Date.now());
+  const healthFor = id => (healthMap instanceof Map ? healthMap.get(id) : healthMap?.[id]);
   for (const providerId of healthyOrder) {
     if (Date.now() >= deadline) break;
     if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
@@ -705,12 +703,33 @@ export async function executeLlmMeshCascade({
       try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch {}
       return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
     } catch (err) {
-      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + 30_000, last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch {}
+      // Escalating ejection: consecutive failures double the cooldown
+      // (30s base, 15min cap); success resets the streak in
+      // recordProviderHealth. No health record = first failure = 30s,
+      // exactly the previous flat behavior.
+      const consecutiveFailures = (Math.trunc(Number(healthFor(providerId)?.consecutive_failures) || 0)) + 1;
+      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + providerCooldownMs(consecutiveFailures), last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch {}
       failures.push(redactSensitiveText(err?.message ?? String(err), secrets, 240));
     }
   }
 
   if (failures.length === 0) {
+    // Honest worst-case error: keyed providers exist but every one is
+    // circuit-open and the half-open probe could not run (unconfigured
+    // or cost-excluded). Never report that as "no keys configured".
+    const keyedCooled = cooledProviders.filter(id => {
+      const cfg = MESH_PROVIDER_CONFIGS[id];
+      const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
+      const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
+      return (hasKey || hasKeyless) && isMeshProviderCostAllowed(id, env)
+        && !BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(id).toLowerCase());
+    });
+    if (keyedCooled.length > 0) {
+      throw createMeshError(`All configured $0 LLM mesh providers are cooling down (circuit open): ${keyedCooled.join(', ')}`, {
+        provider: 'llm-mesh',
+        isProviderFault: true,
+      });
+    }
     throw createMeshError('No configured $0 LLM mesh provider API keys found in environment', {
       provider: 'llm-mesh',
       isProviderFault: true,

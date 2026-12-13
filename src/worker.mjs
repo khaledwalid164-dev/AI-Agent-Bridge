@@ -17,6 +17,7 @@ import { updateLatencyEwma } from './llm-mesh.mjs';
 import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
+import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
 
 // Migration files in strict numeric order. A test asserts this list
 // matches migrations/ on disk, so adding a file without listing it
@@ -164,7 +165,24 @@ function classifyJobFailure({ error = '', error_details = null, output = '', ter
 // (src/output-classifier.mjs, N131/N132) is the single authority for every
 // layer; no worker-only shape list to drift from cloud/daemon/router.
 export function verifyPreCommitJobOutcome(output, { mode = null } = {}) {
+  // Unified verdict gate lives in src/verdict.mjs via the classifier:
+  // verdict_version:1 marker gate + privileged unmarked-shape gate.
+  // The SQL trigger stays a backstop for the classifier table; it
+  // cannot parse verdict envelopes, so this JS gate is the authority
+  // for that class (no SQL parity surface for envelopes).
   return detectFalseSuccessOutput(output, { mode });
+}
+
+// Audit detail bound: redact like the OAuth path (the bridge path
+// previously stored extra verbatim, unbounded) while keeping the
+// stored string valid JSON for audit_events' json_valid CHECK.
+// Oversized details collapse to the core fields + truncated marker
+// instead of a mid-string slice that would fail the CHECK.
+function boundedAuditDetail(detailObj, sensitiveValues = []) {
+  const redacted = redactSensitiveText(JSON.stringify(detailObj), sensitiveValues, Number.POSITIVE_INFINITY);
+  if (redacted.length <= 4000) return redacted;
+  const { job_id, event, agent, status, latency_ms, created_at } = detailObj;
+  return JSON.stringify({ job_id, event, agent, status, latency_ms, created_at, truncated: true });
 }
 
 // Telegram User Intelligence Functions
@@ -213,6 +231,12 @@ function initOAuthSchema(sql) {
   const oauthRefreshColumns = sql.exec('PRAGMA table_info(oauth_refresh_tokens)').toArray();
   if (!oauthRefreshColumns.some(column => column.name === 'family_id')) sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN family_id TEXT');
   if (!oauthRefreshColumns.some(column => column.name === 'revoked')) sql.exec('ALTER TABLE oauth_refresh_tokens ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0');
+    // Audit hash-chain columns (resilience wave): PRAGMA-guarded so
+    // existing DBs gain them once; legacy rows keep NULL hashes and
+    // verify as a legacy prefix.
+    const oauthAuditCols = sql.exec('PRAGMA table_info(oauth_audit_events)').toArray();
+    if (!oauthAuditCols.some(c => c.name === 'prev_hash')) sql.exec('ALTER TABLE oauth_audit_events ADD COLUMN prev_hash TEXT');
+    if (!oauthAuditCols.some(c => c.name === 'entry_hash')) sql.exec('ALTER TABLE oauth_audit_events ADD COLUMN entry_hash TEXT');
   sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id)');
   sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id)');
 }
@@ -251,14 +275,20 @@ export class OAuthState extends DurableObject {
   }
 
   recordHopTelemetry(jobId, event, { agent = 'oauth', status = 'ok', latencyMs = null, source = 'oauth', extra = null } = {}, now = Date.now()) {
-    const detail = redactSensitiveText(JSON.stringify({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }), this.sensitiveValues ?? [], 4000); // N146
+    const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }, this.sensitiveValues ?? []); // N146
     if (this._oauthAuditRowCount == null) {
       this._oauthAuditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_audit_events').toArray()[0]?.c ?? 0;
     }
+    if (this._oauthAuditChainHead == null) {
+      this._oauthAuditChainHead = this.ctx.storage.sql.exec('SELECT entry_hash FROM oauth_audit_events WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1').toArray()[0]?.entry_hash ?? AUDIT_CHAIN_GENESIS;
+    }
+    const prevHash = this._oauthAuditChainHead;
+    const entryHash = auditEntryHash({ prevHash, eventType: event, source, detail, recordedAt: now });
     this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_audit_events (event_type, source, detail, recorded_at) VALUES (?, ?, ?, ?)',
-      event, source, detail, now,
+      'INSERT INTO oauth_audit_events (event_type, source, detail, recorded_at, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?)',
+      event, source, detail, now, prevHash, entryHash,
     );
+    this._oauthAuditChainHead = entryHash;
     this._oauthAuditRowCount += 1;
     const excess = this._oauthAuditRowCount - MAX_OAUTH_AUDIT_ROWS;
     if (excess > 0) {
@@ -652,6 +682,18 @@ export class BridgeState extends OAuthState {
     // range scans. One extra index write per audit insert is the
     // accepted tradeoff vs a <=1000-row scan per filtered poll.
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS idx_audit_event_seq ON audit_events (event_type, seq)');
+    // Audit hash-chain columns (resilience wave): tamper-evident
+    // retained window; PRAGMA-guarded one-time ADD COLUMN, legacy
+    // rows keep NULL hashes (legacy prefix on verify). No index on
+    // the hash columns: chain reads are PK-ordered, and an index
+    // would add a rows-written per audit insert for no reader.
+    const auditCols = this.ctx.storage.sql.exec('PRAGMA table_info(audit_events)').toArray();
+    if (!auditCols.some(c => c.name === 'prev_hash')) this.ctx.storage.sql.exec('ALTER TABLE audit_events ADD COLUMN prev_hash TEXT');
+    if (!auditCols.some(c => c.name === 'entry_hash')) this.ctx.storage.sql.exec('ALTER TABLE audit_events ADD COLUMN entry_hash TEXT');
+    // Circuit-breaker streak for provider_health (escalating mesh
+    // cooldown); cumulative success/error counts cannot express it.
+    const providerHealthCols = this.ctx.storage.sql.exec('PRAGMA table_info(provider_health)').toArray();
+    if (!providerHealthCols.some(c => c.name === 'consecutive_failures')) this.ctx.storage.sql.exec('ALTER TABLE provider_health ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0');
     // N141: digest retry backoff columns + index for digest MIN.
     const profileCols = this.ctx.storage.sql.exec('PRAGMA table_info(client_profiles)').toArray();
     if (!profileCols.some(c => c.name === 'digest_next_attempt_at')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_next_attempt_at INTEGER');
@@ -2211,13 +2253,20 @@ export class BridgeState extends OAuthState {
     const previous = this.ctx.storage.sql.exec('SELECT * FROM provider_health WHERE provider=?', id).toArray()[0];
     // N140: per-attempt health writes amplify rows-written; coalesce
     // repeat successes (no cooldown) within 30s. Failures/cooldowns write.
-    if (ok && previous && !cooldown_until && Date.now() - Number(previous.updated_at || 0) < 30_000) {
+    // Resilience wave: a success after failures must write through
+    // even inside the coalesce window — it resets the breaker streak
+    // and clears ejection; coalescing it would keep a recovered
+    // provider circuit-open on stale state.
+    if (ok && previous && !cooldown_until && !(Number(previous.consecutive_failures) > 0) && !(Number(previous.cooldown_until) > Date.now()) && Date.now() - Number(previous.updated_at || 0) < 30_000) {
       return { ...previous, throttled: true };
     }
     const latency = Math.max(0, Math.min(600000, Number(latency_ms) || 0));
     const ewma = updateLatencyEwma(Number(previous?.avg_latency_ms) || 0, latency);
-    this.ctx.storage.sql.exec(`INSERT INTO provider_health(provider,success_count,error_count,avg_latency_ms,cooldown_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?)
-      ON CONFLICT(provider) DO UPDATE SET success_count=provider_health.success_count+excluded.success_count,error_count=provider_health.error_count+excluded.error_count,avg_latency_ms=excluded.avg_latency_ms,cooldown_until=excluded.cooldown_until,last_error=excluded.last_error,updated_at=excluded.updated_at`, id, ok ? 1 : 0, ok ? 0 : 1, ewma, Math.max(0, Number(cooldown_until) || 0), ok ? null : String(last_error || 'provider error').slice(0, 300), Date.now());
+    // Circuit-breaker streak: success resets, failure increments.
+    // The cascade reads it from the health map to escalate cooldown.
+    const consecutiveFailures = ok ? 0 : (Math.trunc(Number(previous?.consecutive_failures) || 0)) + 1;
+    this.ctx.storage.sql.exec(`INSERT INTO provider_health(provider,success_count,error_count,avg_latency_ms,cooldown_until,last_error,updated_at,consecutive_failures) VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(provider) DO UPDATE SET success_count=provider_health.success_count+excluded.success_count,error_count=provider_health.error_count+excluded.error_count,avg_latency_ms=excluded.avg_latency_ms,cooldown_until=excluded.cooldown_until,last_error=excluded.last_error,updated_at=excluded.updated_at,consecutive_failures=excluded.consecutive_failures`, id, ok ? 1 : 0, ok ? 0 : 1, ewma, Math.max(0, Number(cooldown_until) || 0), ok ? null : String(last_error || 'provider error').slice(0, 300), Date.now(), consecutiveFailures);
     return this.ctx.storage.sql.exec('SELECT * FROM provider_health WHERE provider=?', id).toArray()[0];
   }
 
@@ -2419,7 +2468,7 @@ export class BridgeState extends OAuthState {
   }
 
   recordHopTelemetry(jobId, event, { agent = 'auto', status = 'ok', latencyMs = null, source = 'bridge', extra = null } = {}, now = Date.now()) {
-    const detail = JSON.stringify({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) });
+    const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }, this.sensitiveValues ?? []);
     if (this._auditRowCount == null) {
       this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
     }
@@ -2434,10 +2483,19 @@ export class BridgeState extends OAuthState {
       ).toArray()[0]?.v ?? 0;
       this._auditTotalEver = Math.max(Number(floor) || 0, this._auditRowCount);
     }
+    // Hash-chain: head cached on the instance (one PK-desc read per
+    // cold start, zero extra SQL per insert after that). Synchronous
+    // hash because callers run inside transactionSync.
+    if (this._auditChainHead == null) {
+      this._auditChainHead = this.ctx.storage.sql.exec('SELECT entry_hash FROM audit_events WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1').toArray()[0]?.entry_hash ?? AUDIT_CHAIN_GENESIS;
+    }
+    const prevHash = this._auditChainHead;
+    const entryHash = auditEntryHash({ prevHash, eventType: event, source, detail, recordedAt: now });
     this.ctx.storage.sql.exec(
-      'INSERT INTO audit_events (task_id, event_type, source, detail, recorded_at) VALUES (NULL, ?, ?, ?, ?)',
-      event, source, detail, now,
+      'INSERT INTO audit_events (task_id, event_type, source, detail, recorded_at, prev_hash, entry_hash) VALUES (NULL, ?, ?, ?, ?, ?, ?)',
+      event, source, detail, now, prevHash, entryHash,
     );
+    this._auditChainHead = entryHash;
     this._auditRowCount += 1;
     this._auditTotalEver += 1;
     // F11 batch: persist the floor every 32 events. Between persists
@@ -3261,7 +3319,7 @@ export class BridgeState extends OAuthState {
     }
     const totalEver = Math.max(this._auditTotalEver ?? 0, this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? total);
     const rows = this.ctx.storage.sql.exec(
-      `SELECT seq, event_type, source, detail, recorded_at FROM audit_events ${where} ORDER BY seq DESC LIMIT ? OFFSET ?`,
+      `SELECT seq, event_type, source, detail, recorded_at, prev_hash, entry_hash FROM audit_events ${where} ORDER BY seq DESC LIMIT ? OFFSET ?`,
       ...params, safeLimit, safeOffset,
     ).toArray();
     const audits = rows.map(a => ({
@@ -3270,6 +3328,8 @@ export class BridgeState extends OAuthState {
       actor: a.source,
       details: safeJsonParse(a.detail, null),
       created_at: new Date(a.recorded_at).toISOString(),
+      prev_hash: a.prev_hash ?? null,
+      entry_hash: a.entry_hash ?? null,
     }));
     return {
       audits,
@@ -3280,7 +3340,25 @@ export class BridgeState extends OAuthState {
       limit: safeLimit,
       offset: safeOffset,
       has_more: safeOffset + audits.length < total,
+      // Hash-chain head for external checkpointing (deep-audit port):
+      // tail truncation is only detectable against a checkpointed head.
+      chain: {
+        head_hash: this._auditChainHead ?? audits[0]?.entry_hash ?? null,
+        genesis: AUDIT_CHAIN_GENESIS,
+      },
     };
+  }
+
+  // Operator-triggered chain verification over the retained window
+  // (bounded by MAX_AUDIT_ROWS). Deliberately NOT part of status():
+  // a <=1000-row read per poll is exactly the quota class status
+  // caching exists to avoid.
+  verifyAuditWindow() {
+    const rows = this.ctx.storage.sql.exec(
+      'SELECT seq, event_type, source, detail, recorded_at, prev_hash, entry_hash FROM audit_events ORDER BY seq ASC LIMIT ?',
+      MAX_AUDIT_ROWS,
+    ).toArray();
+    return { ...verifyAuditChain(rows), retained: rows.length, retained_limit: MAX_AUDIT_ROWS };
   }
 
   claimNextJob(options = {}) {
@@ -3688,7 +3766,7 @@ export class BridgeState extends OAuthState {
     // longer pay the join/audit queries on every status().
     if (!this._statusDetailCache || now - this._statusDetailCache.at >= 15_000) {
       const email = this.ctx.storage.sql.exec(`SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider`, now - 86400000).toArray();
-      const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
+      const audits = this.ctx.storage.sql.exec('SELECT seq, event_type, source, detail, recorded_at, prev_hash, entry_hash FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
       const auditTotalEver = Math.max(this._auditTotalEver ?? 0, this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? 0) || null;
       this._statusDetailCache = { at: now, email, audits, auditTotalEver };
     }
@@ -3701,19 +3779,23 @@ export class BridgeState extends OAuthState {
     const auditTotalRetained = this._auditRowCount;
     const auditTotalEver = this._statusDetailCache.auditTotalEver ?? auditTotalRetained;
     const wsConnected = this.activeDaemonSockets().length;
+    const jobCounts = Object.fromEntries(counts.map(row => [row.status, row.count]));
     return {
       control_mode: this.controlMode(),
+      // Degraded-mode verdict derived from already-read rows only:
+      // polling health must not burn rows-read quota (zero extra SQL).
+      health: deriveBridgeHealth({ controlMode: this.controlMode(), daemonsConnected: wsConnected, jobs: jobCounts, email, now }),
       daemons_connected: wsConnected,
       // N117: daemon inventory (count + socket ages; no identity exists)
       daemons: this.activeDaemonSockets().map(ws => {
         const last = typeof this.ctx.getWebSocketAutoResponseTimestamp === 'function' ? this.ctx.getWebSocketAutoResponseTimestamp(ws) : null;
         return { last_auto_response_at: last instanceof Date ? last.toISOString() : null };
       }),
-      jobs: Object.fromEntries(counts.map(row => [row.status, row.count])),
+      jobs: jobCounts,
       dead_letter: counts.find(row => row.status === 'dead_letter')?.count ?? 0,
       email,
       circuit_breakers: email.map(({ provider, cooldown_until }) => ({ provider, open: cooldown_until > Date.now(), cooldown_until })),
-      recent_audits: audits.map(a => ({ id: String(a.seq), event_type: a.event_type, actor: a.source, details: safeJsonParse(a.detail, null), created_at: new Date(a.recorded_at).toISOString() })),
+      recent_audits: audits.map(a => ({ id: String(a.seq), event_type: a.event_type, actor: a.source, details: safeJsonParse(a.detail, null), created_at: new Date(a.recorded_at).toISOString(), prev_hash: a.prev_hash ?? null, entry_hash: a.entry_hash ?? null })),
       audit_window: { retained: auditTotalRetained, retained_limit: MAX_AUDIT_ROWS, total_ever: Math.max(auditTotalEver, auditTotalRetained) },
       // DOT-3 named reader: aggregated rowsRead/rowsWritten by scope
       // and SQL label. In-memory snapshot, zero extra SQL per poll.

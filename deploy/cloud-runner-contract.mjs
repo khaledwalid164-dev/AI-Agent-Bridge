@@ -5,14 +5,19 @@ export function validateRunnerEnvironment(env) {
   if (!['goose', 'gemini', 'github-runner', 'antigravity-runner', 'chemeng-cloud'].includes(target)) throw new Error('Unsupported cloud runner target');
   if (!env.TASK_TEXT?.trim()) throw new Error('Task text is required');
   if (Buffer.byteLength(env.TASK_TEXT) > 32768) throw new Error('Task exceeds 32 KiB');
-  if (env.GITHUB_EVENT_NAME === 'repository_dispatch') {
+  // Bridge job = repository_dispatch, or workflow_dispatch carrying a
+  // job key+lease (deep-audit Actions:write token path). A manual
+  // workflow_dispatch without them stays a plain runner task.
+  const bridgeJob = env.GITHUB_EVENT_NAME === 'repository_dispatch'
+    || (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && Boolean(env.JOB_KEY?.trim()) && Number(env.LEASE_TOKEN) >= 1);
+  if (bridgeJob) {
     if (!env.CF_WEBHOOK_SHARED_SECRET || !/^[A-Za-z0-9._~+\/-]+=*$/.test(env.CF_WEBHOOK_SHARED_SECRET)) {
       throw new Error('CF_WEBHOOK_SHARED_SECRET must contain a valid ASCII bearer credential; securely rebind the Actions secret from the vault');
     }
     if (!env.JOB_KEY?.trim() || !Number.isSafeInteger(Number(env.LEASE_TOKEN)) || Number(env.LEASE_TOKEN) < 1) throw new Error('Bridge job key or positive lease token is missing');
   }
   if (target !== 'chemeng-cloud' && (!env.GEMINI_API_KEY || !/^[\x21-\x7e]+$/.test(env.GEMINI_API_KEY))) throw new Error('GEMINI_API_KEY is missing or invalid in Actions Secrets');
-  return { target, bridgeJob: env.GITHUB_EVENT_NAME === 'repository_dispatch' };
+  return { target, bridgeJob };
 }
 
 async function postBridgeJob(route, body, { secret, request = fetch, endpoint = 'https://ai-agent-bridge.khaledwalid164.workers.dev', attempts = 3, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {

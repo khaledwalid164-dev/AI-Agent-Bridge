@@ -22,6 +22,8 @@
 // returned rows and flags rows_read_source accordingly — never
 // presented as Cloudflare's number.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 const MAX_LABELS = 128;
 
 export function sqlLabel(sql) {
@@ -43,7 +45,9 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
   const today = emptyBucket();
   const byScope = new Map();
   const byLabel = new Map();
-  const scopeStack = ['unscoped'];
+  // Async-context isolation (union §7.1): a shared mutable stack
+  // misattributes SQL when async scopes interleave across awaits.
+  const scopeContext = new AsyncLocalStorage();
   let rowsReadSource = 'cursor';
   let installed = false;
 
@@ -142,7 +146,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       if (exec.__quotaMeter) return exec;
       const meter = this;
       const wrapped = function meteredExec(sql, ...params) {
-        const scope = scopeStack[scopeStack.length - 1];
+        const scope = scopeContext.getStore() ?? 'unscoped';
         const cursor = exec(sql, ...params);
         return wrapCursor(cursor, scope, sqlLabel(sql));
       };
@@ -153,18 +157,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
     // Named scope for DOT-3 attribution. Sync and async safe; nested
     // scopes attribute to the innermost name.
     withScope(name, fn) {
-      scopeStack.push(String(name || 'unscoped'));
-      try {
-        const result = fn();
-        if (result && typeof result.then === 'function') {
-          return result.finally(() => { scopeStack.pop(); });
-        }
-        scopeStack.pop();
-        return result;
-      } catch (error) {
-        scopeStack.pop();
-        throw error;
-      }
+      return scopeContext.run(String(name || 'unscoped'), fn);
     },
 
     // Wrap instance methods so their SQL is attributed by name without

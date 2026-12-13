@@ -89,6 +89,45 @@ export async function dispatchGitHubCloudRunner({ job, leaseToken = 0, env = {},
   };
   if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 65535) throw new Error('GitHub runner payload exceeds dispatch limit');
   const startedAt = Date.now();
+  // Secret-scope reduction prep (deep-audit): repository_dispatch
+  // requires a Contents:write-capable token; workflow_dispatch needs
+  // only Actions:write (fine-grained). Opt-in via
+  // GITHUB_DISPATCH_MODE=workflow_dispatch once Khaled issues the
+  // narrower token (name GITHUB_DISPATCH_TOKEN unchanged); default
+  // stays repository_dispatch so production behavior is unchanged.
+  if (String(env.GITHUB_DISPATCH_MODE || '').trim().toLowerCase() === 'workflow_dispatch') {
+    const wfResp = await fetchImpl(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/cloud-agent-runner.yml/dispatches`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
+        accept: 'application/vnd.github+json',
+        'user-agent': 'ai-agent-bridge-worker',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        ref: typeof env.GITHUB_DISPATCH_REF === 'string' && env.GITHUB_DISPATCH_REF.trim() ? env.GITHUB_DISPATCH_REF.trim() : 'main',
+        inputs: {
+          task: payload.task,
+          target_agent: payload.target_agent,
+          idempotency_key: payload.idempotency_key,
+          lease_token: String(payload.lease_token),
+          mode: payload.mode,
+        },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (wfResp.status !== 204) {
+      throw new Error(`GitHub workflow dispatch failed: HTTP ${wfResp.status}`);
+    }
+    return {
+      provider: 'github-runner',
+      executionPlane: 'github-cloud',
+      asyncDispatched: true,
+      dispatchMode: 'workflow_dispatch',
+      latencyMs: Date.now() - startedAt,
+    };
+  }
   const resp = await fetchImpl(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
     method: 'POST',
     redirect: 'manual',

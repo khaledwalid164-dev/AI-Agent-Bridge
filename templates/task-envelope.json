@@ -1,0 +1,16 @@
+{
+  "idempotency_key": "<unique>",
+  "target_agent": "<registry/agents.json name>",
+  "mode": "solo|router|council|builder-reviewer|parallel-research|autonomous-pipeline|ask|review|code|ops|research",
+  "task": "<task text, <=32KiB>",
+  "fallback": false,
+  "reply": {
+    "channel": "telegram|slack|notion|github",
+    "ref": "<message/thread ref>"
+  },
+  "evidence_required": [
+    "commit",
+    "test",
+    "run_id"
+  ]
+}

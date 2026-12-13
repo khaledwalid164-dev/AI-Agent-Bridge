@@ -9,6 +9,8 @@
 // whole-output tolerant parsing. The SQL trigger in worker.mjs is only a
 // backstop for the same table; this module is the authority.
 
+import { structuredVerdictGate } from './verdict.mjs';
+
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
 export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bCould not find ['"`][^'"`\n]+['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*|\b[A-Za-z]*Error\s*\[ERR_[A-Z_]+\]|(?:^|[:[]\s*)ERR_(?!TRIGGER\b)[A-Z][A-Z0-9_]{2,}\b|\bnode:internal\/[a-z_]+\/[a-z_]+:\d+|\bModuleNotFoundError\b|\bImportError:\s*(?:No module|attempted relative import)|\bnpm ERR!|^\s*panic:|\bthread '[^']*' panicked\b|^\s*Segmentation fault\b|\bUnhandledPromiseRejection\b|^HTTP\/\d(?:\.\d)?\s+[45]\d\d\b|^\s*exit code[:=]?\s+[1-9]\d*\b/im; // round9 HTTP/exit prose
@@ -564,6 +566,14 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   const text = decodeEscapes(raw);
   const visible = text.replace(/\s/g, '');
   if (!visible) return { invalid: true, reason: 'empty_output' };
+  // Structured verdict v1 (deep-audit): a verdict_version marker makes
+  // the output a structured claim — malformed/failed/unknown verdicts
+  // fail closed here. A valid succeeded/partial verdict falls through
+  // to the full scan below (gate only adds rejections, never approval).
+  const structuredGate = structuredVerdictGate(text, { mode });
+  if (structuredGate && structuredGate !== 'structured_ok') {
+    return { invalid: true, reason: structuredGate };
+  }
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
 

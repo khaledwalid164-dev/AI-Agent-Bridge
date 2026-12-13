@@ -9,6 +9,10 @@ Reviewed on 2026-12-06 against upstream GitHub repository metadata and the curre
 | [selesnow/acpgram](https://github.com/selesnow/acpgram) | MIT; Node.js; Telegram gateway over ACP | ACP is not implemented. The Bridge exposes MCP and A2A contracts; adding ACP requires a separately tested adapter. No ACPgram source was copied. |
 | [gyorgysh/myagens](https://github.com/gyorgysh/myagens) | GitHub metadata reports GPL-3.0 and archived | Its interchangeable-provider/failover and local-panel ideas were evaluated. Provider failover and DPAPI-backed credentials already exist; a local dashboard does not. No source was copied because GPL-3.0 is outside this repository's MIT/Apache/BSD-only rule. |
 
+| Resilience4j / Polly / Envoy outlier ejection | Architecture pattern only | Adopted circuit-breaker shape in `src/resilience.mjs`: escalating provider cooldown by consecutive-failure streak, exactly one half-open probe when every mesh candidate is ejected, honest circuit-open errors. No source copied. |
+| Sigstore Rekor / Certificate Transparency | Architecture pattern only | Adopted hash-chain shape for `audit_events`/`oauth_audit_events` (prev/entry SHA-256, operator-triggered verification, legacy-prefix and trimmed-anchor semantics). No Merkle tree, no source copied. |
+| Kubernetes readiness / Envoy degraded state | Architecture pattern only | Adopted degraded-mode health derivation in `status().health` (state + machine-readable reasons, zero extra SQL). No source copied. |
+
 ## User-facing boundary
 
 `npm run self-check` reports current check results. `npm run self-heal` applies only explicitly allowlisted, reversible local repairs. The scheduled task makes these bounded checks recurring; it does not autonomously edit source, install arbitrary packages, rotate credentials, send messages, or deploy. Those actions require review, tests, and deployment evidence so a bad diagnosis cannot become an unsafe repair.

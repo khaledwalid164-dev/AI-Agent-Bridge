@@ -269,3 +269,27 @@ test('claim semantics preserved: oldest eligible across queued/retry, cloud-only
     rig.db.close();
   }
 });
+
+test('metering: concurrent async scopes do not misattribute (union 7.1)', async () => {
+  const meter = createQuotaMeter();
+  const exec = meter.wrapExec((sql) => ({
+    rowsRead: sql.includes('FROM a') ? 10 : 1, rowsWritten: 0, toArray: () => [1],
+  }));
+  const delay = (ms) => new Promise(r => setTimeout(r, ms));
+  await Promise.all([
+    meter.withScope('A', async () => { await delay(1); exec('SELECT * FROM a').toArray(); }),
+    meter.withScope('B', async () => { await delay(20); exec('SELECT * FROM b').toArray(); }),
+  ]);
+  // Nested + exception restoration + honest unscoped bucket.
+  meter.withScope('outer', () => {
+    assert.throws(() => meter.withScope('inner', () => { throw new Error('x'); }));
+    exec('SELECT * FROM b').toArray();
+  });
+  exec('SELECT * FROM b').toArray();
+  const byScope = meter.snapshot().by_scope;
+  assert.equal(byScope.A.rows_read, 10);
+  assert.equal(byScope.B.rows_read, 1);
+  assert.equal(byScope.outer.rows_read, 1);
+  assert.equal(byScope.unscoped.rows_read, 1);
+  assert.equal(byScope.inner, undefined);
+});
