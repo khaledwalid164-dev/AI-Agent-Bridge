@@ -56,14 +56,18 @@ test('secret-scan: bounded installer retry, scan steps never retried', () => {
   const wf = read('../.github/workflows/test.yml');
   assert.match(wf, /Install MIT gitleaks CLI \(bounded installer retry\)/);
   assert.match(wf, /Install betterleaks CLI v1\.10\.1 \(bounded installer retry\)/);
-  assert.equal((wf.match(/for attempt in 1 2 3/g) || []).length, 2);
+  // 2 secret scanners + pinned actionlint installer (F10), all bounded.
+  assert.equal((wf.match(/for attempt in 1 2 3/g) || []).length, 3);
   // Checksum verified inside the retry loop (every attempt).
-  assert.equal((wf.match(/sha256sum -c -/g) || []).length, 2);
+  assert.equal((wf.match(/sha256sum -c -/g) || []).length, 3);
   // Scans are their own steps, outside any retry loop.
   const scanStep = wf.split('Run gitleaks canary self-test and scan')[1];
   assert.ok(scanStep.indexOf('for attempt') > scanStep.indexOf('gitleaks detect --source .')
     || !scanStep.slice(0, scanStep.indexOf('Install betterleaks')).includes('for attempt'));
-  assert.match(wf, /- name: Scan repository with betterleaks\n\s+run: \/tmp\/betterleaks dir \. --no-banner --exit-code 1/);
+  assert.match(wf, /- name: Scan repository with betterleaks\n\s+if: always\(\)\n\s+run: \/tmp\/betterleaks dir \. --no-banner --exit-code 1/);
+  assert.match(wf, /actionlint_1\.7\.12_linux_amd64\.tar\.gz/);
+  assert.match(wf, /^\s{2}ci:/m);
+  assert.match(wf, /^\s{2}merge_group:/m);
 });
 
 function createRig() {
