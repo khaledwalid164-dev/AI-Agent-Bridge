@@ -11,7 +11,7 @@ const CIMD_TIMEOUT_MS = 5000;
 const DEFAULT_SCOPE = 'mcp:read'; // SPEC-4 step2: omitted scope = read-only; write/offline must be requested explicitly
 const ALLOWED_DCR_AUTH_METHODS = new Set(['none', 'private_key_jwt']);
 const ALLOWED_CIMD_AUTH_METHODS = new Set(['none', 'private_key_jwt']); // N138 secret methods dropped (unverifiable)
-const VALID_OAUTH_SCOPES = new Set(['mcp:read', 'mcp:write', 'offline_access']);
+const VALID_OAUTH_SCOPES = new Set(['mcp:read', 'mcp:private', 'mcp:write', 'offline_access']);
 
 function normalizeResourceUrl(raw) {
   if (typeof raw !== 'string') return '';
@@ -143,7 +143,32 @@ async function readBoundedResponseText(response, maxBytes = CIMD_MAX_BYTES) {
   }
 }
 
-async function resolveOAuthClient(clientId, redirectUri, state, env, { skipRedirectCheck = false } = {}) {
+// SEC03: bounded TTL + single-flight cache, scoped per env object so
+// test rigs / distinct bindings never share entries. Positive 5 min,
+// negative 30 s; caps upstream CIMD fetch amplification.
+const cimdCaches = new WeakMap();
+async function resolveOAuthClient(clientId, redirectUri, state, env, opts = {}) {
+  const cacheable = env && (typeof env === 'object' || typeof env === 'function')
+    && /^https?:\/\//i.test(String(clientId ?? ''));
+  if (!cacheable) return resolveOAuthClientUncached(clientId, redirectUri, state, env, opts);
+  let cache = cimdCaches.get(env);
+  if (!cache) { cache = new Map(); cimdCaches.set(env, cache); }
+  const key = `${clientId}\n${opts.skipRedirectCheck ? '' : (redirectUri ?? '')}`;
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt > now) return hit.promise;
+  if (hit) cache.delete(key);
+  const promise = resolveOAuthClientUncached(clientId, redirectUri, state, env, opts)
+    .then(result => {
+      const entry = cache.get(key);
+      if (entry && entry.promise === promise) entry.expiresAt = Date.now() + (result?.ok ? 300_000 : 30_000);
+      return result;
+    });
+  cache.set(key, { promise, expiresAt: now + 30_000 });
+  while (cache.size > 128) cache.delete(cache.keys().next().value);
+  return promise;
+}
+async function resolveOAuthClientUncached(clientId, redirectUri, state, env, { skipRedirectCheck = false } = {}) {
   const stored = await state.getOAuthClient(clientId);
   if (stored) {
     if (!skipRedirectCheck && !stored.redirect_uris?.includes(redirectUri)) {
@@ -303,8 +328,14 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
       return { ok: false, reason: 'private_key_jwt client_assertion is required for this client' };
     }
     if (!resolvedClient && /^https:\/\//i.test(clientIdInput)) {
+      // SEC02 fail-closed: a CIMD-shaped client whose metadata cannot
+      // be resolved may be private_key_jwt; absence of assertion is
+      // not proof of the none method.
       const cimd = await resolveOAuthClient(clientIdInput, null, state, env, { skipRedirectCheck: true }).catch(() => null);
-      if (cimd?.client?.token_endpoint_auth_method === 'private_key_jwt') {
+      if (!cimd?.ok || !cimd?.client) {
+        return { ok: false, reason: 'CIMD client metadata could not be resolved; client_assertion required' };
+      }
+      if (cimd.client.token_endpoint_auth_method === 'private_key_jwt') {
         return { ok: false, reason: 'private_key_jwt client_assertion is required for this client' };
       }
     }
@@ -408,7 +439,7 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   }
   const masterToken = typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '';
   if (masterToken && timingSafeEqual(token, masterToken)) {
-    return { authorized: true, method: 'master', scope: 'mcp:read mcp:write bridge:control', actor: 'master' };
+    return { authorized: true, method: 'master', scope: 'mcp:read mcp:private mcp:write bridge:control', actor: 'master' };
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
@@ -536,7 +567,7 @@ export async function handleOAuthRequest(request, env, getState) {
     });
   }
 
-  const supportedScopes = ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'];
+  const supportedScopes = ['mcp:read', 'mcp:private', 'mcp:write', 'bridge:control', 'offline_access'];
   if (request.method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource/a2a')) {
     return oauthJson({
       resource: `${issuer}${path.endsWith('/a2a') ? '/a2a' : '/mcp'}`,
@@ -707,7 +738,7 @@ export async function handleOAuthRequest(request, env, getState) {
       }), { status: 200, headers: CONSENT_SECURITY_HEADERS });
     }
 
-    const bucket = `${getClientRateBucket(request)}:${clientId}`; // N138 per-client+IP
+    const bucket = getClientRateBucket(request); // SEC01: IP-primary; rotating client_id must not reset PIN lockout
     if (typeof doState.claimOAuthConsent === 'function' || typeof doState.verifyOAuthConsent === 'function') {
       const consentCheck = typeof doState.claimOAuthConsent === 'function'
         ? await doState.claimOAuthConsent({ challengeKey, consentNonce: params.consent_nonce ? await sha256Hex(String(params.consent_nonce)) : null })

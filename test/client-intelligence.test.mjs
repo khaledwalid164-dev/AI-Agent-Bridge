@@ -224,7 +224,7 @@ test('buildProactiveDigestMessage produces clean EN and AR proactive digests wit
   assert.equal(en.suggested_plan.title, 'Weekly Edge Security Digest');
 });
 
-test('bridge_client_report MCP tool enforces mcp:read, masks phone/secrets, and returns % charts & SVG', async () => {
+test('bridge_client_report MCP tool enforces mcp:private, masks phone/secrets, and returns % charts & SVG', async () => {
   const paths = [];
   const tokenScopes = new Map();
   const state = {
@@ -327,5 +327,5 @@ test('bridge_client_report MCP tool enforces mcp:read, masks phone/secrets, and 
     { BRIDGE_STATE: { getByName: () => state } },
   );
   assert.equal(denied.status, 403);
-  assert.match(denied.headers.get('www-authenticate'), /scope="mcp:read"/);
+  assert.match(denied.headers.get('www-authenticate'), /scope="mcp:private"/);
 });

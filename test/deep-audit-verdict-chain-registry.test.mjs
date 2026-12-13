@@ -106,7 +106,7 @@ test('verdict: failed/blocked/unknown structured verdicts are never success', ()
     assert.equal(res.reason, reason);
   }
   const partial = JSON.stringify({ verdict_version: 1, status: 'partial', evidence: [{ kind: 'file', ref: 'a.md' }] });
-  assert.equal(structuredVerdictGate(partial), 'structured_ok');
+  assert.equal(structuredVerdictGate(partial), 'structured_verdict_partial'); // partial is never success
 });
 
 test('verdict: malformed marker fails closed; no marker keeps legacy behavior', () => {

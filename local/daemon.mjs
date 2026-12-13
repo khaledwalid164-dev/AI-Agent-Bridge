@@ -116,7 +116,11 @@ export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebS
   const connect = () => {
     if (stopped || socket || typeof WebSocketImpl !== 'function') return;
     try {
-      const ws = new WebSocketImpl(wsUrl, { headers: { authorization: `Bearer ${secret}` } }); socket = ws;
+      // Node/undici global WebSocket treats arg2 as protocols and
+      // silently ignores {headers}; carry the daemon credential as a
+      // base64url subprotocol token the Worker verifies (never logged).
+      const authProtocol = `bridge-daemon-auth.${Buffer.from(String(secret), 'utf8').toString('base64url')}`;
+      const ws = new WebSocketImpl(wsUrl, ['bridge-daemon-v1', authProtocol]); socket = ws;
       const add = (type, fn) => ws.addEventListener ? ws.addEventListener(type, fn) : ws.on?.(type, fn);
       add('open', () => { connected = true; attempt = 0; lastPong = now(); onState({ connected: true }); onWake('connected'); });
       add('message', event => {

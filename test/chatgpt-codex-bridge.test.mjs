@@ -276,7 +276,8 @@ test('daemon connects authenticated /ws/daemon and wakes immediate job claim on 
     onWake: reason => wakes.push(reason), pingIntervalMs: 100, setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer: () => {},
   });
   assert.equal(sockets[0].url, 'wss://bridge.test/ws/daemon');
-  assert.deepEqual(sockets[0].options, { headers: { authorization: 'Bearer not-logged' } });
+  assert.equal(sockets[0].options[0], 'bridge-daemon-v1');
+  assert.match(sockets[0].options[1], /^bridge-daemon-auth\.[A-Za-z0-9_-]+$/);
   sockets[0].emit('open');
   sockets[0].emit('message', { data: JSON.stringify({ type: 'job_available', idempotency_key: 'wake-test' }) });
   assert.deepEqual(wakes, ['connected', 'job_available']);

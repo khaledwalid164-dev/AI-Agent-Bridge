@@ -194,13 +194,13 @@ function classifyJobFailure({ error = '', error_details = null, output = '', ter
 // Pre-commit false-success gate. The shared structured classifier
 // (src/output-classifier.mjs, N131/N132) is the single authority for every
 // layer; no worker-only shape list to drift from cloud/daemon/router.
-export function verifyPreCommitJobOutcome(output, { mode = null, expectedAgent = null } = {}) {
+export function verifyPreCommitJobOutcome(output, { mode = null, expectedAgent = null, expectedJobId = null } = {}) {
   // Unified verdict gate lives in src/verdict.mjs via the classifier:
   // verdict_version:1 marker gate + privileged unmarked-shape gate.
   // The SQL trigger stays a backstop for the classifier table; it
   // cannot parse verdict envelopes, so this JS gate is the authority
   // for that class (no SQL parity surface for envelopes).
-  return detectFalseSuccessOutput(output, { mode, expectedAgent });
+  return detectFalseSuccessOutput(output, { mode, expectedAgent, expectedJobId });
 }
 
 // Audit detail bound: redact like the OAuth path (the bridge path
@@ -2270,7 +2270,8 @@ export class BridgeState extends OAuthState {
       // instance can tell daemon sockets from any future role.
       try { server.serializeAttachment?.({ role: 'daemon', connected_at: Date.now() }); } catch {}
       this.ctx.acceptWebSocket(server, ['daemon']);
-      return new Response(null, { status: 101, webSocket: client });
+      const offered = String(request.headers.get('sec-websocket-protocol') || '').split(',').map(s => s.trim());
+      return new Response(null, { status: 101, webSocket: client, ...(offered.includes('bridge-daemon-v1') ? { headers: { 'sec-websocket-protocol': 'bridge-daemon-v1' } } : {}) });
     }
     return new Response('Not found', { status: 404 });
   }
@@ -3705,7 +3706,7 @@ export class BridgeState extends OAuthState {
           }, now);
           return { updated: false, invalid_success: true, reason: 'non_zero_exit_code' };
         }
-        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider });
+        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider, expectedJobId: key });
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {
@@ -3964,7 +3965,7 @@ export class BridgeState extends OAuthState {
       const storedDecision = safeJsonParse(row.decision_json, {});
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
       if (ok) {
-        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider });
+        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider, expectedJobId: key });
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {
@@ -4451,6 +4452,13 @@ export class BridgeState extends OAuthState {
       if (row.status === 'retry_wait') return { updated: false, already_failed: true, attempts: row.attempts, status: row.status };
       const fenced = this._checkLeaseGenerationFence(row, options?.lease_generation ?? options?.leaseGeneration);
       if (fenced) return fenced;
+      // Strict-fence running jobs: lease_token is mandatory, not
+      // check-only-if-provided (stale holder omitting it must not fail
+      // the current holder's job). Legacy-fence rows keep compat.
+      if (row.status === 'running' && Number(row.legacy_fence_mode ?? 1) === 0
+        && (options?.lease_token === undefined || options?.lease_token === null)) {
+        return { updated: false, stale_lease: true, fenced: true, reason: 'stale_lease_token', error: 'STALE_LEASE_TOKEN' };
+      }
       if (options?.lease_token !== undefined && options?.lease_token !== null && Number(options.lease_token) !== Number(row.lease_token)) {
         return { updated: false, stale_lease: true } // N135;
       }

@@ -341,3 +341,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T21:40:16.404Z] (cli) branch `main`: modified docs/CLAIMS.md, src/ingress.mjs, src/worker.mjs, docs/slo.md, migrations/0011-subject-router.sql (+11 more).
 - [2026-12-13T21:46:40.041Z] (cli) branch `main`: modified local/daemon.mjs, plugins/chemeng-core-mcp/server.py, plugins/chemeng-core-mcp/tests/test_chemeng_core.py, scripts/agent-live-sync.mjs, scripts/bridge-router.mjs (+21 more).
 - [2026-12-13T21:50:36.104Z] (cli) branch `main`: modified CHANGELOG.md, docs/khaled-actions.md, local/daemon.mjs, migrations/0012-delivery-outbox.sql, plugins/chemeng-core-mcp/server.py (+24 more).
+- [2026-12-13T22:09:56.295Z] (cli) branch `main`: modified local/daemon.mjs, scripts/gmail-instinct-apps-script.gs, src/ingress.mjs, src/mcp.mjs, src/oauth-mcp.mjs (+12 more).

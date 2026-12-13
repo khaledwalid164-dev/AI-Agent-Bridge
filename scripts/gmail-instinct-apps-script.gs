@@ -258,9 +258,9 @@ function doPost(e) {
   }
 
   var headers = (e && e.headers) ? e.headers : {};
-  var params = (e && e.parameter) ? e.parameter : {};
-  var ts = getHeaderCaseInsensitive(headers, 'x-bridge-timestamp') || String(params.ts || params.timestamp || '');
-  var sig = getHeaderCaseInsensitive(headers, 'x-bridge-signature') || String(params.sig || params.signature || '');
+  // Header-only: query-param signatures leak into logs/history.
+  var ts = getHeaderCaseInsensitive(headers, 'x-bridge-timestamp');
+  var sig = getHeaderCaseInsensitive(headers, 'x-bridge-signature');
   if (!verifyInboundBridgeHmac(webhookSecret, ts, rawBody, sig, 300)) {
     return jsonResponse({ ok: false, error: 'unauthorized' });
   }

@@ -1932,7 +1932,20 @@ export async function handleIngress(request, env, ctx = null) {
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   // Scoped per-purpose tokens: BRIDGE_DAEMON_TOKEN / BRIDGE_JOB_CALLBACK_TOKEN
   // when configured replace the legacy shared secret for that purpose only.
-  const daemonAuthorized = (purpose = 'daemon') => authorizePurpose(env, request.headers.get('authorization') || '', purpose);
+  const daemonAuthorized = (purpose = 'daemon') => {
+    if (authorizePurpose(env, request.headers.get('authorization') || '', purpose)) return true;
+    // /ws/daemon only: Node WebSocket cannot set Authorization, so the
+    // daemon presents bridge-daemon-auth.<base64url> subprotocol.
+    if (purpose !== 'daemon' || path !== '/ws/daemon') return false;
+    const protocols = String(request.headers.get('sec-websocket-protocol') || '').split(',').map(s => s.trim());
+    const presented = protocols.find(p => p.startsWith('bridge-daemon-auth.'));
+    if (!presented) return false;
+    try {
+      const encoded = presented.slice('bridge-daemon-auth.'.length).replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = new TextDecoder().decode(Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')), c => c.charCodeAt(0)));
+      return authorizePurpose(env, `Bearer ${decoded}`, purpose);
+    } catch { return false; }
+  };
   const jobCallbackAuthorized = () => authorizePurpose(env, request.headers.get('authorization') || '', 'job-callback');
   // N125 (OMEGA-14): one secret per surface, consistent with N110 /
   // OpenClaw tightening (e548730). The routes below (/chat/sync,

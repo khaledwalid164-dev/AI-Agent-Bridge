@@ -623,7 +623,7 @@ export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = 
   if (!visible) return { invalid: true, reason: 'empty_output' };
   // Structured verdict v1 (deep-audit): a verdict_version marker makes
   // the output a structured claim — malformed/failed/unknown verdicts
-  // fail closed here. A valid succeeded/partial verdict falls through
+  // fail closed here. A valid succeeded verdict falls through
   // to the full scan below (gate only adds rejections, never approval).
   const structuredGate = structuredVerdictGate(text, { mode, expectedJobId, expectedAgent });
   if (structuredGate && structuredGate !== 'structured_ok') {
