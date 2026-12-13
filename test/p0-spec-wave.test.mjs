@@ -69,8 +69,9 @@ test('SPEC-7 C-07: no SLSA L2/L3 claim before attestation evidence', () => {
   assert.match(read('docs/supply-chain.md'), /SLSA ~L1/);
 });
 
-test('CLAIMS sweep: 40b3e00 counts current, stale 811/800 gone', () => {
+test('CLAIMS sweep: current wave counts pinned, stale 811/800 gone', () => {
   const claims = read('docs/CLAIMS.md');
-  assert.match(claims, /40b3e00[^\n]*825 tests, 814 pass/);
+  assert.match(claims, /878\/867\/0\/11/);
+  assert.match(claims, /40b3e00[^\n]*825\/814\/0\/11/);
   assert.doesNotMatch(claims, /811 tests, 800 pass/);
 });
