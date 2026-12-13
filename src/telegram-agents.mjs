@@ -90,9 +90,15 @@ export function parseTelegramBothCommand(text) {
   return m ? { agents: [...BOTH_AGENTS], task: String(m[1] ?? '').trim() } : null;
 }
 
+// ChatGPT is consensus-only (no Telegram command/gate here) but its
+// replies are still author-labelled like the trio.
+export const AUTHOR_DISPLAY_NAMES = Object.freeze({
+  muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT',
+});
+
 export function agentAuthorTag(agent) {
-  const entry = TELEGRAM_AGENTS[agent];
-  return entry ? `[${entry.displayName}]` : null;
+  const name = AUTHOR_DISPLAY_NAMES[agent];
+  return name ? `[${name}]` : null;
 }
 
 // Prefix a completion reply with its true author (from the job row's

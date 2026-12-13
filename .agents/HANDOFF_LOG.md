@@ -328,3 +328,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T17:54:38.481Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
 - [2026-12-13T18:00:39.485Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
 - [2026-12-13T18:01:57.003Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
+- [2026-12-13T18:26:27.393Z] (cli) branch `main`: modified CHANGELOG.md, README.md, docs/CLAIMS.md, docs/registry-and-access.md, registry/access-matrix.json (+8 more).

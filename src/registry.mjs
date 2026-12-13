@@ -33,6 +33,8 @@ export function validateAgentRegistry(registry) {
       if (!SECRET_NAME_RE.test(name)) issues.push(`secret_name_invalid:${agent.name}:${name}`);
     }
     if (agent.enable_env !== undefined && !SECRET_NAME_RE.test(agent.enable_env)) issues.push(`enable_env_invalid:${agent.name}`);
+    if (agent.plane === 'trio' && !agent.enable_env) issues.push(`trio_enable_env_missing:${agent.name}`);
+    if (agent.consensus_gate_env !== undefined && !SECRET_NAME_RE.test(agent.consensus_gate_env)) issues.push(`consensus_gate_env_invalid:${agent.name}`);
   }
   return { ok: issues.length === 0, issues };
 }

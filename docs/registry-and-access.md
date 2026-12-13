@@ -61,6 +61,12 @@ not an archive.
   GitHub Actions runner callback secret, internal MCP token. Narrowing
   already landed earlier (daemon scope `mcp:read`/`mcp:write`,
   `bridge:control` master/OAuth only, OpenClaw needs
-  `OPENCLAW_API_TOKEN`). Remaining step is per-purpose tokens
-  (daemon vs runner-callback) — needs Khaled to issue/rotate values,
-  so it is documented here, not silently half-done in code.
+  `OPENCLAW_API_TOKEN`). Per-purpose tokens landed in code
+  (`src/scoped-tokens.mjs`): optional `BRIDGE_DAEMON_TOKEN` (daemon
+  surface) and `BRIDGE_JOB_CALLBACK_TOKEN` (job claim/heartbeat/
+  complete/status for daemon + runner). When a purpose token is
+  configured, only it authorizes that purpose and the shared secret
+  is rejected there; unset keeps legacy behaviour, so Khaled issues
+  values and flips each purpose independently — no code change then.
+  Internal DO/MCP plumbing still uses the shared secret until a
+  later internal-token split.

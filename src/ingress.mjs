@@ -11,6 +11,7 @@ import { BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandof
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
+import { authorizePurpose } from './scoped-tokens.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
@@ -1900,7 +1901,10 @@ export async function handleIngress(request, env, ctx = null) {
   const path = url.pathname;
   const state = () => env.BRIDGE_STATE.getByName('project');
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
-  const daemonAuthorized = () => Boolean(typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim() && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.CF_WEBHOOK_SHARED_SECRET.trim()}`));
+  // Scoped per-purpose tokens: BRIDGE_DAEMON_TOKEN / BRIDGE_JOB_CALLBACK_TOKEN
+  // when configured replace the legacy shared secret for that purpose only.
+  const daemonAuthorized = (purpose = 'daemon') => authorizePurpose(env, request.headers.get('authorization') || '', purpose);
+  const jobCallbackAuthorized = () => authorizePurpose(env, request.headers.get('authorization') || '', 'job-callback');
   // N125 (OMEGA-14): one secret per surface, consistent with N110 /
   // OpenClaw tightening (e548730). The routes below (/chat/sync,
   // /analytics/report, /clients/profile, /clients/plans,
@@ -2305,7 +2309,7 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32601, message: 'Method not found' } });
   }
   if (request.method === 'POST' && path === '/jobs/status') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!jobCallbackAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const body = parsed.data;
@@ -2314,7 +2318,7 @@ export async function handleIngress(request, env, ctx = null) {
     return job ? Response.json({ job }) : Response.json({ error: 'Job not found' }, { status: 404 });
   }
   if (request.method === 'POST' && (path === '/jobs/claim-next' || path === '/jobs/claim')) {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!jobCallbackAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const targetAgent = parsed.data?.target_agent;
@@ -2324,7 +2328,7 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json({ job });
   }
   if (request.method === 'POST' && path === '/jobs/heartbeat') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!jobCallbackAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const body = parsed.data;
@@ -2341,7 +2345,7 @@ export async function handleIngress(request, env, ctx = null) {
     return Response.json(res);
   }
   if (request.method === 'POST' && path === '/jobs/complete') {
-    if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
+    if (!jobCallbackAuthorized()) return new Response('Unauthorized', { status: 401 });
     const parsed = await readJsonBounded(request, completionMaxBytes);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const body = parsed.data;
@@ -2377,7 +2381,12 @@ export async function handleIngress(request, env, ctx = null) {
     const secrets = envSecrets(env);
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
+    const rawSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
+    // Author-labelled replies: known trio/quad authors are tagged from
+    // the job/provider identity; unknown providers stay untagged.
+    const resultSummary = /^telegram:/i.test(result.reply_target ?? '')
+      ? labelAgentReply(result.target_agent ?? body.provider, rawSummary)
+      : rawSummary;
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
