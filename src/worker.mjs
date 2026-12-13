@@ -11,6 +11,7 @@ import meshConsensus from '../migrations/0009-mesh-consensus.sql';
 import agentMesh from '../migrations/0010-agent-mesh.sql';
 import subjectRouter from '../migrations/0011-subject-router.sql';
 import deliveryOutbox from '../migrations/0012-delivery-outbox.sql';
+import dropDeadTables from '../migrations/0013-drop-dead-tables.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
@@ -49,9 +50,13 @@ export const MIGRATION_ORDER = [
   '0010-agent-mesh.sql',
   '0011-subject-router.sql',
   '0012-delivery-outbox.sql',
+  '0013-drop-dead-tables.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
+// Bump when constructor DDL below changes; warm reconstructions then
+// skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
+const CTOR_SCHEMA_STAMP = 'ctor-schema-v1-20261214';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
@@ -632,6 +637,8 @@ export class BridgeState extends OAuthState {
     const streamEpoch = crypto.randomUUID();
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
     this.getStreamEpoch = () => this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch;
+    const ctorStamp = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'ctor_schema_stamp').toArray()[0]?.value;
+    if (ctorStamp !== CTOR_SCHEMA_STAMP) {
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
     if (!hasTelegramColumn('display_name')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN display_name TEXT');
@@ -1710,6 +1717,15 @@ export class BridgeState extends OAuthState {
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');
       END;
     `);
+    this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'ctor_schema_stamp', CTOR_SCHEMA_STAMP);
+    } // end ctor DDL stamp gate
+    // Runtime reconciles stay outside the stamp gate (cheap, idempotent):
+    // audit_total_ever floor vs MAX(seq), legacy index drop.
+    this.ctx.storage.sql.exec(`INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
+      UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever' AND value < COALESCE((SELECT MAX(seq) FROM audit_events), 0);`);
+    if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
+      this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
+    }
     // DOT-3 named scopes: attribute SQL by entry point without
     // touching method bodies. Innermost scope wins for nesting
     // (e.g. recordHopTelemetry inside claimNextJob).
@@ -1717,6 +1733,8 @@ export class BridgeState extends OAuthState {
       'status', 'claimNextJob', 'completeJob', 'failJob', 'pruneExpired',
       'listAudits', 'recordHopTelemetry', 'reconcileAlarm', 'alarm',
       'routeEmail', 'releaseEmail', 'enqueue', 'jobStatus', 'listJobs', 'recordTelegramUserActivity',
+      'dispatchEvent', 'completeHandoffJob', 'resumeCloudJobs', 'sweepExpiredLeases',
+      'recordConversationTurn', 'postLiveChat', 'claimMeshDuty', 'meshEnvelopesFor',
     ]);
     const startupNow = Date.now();
     this.ctx.storage.transactionSync(() => this.sweepExpiredLeases(startupNow));

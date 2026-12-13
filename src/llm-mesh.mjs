@@ -629,6 +629,7 @@ export function cascadeProviderTimeoutMs({ timeoutMs = null, providerTimeoutMs =
   return Math.max(1, Math.min(Number.isFinite(configured) && configured > 0 ? configured : 8000, Number(remainingMs) || 1));
 }
 
+const HALF_OPEN_PROBES_IN_FLIGHT = new Set();
 export async function executeLlmMeshCascade({
   task,
   mode = 'router',
@@ -669,8 +670,18 @@ export async function executeLlmMeshCascade({
   // ejected (cooling down), admit exactly one half-open probe (the
   // earliest-expiring ejection) instead of failing with a misleading
   // "no keys configured" while keyed providers sit in cooldown.
-  const { order: healthyOrder, cooled: cooledProviders } =
+  const { order: healthyOrder, cooled: cooledProviders, half_open_probe: halfOpenProbe } =
     orderProvidersWithHalfOpen(order, healthMap, Date.now());
+  // Probe lease: concurrent cascades must not stampede the single
+  // half-open probe; released in finally on every exit path.
+  let probeLease = null;
+  if (halfOpenProbe) {
+    if (HALF_OPEN_PROBES_IN_FLIGHT.has(halfOpenProbe)) {
+      throw createMeshError(`All configured $0 LLM mesh providers are cooling down (circuit open; half-open probe already in flight): ${halfOpenProbe}`, { provider: 'llm-mesh', isProviderFault: true });
+    }
+    HALF_OPEN_PROBES_IN_FLIGHT.add(halfOpenProbe); probeLease = halfOpenProbe;
+  }
+  try {
   const healthFor = id => (healthMap instanceof Map ? healthMap.get(id) : healthMap?.[id]);
   for (const providerId of healthyOrder) {
     if (Date.now() >= deadline) break;
@@ -744,6 +755,7 @@ export async function executeLlmMeshCascade({
     provider: 'llm-mesh',
     isProviderFault: true,
   });
+  } finally { if (probeLease) HALF_OPEN_PROBES_IN_FLIGHT.delete(probeLease); }
 }
 
 async function safeResponseBytes(response, cap = 128 * 1024) {

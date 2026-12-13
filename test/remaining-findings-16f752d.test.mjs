@@ -143,3 +143,55 @@ test('GAS: signature headers only, no query-param fallback', () => {
   assert.doesNotMatch(src, /params\.(ts|sig|timestamp|signature)/);
   assert.match(src, /Header-only/);
 });
+
+// ---- Wave 2: dead tables, ctor stamp, registry groups, cantera, skills, probe lease ----
+import { readdirSync } from 'node:fs';
+const { executeLlmMeshCascade } = await import('../src/llm-mesh.mjs');
+
+test('0013: dead tables absent after construction; memory notes still writable', () => {
+  const { db, state } = createRig();
+  try {
+    const names = db.prepare("SELECT name FROM sqlite_master WHERE name IN ('task_messages','peer_checkpoints','client_memory_fts','client_memory_notes_ai','delivery_outbox','client_memory_notes')").all().map(r => r.name);
+    assert.deepEqual(names.sort(), ['client_memory_notes', 'delivery_outbox']);
+    assert.ok(state);
+  } finally { db.close(); }
+});
+
+test('registry: independence groups collapse shared-upstream names', () => {
+  const reg = JSON.parse(readFileSync(new URL('../registry/agents.json', import.meta.url), 'utf8'));
+  assert.equal(reg.agents.length, 39);
+  for (const a of reg.agents) assert.ok(a.independence_group && a.upstream_model_family, a.name);
+  const group = n => reg.agents.find(a => a.name === n).independence_group;
+  assert.equal(group('gemini'), group('antigravity-cloud'));
+  assert.equal(group('gemini'), group('gemini-api'));
+  assert.notEqual(group('gemini'), group('zai'));
+  assert.ok(new Set(reg.agents.map(a => a.independence_group)).size < 39, '39 names != 39 minds');
+});
+
+test('chemeng cloud workflow installs cantera; skills index parity', () => {
+  const wf = readFileSync(new URL('../.github/workflows/cloud-agent-runner.yml', import.meta.url), 'utf8');
+  assert.match(wf, /cantera>=3\.2\.0/);
+  const idx = readFileSync(new URL('../.agents/skills/INDEX.md', import.meta.url), 'utf8');
+  const dirs = readdirSync(new URL('../.agents/skills/', import.meta.url), { withFileTypes: true })
+    .filter(d => d.isDirectory()).map(d => d.name).sort();
+  for (const d of dirs) assert.ok(idx.includes(`- ${d} —`), d);
+});
+
+test('half-open probe lease: concurrent cascade rejected, lease released after', async () => {
+  const env = { ZAI_API_KEY: 'fixture' };
+  const healthMap = { zai: { cooldown_until: Date.now() + 60_000, consecutive_failures: 1 } };
+  let release; const gate = new Promise(r => { release = r; });
+  const hanging = async () => { await gate; return new Response('no', { status: 401 }); };
+  const first = executeLlmMeshCascade({ task: 'hi', env, preferredProviders: ['zai'], healthMap, max429Retries: 0, fetchImpl: hanging });
+  first.catch(() => {});
+  await new Promise(r => setTimeout(r, 30));
+  await assert.rejects(
+    executeLlmMeshCascade({ task: 'hi', env, preferredProviders: ['zai'], healthMap, max429Retries: 0, fetchImpl: hanging }),
+    /half-open probe already in flight/);
+  release();
+  await assert.rejects(first, /zai/);
+  // lease released: a later probe is admitted again (fails on provider, not lease)
+  await assert.rejects(
+    executeLlmMeshCascade({ task: 'hi', env, preferredProviders: ['zai'], healthMap, max429Retries: 0, fetchImpl: async () => new Response('no', { status: 401 }) }),
+    err => !/already in flight/.test(err.message));
+});
