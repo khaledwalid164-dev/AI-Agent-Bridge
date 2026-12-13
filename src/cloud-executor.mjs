@@ -1,6 +1,7 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
 import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetchOpenAlexContext, isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { redactSensitiveText } from './security.mjs';
+import { isExternalHandoffAgent } from './telegram-agents.mjs';
 
 const MAX_ERROR_CHARS = 2048;
 export const TELEGRAM_OFFLINE_DEADLINE_MS = 10 * 60 * 1000;
@@ -26,6 +27,8 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
   'antigravity-runner',
   'chemeng-cloud',
   'muse',
+  'instinct',
+  'dot',
   'multimodal',
   'zai',
   'cohere',
@@ -189,6 +192,11 @@ export function hasAnyMeshKey(env = {}) {
 }
 
 export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false, forceCloudFallback = false } = {}) {
+  // Instinct/dot are never answered by the mesh, checked before the
+  // forceCloudFallback early-true so no failover path can impersonate.
+  // Muse keeps its existing semantics (N109: fallback:false blocks the
+  // mesh branch below; executeOnCloud also throws on fallback:false).
+  if (targetAgent === 'instinct' || targetAgent === 'dot') return false;
   if (forceCloudFallback === true) return true;
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
@@ -254,7 +262,7 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
   const isTelegram = String(job?.reply_target || '').startsWith('telegram:') || String(job?.source || '').toLowerCase() === 'telegram' || Boolean(userContext?.telegram_number || userContext?.channel === 'telegram');
   const telegramInstruction = isTelegram
-    ? 'Telegram Channel Context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If media is unreadable or >6MB, politely ask the user in their language to re-send or compress it directly in Telegram. Keep replies fast, natural, concise, and tailored to their language and interests.'
+    ? 'Telegram Channel Context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If media is unreadable (media_unreadable marker) or exceeds its per-type limit (photo 6MB, sticker 2MB, voice/audio 10MB, video/animation 12MB, document 8MB), politely ask the user in their language to re-send or compress it directly in Telegram; never invent media contents you could not read. Keep replies fast, natural, concise, and tailored to their language and interests.'
     : '';
   const staticSystem = [
     'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.',
@@ -349,6 +357,10 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
 export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null }) {
   if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const target = job.target_agent || 'auto';
+  // No mesh impersonation of external-handoff agents (terminal class).
+  if (target === 'instinct' || target === 'dot' || (target === 'muse' && job.fallback === false)) {
+    throw new Error(`unsupported target_agent: ${target} (external handoff only)`);
+  }
   const startedAt = Date.now();
   const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
 

@@ -157,7 +157,7 @@ test('Telegram media cap is 19.5MB: accepted under 19.5MB, rejected as oversized
     assert.equal(overRes.status, 200);
     assert.equal(stub.dispatched.length, 1);
     const overTask = stub.dispatched[0].payload.task;
-    assert.match(overTask, /19\.5MB|19\.5 ميغابايت/);
+    assert.match(overTask, /\[media_unreadable: oversized\].*exceeds its 8MB limit/); // per-type document cap, not the 19.5MB download ceiling
 
     // 2. Normal file under 19.5MB
     const normRes = await handleIngress(telegramRequest({
@@ -171,7 +171,7 @@ test('Telegram media cap is 19.5MB: accepted under 19.5MB, rejected as oversized
     }), env, null);
     assert.equal(normRes.status, 200);
     assert.equal(stub.dispatched.length, 2);
-    assert.doesNotMatch(stub.dispatched[1].payload.task, /exceeds 19\.5MB/i);
+    assert.doesNotMatch(stub.dispatched[1].payload.task, /media_unreadable: oversized|exceeds its 8MB/i); // 100B unreadable PDF is document_unreadable, not oversized
   } finally {
     globalThis.fetch = originalFetch;
   }

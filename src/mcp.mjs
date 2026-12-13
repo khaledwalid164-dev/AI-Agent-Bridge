@@ -1,4 +1,5 @@
 import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
+import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
@@ -109,18 +110,18 @@ const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-
 const VALID_TARGET_AGENTS = Object.freeze([...new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt', ...CLOUD_ONLY_TARGET_AGENTS])]);
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
-  if (!value || targetAgent !== 'muse') return value;
+  if (!value || !isExternalHandoffAgent(targetAgent)) return value;
   if (value.status === 'queued') {
     return {
       ...value,
       execution_status: 'waiting_external_connector',
-      handoff: { orchestrator: 'muse', status: 'waiting_external_connector', direct_callback: false },
+      handoff: { orchestrator: targetAgent, status: 'waiting_external_connector', direct_callback: false },
     };
   }
   return {
     ...value,
-    execution_status: value.status === 'blocked' ? 'muse_handoff_expired' : value.status,
-    handoff: { orchestrator: 'muse', status: value.status === 'blocked' ? 'expired' : value.status, direct_callback: false },
+    execution_status: value.status === 'blocked' ? `${targetAgent}_handoff_expired` : value.status,
+    handoff: { orchestrator: targetAgent, status: value.status === 'blocked' ? 'expired' : value.status, direct_callback: false },
   };
 }
 

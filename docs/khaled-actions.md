@@ -124,6 +124,15 @@ client after deploy is expected behaviour, not a deploy failure.
 Also confirm `MUSE_ENABLED` is **absent** (muse stays default-off) unless you
 deliberately decide otherwise — absence is the safe state.
 
+Telegram direct agents (`docs/telegram-agents.md`, code-only/default-off
+on main): after a re-pinned deploy, enable `MUSE_ENABLED` /
+`INSTINCT_ENABLED` / `DOT_ENABLED` (exact value `1`, names only here)
+one at a time, only when that agent's connector polls/completes handoff
+jobs, and prove each with a real `/muse ping`-style Telegram job.
+Optional BotFather `/setcommands` menu for `muse`/`instinct`/`dot`/
+`agents` is cosmetic. Absence of a gate = that agent honestly refuses;
+no mesh substitute ever answers for it.
+
 > F-wave / security-wave flag checks are **second-deploy** preconditions
 > and live in §9 — they do not apply to the `014b835` deploy.
 

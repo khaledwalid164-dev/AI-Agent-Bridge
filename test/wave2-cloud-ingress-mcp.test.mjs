@@ -54,6 +54,8 @@ test('P2 #22: every agent in CLOUD_ONLY_TARGET_AGENTS is accepted by /inbox and 
     CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET,
     CF_HMAC_SECRET: HMAC_SECRET,
     MUSE_ENABLED: '1',
+    INSTINCT_ENABLED: '1',
+    DOT_ENABLED: '1',
     BRIDGE_STATE: { getByName: () => stateObj },
   };
 

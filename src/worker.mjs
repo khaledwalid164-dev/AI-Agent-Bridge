@@ -15,6 +15,7 @@ import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, d
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
 import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } from './reply-delivery.mjs';
+import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
@@ -62,7 +63,7 @@ function maskPhone(value) {
   });
 }
 
-const CROSS_CHANNELS = new Set(['slack','notion','linear','github','gmail','outlook','muse','instinct','telegram']);
+const CROSS_CHANNELS = new Set(['slack','notion','linear','github','gmail','outlook','muse','instinct','dot','telegram']);
 const PREFERENCE_FIELDS = ['language','preferred_channel','preferred_format','proactive_opt_in','quiet_hours_utc','muted_topics_json'];
 
 async function sha256Hex(value) {
@@ -2478,7 +2479,7 @@ export class BridgeState extends OAuthState {
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
     const earliestMuse = this.ctx.storage.sql.exec(
-      "SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL",
+      `SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent IN (${EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',')}) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL`,
     ).toArray()[0]?.next_handoff ?? null;
     const connected = this.activeDaemonSockets(now).length;
     // dot checklist 1: offline/notice MINs only when eligible (RUNNING +
@@ -2676,18 +2677,21 @@ export class BridgeState extends OAuthState {
       swept += 1;
     }
 
+    const handoffSql = EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',');
     const expiredMuse = this.ctx.storage.sql.exec(
-      "SELECT idempotency_key FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?",
+      `SELECT idempotency_key,target_agent FROM jobs WHERE target_agent IN (${handoffSql}) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
       now,
     ).toArray();
     for (const row of expiredMuse) {
+      const agent = row.target_agent;
+      const label = agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName;
       this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
-        "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error='Muse external handoff expired without connector callback/completion', updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
-        now, row.idempotency_key,
+        "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
+        `${label} external handoff expired without connector callback/completion`, now, row.idempotency_key,
       );
-      this.recordHopTelemetry(row.idempotency_key, 'muse_handoff_expired', {
-        agent: 'muse',
+      this.recordHopTelemetry(row.idempotency_key, `${agent}_handoff_expired`, {
+        agent,
         status: 'blocked',
         source: 'bridge-maintenance',
       }, now);
@@ -2695,11 +2699,13 @@ export class BridgeState extends OAuthState {
     }
     this.invalidateJobsStatusCounts();
     const legacyMuse = this.ctx.storage.sql.exec(
-      "SELECT idempotency_key FROM jobs WHERE target_agent='muse' AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL",
+      `SELECT idempotency_key,target_agent FROM jobs WHERE target_agent IN (${handoffSql}) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
     ).toArray();
     for (const row of legacyMuse) {
-      this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error='Muse target has no configured executor; legacy handoff reconciled',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, row.idempotency_key);
-      this.recordHopTelemetry(row.idempotency_key, 'muse_legacy_handoff_reconciled', { agent: 'muse', status: 'blocked', source: 'bridge-maintenance' }, now);
+      const agent = row.target_agent;
+      const label = agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName;
+      this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error=?,updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} target has no configured executor; legacy handoff reconciled`, now, row.idempotency_key);
+      this.recordHopTelemetry(row.idempotency_key, `${agent}_legacy_handoff_reconciled`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
       museExpired += 1;
     }
     return { swept, museExpired };
@@ -2708,7 +2714,7 @@ export class BridgeState extends OAuthState {
   async expireOfflineTelegramJobs(now = Date.now()) {
     if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: 0, notified: 0 };
     this.invalidateJobsStatusCounts();
-    const expired = this.ctx.storage.sql.exec("SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? LIMIT 50", now).toArray();
+    const expired = this.ctx.storage.sql.exec(`SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? AND (target_agent IS NULL OR target_agent NOT IN (${EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',')})) LIMIT 50`, now).toArray();
     for (const row of expired) {
       const changed = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=?,last_error='No local daemon or free cloud provider completed this task before its offline deadline',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, now, row.idempotency_key);
       if (changed.rowsWritten) this.recordHopTelemetry(row.idempotency_key, 'offline_deadline', { agent: 'bridge', status: 'blocked', source: 'bridge-maintenance' }, now);
@@ -2781,11 +2787,11 @@ export class BridgeState extends OAuthState {
       const unclaimedLocalFailover = row.status === 'queued'
         && row.execution_plane === 'local-daemon'
         && !isCloudOnlyTarget
-        && row.target_agent !== 'muse'
+        && !isExternalHandoffAgent(row.target_agent)
         && fallbackAllowed
         && !recentJobHeartbeat
         && elapsedQueued >= failoverThreshold;
-      if (row.target_agent === 'muse' || (!isCloudOnlyTarget && row.execution_plane === 'local-daemon' && connected > 0 && !unclaimedLocalFailover)) continue;
+      if (isExternalHandoffAgent(row.target_agent) || (!isCloudOnlyTarget && row.execution_plane === 'local-daemon' && connected > 0 && !unclaimedLocalFailover)) continue;
       const effectiveConnected = unclaimedLocalFailover ? 0 : connected;
       const effectiveDecision = unclaimedLocalFailover
         ? { ...decision, fallback: decision.fallback !== false }
@@ -2861,13 +2867,20 @@ export class BridgeState extends OAuthState {
     const targetAgent = decision?.target_agent ?? payload?.target_agent ?? null;
     const replyTarget = decision?.reply_target ?? payload?.reply_target ?? null;
     const correlationId = decision?.correlation_id ?? payload?.correlation_id ?? key;
-    const executionPlane = targetAgent === 'muse'
-      ? 'muse-connector'
+    const executionPlane = isExternalHandoffAgent(targetAgent)
+      ? `${targetAgent}-connector`
       : (targetAgent === 'multimodal' ? 'cloudflare-edge' : (options.executionPlane || 'local-daemon'));
     const maxQueued = clampInt(options.maxQueued ?? this.env.MAX_QUEUED_JOBS, 50, 1, 10_000);
-    const handoffExpiresAt = targetAgent === 'muse'
-      ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env.MUSE_HANDOFF_TTL_MS ?? MUSE_HANDOFF_TTL_MS))
+    const handoffExpiresAt = isExternalHandoffAgent(targetAgent)
+      ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env[TELEGRAM_AGENTS[targetAgent].ttlEnv] ?? MUSE_HANDOFF_TTL_MS) || MUSE_HANDOFF_TTL_MS)
       : null;
+    // Media honesty audit: explicit unreadable marker + reason travel in
+    // the payload; surface them in telemetry so blind media jobs are
+    // distinguishable from read ones without exposing media content.
+    const mediaUnreadableReason = typeof payload?.media_unreadable_reason === 'string'
+      ? payload.media_unreadable_reason.slice(0, 120)
+      : (typeof payload?.media?.media_unreadable_reason === 'string' ? payload.media.media_unreadable_reason.slice(0, 120) : null);
+    const mediaUnreadable = payload?.media_unreadable === true || payload?.media?.media_unreadable === true;
     const mode = decision?.mode ?? payload?.mode ?? 'router';
     const approvalId = typeof payload?.approval_id === 'string' ? payload.approval_id : typeof decision?.approval_id === 'string' ? decision.approval_id : null;
     const expectedTaskHash = PRIVILEGED_MODES.has(mode) && approvalId
@@ -2936,9 +2949,10 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec(
         "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)",
         key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
-        source === 'telegram' && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + TELEGRAM_OFFLINE_DEADLINE_MS : null,
+        source === 'telegram' && !isExternalHandoffAgent(targetAgent) && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + TELEGRAM_OFFLINE_DEADLINE_MS : null,
       );
-      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: targetAgent === 'muse' ? { handoff_expires_at: handoffExpiresAt } : null }, timestamp);
+      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: (isExternalHandoffAgent(targetAgent) || mediaUnreadable) ? { ...(isExternalHandoffAgent(targetAgent) ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } : null }, timestamp);
+      if (mediaUnreadable) this.recordHopTelemetry(key, 'media_unreadable', { agent: targetAgent ?? 'auto', status: 'unreadable', source, extra: { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null } }, timestamp);
       return {
         deduplicated: false,
         idempotency_key: key,
@@ -2950,7 +2964,7 @@ export class BridgeState extends OAuthState {
     });
 
     if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full) {
-      if (targetAgent !== 'muse') this.broadcastJobAvailable(key, targetAgent);
+      if (!isExternalHandoffAgent(targetAgent)) this.broadcastJobAvailable(key, targetAgent);
       const isCloudOnlyTarget = Boolean(targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent));
       const allowFailover = decision?.untrusted_source ? decision?.fallback === true : decision?.fallback !== false;
       const cloudAvailable = isCloudEligible({ targetAgent: targetAgent ?? 'auto', daemonsConnected: 0, env: this.env, fallback: allowFailover });
@@ -3453,9 +3467,20 @@ export class BridgeState extends OAuthState {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const row = this.ctx.storage.sql.exec('SELECT attempts,status,attempts_summary,payload_json,decision_json,reply_target,target_agent FROM jobs WHERE idempotency_key=?', key).toArray()[0];
-      if (!row || row.target_agent !== 'muse' || !['queued', 'retry_wait'].includes(row.status)) {
+      if (!row || !isExternalHandoffAgent(row.target_agent) || !['queued', 'retry_wait'].includes(row.status)) {
         return { updated: false };
       }
+      // Anti-impersonation: completion provider must equal the job's
+      // target agent — an instinct job cannot be completed as muse/dot
+      // (or by a mesh provider) and vice versa.
+      if (provider !== row.target_agent) {
+        this.recordHopTelemetry(key, 'handoff_provider_mismatch', {
+          agent: provider ?? 'unknown', status: 'rejected', source: execution_plane,
+          extra: { reason: 'provider_mismatch', target_agent: row.target_agent, handoff: true },
+        }, now);
+        return { updated: false, reason: 'provider_mismatch' };
+      }
+      if (execution_plane === 'muse-connector' && row.target_agent !== 'muse') execution_plane = `${row.target_agent}-connector`;
       const storedPayload = safeJsonParse(row.payload_json, {});
       const storedDecision = safeJsonParse(row.decision_json, {});
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
@@ -3464,7 +3489,7 @@ export class BridgeState extends OAuthState {
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {
-            agent: provider ?? 'muse', status: 'rejected', source: execution_plane,
+            agent: provider ?? row.target_agent, status: 'rejected', source: execution_plane,
             extra: { reason, handoff: true },
           }, now);
           return { updated: false, invalid_success: true, reason };
@@ -3481,7 +3506,7 @@ export class BridgeState extends OAuthState {
           // the handoff job queued forever.
           if (!/FALSE_SUCCESS_REJECTED/.test(String(err?.message ?? err))) throw err;
           this.recordHopTelemetry(key, 'invalid_success', {
-            agent: provider ?? 'muse', status: 'rejected', source: execution_plane,
+            agent: provider ?? row.target_agent, status: 'rejected', source: execution_plane,
             extra: { reason: 'sql_trigger_rejected', handoff: true },
           }, now);
           const sanitized = sanitizeDiagnosticError('Rejected false-success output (sql_trigger_rejected)', { stage: 'sql-trigger-verdict', reason: 'sql_trigger_rejected', false_success: true, output_preview: String(output).slice(0, 1024) }, this.sensitiveValues);
@@ -3491,7 +3516,7 @@ export class BridgeState extends OAuthState {
           );
           return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS' };
         }
-        this.recordHopTelemetry(key, 'muse_handoff_succeeded', { agent: provider, status: 'succeeded', latencyMs: latency_ms, source: execution_plane }, now);
+        this.recordHopTelemetry(key, `${row.target_agent}_handoff_succeeded`, { agent: provider, status: 'succeeded', latencyMs: latency_ms, source: execution_plane }, now);
         return { updated: true, status: 'succeeded', attempts: row.attempts + 1, task: storedTask, reply_target: row.reply_target ?? null, execution_plane };
       }
       const nextStatus = blocked ? 'blocked' : 'dead_letter';
@@ -3505,13 +3530,13 @@ export class BridgeState extends OAuthState {
         code: errorCode,
         status: nextStatus,
       });
-      const sanitized = sanitizeDiagnosticError(error || 'Muse external handoff failed', error_details, this.sensitiveValues);
+      const sanitized = sanitizeDiagnosticError(error || `${row.target_agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[row.target_agent].displayName} external handoff failed`, error_details, this.sensitiveValues);
       this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,updated_at=? WHERE idempotency_key=?',
         nextStatus, provider, execution_plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, now, key,
       );
-      this.recordHopTelemetry(key, `muse_handoff_${nextStatus}`, { agent: provider, status: nextStatus, source: execution_plane, extra: { last_error_code: errorCode } }, now);
+      this.recordHopTelemetry(key, `${row.target_agent}_handoff_${nextStatus}`, { agent: provider, status: nextStatus, source: execution_plane, extra: { last_error_code: errorCode } }, now);
       return { updated: true, status: nextStatus, attempts: row.attempts + 1, last_error_code: errorCode, task: storedTask, reply_target: row.reply_target ?? null, execution_plane };
     });
   }
