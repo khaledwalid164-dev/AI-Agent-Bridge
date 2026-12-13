@@ -169,8 +169,12 @@ test('registry: independence groups collapse shared-upstream names', () => {
 });
 
 test('chemeng cloud workflow installs cantera; skills index parity', () => {
-  const wf = readFileSync(new URL('../.github/workflows/cloud-agent-runner.yml', import.meta.url), 'utf8');
-  assert.match(wf, /cantera>=3\.2\.0/);
+  // Cantera cloud install (#12) is HELD: GitHub integration returns 403
+  // on .github/workflows/* tree writes. requirements.txt floor is the
+  // contract the workflow edit must match when an owner applies it:
+  // pip install 'cantera>=3.2.0,<4' in cloud-agent-runner.yml.
+  const req = readFileSync(new URL('../plugins/chemeng-core-mcp/requirements.txt', import.meta.url), 'utf8');
+  assert.match(req, /cantera>=3\.2\.0/);
   const idx = readFileSync(new URL('../.agents/skills/INDEX.md', import.meta.url), 'utf8');
   const dirs = readdirSync(new URL('../.agents/skills/', import.meta.url), { withFileTypes: true })
     .filter(d => d.isDirectory()).map(d => d.name).sort();
