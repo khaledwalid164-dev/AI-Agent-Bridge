@@ -8,6 +8,7 @@ import clientIntelligenceDb from '../migrations/0006-client-intelligence-db.sql'
 import userInterests from '../migrations/0007-user-interests-and-recommendations.sql';
 import conversationParity from '../migrations/0008-conversation-parity.sql';
 import meshConsensus from '../migrations/0009-mesh-consensus.sql';
+import agentMesh from '../migrations/0010-agent-mesh.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
@@ -38,8 +39,9 @@ export const MIGRATION_ORDER = [
   '0007-user-interests-and-recommendations.sql',
   '0008-conversation-parity.sql',
   '0009-mesh-consensus.sql',
+  '0010-agent-mesh.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
