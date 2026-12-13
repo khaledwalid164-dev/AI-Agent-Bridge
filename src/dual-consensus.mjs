@@ -183,9 +183,27 @@ export function parseConsensusVote(output) {
   return { ok: true, structured: false, answer: raw.slice(0, 8000), confidence: null, claims: [], uncertainties: [] };
 }
 
+// External-review P0 (2026-12-13): token similarity must never certify
+// a contradiction. Negation words (incl. 2-letter Arabic لا/لم/لن) and
+// signed/unit-bearing numbers are compared as hard vetoes BEFORE the
+// similarity bar; similarity only measures wording overlap.
+export function normalizeDigits(text) {
+  return String(text ?? '')
+    .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
+    .replace(/\u066B/g, '.').replace(/\u066C/g, '');
+}
+const NEGATION_RE = /(?:^|[^\p{L}])(لا|لم|لن|ليس|ليست|غير|أبدا|أبداً|not|no|never|cannot|can't|won't|doesn't|don't|isn't|aren't|without)(?=$|[^\p{L}])/giu;
+export function negationCount(text) {
+  return [...normalizeDigits(text).toLowerCase().matchAll(NEGATION_RE)].length;
+}
+export function negationConflict(a, b) {
+  return (negationCount(a) > 0) !== (negationCount(b) > 0);
+}
 function tokens(text) {
-  return new Set(String(text ?? '').toLowerCase()
-    .replace(/[^\p{L}\p{N}.%]+/gu, ' ').split(/\s+/).filter(t => t.length > 2));
+  return new Set(normalizeDigits(text).toLowerCase()
+    .replace(/[^\p{L}\p{N}.%+-]+/gu, ' ').split(/\s+/)
+    .filter(t => t.length > 2 || ['لا', 'لم', 'لن', 'no'].includes(t)));
 }
 
 export function answerSimilarity(a, b) {
@@ -196,25 +214,73 @@ export function answerSimilarity(a, b) {
   return shared / Math.max(ta.size, tb.size);
 }
 
-function numbersIn(text) {
-  return [...String(text ?? '').matchAll(/\d+(?:\.\d+)?%?/g)].map(m => m[0]);
+// Signed numbers with optional unit, canonicalized per dimension so
+// 1 bar == 100 kPa but 5 bar != 5 kPa, -10 != 10, Arabic-Indic digits
+// count, and ORDER is preserved (5,8 swapped to 8,5 is a conflict:
+// assignment of values to variables matters; a false disagreement is
+// safe, a false agreement is not).
+const UNIT_TABLE = [
+  [/^(?:bar|بار)$/i, 'pressure', v => v * 100000],
+  [/^(?:kpa|كيلوباسكال)$/i, 'pressure', v => v * 1000],
+  [/^(?:mpa)$/i, 'pressure', v => v * 1e6],
+  [/^(?:pa|باسكال)$/i, 'pressure', v => v],
+  [/^(?:psi)$/i, 'pressure', v => v * 6894.757],
+  [/^(?:atm)$/i, 'pressure', v => v * 101325],
+  [/^(?:°c|celsius|درجة\s*مئوية|مئوية)$/i, 'temperature', v => v],
+  [/^(?:°f|fahrenheit)$/i, 'temperature', v => (v - 32) * 5 / 9],
+  [/^(?:k|kelvin|كلفن)$/i, 'temperature', v => v - 273.15],
+  [/^(?:kg|كيلوغرام|كيلوجرام)$/i, 'mass', v => v * 1000],
+  [/^(?:g|gram|grams|غرام|جرام)$/i, 'mass', v => v],
+  [/^(?:mg|ملغم|مليغرام)$/i, 'mass', v => v / 1000],
+  [/^(?:l|liter|liters|لتر)$/i, 'volume', v => v],
+  [/^(?:ml|مل|مليلتر)$/i, 'volume', v => v / 1000],
+  [/^(?:m3|m³|متر\s*مكعب)$/i, 'volume', v => v * 1000],
+  [/^(?:km|كيلومتر)$/i, 'length', v => v * 1000],
+  [/^(?:m|meter|meters|متر)$/i, 'length', v => v],
+  [/^(?:cm|سم|سنتيمتر)$/i, 'length', v => v / 100],
+  [/^(?:mm|مم|مليمتر)$/i, 'length', v => v / 1000],
+  [/^(?:%|٪|percent|بالمئة|في\s*المئة)$/i, 'percent', v => v],
+  [/^(?:mg\/l|ملغم\/لتر)$/i, 'concentration', v => v],
+  [/^(?:g\/l)$/i, 'concentration', v => v * 1000],
+];
+const NUMBER_RE = /([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(°[CF]|mg\/l|g\/l|m3|m³|kpa|mpa|bar|psi|atm|pa|kg|mg|ml|km|cm|mm|celsius|fahrenheit|kelvin|percent|درجة\s*مئوية|كيلوباسكال|كيلوغرام|كيلوجرام|مليغرام|ملغم\/لتر|بالمئة|في\s*المئة|باسكال|مئوية|كلفن|غرام|جرام|لتر|متر|كيلومتر|سنتيمتر|مليمتر|ملغم|مل|سم|مم|بار|٪|%|[a-zA-Z])?/gi;
+export function numericClaims(text) {
+  const out = [];
+  for (const m of normalizeDigits(text).matchAll(NUMBER_RE)) {
+    const value = Number(m[1]);
+    if (!Number.isFinite(value)) continue;
+    const unit = (m[2] ?? '').trim();
+    let dimension = 'unitless'; let canonical = value;
+    if (unit) {
+      const row = UNIT_TABLE.find(([re]) => re.test(unit));
+      if (row) { dimension = row[1]; canonical = row[2](value); }
+      else dimension = `unit:${unit.toLowerCase()}`;
+    }
+    out.push({ value, unit: unit || null, dimension, canonical });
+  }
+  return out;
 }
-
-// Numeric claims are where silent disagreement hurts most: if both answers
-// state numbers and the sets differ, that is disagreement regardless of
-// prose similarity.
 export function numericConflict(a, b) {
-  const na = new Set(numbersIn(a)); const nb = new Set(numbersIn(b));
-  if (!na.size || !nb.size) return false;
-  for (const n of na) if (!nb.has(n)) return true;
-  for (const n of nb) if (!na.has(n)) return true;
-  return false;
+  const na = numericClaims(a); const nb = numericClaims(b);
+  if (!na.length || !nb.length) return false;
+  if (na.length !== nb.length) return true;
+  return na.some((x, i) => {
+    const y = nb[i];
+    if (x.dimension !== y.dimension) return true;
+    const scale = Math.max(1, Math.abs(x.canonical), Math.abs(y.canonical));
+    return Math.abs(x.canonical - y.canonical) / scale > 1e-9;
+  });
 }
 
 export function evaluateConsensus(aVote, bVote) {
   if (!aVote?.ok || !bVote?.ok) return { agreed: false, reason: 'missing_vote' };
   const similarity = answerSimilarity(aVote.answer, bVote.answer);
-  if (numericConflict(aVote.answer, bVote.answer)) {
+  const aText = [aVote.answer, ...(aVote.claims ?? [])].join('\n');
+  const bText = [bVote.answer, ...(bVote.claims ?? [])].join('\n');
+  if (negationConflict(aText, bText)) {
+    return { agreed: false, reason: 'negation_conflict', similarity };
+  }
+  if (numericConflict(aText, bText)) {
     return { agreed: false, reason: 'numeric_conflict', similarity };
   }
   const bothStructured = aVote.structured && bVote.structured;

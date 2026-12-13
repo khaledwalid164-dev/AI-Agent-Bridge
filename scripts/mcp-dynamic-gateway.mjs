@@ -201,6 +201,9 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     const runSpawn = options.spawn ?? spawn;
     const chemengTimeoutMs = Math.max(5000, Number(options.chemengTimeoutMs ?? DEFAULT_CHEMENG_TIMEOUT_MS));
     return await new Promise((resolve, reject) => {
+      let settled = false;
+      const settleResolve = value => { if (!settled) { settled = true; resolve(value); } };
+      const settleReject = err => { if (!settled) { settled = true; reject(err); } };
       const child = runSpawn(pyExe, [serverPath], {
         shell: false,
         windowsHide: true,
@@ -208,13 +211,18 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
         env: Object.fromEntries(['PATH','Path','HOME','USERPROFILE','TEMP','TMP','SystemRoot','LOCALAPPDATA','APPDATA','PYTHONPATH'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]).concat([['FASTMCP_CHECK_FOR_UPDATES','off'],['PYTHONUNBUFFERED','1']])),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
-      const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('chemeng-core-mcp call timed out')); }, chemengTimeoutMs);
+      const timer = setTimeout(() => { try { child.kill(); } catch {} settleReject(new Error('chemeng-core-mcp call timed out')); }, chemengTimeoutMs);
       let buffer = '';
       let stderr = '';
-      child.stderr?.on('data', chunk => { stderr += String(chunk); });
-      child.on('error', err => { clearTimeout(timer); reject(err); });
+      const MAX_CHILD_OUTPUT = 1_048_576;
+      child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-MAX_CHILD_OUTPUT); });
+      child.on('error', err => { clearTimeout(timer); settleReject(err); });
       child.stdout?.on('data', chunk => {
         buffer += String(chunk);
+        if (buffer.length > MAX_CHILD_OUTPUT) {
+          clearTimeout(timer); try { child.kill(); } catch {}
+          settleReject(new Error('chemeng-core-mcp output exceeded cap')); return;
+        }
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
         for (const line of lines) {
@@ -227,17 +235,25 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
           } else if (msg.id === 2) {
             clearTimeout(timer);
             try { child.kill(); } catch {}
-            if (msg.error) return reject(new Error(msg.error.message || 'chemeng-core-mcp error'));
+            if (msg.error) return settleReject(new Error(msg.error.message || 'chemeng-core-mcp error'));
             const text = msg?.result?.content?.[0]?.text ?? '{}';
             let parsed;
             try { parsed = JSON.parse(text); } catch { parsed = { text }; }
-            if (msg?.result?.isError) return reject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text));
-            return resolve(parsed);
+            if (msg?.result?.isError) return settleReject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text));
+            return settleResolve(parsed);
           }
         }
       });
-      child.on('exit', code => { clearTimeout(timer); if (code) reject(new Error(`chemeng-core-mcp exited ${code}: ${stderr.slice(0, 160)}`)); });
-      child.stdin?.on('error', () => {});
+      // External review: a child exiting 0 without a tools/call reply
+      // used to clear the timer and hang forever. Any exit/close
+      // before the reply is an explicit error.
+      const exitedWithoutReply = code => {
+        clearTimeout(timer);
+        settleReject(new Error(`chemeng-core-mcp exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
+      };
+      child.on('exit', exitedWithoutReply);
+      child.on('close', exitedWithoutReply);
+      child.stdin?.on('error', err => { clearTimeout(timer); settleReject(err); });
       child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'mcp-dynamic-gateway', version: '1.0.0' } } })}\n`);
     });
   }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readDaemonSecret } from '../scripts/lib/vault-secret.mjs';
+import { readDaemonSecret, resolveDaemonCredentials } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
@@ -176,6 +176,12 @@ export async function readBridgeSecret({ env = process.env, platform = process.p
   } catch {
     throw new Error('Bridge secret is unavailable from process environment or DPAPI vault');
   }
+}
+// Scoped split: WS presents daemon-purpose, /jobs/* presents
+// job-callback. Legacy single secret only while purpose tokens are
+// unissued (see resolveDaemonCredentials).
+export function readBridgeCredentials({ env = process.env, platform = process.platform } = {}) {
+  return resolveDaemonCredentials({ env, platform });
 }
 
 export async function bridgeRequest(route, secret, body = {}, request = fetch) {
@@ -451,6 +457,15 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       error_details: succeeded ? null : (result.error_details ?? null),
       provider: result.provider ?? provider,
       latency_ms: Date.now() - started,
+      executor: {
+        intended_agent: job.target_agent ?? null,
+        actual_provider: result.provider ?? provider,
+        actual_model: result.model ?? null,
+        adapter: 'local-daemon',
+        fallback_used: Boolean(job.target_agent && job.target_agent !== 'auto'
+          && (result.provider ?? provider) && (result.provider ?? provider) !== job.target_agent
+          && result.fallback_used === true),
+      },
     });
     if (completed?.reason === 'stale_lease_generation' || completed?.fenced === true) {
       if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
@@ -515,14 +530,15 @@ async function main() {
   prepareRuntimeEnvironment();
   await mkdir(process.env.CODEX_HOME, { recursive: true });
   await Promise.all(['tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
-  const secret = await readBridgeSecret();
+  const credentials = readBridgeCredentials();
+  const secret = credentials.jobCallback; // /jobs/* lifecycle
   const logDir = path.join(workspace, 'logs');
   await mkdir(logDir, { recursive: true });
   let wakeRequested = true;
   let draining = false;
   let stopped = false;
   let lastPoll = 0;
-  const wsClient = createDaemonWebSocketClient({ secret, onWake: () => { wakeRequested = true; } });
+  const wsClient = createDaemonWebSocketClient({ secret: credentials.daemon, onWake: () => { wakeRequested = true; } });
   const shutdown = () => {
     stopped = true;
     wsClient.close();
@@ -535,7 +551,7 @@ async function main() {
     try {
       const count = await drainConcurrentJobs({ secret, onResult: async result => {
         const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
-        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
+        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret, credentials.daemon]).replace(/[\r\n]+/g, ' ')}` : '';
         await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
       } });
       if (count === 0) lastPoll = Date.now();

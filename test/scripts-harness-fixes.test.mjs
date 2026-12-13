@@ -124,7 +124,7 @@ test('agent-live-sync readLiveChatMessages persists per-harness last_edge_seq an
 
   const first = await readLiveChatMessages(repo, 10, { env: edgeEnv, fetchImpl: mockFetch, harness: 'antigravity' });
   assert.equal(first.edge_synced, true);
-  assert.equal(requestedUrls[0].includes('since_seq='), false);
+  assert.match(requestedUrls[0], /mode=catchup.*since_seq=0/);
 
   const cursor = JSON.parse(readFileSync(path.join(repo, '.agents', '.sync-cursor-antigravity.json'), 'utf8'));
   assert.equal(cursor.last_edge_seq, 42);

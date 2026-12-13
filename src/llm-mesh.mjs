@@ -213,7 +213,8 @@ export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = 
   if (normalizedMode === 'council' || /\b(?:prove|theorem|math|architecture|compare tradeoffs|deep analysis|design doc|reason)\b/i.test(sample)) {
     return 'reasoning';
   }
-  if (normalizedMode === 'builder-reviewer' || /\b(?:code|refactor|bug|patch|typescript|javascript|python|sql|test|regex|function|class|stack trace)\b/i.test(sample)) {
+  if (normalizedMode === 'builder-reviewer' || /\b(?:code|refactor|bug|patch|typescript|javascript|python|sql|test|regex|function|class|stack trace)\b/i.test(sample)
+    || /(كود|برمج|دالة|خطأ\s*برمجي|صلّح|سكربت)/.test(sample)) {
     return 'coding';
   }
   return 'high-volume';
@@ -221,11 +222,14 @@ export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = 
 
 export function classifyTaskRoute(task, media = null) {
   const text = typeof task === 'object' && task !== null ? JSON.stringify(task) : String(task ?? '');
-  const hasMedia = Boolean(media) || /\b(image|photo|picture|audio|voice|video|screenshot|diagram)\b/i.test(text);
+  const hasMedia = Boolean(media) || /\b(image|photo|picture|audio|voice|video|screenshot|diagram)\b/i.test(text)
+    || /(صورة|صور|فيديو|صوت|تسجيل\s*صوتي|لقطة\s*شاشة)/.test(text);
   const mode = typeof task === 'object' && task ? task.mode : '';
   const taskClass = hasMedia ? 'multimodal'
-    : /\b(council|debate|multiple agents|multi-agent)\b/i.test(`${mode} ${text}`) ? 'council'
-      : /\b(research|investigate|sources|compare|survey|multi[- ]step|deep analysis)\b/i.test(text) ? 'research'
+    : /\b(council|debate|multiple agents|multi-agent)\b/i.test(`${mode} ${text}`)
+      || /(مجلس\s+الوكلاء|مناظرة|وكيلين|يصوتوا)/.test(text) ? 'council'
+      : /\b(research|investigate|sources|compare|survey|multi[- ]step|deep analysis)\b/i.test(text)
+        || /(قارن|مصادر|ابحث|دوّر|أدبيات|منشور|دراسات|مراجع)/.test(text) ? 'research'
         : classifyMeshTaskClass({ task: text, mode, hasImages: false }) === 'coding' ? 'coding' : 'fast';
   const providers = taskClass === 'coding' ? ['zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'workers-ai']
     : taskClass === 'research' || taskClass === 'council' ? ['cohere', 'zai', 'groq', 'ovhcloud', 'kilo', 'gemini', 'workers-ai']
@@ -251,7 +255,8 @@ export function buildCacheStablePrompt({ staticSystem = '', coreMemory = '', ret
 export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFetch } = {}) {
   if (typeof env.OPENALEX_API_KEY !== 'string' || !env.OPENALEX_API_KEY.trim()) return '';
   const search = typeof query === 'string' ? query.trim() : '';
-  if (!search || !/\b(research|academic|study|studies|paper|papers|scientific|evidence|source|sources|citation|citations|factual|fact-check|literature|scholar|journal|theory|history|statistics|what|who|when|where|which|define|explain|how many|how much)\b/i.test(search)) return '';
+  if (!search || !(/\b(research|academic|study|studies|paper|papers|scientific|evidence|source|sources|citation|citations|factual|fact-check|literature|scholar|journal|theory|history|statistics|what|who|when|where|which|define|explain|how many|how much)\b/i.test(search)
+    || /(ابحث|بحث|مصادر|دراسات|أدبيات|منشور|مراجع|قارن|اشرح|ما\s+معنى)/.test(search))) return '';
   try {
     const url = new URL(assertMeshProviderUrl('https://api.openalex.org/works', 'api.openalex.org'));
     url.searchParams.set('search', search.slice(0, 500));

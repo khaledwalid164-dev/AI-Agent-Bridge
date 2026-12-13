@@ -1340,6 +1340,8 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
 async function dispatchDualConsensus(doState, { eventId, question, replyTarget, chatId, userId, message, mediaPayload = null, participants }) {
   await doState.createConsensusSession({ sessionId: eventId, question, replyTarget, participants });
   const results = {};
+  const admitted = []; const rejected = [];
+  let finalText = null;
   for (const agent of participants) {
     const task = buildConsensusTask({ agent, question, round: 1, participants });
     results[agent] = await doState.dispatchEvent(
@@ -1348,8 +1350,25 @@ async function dispatchDualConsensus(doState, { eventId, question, replyTarget, 
       { mode: 'router', source: 'telegram', task, target_agent: agent, fallback: false, untrusted_source: false },
       { executionPlane: `${agent}-connector` },
     );
+    const r = results[agent];
+    if (r && !r.blocked && !r.queue_full && !r.conflict) { admitted.push(agent); continue; }
+    // Partial admission must not hang the session or be announced as
+    // full participation: record the failed vote immediately so the
+    // session can still reach an honest terminal decision.
+    rejected.push(agent);
+    if (typeof doState.recordConsensusVote === 'function') {
+      const decision = await doState.recordConsensusVote({ sessionId: eventId, agent, round: 1, ok: false, output: '' });
+      if (decision?.action === 'final') finalText = decision.text;
+    }
   }
-  return results;
+  return { results, admitted, rejected, finalText };
+}
+function consensusAdmissionText({ admitted, rejected, finalText }, participants) {
+  if (finalText) return finalText;
+  const names = list => list.map(consensusDisplayName).join(' و');
+  if (!admitted.length) return `مقدرتش أبعت السؤال لأي حد من ${names(participants)} دلوقتي (الطابور/التحكم رفض الإرسال)، فمفيش إجابة هتتخترع باسمهم. جرّب تاني بعد شوية.`;
+  return `${names(admitted)} بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`
+    + (rejected.length ? ` ملحوظة: ${names(rejected)} مقدرش يستلم السؤال أصلًا (رفض إرسال)، فالنتيجة هتتسمى باسمه غايب مش مشارك.` : '');
 }
 
 async function processTelegramUpdate(update, env, ctx, state) {
@@ -1586,8 +1605,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
         dualUnderstood.media_unreadable && `[media_unreadable: ${dualUnderstood.media_unreadable_reason || 'unreadable'}] Do not invent its contents.`,
       ].filter(Boolean).join('\n\n');
       const dualReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-      await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, participants });
-      await sendTelegramReply(env, chatId, `${participants.map(consensusDisplayName).join(' و')} بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`, message.message_thread_id);
+      const admission = await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, participants });
+      await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants), message.message_thread_id);
       return;
     }
     const targets = bothCommand ? [...BOTH_AGENTS] : [agentCommand.agent];
@@ -1852,8 +1871,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   if (isOwner && isDualConsensusEnabled(env) && !isExplicitLocalTask && !referenceQueuedForDaemon) {
     typingHeartbeat?.stop();
     const participants = consensusParticipants(env);
-    await dispatchDualConsensus(doState, { eventId, question: task, replyTarget, chatId, userId, message, mediaPayload, participants });
-    await sendTelegramReply(env, chatId, `${participants.map(consensusDisplayName).join(' و')} بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`, message.message_thread_id);
+    const admission = await dispatchDualConsensus(doState, { eventId, question: task, replyTarget, chatId, userId, message, mediaPayload, participants });
+    await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants), message.message_thread_id);
     return;
   }
   const decision = {
@@ -2323,7 +2342,8 @@ export async function handleIngress(request, env, ctx = null) {
     if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return Response.json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
     }
-    if (body.method === 'tasks/send' || body.method === 'message/send') {
+    // A2A 1.0 JSON-RPC names (SendMessage/GetTask) + legacy 0.3 aliases.
+    if (['tasks/send', 'message/send', 'SendMessage'].includes(body.method)) {
       if (!hasRequiredScope(auth.scope, 'mcp:write')) {
         await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:write', operation: 'tasks/send' });
         return Response.json(
@@ -2332,12 +2352,15 @@ export async function handleIngress(request, env, ctx = null) {
         );
       }
       const params = body.params ?? {};
-      const key = params.id || params.idempotency_key;
+      const key = params.id || params.idempotency_key
+        || params.message?.messageId || params.message?.id || params.messageId;
       if (params.message !== undefined && params.message !== null && typeof params.message === 'object' && params.message.parts !== undefined && !Array.isArray(params.message.parts)) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'message.parts must be an array' } }, { status: 400 });
       }
       const partsText = Array.isArray(params.message?.parts)
-        ? params.message.parts.map(part => (part && typeof part === 'object' && typeof part.text === 'string' ? part.text : '')).filter(Boolean).join('\n')
+        ? params.message.parts.map(part => (part && typeof part === 'object' && typeof part.text === 'string'
+          && (part.kind === undefined || part.kind === 'text') && (part.type === undefined || part.type === 'text')
+          ? part.text : '')).filter(Boolean).join('\n')
         : '';
       const text = partsText || params.task || '';
       if (typeof key !== 'string' || !key) {
@@ -2369,9 +2392,12 @@ export async function handleIngress(request, env, ctx = null) {
       if (result?.conflict) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Idempotency conflict' } }, { status: 409 });
       const pendingA2a = scheduleCloudExecutionIfEligible({ env, ctx, state, key, decision, dispatchResult: result });
       if (!ctx?.waitUntil) await pendingA2a;
-      return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: { id: key, status: { state: result.status }, deduplicated: result.deduplicated } });
+      const a2aState = { queued: 'submitted', running: 'working', retry_wait: 'working', succeeded: 'completed', dead_letter: 'failed', blocked: 'input-required' }[result.status] ?? result.status;
+      return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: body.method === 'SendMessage'
+        ? { id: key, contextId: correlationId, status: { state: a2aState }, deduplicated: result.deduplicated }
+        : { id: key, status: { state: result.status }, deduplicated: result.deduplicated } });
     }
-    if (body.method === 'tasks/get') {
+    if (body.method === 'tasks/get' || body.method === 'GetTask') {
       if (!hasRequiredScope(auth.scope, 'mcp:read')) {
         await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:read', operation: 'tasks/get' });
         return Response.json(
@@ -2384,6 +2410,17 @@ export async function handleIngress(request, env, ctx = null) {
       const job = await state().jobStatus(key);
       if (!job) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32004, message: 'Task not found' } }, { status: 404 });
       const { lease_token: _omittedLease, ...safeJob } = job;
+      if (body.method === 'GetTask') {
+        const a2aState = { queued: 'submitted', running: 'working', retry_wait: 'working', succeeded: 'completed', dead_letter: 'failed', blocked: 'input-required' }[safeJob.status] ?? safeJob.status;
+        const outputText = typeof safeJob.result === 'string' ? safeJob.result
+          : (typeof safeJob.output === 'string' ? safeJob.output : null);
+        return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: {
+          id: key, contextId: safeJob.correlation_id ?? key,
+          status: { state: a2aState },
+          ...(outputText ? { artifacts: [{ artifactId: `${key}:result`, parts: [{ kind: 'text', text: outputText }] }] } : {}),
+          metadata: { bridge_status: safeJob.status, provider: safeJob.provider ?? null, target_agent: safeJob.target_agent ?? null },
+        } });
+      }
       return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: safeJob });
     }
     return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32601, message: 'Method not found' } });
@@ -2446,8 +2483,9 @@ export async function handleIngress(request, env, ctx = null) {
       ...(body.lease_generation !== undefined ? { lease_generation: body.lease_generation } : {}),
       latency_ms: body.latency_ms ?? null,
       execution_plane: body.execution_plane ?? null,
+      executor: (body.executor && typeof body.executor === 'object') ? body.executor : null,
     });
-    if (!result.updated) {
+    if (!result.updated && !result.already_succeeded) {
       return Response.json({
         error: result.stale_lease
           ? 'Stale lease token; job was reclaimed'
@@ -2467,19 +2505,44 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = result.reply_target && AUTHOR_AGENTS.includes(result.target_agent)
       ? labelAgentReply(result.target_agent, rawSummary)
       : rawSummary;
-    const replyStatus = await deliverReplyTarget({
-      env,
-      replyTarget: result.reply_target ?? null,
-      idempotencyKey: body.idempotency_key,
-      taskSummary,
-      resultSummary,
-      ok: body.ok,
-      provider: body.provider ?? null,
-      jobStatus: result.status,
-      body,
-      secrets,
-      state: doState,
-    });
+    // Delivery outbox: claim the durable intent before sending, mark
+    // sent/ambiguous/failed after. Already-sent or ambiguous intents
+    // are not resent; a duplicate completion only finishes pending
+    // delivery (crash-window recovery).
+    const intent = Array.isArray(result.delivery_outbox) ? result.delivery_outbox[0] : null;
+    let replyStatus;
+    if (intent && typeof doState.claimDeliveryIntent === 'function') {
+      const claimed = await doState.claimDeliveryIntent(intent.id);
+      if (!claimed) {
+        replyStatus = { delivered: intent.status === 'sent', channel: intent.channel,
+          reason: `outbox_${intent.status}`, outbox_id: intent.id };
+      } else {
+        replyStatus = await deliverReplyTarget({
+          env, replyTarget: result.reply_target ?? null,
+          idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
+          ok: body.ok, provider: body.provider ?? null,
+          jobStatus: result.status, body, secrets, state: doState,
+        });
+        const mark = replyStatus.delivered ? 'sent'
+          : replyStatus.ambiguous ? 'ambiguous' : 'failed';
+        await doState.markDeliveryIntent(intent.id, mark, replyStatus.error ?? null);
+        replyStatus = { ...replyStatus, outbox_id: intent.id, outbox_status: mark };
+      }
+    } else {
+      replyStatus = await deliverReplyTarget({
+        env,
+        replyTarget: result.reply_target ?? null,
+        idempotencyKey: body.idempotency_key,
+        taskSummary,
+        resultSummary,
+        ok: body.ok,
+        provider: body.provider ?? null,
+        jobStatus: result.status,
+        body,
+        secrets,
+        state: doState,
+      });
+    }
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
     return Response.json({
@@ -2618,14 +2681,17 @@ export async function handleIngress(request, env, ctx = null) {
     if (!parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
       return Response.json({ error: 'Expected JSON object' }, { status: 400 });
     }
-    const { job_key, action, summary = '', expected_actor = null, ttl_seconds = 900, task = null } = parsed.data;
+    const { job_key, action, summary = '', expected_actor = null, ttl_seconds = 900, task = null,
+      target_agent = null, reply_target = null, fallback = null } = parsed.data;
     if (typeof job_key !== 'string' || !job_key || typeof action !== 'string' || !/^[a-z][a-z0-9_-]{1,63}$/.test(action)) { // N145 action allowlist shape
       return Response.json({ error: 'job_key and action are required' }, { status: 400 });
     }
     const doState = state();
     const jobInfo = typeof doState.jobStatus === 'function' ? await doState.jobStatus(job_key) : null;
     const taskText = typeof task === 'string' && task ? task : ''; // N145 hash binds canonical task, not summary
-    const taskHash = await sha256Hex(`${job_key}\n${action}\n${taskText || jobInfo?.status || ''}`);
+    const taskHash = await sha256Hex([job_key, action, taskText || jobInfo?.status || '',
+      target_agent ?? jobInfo?.target_agent ?? '', reply_target ?? jobInfo?.reply_target ?? '',
+      String(fallback === true)].join('\n'));
     const ttlMs = Math.min(3600_000, Math.max(60_000, (Number(ttl_seconds) || 900) * 1000));
     const expiresAt = Date.now() + ttlMs;
     const approvalId = crypto.randomUUID();
@@ -2832,9 +2898,14 @@ export async function handleIngress(request, env, ctx = null) {
       ...(targetAgent ? { target_agent: targetAgent } : {}),
       ...(replyTarget ? { reply_target: replyTarget } : {}),
       ...(typeof payload.approval_id === 'string' && payload.approval_id ? { approval_id: payload.approval_id } : {}),
+      ...(typeof payload.expected_output_schema_ref === 'string' ? { expected_output_schema_ref: payload.expected_output_schema_ref } : {}),
+      ...(payload.expected_output_schema && typeof payload.expected_output_schema === 'object' ? { expected_output_schema: payload.expected_output_schema } : {}),
+      ...(typeof payload.priority_class === 'string' ? { priority_class: payload.priority_class } : {}),
     };
     try {
-      const result = await doState.dispatchEvent(key, 'inbox', { task: text, correlation_id: correlationId, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}) }, decision); // N145 no wholesale payload
+      const result = await doState.dispatchEvent(key, 'inbox', { task: text, correlation_id: correlationId, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(decision.expected_output_schema_ref ? { expected_output_schema_ref: decision.expected_output_schema_ref } : {}), ...(decision.expected_output_schema ? { expected_output_schema: decision.expected_output_schema } : {}) }, decision, { traceparent: request.headers.get('traceparent') }); // N145 no wholesale payload; W3C traceparent via options, never stored raw
+      if (result?.error_code === 'EXPECTED_OUTPUT_SCHEMA_INVALID') return Response.json({ error: 'expected_output_schema_invalid', reason: result.reason, ...(result.details ? { details: result.details } : {}) }, { status: 400 });
+      if (result?.load_shed) return Response.json({ error: 'LOAD_SHED', reason: result.reason, retry_after_sec: result.retry_after_sec }, { status: 429, headers: { 'retry-after': String(result.retry_after_sec ?? 30) } });
       if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ error: 'approval_invalid_or_expired', reason: result.reason }, { status: 403 });
       if (result.blocked) return Response.json({ error: 'Bridge control mode is STOPPED' }, { status: 503 });
       if (result.queue_full) {

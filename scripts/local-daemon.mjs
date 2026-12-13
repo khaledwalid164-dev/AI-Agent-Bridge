@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { readDaemonSecret } from './lib/vault-secret.mjs';
+import { readDaemonSecret, resolveDaemonCredentials } from './lib/vault-secret.mjs';
 import { formatBridgeJobTask, sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
@@ -359,7 +359,8 @@ async function main() {
       return true;
     }).join(path.delimiter);
   }
-  const secret = readDaemonSecret(); // N133 daemon surface
+  const credentials = resolveDaemonCredentials();
+  const secret = credentials.jobCallback; // /jobs/* lifecycle (job-callback purpose)
   await log('daemon started (v3.0 hibernating-ws + 60s safety fallback)');
 
   const wsUrl = endpoint.replace(/^http/i, 'ws') + '/ws/daemon';
@@ -374,7 +375,7 @@ async function main() {
 
   const connectWs = () => {
     try {
-      const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${secret}` } });
+      const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${credentials.daemon}` } });
       activeWs = ws;
       ws.addEventListener('open', async () => {
         wsConnected = true;

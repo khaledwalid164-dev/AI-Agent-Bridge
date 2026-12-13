@@ -9,6 +9,8 @@ import userInterests from '../migrations/0007-user-interests-and-recommendations
 import conversationParity from '../migrations/0008-conversation-parity.sql';
 import meshConsensus from '../migrations/0009-mesh-consensus.sql';
 import agentMesh from '../migrations/0010-agent-mesh.sql';
+import subjectRouter from '../migrations/0011-subject-router.sql';
+import deliveryOutbox from '../migrations/0012-delivery-outbox.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
@@ -19,6 +21,11 @@ import { updateLatencyEwma } from './llm-mesh.mjs';
 import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
+import { checkExpectedOutput, resolveExpectedOutputSchema } from './expected-output.mjs';
+import { resolveDispatchTrace } from './trace-context.mjs';
+import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass } from './admission.mjs';
+import { computeSloBudget } from './slo-budget.mjs';
+import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubject, isValidSubjectPattern, subjectMatches, DEFAULT_MAX_DELIVER } from './subject-router.mjs';
 import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
 import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
@@ -40,8 +47,10 @@ export const MIGRATION_ORDER = [
   '0008-conversation-parity.sql',
   '0009-mesh-consensus.sql',
   '0010-agent-mesh.sql',
+  '0011-subject-router.sql',
+  '0012-delivery-outbox.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -75,6 +84,20 @@ const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 // entropy with the top bit set (value in [2^47, 2^48)): fits the
 // existing INTEGER column, stays a JS safe integer for runner
 // validation, and cannot be derived from attempts/lease_generation.
+// Synchronous content fingerprint for outbox dedup keys (not a
+// security hash): cyrb53 over the result text.
+export function contentFingerprint(text) {
+  const s = String(text ?? '');
+  let h1 = 0xdeadbeef; let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${s.length}:${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`;
+}
 function randomLeaseToken() {
   const words = new Uint32Array(2);
   crypto.getRandomValues(words);
@@ -585,6 +608,8 @@ export class OAuthState extends DurableObject {
 export class BridgeState extends OAuthState {
   constructor(ctx, env) {
     super(ctx, env);
+    this._admission = createAdmissionController();
+    this._lastTrace = null;
     this.sensitiveValues = Object.entries(this.env)
       .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
       .map(([, value]) => value);
@@ -2289,24 +2314,37 @@ export class BridgeState extends OAuthState {
     return { ok: true, duplicate: false, id: envelope.id, attribution: meshAttributionLabel(envelope), routing, decision };
   }
 
-  meshEnvelopesFor(correlationId = null) {
+  meshEnvelopesFor(correlationId = null, { limit = 1000, offset = 0 } = {}) {
+    const safeLimit = clampInt(limit, 1000, 1, 1000);
+    const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
     const rows = correlationId
-      ? this.ctx.storage.sql.exec('SELECT envelope_json FROM mesh_envelopes WHERE correlation_id=? ORDER BY lamport, origin, id', String(correlationId).slice(0, 128)).toArray()
-      : this.ctx.storage.sql.exec('SELECT envelope_json FROM mesh_envelopes ORDER BY lamport, origin, id LIMIT 1000').toArray();
+      ? this.ctx.storage.sql.exec('SELECT envelope_json FROM mesh_envelopes WHERE correlation_id=? ORDER BY lamport, origin, id LIMIT ? OFFSET ?', String(correlationId).slice(0, 128), safeLimit, safeOffset).toArray()
+      : this.ctx.storage.sql.exec('SELECT envelope_json FROM mesh_envelopes ORDER BY lamport, origin, id LIMIT ? OFFSET ?', safeLimit, safeOffset).toArray();
     return rows.map(r => safeJsonParse(r.envelope_json, null)).filter(Boolean);
   }
 
-  async meshDigestState(correlationId = null) {
-    const envelopes = this.meshEnvelopesFor(correlationId || null);
-    return { ...(await meshDigest(envelopes)), correlation_id: correlationId || null };
+  async meshDigestState(correlationId = null, { limit = 1000, offset = 0 } = {}) {
+    const safeLimit = clampInt(limit, 1000, 1, 1000);
+    const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
+    const total = correlationId
+      ? this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM mesh_envelopes WHERE correlation_id=?', String(correlationId).slice(0, 128)).toArray()[0]?.c ?? 0
+      : this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM mesh_envelopes').toArray()[0]?.c ?? 0;
+    const envelopes = this.meshEnvelopesFor(correlationId || null, { limit: safeLimit, offset: safeOffset });
+    const hasMore = safeOffset + envelopes.length < total;
+    return { ...(await meshDigest(envelopes)), correlation_id: correlationId || null,
+      total, offset: safeOffset, limit: safeLimit, has_more: hasMore,
+      next_offset: hasMore ? safeOffset + envelopes.length : null,
+      complete: !hasMore && safeOffset === 0 };
   }
 
   // Anti-entropy: peer sends its digest ids; we answer what we offer
   // (envelopes it lacks) and want (ids it has that we lack).
-  async meshAntiEntropy({ ids = [], correlation_id = null } = {}) {
-    const envelopes = this.meshEnvelopesFor(correlation_id || null);
+  async meshAntiEntropy({ ids = [], entries = null, correlation_id = null, limit = 1000, offset = 0 } = {}) {
+    const envelopes = this.meshEnvelopesFor(correlation_id || null, { limit, offset });
     const local = await meshDigest(envelopes);
-    const diff = diffDigests(local.ids, Array.isArray(ids) ? ids.slice(0, 1000) : []);
+    const remote = Array.isArray(entries) && entries.length ? entries.slice(0, 1000)
+      : (Array.isArray(ids) ? ids.slice(0, 1000) : []);
+    const diff = diffDigests(local.entries, remote);
     const offerSet = new Set(diff.offer);
     return { ...diff, hash: local.hash, offer_envelopes: envelopes.filter(e => offerSet.has(e.id)) };
   }
@@ -2342,14 +2380,20 @@ export class BridgeState extends OAuthState {
   }
 
 
-  postLiveChat({ id, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
-    const safe = [String(id || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
+  postLiveChat({ id, client_seq = null, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
+    // Stable client id: retries of the same outbox payload dedup on
+    // the PRIMARY KEY instead of minting a fresh server id per retry.
+    const stableId = id || (client_seq ? `live:${String(harness).slice(0, 40)}:${String(client_seq).slice(0, 100)}` : null);
+    const safe = [String(stableId || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO live_chat_messages(id,harness,status,topic,message,peer_id,hlc_ms,created_at) VALUES(?,?,?,?,?,?,?,?)', ...safe);
     return this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
   }
 
   getLiveChat({ since_seq = 0, limit = 100, mode = null } = {}) {
-    if (mode === 'catchup') {
+    // A cursor (since_seq>0) means catch-up semantics even without an
+    // explicit mode: oldest-first paging, never newest-first skipping
+    // (external review: 5 msgs, limit 3, cursor advanced past 1-2).
+    if (mode === 'catchup' || Math.trunc(Number(since_seq) || 0) > 0) {
       const safeSince = Math.max(0, Math.trunc(Number(since_seq) || 0));
       const safeLimit = clampInt(limit, 100, 1, 500);
       const rows = this.ctx.storage.sql.exec(
@@ -2998,12 +3042,19 @@ export class BridgeState extends OAuthState {
         ).toArray()[0]?.last_active ?? 0)
       : 0;
     const daemonBusyRecently = connected > 0 && recentDaemonActivityAt > 0 && (now - Number(recentDaemonActivityAt)) < UNCLAIMED_LOCAL_FAILOVER_MS;
-    const rows = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at,heartbeat_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1))))) ORDER BY updated_at,idempotency_key LIMIT 32`, // N141 bounded resume read
-      now, connected,
-    ).toArray();
+    // Page past ineligible rows: a fixed first-32 window starved an
+    // eligible job at position 33 forever (external review). Bounded
+    // scan: 16 pages x 32 = 512 rows max per resume.
     let scheduled = 0;
     const tasks = [];
+    let scanned = 0;
+    for (let page = 0; page < 16 && scheduled < 8; page++) {
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at,heartbeat_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1))))) ORDER BY updated_at,idempotency_key LIMIT 32 OFFSET ?`,
+      now, connected, page * 32,
+    ).toArray();
+    if (!rows.length) break;
+    scanned += rows.length;
     for (const row of rows) {
       if (scheduled >= 8) break;
       const decision = { ...safeJsonParse(row.decision_json, {}), control_mode: 'RUNNING' };
@@ -3040,8 +3091,9 @@ export class BridgeState extends OAuthState {
       }));
       scheduled += 1;
     }
+    }
     if (tasks.length) this.ctx.waitUntil?.(Promise.allSettled(tasks));
-    return { scheduled };
+    return { scheduled, scanned };
   }
 
   recordSlackEvent(event) {
@@ -3126,8 +3178,24 @@ export class BridgeState extends OAuthState {
     const mediaReferenceTtlMs = Math.min(7 * 24 * 3600 * 1000, Math.max(60000, Number(this.env.TELEGRAM_MEDIA_REFERENCE_TTL_MS) || 24 * 3600 * 1000));
     const mode = decision?.mode ?? payload?.mode ?? 'router';
     const approvalId = typeof payload?.approval_id === 'string' ? payload.approval_id : typeof decision?.approval_id === 'string' ? decision.approval_id : null;
+    // Expected-output gate (G1): an invalid/unknown schema is a typed
+    // reject at dispatch and is never stored. Absent schema = legacy.
+    const expectedOutput = resolveExpectedOutputSchema(payload, decision);
+    if (expectedOutput.error) {
+      return { blocked: true, status: 'rejected', reason: expectedOutput.error, error_code: 'EXPECTED_OUTPUT_SCHEMA_INVALID', idempotency_key: key, ...(expectedOutput.details ? { details: expectedOutput.details } : {}) };
+    }
+    // W3C trace context (G2): valid incoming traceparent wins (child
+    // span); malformed/absent derives deterministically from the job
+    // key so dedup replays stay identical. Correlation only.
+    const trace = resolveDispatchTrace({ traceparent: payload?.traceparent ?? decision?.traceparent ?? options.traceparent ?? null, seed: key });
+    this._lastTrace = { job_id: key, trace_id: trace.trace_id, span_id: trace.span_id, parent_span_id: trace.parent_span_id, origin: trace.origin };
+    // Approval fingerprint binds executor + destination + fallback
+    // policy, not just task text: approving a local review must not
+    // authorize silently rerouting it to an external provider.
     const expectedTaskHash = PRIVILEGED_MODES.has(mode) && approvalId
-      ? await sha256Hex(`${key}\n${mode}\n${decision?.task ?? payload?.task ?? ''}`)
+      ? await sha256Hex([key, mode, decision?.task ?? payload?.task ?? '',
+          targetAgent ?? '', replyTarget ?? '',
+          String((decision?.fallback ?? payload?.fallback) === true)].join('\n'))
       : null;
 
     const outcome = this.ctx.storage.transactionSync(() => {
@@ -3180,6 +3248,24 @@ export class BridgeState extends OAuthState {
         this.recordHopTelemetry(key, 'hitl_consumed', { agent: mode, status: 'consumed', source: 'bridge-hitl' }, timestamp);
       }
 
+      // Admission / load-shedding (G6), exact-'1' default-off. Runs
+      // after dedup/conflict/queue-full/approval checks so replays and
+      // parked approvals never consume tokens; control never shed.
+      if (isAdmissionEnabled(this.env)) {
+        const slo = computeSloBudget({ jobs: {}, quotaMetering: this.quotaMeteringSnapshot(), now: timestamp });
+        const admission = this._admission.admit({
+          agent: targetAgent ?? 'auto',
+          channel: source,
+          // Caller priority_class is downgrade-only (P0): 'control'
+          // derives solely from approval-consumed privileged modes.
+          priorityClass: normalizePriorityClass(payload?.priority_class ?? decision?.priority_class, { mode, source }),
+          quotaPressure: slo.quota_pressure,
+          inflight: queuedCount,
+        });
+        if (!admission.admitted) {
+          return { load_shed: true, status: 'load_shed', reason: admission.reason, error_code: admission.error_code, retry_after_sec: admission.retry_after_sec, priority_class: admission.priority_class, idempotency_key: key };
+        }
+      }
       this.ctx.storage.sql.exec(
         'INSERT INTO inbound_events (transport,event_id,received_at) VALUES (?,?,?) ON CONFLICT (transport, event_id) DO NOTHING',
         source, key, timestamp,
@@ -3194,20 +3280,23 @@ export class BridgeState extends OAuthState {
         key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
         source === 'telegram' && !isHandoffTarget && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null,
       );
-      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: (isHandoffTarget || mediaUnreadable) ? { ...(isHandoffTarget ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } : null }, timestamp);
+      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: { trace_id: trace.trace_id, span_id: trace.span_id, ...(trace.parent_span_id ? { parent_span_id: trace.parent_span_id } : {}), ...(isHandoffTarget ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } }, timestamp);
       if (mediaUnreadable) this.recordHopTelemetry(key, 'media_unreadable', { agent: targetAgent ?? 'auto', status: 'unreadable', source, extra: { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null } }, timestamp);
       if (mediaReferenceQueued) this.recordHopTelemetry(key, 'media_reference_queued', { agent: targetAgent ?? 'auto', status: 'reference_queued', source, extra: { media_reference_queued: true, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null, file_size: Number(payload?.media_reference?.file_size ?? payload?.media?.file_size) || null, extension: typeof (payload?.media_reference?.extension ?? payload?.media?.extension) === 'string' ? String(payload?.media_reference?.extension ?? payload?.media?.extension).slice(0, 16) : null } }, timestamp);
       return {
         deduplicated: false,
         idempotency_key: key,
         status: 'queued',
+        trace_id: trace.trace_id,
+        span_id: trace.span_id,
+        traceparent: trace.traceparent,
         ...(handoffExpiresAt ? { handoff_expires_at: handoffExpiresAt } : {}),
         control_mode: controlMode,
         daemons_connected: this.activeDaemonSockets(timestamp).length,
       };
     });
 
-    if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full) {
+    if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full && !outcome.load_shed) {
       if (!isHandoffTarget) this.broadcastJobAvailable(key, targetAgent);
       const isCloudOnlyTarget = Boolean(targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent));
       const allowFailover = decision?.untrusted_source ? decision?.fallback === true : decision?.fallback !== false;
@@ -3323,6 +3412,8 @@ export class BridgeState extends OAuthState {
       correlation_id: row.correlation_id ?? null,
       execution_plane: row.execution_plane ?? 'local-daemon',
       updated_at: row.updated_at,
+      executor_identity: this.executorIdentity(key),
+      delivery_outbox: this.listDeliveryOutbox(key),
     };
   }
 
@@ -3506,8 +3597,11 @@ export class BridgeState extends OAuthState {
       // INDEXED BY pins the retry branch to claim order instead of
       // jobs_claim range + sort of every due retry row. Semantics
       // unchanged: oldest updated_at, key tie-break, same filters.
+      // chatgpt-connector handoffs are never locally claimable, in
+      // BOTH the general and explicit-target branches (external
+      // review: explicit target='chatgpt' used to match them).
       const targetFilter = targetAgent
-        ? "(target_agent IS NULL OR target_agent='auto' OR (target_agent='chatgpt' AND COALESCE(execution_plane,'local-daemon')<>'chatgpt-connector') OR target_agent=?)"
+        ? "((target_agent IS NULL OR target_agent='auto' OR target_agent=?) AND NOT (target_agent='chatgpt' AND execution_plane='chatgpt-connector'))"
         : `(target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) AND NOT (target_agent='chatgpt' AND execution_plane='chatgpt-connector')`;
       const branch = statusClause => `SELECT idempotency_key, updated_at FROM (SELECT idempotency_key, updated_at FROM jobs INDEXED BY jobs_status_updated_key WHERE ${statusClause} AND attempts<3 AND ${targetFilter} ORDER BY updated_at, idempotency_key LIMIT 1)`;
       const selectSql = `SELECT idempotency_key FROM (${branch("status='queued'")} UNION ALL ${branch("status='retry_wait' AND next_run_at<=?")}) ORDER BY updated_at, idempotency_key LIMIT 1`;
@@ -3563,7 +3657,7 @@ export class BridgeState extends OAuthState {
     });
   }
 
-  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null }) {
+  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null, executor = null }) {
     const now = Date.now();
     const result = this.ctx.storage.transactionSync(() => {
       this.sweepExpiredLeases(now);
@@ -3573,6 +3667,14 @@ export class BridgeState extends OAuthState {
       if (fenced) return fenced;
       const isMatchingLease = row.lease_token > 0 && lease_token != null && Number(lease_token) === Number(row.lease_token);
       if (row.status !== 'running') {
+        if (ok && row.status === 'succeeded') {
+          // Duplicate completion after a crash between result-save and
+          // delivery: hand back the durable outbox state so the
+          // caller can finish delivery instead of a bare 409.
+          return { updated: false, already_succeeded: true, status: 'succeeded',
+            reply_target: row.reply_target ?? null,
+            delivery_outbox: this.listDeliveryOutbox(key) };
+        }
         if (isMatchingLease && !ok && (row.status === 'dead_letter' || row.status === 'blocked')) {
           // Allow active lease holder to finalize failure details on a transitioned false-success job
         } else {
@@ -3635,9 +3737,27 @@ export class BridgeState extends OAuthState {
               'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
               nextStatus, exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
             );
-            return { updated: false, invalid_success: true, reason, last_error_code: errorCode };
+            return { updated: false, invalid_success: true, reason, last_error_code: errorCode,
+              status: nextStatus, next_run_at: nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null };
           }
           return { updated: false, invalid_success: true, reason };
+        }
+        // Expected-output gate (G1): schema-carrying jobs must match
+        // their declared shape or dead-letter (no retry: a shape
+        // mismatch is deterministic). Legacy no-schema jobs unchanged.
+        const schemaGate = checkExpectedOutput(output, storedPayload, storedDecision);
+        if (schemaGate.applies && !schemaGate.ok) {
+          this.recordHopTelemetry(key, 'invalid_success', {
+            agent: provider ?? row.target_agent ?? 'auto', status: 'rejected', source: plane,
+            extra: { reason: 'schema_validation_failed', schema_errors: schemaGate.errors.slice(0, 4) },
+          }, now);
+          const sanitizedSchema = sanitizeDiagnosticError('Rejected output failing expected_output schema (schema_validation_failed)', { stage: 'expected-output-gate', reason: 'schema_validation_failed', error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors }, this.sensitiveValues);
+          this.invalidateJobsStatusCounts();
+          this.ctx.storage.sql.exec(
+            'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,next_run_at=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
+            'dead_letter', exit_code ?? 1, provider, plane, sanitizedSchema.error, sanitizedSchema.error_details, 'SCHEMA_VALIDATION_FAILED', now, key,
+          );
+          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors };
         }
         const serializedOutput = JSON.stringify(output);
         try {
@@ -3693,7 +3813,18 @@ export class BridgeState extends OAuthState {
             created_at: now,
           }, { inTransaction: true });
         }
-        return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
+        const identity = this.recordExecutorIdentity(key, {
+          intended_agent: executor?.intended_agent ?? row.target_agent ?? null,
+          actual_provider: executor?.actual_provider ?? provider,
+          actual_model: executor?.actual_model ?? null,
+          adapter: executor?.adapter ?? null,
+          execution_plane: plane,
+          fallback_used: executor?.fallback_used === true,
+        }, now);
+        const outbox = replyTargetStr
+          ? this.enqueueDeliveryIntent(key, replyTargetStr, output, now)
+          : null;
+        return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane, executor_identity: identity, delivery_outbox: outbox ? [outbox] : [] };
       }
       const isTransientCloudRate = plane === 'cloudflare-edge' && isTransientFreeProviderError(error);
       const classification = classifyJobFailure({ error, error_details, output, terminal });
@@ -3725,10 +3856,83 @@ export class BridgeState extends OAuthState {
       this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure, last_error_code: errorCode } }, now);
       return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane };
     });
-    if (result?.updated && result.status === 'retry_wait') {
+    // Retry wakeup must fire for false-success rejections too
+    // (updated:false but status retry_wait), not only clean failures.
+    if (result?.status === 'retry_wait' && result.next_run_at) {
       this.ctx.waitUntil?.(this.scheduleMaintenance(now, result.next_run_at).catch(() => {}));
     }
     return result;
+  }
+
+  // ---- Delivery outbox (0012) ----
+  enqueueDeliveryIntent(jobKey, replyTarget, output, now = Date.now()) {
+    const channel = String(replyTarget).split(':')[0].slice(0, 40) || 'unknown';
+    const fingerprint = contentFingerprint(output);
+    const id = `${jobKey}:${channel}:0:${fingerprint}`.slice(0, 300);
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO delivery_outbox(id,job_key,channel,part,reply_target,content_fingerprint,status,attempts,created_at,updated_at)
+       VALUES(?,?,?,?,?,?, 'pending',0,?,?)`,
+      id, jobKey, channel, 0, String(replyTarget).slice(0, 300), fingerprint, now, now,
+    );
+    return this.ctx.storage.sql.exec('SELECT id,job_key,channel,part,status,attempts,created_at,updated_at,sent_at FROM delivery_outbox WHERE id=?', id).toArray()[0] ?? null;
+  }
+  listDeliveryOutbox(jobKey = null, { status = null, limit = 50 } = {}) {
+    const safeLimit = clampInt(limit, 50, 1, 200);
+    if (jobKey) return this.ctx.storage.sql.exec(
+      'SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,created_at,updated_at,sent_at FROM delivery_outbox WHERE job_key=? ORDER BY part,created_at LIMIT ?',
+      jobKey, safeLimit).toArray();
+    if (status) return this.ctx.storage.sql.exec(
+      'SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,created_at,updated_at,sent_at FROM delivery_outbox WHERE status=? ORDER BY created_at LIMIT ?',
+      status, safeLimit).toArray();
+    return this.ctx.storage.sql.exec(
+      'SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,created_at,updated_at,sent_at FROM delivery_outbox ORDER BY created_at LIMIT ?',
+      safeLimit).toArray();
+  }
+  // Claim a pending intent for one delivery attempt. 'ambiguous' and
+  // 'sent' rows are never claimable (no auto-resend of maybe-sent).
+  claimDeliveryIntent(id, now = Date.now()) {
+    const rows = this.ctx.storage.sql.exec(
+      "UPDATE delivery_outbox SET status='sending',attempts=attempts+1,updated_at=? WHERE id=? AND status IN ('pending','failed') RETURNING id,job_key,channel,part,reply_target,status,attempts",
+      now, id).toArray();
+    return rows[0] ?? null;
+  }
+  markDeliveryIntent(id, status, error = null, now = Date.now()) {
+    if (!['sent', 'ambiguous', 'failed', 'pending'].includes(status)) return null;
+    const rows = this.ctx.storage.sql.exec(
+      'UPDATE delivery_outbox SET status=?,last_error=?,updated_at=?,sent_at=? WHERE id=? RETURNING id,status,attempts,sent_at',
+      status, error ? String(error).slice(0, 300) : null, now, status === 'sent' ? now : null, id).toArray();
+    return rows[0] ?? null;
+  }
+  // Stale 'sending' rows (crash mid-delivery) become 'ambiguous':
+  // the channel may have accepted; a human/review decides, we do not
+  // blindly resend.
+  sweepStaleDeliveries(now = Date.now(), staleMs = 5 * 60 * 1000) {
+    const result = this.ctx.storage.sql.exec(
+      "UPDATE delivery_outbox SET status='ambiguous',last_error='stale_sending_crash_window',updated_at=? WHERE status='sending' AND updated_at<?",
+      now, now - staleMs);
+    return { ambiguous: result.rowsWritten ?? 0 };
+  }
+  recordExecutorIdentity(jobKey, identity = {}, now = Date.now()) {
+    const intended = identity.intended_agent ? String(identity.intended_agent).slice(0, 80) : null;
+    const actual = identity.actual_provider ? String(identity.actual_provider).slice(0, 80) : null;
+    const mismatch = Boolean(intended && actual && intended !== 'auto' && intended !== actual && !identity.fallback_used);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO job_executor_identity(job_key,intended_agent,actual_provider,actual_model,adapter,execution_plane,fallback_used,identity_mismatch,recorded_at)
+       VALUES(?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(job_key) DO UPDATE SET intended_agent=excluded.intended_agent,actual_provider=excluded.actual_provider,actual_model=excluded.actual_model,adapter=excluded.adapter,execution_plane=excluded.execution_plane,fallback_used=excluded.fallback_used,identity_mismatch=excluded.identity_mismatch,recorded_at=excluded.recorded_at`,
+      jobKey, intended, actual,
+      identity.actual_model ? String(identity.actual_model).slice(0, 120) : null,
+      identity.adapter ? String(identity.adapter).slice(0, 80) : null,
+      identity.execution_plane ? String(identity.execution_plane).slice(0, 80) : null,
+      identity.fallback_used ? 1 : 0, mismatch ? 1 : 0, now,
+    );
+    return { intended_agent: intended, actual_provider: actual,
+      actual_model: identity.actual_model ?? null, adapter: identity.adapter ?? null,
+      fallback_used: Boolean(identity.fallback_used), identity_mismatch: mismatch };
+  }
+  executorIdentity(jobKey) {
+    const row = this.ctx.storage.sql.exec('SELECT intended_agent,actual_provider,actual_model,adapter,execution_plane,fallback_used,identity_mismatch,recorded_at FROM job_executor_identity WHERE job_key=?', jobKey).toArray()[0];
+    return row ? { ...row, fallback_used: Boolean(row.fallback_used), identity_mismatch: Boolean(row.identity_mismatch) } : null;
   }
 
   completeExternalHandoff(key, { ok, blocked = false, terminal = false, output = '', error = '', error_details = null, provider = 'muse', latency_ms = null, execution_plane = 'muse-connector', exit_code = null } = {}) {
@@ -3768,6 +3972,20 @@ export class BridgeState extends OAuthState {
             extra: { reason, handoff: true },
           }, now);
           return { updated: false, invalid_success: true, reason };
+        }
+        const schemaGate = checkExpectedOutput(output, storedPayload, storedDecision);
+        if (schemaGate.applies && !schemaGate.ok) {
+          this.recordHopTelemetry(key, 'invalid_success', {
+            agent: provider ?? row.target_agent, status: 'rejected', source: execution_plane,
+            extra: { reason: 'schema_validation_failed', handoff: true, schema_errors: schemaGate.errors.slice(0, 4) },
+          }, now);
+          const sanitizedSchema = sanitizeDiagnosticError('Rejected handoff output failing expected_output schema (schema_validation_failed)', { stage: 'expected-output-gate', reason: 'schema_validation_failed', error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors }, this.sensitiveValues);
+          this.invalidateJobsStatusCounts();
+          this.ctx.storage.sql.exec(
+            'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,updated_at=? WHERE idempotency_key=?',
+            'dead_letter', provider, execution_plane, sanitizedSchema.error, sanitizedSchema.error_details, 'SCHEMA_VALIDATION_FAILED', now, key,
+          );
+          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors };
         }
         this.invalidateJobsStatusCounts();
         try {
@@ -3978,6 +4196,127 @@ export class BridgeState extends OAuthState {
   invalidateJobsStatusCounts() { this._jobsStatusCounts = null; this._statusDetailCache = null; }
   invalidateStatusDetails() { this._statusDetailCache = null; }
 
+  // Subjects + consumer offsets (G3), SUBJECT_ROUTER_ENABLED exact-'1'
+  // default-off: gate-off methods store nothing and return a typed
+  // disabled result. At-least-once, bounded pull, max_deliver => DLQ
+  // + advisory, offset advances only over contiguous resolved seqs.
+  publishSubject({ subject, dedupKey, payload = null, traceId = null } = {}) {
+    if (!isSubjectRouterEnabled(this.env)) return { ok: false, reason: 'subject_router_disabled' };
+    if (!isValidSubject(subject)) return { ok: false, reason: 'invalid_subject' };
+    const dedup = String(dedupKey ?? '').slice(0, 256);
+    if (!dedup) return { ok: false, reason: 'dedup_key_required' };
+    const now = Date.now();
+    const inserted = this.ctx.storage.sql.exec(
+      'INSERT OR IGNORE INTO event_log (subject, dedup_key, payload_json, trace_id, published_at) VALUES (?, ?, ?, ?, ?)',
+      subject, dedup, canonicalJsonStringify(payload ?? null), typeof traceId === 'string' ? traceId.slice(0, 32) : null, now,
+    );
+    const row = this.ctx.storage.sql.exec('SELECT seq FROM event_log WHERE subject=? AND dedup_key=?', subject, dedup).toArray()[0];
+    return { ok: true, seq: row?.seq ?? null, deduplicated: inserted.rowsWritten === 0, subject };
+  }
+
+  _subjectOffset(consumer, pattern) {
+    return this.ctx.storage.sql.exec(
+      'SELECT offset_seq FROM consumer_offsets WHERE consumer=? AND subject_pattern=?', consumer, pattern,
+    ).toArray()[0]?.offset_seq ?? 0;
+  }
+
+  pullSubject({ consumer, pattern, batch = 10, ackWaitMs = 30_000 } = {}) {
+    if (!isSubjectRouterEnabled(this.env)) return { ok: false, reason: 'subject_router_disabled', messages: [] };
+    const name = String(consumer ?? '').slice(0, 128);
+    if (!name || !isValidSubjectPattern(pattern)) return { ok: false, reason: 'invalid_consumer_or_pattern', messages: [] };
+    const limit = clampPullBatch(batch);
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const offset = this._subjectOffset(name, pattern);
+      const exact = !pattern.includes('*') && !pattern.includes('>');
+      // Bounded scan window: rows-read is O(window), never O(table).
+      const window = Math.min(1000, limit * 10);
+      const rows = exact
+        ? this.ctx.storage.sql.exec('SELECT seq,subject,payload_json,trace_id,published_at FROM event_log WHERE subject=? AND seq>? ORDER BY seq ASC LIMIT ?', pattern, offset, window).toArray()
+        : this.ctx.storage.sql.exec('SELECT seq,subject,payload_json,trace_id,published_at FROM event_log WHERE seq>? ORDER BY seq ASC LIMIT ?', offset, window).toArray();
+      const messages = [];
+      for (const row of rows) {
+        if (messages.length >= limit) break;
+        if (!subjectMatches(pattern, row.subject)) continue;
+        const delivery = this.ctx.storage.sql.exec('SELECT deliveries,state,visible_at FROM event_deliveries WHERE consumer=? AND seq=?', name, row.seq).toArray()[0];
+        if (delivery && ['acked', 'terminated', 'dead_letter'].includes(delivery.state)) continue;
+        if (delivery && delivery.visible_at > now) continue; // in-flight, ack-wait not expired
+        const deliveries = (delivery?.deliveries ?? 0) + 1;
+        if (deliveries > DEFAULT_MAX_DELIVER) {
+          this._deadLetterSubject(name, row, 'max_deliver_exceeded', deliveries - 1, now);
+          continue;
+        }
+        this.ctx.storage.sql.exec(
+          `INSERT INTO event_deliveries (consumer,seq,deliveries,state,visible_at,updated_at) VALUES (?,?,?,'pending',?,?)
+           ON CONFLICT(consumer,seq) DO UPDATE SET deliveries=excluded.deliveries, visible_at=excluded.visible_at, updated_at=excluded.updated_at`,
+          name, row.seq, deliveries, now + Math.max(1000, Number(ackWaitMs) || 30_000), now,
+        );
+        messages.push({ seq: row.seq, subject: row.subject, payload: safeJsonParse(row.payload_json, null), trace_id: row.trace_id ?? null, deliveries, published_at: row.published_at });
+      }
+      return { ok: true, consumer: name, pattern, offset_seq: offset, messages };
+    });
+  }
+
+  _deadLetterSubject(consumer, row, reason, deliveries, now) {
+    this.ctx.storage.sql.exec(
+      'INSERT OR IGNORE INTO event_dlq (consumer,seq,subject,reason,deliveries,advisory,created_at) VALUES (?,?,?,?,?,?,?)',
+      consumer, row.seq, row.subject, reason, deliveries,
+      canonicalJsonStringify({ advisory: 'event_dead_lettered', consumer, seq: row.seq, subject: row.subject, reason }),
+      now,
+    );
+    this.ctx.storage.sql.exec(
+      `INSERT INTO event_deliveries (consumer,seq,deliveries,state,visible_at,updated_at) VALUES (?,?,?,'dead_letter',0,?)
+       ON CONFLICT(consumer,seq) DO UPDATE SET state='dead_letter', visible_at=0, updated_at=excluded.updated_at`,
+      consumer, row.seq, deliveries, now,
+    );
+  }
+
+  // action: ack | nak | term. nak makes the message visible again
+  // (or DLQs at max_deliver); term DLQs immediately; ack resolves.
+  // Offset then advances over the contiguous resolved matching prefix.
+  resolveSubjectDelivery({ consumer, pattern, seq, action } = {}) {
+    if (!isSubjectRouterEnabled(this.env)) return { ok: false, reason: 'subject_router_disabled' };
+    const name = String(consumer ?? '').slice(0, 128);
+    const seqNum = Math.trunc(Number(seq));
+    if (!name || !isValidSubjectPattern(pattern) || !Number.isFinite(seqNum) || seqNum < 1) return { ok: false, reason: 'invalid_delivery' };
+    if (!['ack', 'nak', 'term'].includes(action)) return { ok: false, reason: 'invalid_action' };
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT seq,subject FROM event_log WHERE seq=?', seqNum).toArray()[0];
+      if (!row || !subjectMatches(pattern, row.subject)) return { ok: false, reason: 'unknown_seq' };
+      const delivery = this.ctx.storage.sql.exec('SELECT deliveries,state FROM event_deliveries WHERE consumer=? AND seq=?', name, seqNum).toArray()[0];
+      const deliveries = delivery?.deliveries ?? 0;
+      const decision = deliveryDecision({ deliveries, action });
+      if (decision.dead_letter) {
+        this._deadLetterSubject(name, row, decision.reason, deliveries, now);
+      } else {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO event_deliveries (consumer,seq,deliveries,state,visible_at,updated_at) VALUES (?,?,?,?,?,?)
+           ON CONFLICT(consumer,seq) DO UPDATE SET state=excluded.state, visible_at=excluded.visible_at, updated_at=excluded.updated_at`,
+          name, seqNum, deliveries, decision.state, decision.state === 'pending' ? now : 0, now,
+        );
+      }
+      // Advance offset over contiguous resolved matching seqs (bounded).
+      let offset = this._subjectOffset(name, pattern);
+      const exact = !pattern.includes('*') && !pattern.includes('>');
+      const candidates = exact
+        ? this.ctx.storage.sql.exec('SELECT seq FROM event_log WHERE subject=? AND seq>? ORDER BY seq ASC LIMIT 1000', pattern, offset).toArray()
+        : this.ctx.storage.sql.exec('SELECT seq,subject FROM event_log WHERE seq>? ORDER BY seq ASC LIMIT 1000', offset).toArray()
+          .filter(r => subjectMatches(pattern, r.subject));
+      for (const cand of candidates) {
+        const state = this.ctx.storage.sql.exec('SELECT state FROM event_deliveries WHERE consumer=? AND seq=?', name, cand.seq).toArray()[0]?.state;
+        if (!['acked', 'terminated', 'dead_letter'].includes(state)) break;
+        offset = cand.seq;
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO consumer_offsets (consumer,subject_pattern,offset_seq,updated_at) VALUES (?,?,?,?)
+         ON CONFLICT(consumer,subject_pattern) DO UPDATE SET offset_seq=excluded.offset_seq, updated_at=excluded.updated_at`,
+        name, pattern, offset, now,
+      );
+      return { ok: true, consumer: name, pattern, seq: seqNum, state: decision.state, dead_letter: decision.dead_letter, offset_seq: offset };
+    });
+  }
+
   // DOT-3: named rowsRead/rowsWritten reader. Pure memory read —
   // sampling it cannot burn the quota it reports. Counters reset on
   // DO eviction; since_boot_at/instance_id delimit the window, so
@@ -4040,6 +4379,11 @@ export class BridgeState extends OAuthState {
       // DOT-3 named reader: aggregated rowsRead/rowsWritten by scope
       // and SQL label. In-memory snapshot, zero extra SQL per poll.
       quota_metering: this.quotaMeteringSnapshot(),
+      // SLO/error-budget (G5) from already-read counters only.
+      slo_budget: computeSloBudget({ jobs: jobCounts, quotaMetering: this.quotaMeteringSnapshot(), now }),
+      admission: { enabled: isAdmissionEnabled(this.env), ...this._admission.snapshot() },
+      subject_router: { enabled: isSubjectRouterEnabled(this.env) },
+      last_trace: this._lastTrace,
     };
   }
 
@@ -4242,6 +4586,7 @@ export class BridgeState extends OAuthState {
         });
       });
       await runIsolated('expireOfflineTelegramJobs', () => this.expireOfflineTelegramJobs(now));
+      await runIsolated('sweepStaleDeliveries', () => this.sweepStaleDeliveries(now));
       if (this.controlMode() === 'RUNNING') {
         await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));
       }
@@ -4360,14 +4705,20 @@ export class BridgeState extends OAuthState {
       if (!plan.task_prompt || plan.task_prompt.length > 4000) missReason = 'invalid_prompt';
       else {
         try {
-          const outcome = await this.dispatchEvent(`plan-${plan.id}-${now}`, 'client-plan', { task: plan.task_prompt, reply_target: `telegram:${plan.chat_id}` }, { task: plan.task_prompt, target_agent: 'auto', fallback: true, reply_target: `telegram:${plan.chat_id}` }, { maxQueued: 100 });
+          // Stable occurrence key: scheduled time, not wake time, so
+          // reprocessing the same occurrence dedups instead of
+          // minting a second job.
+          const outcome = await this.dispatchEvent(`plan-${plan.id}-${plan.next_run_at}`, 'client-plan', { task: plan.task_prompt, reply_target: `telegram:${plan.chat_id}` }, { task: plan.task_prompt, target_agent: 'auto', fallback: true, reply_target: `telegram:${plan.chat_id}` }, { maxQueued: 100 });
           accepted = Boolean(outcome && !outcome.blocked && !outcome.queue_full && !outcome.conflict);
           if (!accepted) missReason = outcome?.queue_full ? 'queue_full' : outcome?.blocked ? 'blocked' : 'conflict';
         } catch { missReason = 'dispatch_error'; }
       }
+      const anchoredNext = cadence
+        ? Number(plan.next_run_at) + cadence * 60000 * Math.max(1, Math.floor((now - Number(plan.next_run_at)) / (cadence * 60000)) + 1)
+        : null;
       if (accepted) {
         if (cadence) {
-          const next = now + cadence * 60000;
+          const next = anchoredNext;
           this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=? AND status='active'", now, next, now, plan.id);
           this.upsertScheduledTimer('client_plan', plan.id, next);
         } else {
@@ -4378,16 +4729,19 @@ export class BridgeState extends OAuthState {
         plansMissed++;
         this.recordHopTelemetry(null, 'client_plan_missed', { agent: 'bridge', status: 'missed', source: 'client-plan', extra: { plan_id: plan.id, reason: missReason } }, now);
         if (cadence) {
-          const next = now + cadence * 60000;
+          const next = anchoredNext;
           this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=? AND status='active'", now, next, now, plan.id);
           this.upsertScheduledTimer('client_plan', plan.id, next);
         } else {
-          this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,status='completed',updated_at=? WHERE id=? AND status='active'", now, now, plan.id);
+          // A missed one-shot is 'missed', never shown 'completed'.
+          this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,status='missed',updated_at=? WHERE id=? AND status='active'", now, now, plan.id);
           this.deleteScheduledTimer('client_plan', plan.id);
         }
       }
     }
-    const profiles = this.ctx.storage.sql.exec(`SELECT p.*,u.display_name FROM client_profiles p JOIN telegram_users u ON u.user_id=p.user_id AND u.chat_id=p.chat_id
+    // Pause scope: digests are external sends; while control is not
+    // RUNNING they wait like plans do (external review).
+    const profiles = this.controlMode() !== 'RUNNING' ? [] : this.ctx.storage.sql.exec(`SELECT p.*,u.display_name FROM client_profiles p JOIN telegram_users u ON u.user_id=p.user_id AND u.chat_id=p.chat_id
       WHERE p.digest_enabled=1 AND (p.digest_next_attempt_at IS NULL OR p.digest_next_attempt_at<=?)
       AND (p.last_digest_at IS NULL OR p.last_digest_at<=? - MAX(1,COALESCE(p.digest_cadence_hours,24)) * 3600000)
       AND EXISTS(SELECT 1 FROM telegram_user_interests i WHERE i.user_id=p.user_id AND i.chat_id=p.chat_id AND i.last_seen_at>=?) LIMIT 20`, now, now, now - 90 * 24 * 60 * 60 * 1000).toArray();

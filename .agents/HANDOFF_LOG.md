@@ -337,3 +337,7 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T18:28:22Z] (muse) branch `main`: CLAIM direct agent-to-agent mesh routing on 511d40e — src/agent-mesh-routing.mjs, test/agent-mesh-routing.test.mjs, docs/agent-mesh-routing.md, src/mcp.mjs (status only), CHANGELOG.md, docs/CLAIMS.md; direct-first, intermediaries documented fallback only, UNPROVEN default-off, prod 014b835 unchanged.
 - [2026-12-13T18:45:43.827Z] (cli) branch `main`: modified CHANGELOG.md, README.md, docs/CLAIMS.md, src/worker.mjs, docs/agent-mesh.md (+3 more).
 - [2026-12-13T19:43:28.440Z] (cli) branch `main`: modified local/lib/resilience.mjs, registry/agents.json, src/output-classifier.mjs, src/worker.mjs, test/trackb-remaining-fixes.test.mjs.
+- [2026-12-13T20:33:39.872Z] (cli) branch `main`: modified docs/CLAIMS.md, src/ingress.mjs, src/worker.mjs, docs/slo.md, migrations/0011-subject-router.sql (+11 more).
+- [2026-12-13T21:40:16.404Z] (cli) branch `main`: modified docs/CLAIMS.md, src/ingress.mjs, src/worker.mjs, docs/slo.md, migrations/0011-subject-router.sql (+11 more).
+- [2026-12-13T21:46:40.041Z] (cli) branch `main`: modified local/daemon.mjs, plugins/chemeng-core-mcp/server.py, plugins/chemeng-core-mcp/tests/test_chemeng_core.py, scripts/agent-live-sync.mjs, scripts/bridge-router.mjs (+21 more).
+- [2026-12-13T21:50:36.104Z] (cli) branch `main`: modified CHANGELOG.md, docs/khaled-actions.md, local/daemon.mjs, migrations/0012-delivery-outbox.sql, plugins/chemeng-core-mcp/server.py (+24 more).

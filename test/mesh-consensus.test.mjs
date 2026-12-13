@@ -147,7 +147,7 @@ test('anti-entropy: digest diff, partition-heal merge, id conflict quarantined',
   const local = await mesh.meshDigest([a]);
   const remote = await mesh.meshDigest([b]);
   assert.notEqual(local.hash, remote.hash);
-  assert.deepEqual(mesh.diffDigests(local.ids, remote.ids), { offer: [a.id], want: [b.id], in_sync: false });
+  assert.deepEqual(mesh.diffDigests(local.ids, remote.ids), { offer: [a.id], want: [b.id], conflicts: [], in_sync: false });
   assert.equal(mesh.diffDigests(local.ids, local.ids).in_sync, true);
   const { merged, conflicts } = await mesh.mergeMeshEnvelopes([a], [b, a]);
   assert.deepEqual(merged.map(e => e.id), [b.id, a.id], 'lamport order, deduped');

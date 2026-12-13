@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -450,36 +451,83 @@ export async function runAutonomousPipeline(task, options = {}) {
   const runner = options.route ?? routeTask;
   const plan = await runner(`Step 1 (Plan only, no side effects): Produce a concise numbered verification plan for:\n${task}`, options);
   const execution = await runner(`Step 2 (Execute within authorized scope):\nTask: ${task}\n\nPlan:\n${plan.output}`, options);
-  const verification = await runner(`Step 3 (Verify result against task and plan — report concrete gaps or PASS):\nTask: ${task}\n\nOutput:\n${execution.output}`, options);
+  const verification = await runner(`Step 3 (Verify result against task and plan — report concrete gaps or PASS; end with exactly one line: VERDICT: PASS, VERDICT: FAIL, or VERDICT: NEEDS_REVISION):\nTask: ${task}\n\nPlan:\n${plan.output}\n\nOutput:\n${execution.output}`, options);
+  // External review: a FAIL verdict must not ride out as success.
+  const verdictMatch = /VERDICT:\s*(PASS|FAIL|NEEDS_REVISION)/i.exec(verification.output)
+    ?? /\b(FAIL|NEEDS_REVISION)\b/.exec(verification.output);
+  const verdict = verdictMatch ? verdictMatch[1].toUpperCase() : 'UNVERIFIED';
+  const blocked = verdict === 'FAIL' || verdict === 'NEEDS_REVISION';
   return {
     provider: execution.provider,
+    ok: !blocked,
+    ...(blocked ? { status: 'blocked', error: `autonomous-pipeline verification ${verdict}` } : {}),
+    verdict,
+    stages: [
+      { stage: 'plan', provider: plan.provider },
+      { stage: 'execution', provider: execution.provider },
+      { stage: 'verification', provider: verification.provider },
+    ],
     output: `### Plan (${plan.provider})\n${plan.output}\n\n### Execution (${execution.provider})\n${execution.output}\n\n### Verification (${verification.provider})\n${verification.output}`,
   };
 }
 
+export const REVIEW_DIFF_MAX_CHARS = 12000;
 function defaultReviewCollector(worktree) {
+  // Stage everything in the isolated worktree first so untracked new
+  // files appear in the diff (git diff HEAD alone hides them).
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['diff', 'HEAD'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const add = spawn('git', ['add', '-A'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    add.on('error', reject);
+    add.on('close', addCode => {
+      if (addCode !== 0) return reject(new Error(`git add exited ${addCode}`));
+      const child = spawn('git', ['diff', '--cached', 'HEAD'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(stderr || `git diff exited ${code}`)));
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(stderr || `git diff exited ${code}`)));
+    });
   });
 }
+export function parseDiffFiles(diff) {
+  return [...String(diff ?? '').matchAll(/^diff --git a\/(.+?) b\//gm)].map(m => m[1]);
+}
+export async function exportReviewPatch(diff, patchPath) {
+  await mkdir(path.dirname(patchPath), { recursive: true });
+  await writeFile(patchPath, diff, 'utf8');
+  return {
+    patch_path: patchPath,
+    patch_sha256: createHash('sha256').update(diff).digest('hex'),
+    files: parseDiffFiles(diff),
+  };
+}
 
-async function defaultDiffReviewer(diff) {
-  const prompt = `Review only this git diff for security flaws, bugs, and missing tests. Respond strictly as JSON {"approved":boolean,"feedback":"..."}.\n\n${diff.slice(0, 12000)}`;
+export async function defaultDiffReviewer(diff, options = {}) {
+  // Never approve a truncated review: the unseen tail is unreviewed.
+  if (String(diff).length > REVIEW_DIFF_MAX_CHARS) {
+    return { approved: false, feedback: `diff_truncated: ${String(diff).length} chars exceeds review cap ${REVIEW_DIFF_MAX_CHARS}; split the change` };
+  }
+  const prompt = `Review only this git diff for security flaws, bugs, and missing tests. Respond strictly as JSON {"approved":boolean,"feedback":"..."}.\n\n${diff}`;
+  if (typeof options.route === 'function') {
+    const res = await options.route(prompt);
+    return parseReviewVerdict(res?.output ?? res);
+  }
   const reviewProviders = PROVIDERS.filter(p => p.name !== 'codex');
   const res = await routeTask(prompt, { providers: reviewProviders });
-  const match = res.output.match(/\{[\s\S]*\}/);
-  if (!match) return { approved: false, feedback: res.output.slice(0, 500) };
+  return parseReviewVerdict(res.output);
+}
+// Strict boolean approval: the string "false" (truthy in JS) and any
+// non-boolean must never approve (external review P0).
+export function parseReviewVerdict(output) {
+  const text = String(output ?? '');
+  const match = text.match(/\{[\s\S]*\}/);
+  if (!match) return { approved: false, feedback: text.slice(0, 500) };
   try {
     const parsed = JSON.parse(match[0]);
-    return { approved: Boolean(parsed.approved), feedback: String(parsed.feedback ?? '') };
+    return { approved: parsed.approved === true, feedback: String(parsed.feedback ?? '') };
   } catch {
-    return { approved: false, feedback: res.output.slice(0, 500) };
+    return { approved: false, feedback: text.slice(0, 500) };
   }
 }
 
@@ -510,10 +558,20 @@ export async function runBuilderReviewer(task, options = {}) {
       if (typeof diff !== 'string' || !diff.trim()) {
         return { approved: false, iterations: iteration, worktree, feedback: 'No diff was produced; review cannot approve an empty change.' };
       }
+      // Persist the work BEFORE the finally-cleanup deletes the
+      // worktree: an approved change must survive as a re-appliable
+      // patch with hash + file list, never a dangling path.
+      const patchPath = options.patchPath ?? `${worktree}.patch`;
+      let exported;
+      try {
+        exported = await exportReviewPatch(diff, patchPath);
+      } catch (err) {
+        return { approved: false, iterations: iteration, worktree, feedback: `patch_export_failed: ${err.message}` };
+      }
       const verdict = await options.review(diff, worktree);
-      if (verdict.approved) return { approved: true, iterations: iteration, worktree };
-      if (iteration === MAX_FIX_ITERATIONS) return { approved: false, iterations: iteration, worktree, feedback: verdict.feedback };
-      await exec('codex', ['exec', `Fix only these review findings:\n${verdict.feedback}`], worktree);
+      if (verdict?.approved === true) return { approved: true, iterations: iteration, worktree, ...exported };
+      if (iteration === MAX_FIX_ITERATIONS) return { approved: false, iterations: iteration, worktree, feedback: verdict?.feedback, ...exported };
+      await exec('codex', ['exec', `Fix only these review findings:\n${verdict?.feedback ?? ''}`], worktree);
     }
     throw new Error('Unreachable review loop state');
   } finally {
