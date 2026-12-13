@@ -461,6 +461,39 @@ function verdictForParsed(value, depth = 0) {
   return null;
 }
 
+// Round16 TAP grammar: a TAP report's verdict is line-anchored
+// (`not ok 1 - desc`, `Bail out! reason`, `# fail 1` summary), none of
+// which any pair/prose rule matched — the errtrigger retry that
+// answered in TAP escaped as success. TODO/SKIP directives are TAP's
+// expected-failure/skipped markers and stay valid; discussion prose
+// mentioning `not ok` mid-line stays valid because the verdict must
+// anchor the line (bare, numbered, or dash/colon-separated).
+function tapFailure(normalized, text) {
+  // Stringified envelopes carry TAP with literal \n escapes; unfold
+  // them so line anchoring still applies (shape must not matter).
+  const unfolded = normalized.replace(/\\r\\n|\\n/g, '\n').replace(/\\t/g, '  ');
+  const lines = unfolded.split(/\r?\n/);
+  const hasTapContext = lines.some(l => /^\s*TAP version \d+\s*$/i.test(l)
+    || /^\s*1\.\.\d+(?:\s+#.*)?\s*$/.test(l)
+    || /^\s*ok(?:\s+\d+)?(?:\s|$)/i.test(l));
+  for (const line of lines) {
+    if (/^\s*bail out!(?:\s.*)?$/i.test(line)) return true;
+    if (/^\s*not[ \t]+ok(?:[ \t]+\d+(?:[ \t].*)?|[ \t]*[-\u2013\u2014:].*|[ \t]*)$/i.test(line)
+      && !/#\s*(?:todo|skip)\b/i.test(line)) return true;
+    // TAP YAML diagnostic block: severity: fail under a TAP report.
+    if (hasTapContext && /^\s*severity:\s*fail(?:ed|ure)?\s*$/i.test(line)) return true;
+  }
+  // Summary diagnostics (`# fail 1`) — scan raw text because
+  // normalizeLines strips the leading `#` as a heading marker.
+  if (/^\s*#\s*fail(?:ed|ures?)?\s+[1-9]\d*\b/im.test(text.replace(/\\n/g, '\n'))) return true;
+  // Zero-plan TAP (1..0, no SKIP directive, no ok lines): no test ran,
+  // so a success claim on it is false (missing-test-file kin).
+  if (hasTapContext
+    && lines.some(l => /^\s*1\.\.0\s*$/.test(l))
+    && !lines.some(l => /^\s*ok(?:\s+\d+)?(?:\s|$)/i.test(l))) return true;
+  return false;
+}
+
 // ---- Main entry ----------------------------------------------------------
 
 export function detectFalseSuccessOutput(output, { mode = null } = {}) {
@@ -529,6 +562,10 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
     || /^the request could not be completed[.!]?$/i.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
+
+  // Round16: TAP failure grammar (not ok / Bail out! / # fail N /
+  // zero-plan) over the whole normalized output, fences included.
+  if (tapFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };
 
   // Structured verdict table over the whole normalized output (fences and
   // embedded envelopes included — shape must not matter, N118/N131).

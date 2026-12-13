@@ -46,6 +46,7 @@ CASES = [
     ("module_not_found_error", "ModuleNotFoundError: No module named requests"),
     ("npm_err", "npm ERR! code ELIFECYCLE"),
     ("panic", "panic: runtime error: index out of range"),
+    ("tap_not_ok", "TAP version 13\n1..1\nnot ok 1 - boom"),
 ]
 
 # Anchors live in src/output-classifier.mjs (OMEGA-15 N131/N132 shared
@@ -68,6 +69,7 @@ MUTATIONS = [
     ("bare_false", "if (parsed === null || parsed === '' || parsed === false) {", "if (parsed === null || parsed === '') {"),
     ("markdown_strip", "s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')", "s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '**$1**')"),
     ("pair_scan", "const pairReason = scanPairs(normalized);", "const pairReason = null;"),
+    ("tap_failure", "if (tapFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };", "if (false) return { invalid: true, reason: 'verdict_failed' };"),
 ]
 
 PROBE = """import { readFile } from 'node:fs/promises';
