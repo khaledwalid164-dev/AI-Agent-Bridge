@@ -1935,6 +1935,30 @@ export async function handleIngress(request, env, ctx = null) {
     }
     return res;
   }
+  if (path.startsWith('/mesh/')) {
+    // Decentralized mesh consensus operator surface: master token only
+    // (N125, like /chat/sync); the DO additionally enforces the
+    // exact-'1' MESH_CONSENSUS_ENABLED gate and per-origin HMAC.
+    if (!['/mesh/envelope', '/mesh/digest', '/mesh/anti-entropy', '/mesh/claim', '/mesh/status'].includes(path)) {
+      return Response.json({ error: 'not_found' }, { status: 404 });
+    }
+    if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });
+    const doState = state();
+    if (typeof doState.fetch !== 'function') return Response.json({ error: 'mesh_unavailable' }, { status: 503 });
+    let raw = null;
+    if (request.method === 'POST') {
+      const parsed = await readJsonBounded(request);
+      if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+      raw = parsed.raw;
+    } else if (request.method !== 'GET') {
+      return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+    }
+    return doState.fetch(new Request(request.url, {
+      method: request.method,
+      headers: { ...proxyHeaders(), ...(raw != null ? { 'content-type': 'application/json' } : {}) },
+      ...(raw != null ? { body: raw } : {}),
+    }));
+  }
   if (path === '/chat/sync') {
     if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
     if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 });

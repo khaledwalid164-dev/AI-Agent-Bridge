@@ -7,6 +7,7 @@ import decentralizedMeshSync from '../migrations/0005-decentralized-mesh-sync.sq
 import clientIntelligenceDb from '../migrations/0006-client-intelligence-db.sql';
 import userInterests from '../migrations/0007-user-interests-and-recommendations.sql';
 import conversationParity from '../migrations/0008-conversation-parity.sql';
+import meshConsensus from '../migrations/0009-mesh-consensus.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
@@ -19,6 +20,7 @@ import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from
 import { installQuotaMeter } from './metering.mjs';
 import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
 import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
+import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEnabled, meshAttributionLabel, meshConsensusStatus, meshContentHash, meshDedupKey, meshDigest, meshParticipants, planMeshRouting, verifyMeshEnvelope } from './mesh-consensus.mjs';
 
 // Migration files in strict numeric order. A test asserts this list
 // matches migrations/ on disk, so adding a file without listing it
@@ -34,8 +36,9 @@ export const MIGRATION_ORDER = [
   '0006-client-intelligence-db.sql',
   '0007-user-interests-and-recommendations.sql',
   '0008-conversation-parity.sql',
+  '0009-mesh-consensus.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -2028,12 +2031,26 @@ export class BridgeState extends OAuthState {
     const internalSecret = this.env.CF_WEBHOOK_SHARED_SECRET;
     const internalAuth = typeof internalSecret === 'string' && internalSecret.trim()
       && timingSafeEqual(authHeader, `Bearer ${internalSecret.trim()}`);
-    if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report'].includes(url.pathname)) {
+    if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report', '/mesh/envelope', '/mesh/digest', '/mesh/anti-entropy', '/mesh/claim', '/mesh/status'].includes(url.pathname)) {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readJsonBody = async () => { try { return JSON.parse(await readBoundedTextBody(request, 32768) || '{}'); } catch { return {}; } }; // round5/6 defense-in-depth cap
       if (url.pathname === '/chat/sync') {
         if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode') }));
         if (request.method === 'POST') return Response.json(this.postLiveChat(await readJsonBody()));
+      }
+      if (url.pathname.startsWith('/mesh/')) {
+        // Decentralized mesh consensus: internal-auth (above) AND
+        // exact-'1' gate; default-off returns 403 and stores nothing.
+        if (!isMeshConsensusEnabled(this.env)) return Response.json({ error: 'mesh_consensus_disabled', ...meshConsensusStatus(this.env) }, { status: 403 });
+        if (url.pathname === '/mesh/status' && request.method === 'GET') return Response.json(meshConsensusStatus(this.env));
+        if (url.pathname === '/mesh/digest' && request.method === 'GET') return Response.json(await this.meshDigestState(url.searchParams.get('correlation_id')));
+        if (url.pathname === '/mesh/envelope' && request.method === 'POST') {
+          const result = await this.ingestMeshEnvelope(await readJsonBody());
+          return Response.json(result, { status: result.ok ? 200 : 400 });
+        }
+        if (url.pathname === '/mesh/anti-entropy' && request.method === 'POST') return Response.json(await this.meshAntiEntropy(await readJsonBody()));
+        if (url.pathname === '/mesh/claim' && request.method === 'POST') return Response.json(this.claimMeshDuty(await readJsonBody()));
+        return new Response('Method not allowed', { status: 405 });
       }
       if (url.pathname === '/provider-health') {
         if (request.method === 'GET') return Response.json(this.getProviderHealthMap());
@@ -2229,6 +2246,98 @@ export class BridgeState extends OAuthState {
     }
     return new Response('Not found', { status: 404 });
   }
+
+  // Decentralized mesh consensus state. Envelopes are verified
+  // (origin HMAC, fail-closed) before storage; dedup_key UNIQUE makes
+  // duplicate votes/claims uncountable; same id with different content
+  // is a conflict, never an overwrite. No central decider: any peer
+  // holding the same signed vote set derives the same decision via
+  // evaluateMeshConsensus; this DO is one replica, not the master.
+  async ingestMeshEnvelope(envelope) {
+    if (!isMeshConsensusEnabled(this.env)) return { ok: false, reason: 'mesh_consensus_disabled' };
+    const verdict = await verifyMeshEnvelope(envelope, this.env);
+    if (!verdict.ok) return { ok: false, reason: verdict.reason };
+    const participants = meshParticipants(this.env);
+    if (!participants.includes(envelope.from)) return { ok: false, reason: 'origin_not_participant' };
+    const hash = await meshContentHash(envelope);
+    const existing = this.ctx.storage.sql.exec('SELECT id, content_hash FROM mesh_envelopes WHERE id=?', envelope.id).toArray()[0];
+    if (existing) {
+      return existing.content_hash === hash
+        ? { ok: true, duplicate: true, id: envelope.id, attribution: meshAttributionLabel(envelope) }
+        : { ok: false, reason: 'id_conflict', id: envelope.id };
+    }
+    const dedupKey = meshDedupKey(envelope);
+    const now = Date.now();
+    const inserted = this.ctx.storage.sql.exec(
+      'INSERT OR IGNORE INTO mesh_envelopes (id, correlation_id, kind, origin, recipient, round, lamport, hop, content_hash, dedup_key, envelope_json, created_at, expires_at, received_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      envelope.id, envelope.correlation_id, envelope.kind, envelope.from, envelope.to ?? null,
+      envelope.round ?? null, Math.trunc(Number(envelope.lamport) || 1), Math.trunc(Number(envelope.hop) || 0),
+      hash, dedupKey, JSON.stringify(envelope), Math.trunc(Number(envelope.created_at)), Math.trunc(Number(envelope.expires_at)), now,
+    );
+    if (!inserted.rowsWritten) return { ok: true, duplicate: true, reason: 'dedup_key', id: envelope.id };
+    this.recordHopTelemetry(envelope.correlation_id, 'mesh_envelope', {
+      agent: envelope.from, status: envelope.kind, source: 'mesh-consensus',
+      extra: { envelope_id: envelope.id, hop: envelope.hop ?? 0, attribution: meshAttributionLabel(envelope) },
+    }, now);
+    const routing = planMeshRouting(envelope, { participants });
+    const decision = envelope.kind === 'vote'
+      ? this.meshConsensusDecision(envelope.correlation_id, envelope.round ?? 1)
+      : null;
+    return { ok: true, duplicate: false, id: envelope.id, attribution: meshAttributionLabel(envelope), routing, decision };
+  }
+
+  meshEnvelopesFor(correlationId = null) {
+    const rows = correlationId
+      ? this.ctx.storage.sql.exec('SELECT envelope_json FROM mesh_envelopes WHERE correlation_id=? ORDER BY lamport, origin, id', String(correlationId).slice(0, 128)).toArray()
+      : this.ctx.storage.sql.exec('SELECT envelope_json FROM mesh_envelopes ORDER BY lamport, origin, id LIMIT 1000').toArray();
+    return rows.map(r => safeJsonParse(r.envelope_json, null)).filter(Boolean);
+  }
+
+  async meshDigestState(correlationId = null) {
+    const envelopes = this.meshEnvelopesFor(correlationId || null);
+    return { ...(await meshDigest(envelopes)), correlation_id: correlationId || null };
+  }
+
+  // Anti-entropy: peer sends its digest ids; we answer what we offer
+  // (envelopes it lacks) and want (ids it has that we lack).
+  async meshAntiEntropy({ ids = [], correlation_id = null } = {}) {
+    const envelopes = this.meshEnvelopesFor(correlation_id || null);
+    const local = await meshDigest(envelopes);
+    const diff = diffDigests(local.ids, Array.isArray(ids) ? ids.slice(0, 1000) : []);
+    const offerSet = new Set(diff.offer);
+    return { ...diff, hash: local.hash, offer_envelopes: envelopes.filter(e => offerSet.has(e.id)) };
+  }
+
+  claimMeshDuty({ correlation_id, agent, duty = 'relay' } = {}) {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const claims = this.ctx.storage.sql.exec(
+        'SELECT agent, duty, claimed_at, expires_at FROM mesh_claims WHERE correlation_id=? AND duty=?',
+        String(correlation_id ?? ''), String(duty ?? 'relay'),
+      ).toArray();
+      const decision = decideMeshClaim({ correlationId: correlation_id, agent, duty, claims, nowMs: now });
+      if (decision.action === 'claim') {
+        this.ctx.storage.sql.exec(
+          'INSERT INTO mesh_claims (correlation_id, duty, agent, claimed_at, expires_at) VALUES (?,?,?,?,?) ON CONFLICT(correlation_id, duty) DO UPDATE SET agent=excluded.agent, claimed_at=excluded.claimed_at, expires_at=excluded.expires_at',
+          correlation_id, duty, agent, decision.claimed_at, decision.expires_at,
+        );
+        this.recordHopTelemetry(correlation_id, 'mesh_claim', {
+          agent, status: decision.reason, source: 'mesh-consensus', extra: { duty },
+        }, now);
+      }
+      return decision;
+    });
+  }
+
+  meshConsensusDecision(correlationId, round = 1) {
+    const participants = meshParticipants(this.env);
+    const envelopes = this.meshEnvelopesFor(correlationId);
+    const { evaluation, duplicates, decided } = evaluateMeshConsensus({
+      envelopes, participants, correlationId, round: Math.trunc(Number(round) || 1),
+    });
+    return { correlation_id: correlationId, round, participants, decided, evaluation, duplicates };
+  }
+
 
   postLiveChat({ id, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
     const safe = [String(id || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];

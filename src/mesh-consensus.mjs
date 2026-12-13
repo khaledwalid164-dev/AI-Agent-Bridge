@@ -1,0 +1,329 @@
+// Decentralized mesh consensus: no central bottleneck, no master node.
+//
+// Every participant (muse/instinct/dot/chatgpt) is a peer. A question,
+// claim, vote, dissent or digest travels as a signed immutable envelope
+// that any peer may relay; correctness never depends on one relayer:
+//
+//  - Direct routing first: an envelope addressed to a peer goes over
+//    that peer's own direct channels (registry channels, e.g.
+//    muse: telegram/slack/whatsapp). Broadcast goes direct to every
+//    enabled peer. Only peers unreachable directly are reached by
+//    gossip relay through another peer (max 3 hops).
+//  - Gossip / anti-entropy: peers exchange digests (sorted envelope
+//    ids + SHA-256). diffDigests says exactly what to offer/want, so a
+//    partitioned peer converges after heal without a coordinator.
+//    Same id + different content hash = conflict, quarantined, never
+//    silently merged.
+//  - Claim / dedup: relay duty and answering duty are claimed per
+//    correlation_id with a TTL; first live claim wins, an expired
+//    claim may be taken over, and a duplicate (same dedup key) is
+//    dropped. One signed vote per agent per correlation+round: the
+//    first valid vote wins, later ones are duplicates, not edits.
+//  - Signed attribution: each envelope is HMAC-SHA256 signed with the
+//    ORIGIN agent's own secret (env names only below; values never
+//    logged/returned). Verification is fail-closed: unknown agent,
+//    missing secret, bad signature, tampered payload, expired or
+//    over-hop envelope all reject. The human label is derived from
+//    the verified `from`, never from payload text, so a body claiming
+//    another author cannot impersonate it.
+//  - Consensus: signed votes feed the existing deterministic
+//    evaluateMultiConsensus (majority > half, dissent shown, numeric
+//    conflict blocks agreement). No majority = no fabricated answer.
+//  - Ordering: Lamport clock + (lamport, from, id) total order;
+//    `supersedes` links a revision to the envelope it replaces and
+//    kind='dissent' is preserved, never overwritten.
+//
+// Fail-closed gates, exact '1' only, all default-off:
+// MESH_CONSENSUS_ENABLED AND each participant's existing consensus
+// gates (see dual-consensus.mjs). Nothing here deploys, enables, or
+// spends: relay plans are data for the caller, $0 channels only.
+
+import { canonicalJsonStringify, hmacSha256Hex, timingSafeEqual } from './security.mjs';
+import {
+  CONSENSUS_AGENTS, consensusDisplayName, consensusParticipants,
+  evaluateMultiConsensus, parseConsensusVote,
+} from './dual-consensus.mjs';
+
+export const MESH_CONSENSUS_GATE_ENV = 'MESH_CONSENSUS_ENABLED';
+export const MESH_ENVELOPE_VERSION = 1;
+export const MESH_MAX_HOPS = 3;
+export const MESH_CLAIM_TTL_MS = 120_000;
+export const MESH_ENVELOPE_TTL_MS = 15 * 60_000;
+export const MESH_KINDS = Object.freeze(['question', 'claim', 'vote', 'dissent', 'digest', 'relay']);
+
+// Direct channels mirror registry/agents.json trio entries. A peer is
+// reachable "directly" on any of these; gossip relay is the fallback
+// path, never the default, so no single intermediary is load-bearing.
+export const MESH_PEERS = Object.freeze({
+  muse: Object.freeze({ agent: 'muse', directChannels: Object.freeze(['telegram', 'slack', 'whatsapp']), signingSecretEnv: 'MESH_MUSE_SIGNING_SECRET' }),
+  instinct: Object.freeze({ agent: 'instinct', directChannels: Object.freeze(['telegram', 'slack']), signingSecretEnv: 'MESH_INSTINCT_SIGNING_SECRET' }),
+  dot: Object.freeze({ agent: 'dot', directChannels: Object.freeze(['telegram', 'notion']), signingSecretEnv: 'MESH_DOT_SIGNING_SECRET' }),
+  chatgpt: Object.freeze({ agent: 'chatgpt', directChannels: Object.freeze(['notion']), signingSecretEnv: 'MESH_CHATGPT_SIGNING_SECRET' }),
+});
+
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/;
+
+export function isMeshConsensusEnabled(env) {
+  if (!env || typeof env !== 'object') return false;
+  return env[MESH_CONSENSUS_GATE_ENV] === '1' && consensusParticipants(env).length >= 2;
+}
+
+// Participants for mesh consensus under current gates ([] when off).
+export function meshParticipants(env) {
+  return isMeshConsensusEnabled(env) ? consensusParticipants(env) : [];
+}
+
+// Names/booleans only — never secret values.
+export function meshConsensusStatus(env) {
+  const participants = meshParticipants(env);
+  return {
+    enabled: participants.length >= 2,
+    gate_env: MESH_CONSENSUS_GATE_ENV,
+    participants,
+    peers: CONSENSUS_AGENTS.map(agent => ({
+      agent,
+      direct_channels: [...MESH_PEERS[agent].directChannels],
+      signing_secret_env: MESH_PEERS[agent].signingSecretEnv,
+      signing_configured: typeof env?.[MESH_PEERS[agent].signingSecretEnv] === 'string'
+        && env[MESH_PEERS[agent].signingSecretEnv].trim().length > 0,
+    })),
+    max_hops: MESH_MAX_HOPS,
+  };
+}
+
+// ---- Lamport clock -------------------------------------------------
+export function lamportTick(local, observed = null) {
+  const base = Math.max(0, Math.trunc(Number(local) || 0));
+  const seen = observed == null ? 0 : Math.max(0, Math.trunc(Number(observed) || 0));
+  return Math.max(base, seen) + 1;
+}
+
+export function compareEnvelopes(a, b) {
+  if (a.lamport !== b.lamport) return a.lamport - b.lamport;
+  if (a.from !== b.from) return a.from < b.from ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+// ---- Envelope construction / signing -------------------------------
+// The signed body excludes `signature` and `hop`/`relayed_by`: relays
+// may increment hop and append themselves without invalidating the
+// origin signature (attribution stays with the originator).
+export function meshSigningPayload(envelope) {
+  const { signature, hop, relayed_by, ...body } = envelope ?? {};
+  return `mesh-v${MESH_ENVELOPE_VERSION}.${canonicalJsonStringify(body)}`;
+}
+
+export async function meshContentHash(envelope) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(meshSigningPayload(envelope)));
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function signingSecretFor(agent, env) {
+  const name = MESH_PEERS[agent]?.signingSecretEnv;
+  const value = name && typeof env?.[name] === 'string' ? env[name].trim() : '';
+  return value || null;
+}
+
+export async function buildMeshEnvelope({
+  id, correlationId, kind, from, to = null, payload = {}, lamport = 1,
+  supersedes = null, round = null, nowMs = Date.now(), env = {},
+} = {}) {
+  if (!MESH_PEERS[from]) throw new Error(`unknown mesh peer: ${from}`);
+  if (!MESH_KINDS.includes(kind)) throw new Error(`unknown mesh kind: ${kind}`);
+  if (to != null && !MESH_PEERS[to]) throw new Error(`unknown mesh recipient: ${to}`);
+  if (to === from) throw new Error('mesh envelope cannot be addressed to its origin');
+  const corr = String(correlationId ?? '');
+  if (!SAFE_ID.test(corr)) throw new Error('invalid correlation_id');
+  const envelopeId = id ?? `mesh:${corr}:${from}:${kind}:${lamport}`;
+  if (!SAFE_ID.test(String(envelopeId))) throw new Error('invalid envelope id');
+  if (supersedes != null && !SAFE_ID.test(String(supersedes))) throw new Error('invalid supersedes');
+  const secret = signingSecretFor(from, env);
+  if (!secret) throw new Error(`${MESH_PEERS[from].signingSecretEnv} is not configured`);
+  const envelope = {
+    v: MESH_ENVELOPE_VERSION,
+    id: String(envelopeId),
+    correlation_id: corr,
+    kind,
+    from,
+    to: to ?? null,
+    lamport: Math.max(1, Math.trunc(Number(lamport) || 1)),
+    hop: 0,
+    max_hops: MESH_MAX_HOPS,
+    relayed_by: [],
+    supersedes: supersedes ?? null,
+    round: round == null ? null : Math.trunc(Number(round)),
+    payload: payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {},
+    created_at: Math.trunc(nowMs),
+    expires_at: Math.trunc(nowMs) + MESH_ENVELOPE_TTL_MS,
+  };
+  envelope.signature = `sha256=${await hmacSha256Hex(secret, meshSigningPayload(envelope))}`;
+  return envelope;
+}
+
+// Relay copy: hop+1, relayer appended, origin signature untouched.
+// Returns null when the hop budget is exhausted (flood stop).
+export function relayMeshEnvelope(envelope, relayer) {
+  if (!envelope || !MESH_PEERS[relayer]) return null;
+  if (relayer === envelope.from || (envelope.relayed_by ?? []).includes(relayer)) return null;
+  const hop = Math.trunc(Number(envelope.hop) || 0) + 1;
+  if (hop > Math.min(MESH_MAX_HOPS, Math.trunc(Number(envelope.max_hops) || MESH_MAX_HOPS))) return null;
+  return { ...envelope, hop, relayed_by: [...(envelope.relayed_by ?? []), relayer] };
+}
+
+// Fail-closed verification. Returns { ok, reason } — reason is a code,
+// never secret material.
+export async function verifyMeshEnvelope(envelope, env = {}, { nowMs = Date.now() } = {}) {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return { ok: false, reason: 'not_an_envelope' };
+  if (envelope.v !== MESH_ENVELOPE_VERSION) return { ok: false, reason: 'bad_version' };
+  if (!MESH_PEERS[envelope.from]) return { ok: false, reason: 'unknown_origin' };
+  if (envelope.to != null && !MESH_PEERS[envelope.to]) return { ok: false, reason: 'unknown_recipient' };
+  if (!MESH_KINDS.includes(envelope.kind)) return { ok: false, reason: 'unknown_kind' };
+  if (!SAFE_ID.test(String(envelope.id ?? '')) || !SAFE_ID.test(String(envelope.correlation_id ?? ''))) {
+    return { ok: false, reason: 'bad_id' };
+  }
+  const hop = Math.trunc(Number(envelope.hop) || 0);
+  const maxHops = Math.trunc(Number(envelope.max_hops) || 0);
+  if (hop < 0 || maxHops < 1 || maxHops > MESH_MAX_HOPS || hop > maxHops) return { ok: false, reason: 'hop_budget' };
+  if (!Number.isFinite(Number(envelope.expires_at)) || Number(envelope.expires_at) <= nowMs) {
+    return { ok: false, reason: 'expired' };
+  }
+  if (!Number.isFinite(Number(envelope.created_at)) || Number(envelope.created_at) > nowMs + 300_000) {
+    return { ok: false, reason: 'future_dated' };
+  }
+  const secret = signingSecretFor(envelope.from, env);
+  if (!secret) return { ok: false, reason: 'signing_secret_not_configured' };
+  const expected = `sha256=${await hmacSha256Hex(secret, meshSigningPayload(envelope))}`;
+  if (!timingSafeEqual(expected, String(envelope.signature ?? ''))) return { ok: false, reason: 'bad_signature' };
+  return { ok: true, reason: 'verified' };
+}
+
+// Human attribution from the VERIFIED origin only. The fingerprint is
+// the first 8 hex of the signature — enough to correlate, useless as
+// a credential.
+export function meshAttributionLabel(envelope) {
+  const from = consensusDisplayName(envelope?.from);
+  const to = envelope?.to ? consensusDisplayName(envelope.to) : 'all peers';
+  const fp = String(envelope?.signature ?? '').replace(/^sha256=/, '').slice(0, 8);
+  return `[${from} → ${to}] mesh:${envelope?.kind ?? '?'} ${envelope?.correlation_id ?? '?'} sig=${fp}`;
+}
+
+// ---- Direct routing + gossip planning ------------------------------
+// availability: { agent: { direct: bool, seen: [envelopeIds] } }.
+// Direct first; a peer that is not directly reachable gets a gossip
+// relay via the first reachable peer that has not seen the envelope;
+// peers that already saw it, the origin, and non-recipients of a
+// directed envelope are skipped with an explicit reason.
+export function planMeshRouting(envelope, { participants = [], availability = {} } = {}) {
+  const targets = envelope.to ? [envelope.to] : participants.filter(a => a !== envelope.from);
+  const plan = [];
+  for (const agent of targets) {
+    const peer = availability[agent] ?? {};
+    const seen = new Set(peer.seen ?? []);
+    if (agent === envelope.from) { plan.push({ agent, action: 'skip', reason: 'origin' }); continue; }
+    if (seen.has(envelope.id)) { plan.push({ agent, action: 'skip', reason: 'already_seen' }); continue; }
+    if (peer.direct !== false) {
+      plan.push({ agent, action: 'direct', channels: [...(MESH_PEERS[agent]?.directChannels ?? [])] });
+      continue;
+    }
+    const via = participants.find(a => a !== agent && a !== envelope.from
+      && availability[a]?.direct !== false);
+    const relay = via ? relayMeshEnvelope(envelope, via) : null;
+    if (relay) plan.push({ agent, action: 'gossip', via: relay.relayed_by[relay.relayed_by.length - 1], hop: relay.hop });
+    else plan.push({ agent, action: 'skip', reason: 'hop_budget_exhausted' });
+  }
+  return plan;
+}
+
+// ---- Claim / dedup ---------------------------------------------------
+// Pure decision over existing claims for one correlation_id.
+// claims: [{ agent, duty, claimed_at, expires_at }] in arrival order.
+export function decideMeshClaim({ correlationId, agent, duty = 'relay', claims = [], nowMs = Date.now(), ttlMs = MESH_CLAIM_TTL_MS } = {}) {
+  if (!MESH_PEERS[agent] || !SAFE_ID.test(String(correlationId ?? ''))) {
+    return { action: 'reject', reason: 'unknown_agent_or_correlation' };
+  }
+  const live = claims.filter(c => c && c.duty === duty && Number(c.expires_at) > nowMs);
+  const own = live.find(c => c.agent === agent);
+  if (own) return { action: 'duplicate', reason: 'own_live_claim', holder: agent, expires_at: own.expires_at };
+  const holder = live[0];
+  if (holder) return { action: 'stand_down', reason: 'peer_claimed_first', holder: holder.agent, expires_at: holder.expires_at };
+  const expired = claims.some(c => c && c.duty === duty && Number(c.expires_at) <= nowMs);
+  return {
+    action: 'claim', reason: expired ? 'takeover_after_expiry' : 'first_claim',
+    holder: agent, claimed_at: nowMs, expires_at: nowMs + ttlMs,
+    dedup_key: `${correlationId}+${agent}+${duty}`,
+  };
+}
+
+export function meshDedupKey(envelope) {
+  return envelope?.kind === 'vote'
+    ? `${envelope.correlation_id}+${envelope.from}+vote+r${envelope.round ?? 1}`
+    : `${envelope?.correlation_id}+${envelope?.from}+${envelope?.kind}`;
+}
+
+// ---- Anti-entropy ----------------------------------------------------
+// Digest = sorted ids + SHA-256 over them. Two peers with equal
+// digest hashes hold the same set; otherwise diffDigests names the
+// exact ids to offer (I have, you lack) and want (you have, I lack).
+export async function meshDigest(envelopes = []) {
+  const ids = [...new Set(envelopes.map(e => String(e?.id ?? '')).filter(Boolean))].sort();
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ids.join('\n')));
+  const hash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  return { count: ids.length, ids, hash };
+}
+
+export function diffDigests(localIds = [], remoteIds = []) {
+  const local = new Set(localIds.map(String));
+  const remote = new Set(remoteIds.map(String));
+  return {
+    offer: [...local].filter(id => !remote.has(id)).sort(),
+    want: [...remote].filter(id => !local.has(id)).sort(),
+    in_sync: local.size === remote.size && [...local].every(id => remote.has(id)),
+  };
+}
+
+// Merge two envelope sets (partition heal). Dedup by id; same id with
+// different content hash is a conflict — kept out of `merged` and
+// reported, never silently picked. Result is Lamport-ordered.
+export async function mergeMeshEnvelopes(local = [], remote = []) {
+  const byId = new Map();
+  const conflicts = [];
+  for (const envelope of [...local, ...remote]) {
+    if (!envelope?.id) continue;
+    const hash = await meshContentHash(envelope);
+    const existing = byId.get(envelope.id);
+    if (!existing) { byId.set(envelope.id, { envelope, hash }); continue; }
+    if (existing.hash !== hash) {
+      conflicts.push({ id: envelope.id, local_hash: existing.hash.slice(0, 16), remote_hash: hash.slice(0, 16) });
+      byId.delete(envelope.id);
+    }
+  }
+  const conflictIds = new Set(conflicts.map(c => c.id));
+  const merged = [...byId.values()].map(v => v.envelope)
+    .filter(e => !conflictIds.has(e.id))
+    .sort(compareEnvelopes);
+  return { merged, conflicts };
+}
+
+// ---- Consensus over signed mesh votes --------------------------------
+// votes: verified vote envelopes for one correlation_id+round (caller
+// verifies signatures first; unverified input must never reach here).
+// First vote per agent wins; duplicates and non-participants are
+// reported, not counted. Majority/dissent reuse dual-consensus rules.
+export function evaluateMeshConsensus({ envelopes = [], participants = [], correlationId, round = 1 } = {}) {
+  const votes = {};
+  const duplicates = [];
+  const ignored = [];
+  const ordered = [...envelopes].sort(compareEnvelopes);
+  for (const envelope of ordered) {
+    if (envelope.kind !== 'vote' || envelope.correlation_id !== correlationId
+      || Math.trunc(Number(envelope.round ?? 1)) !== round) { ignored.push(envelope.id); continue; }
+    if (!participants.includes(envelope.from)) { ignored.push(envelope.id); continue; }
+    if (votes[envelope.from]) { duplicates.push(envelope.id); continue; }
+    const output = typeof envelope.payload?.output === 'string'
+      ? envelope.payload.output
+      : JSON.stringify(envelope.payload ?? {});
+    votes[envelope.from] = parseConsensusVote(output);
+  }
+  const evaluation = evaluateMultiConsensus(votes, participants);
+  return { votes, evaluation, duplicates, ignored, decided: evaluation.agreed };
+}
