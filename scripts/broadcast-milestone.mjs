@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assertPublicUrl, redactSensitiveText } from '../src/security.mjs';
+import { assertPublicUrl, readBoundedJsonBody, redactSensitiveText } from '../src/security.mjs'; // round14 capped upstream bodies
 import { atomicWriteAndRename, postLiveChatMessage, withFileMutex } from './agent-live-sync.mjs';
 import { readVaultSecrets } from './lib/vault-secret.mjs';
 
@@ -222,7 +222,7 @@ async function postSlackMilestone({ token, channelId, text, fetchImpl }) {
     redirect: 'manual',
     signal: AbortSignal.timeout(10_000),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await readBoundedJsonBody(res, 262144).catch(() => ({}));
   if (!res.ok || data?.ok === false) {
     return { ok: false, status: res.status, error: data?.error || `http_${res.status}` };
   }
@@ -240,7 +240,7 @@ async function createNotionPageInDb({ token, dbId, payloads, harness, fetchImpl 
   if (!dbRes.ok) {
     return { ok: false, database_id: dbId, status: dbRes.status, error: `db_lookup_http_${dbRes.status}` };
   }
-  const dbJson = await dbRes.json().catch(() => ({}));
+  const dbJson = await readBoundedJsonBody(dbRes, 262144).catch(() => ({}));
   const props = dbJson?.properties && typeof dbJson.properties === 'object' ? dbJson.properties : {};
   let titleKey = 'Name';
   let dateKey = null;
@@ -280,7 +280,7 @@ async function createNotionPageInDb({ token, dbId, payloads, harness, fetchImpl 
     redirect: 'manual',
     signal: AbortSignal.timeout(10_000),
   });
-  const pageData = await pageRes.json().catch(() => ({}));
+  const pageData = await readBoundedJsonBody(pageRes, 262144).catch(() => ({}));
   if (!pageRes.ok) {
     return { ok: false, database_id: dbId, status: pageRes.status, error: pageData?.message || `page_create_http_${pageRes.status}` };
   }
@@ -317,7 +317,7 @@ async function postGithubMilestone({ token, repo, payloads, issueNumber = null, 
     const listUrl = assertPublicUrl(`https://api.github.com/repos/${repo}/issues?state=open&per_page=20`);
     const listRes = await fetchImpl(listUrl, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     if (listRes.ok) {
-      const issues = await listRes.json().catch(() => []);
+      const issues = await readBoundedJsonBody(listRes, 262144).catch(() => []);
       if (Array.isArray(issues)) {
         const ledger = issues.find(item => !item.pull_request && /Milestone Ledger/i.test(String(item.title || '')));
         if (ledger?.number) targetIssue = ledger.number;
@@ -334,7 +334,7 @@ async function postGithubMilestone({ token, repo, payloads, issueNumber = null, 
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
-    const data = await res.json().catch(() => ({}));
+    const data = await readBoundedJsonBody(res, 262144).catch(() => ({}));
     return res.ok
       ? { ok: true, mode: 'comment', issue_number: targetIssue, comment_id: data?.id || null }
       : { ok: false, status: res.status, error: data?.message || `github_http_${res.status}` };
@@ -348,7 +348,7 @@ async function postGithubMilestone({ token, repo, payloads, issueNumber = null, 
     redirect: 'manual',
     signal: AbortSignal.timeout(10_000),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await readBoundedJsonBody(res, 262144).catch(() => ({}));
   return res.ok
     ? { ok: true, mode: 'issue', issue_number: data?.number || null }
     : { ok: false, status: res.status, error: data?.message || `github_http_${res.status}` };
@@ -366,7 +366,7 @@ async function postLinearMilestone({ token, payloads, issueId = null, fetchImpl 
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
-    const json = await res.json().catch(() => ({}));
+    const json = await readBoundedJsonBody(res, 262144).catch(() => ({}));
     return { ok: res.ok && !json?.errors?.length, status: res.status, data: json?.data, errors: json?.errors };
   };
 

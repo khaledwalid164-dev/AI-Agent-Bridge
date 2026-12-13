@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
 import { spawnSync } from 'node:child_process';
 import { access, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -90,7 +91,7 @@ async function probeBridgeDaemonStatus() {
       signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) return { ok: false, reason: `mcp_http_${response.status}` };
-    const rpc = await response.json();
+    const rpc = await readBoundedJsonBody(response, 262144) /* round14 was unbounded */;
     const text = rpc?.result?.content?.find(item => item?.type === 'text')?.text;
     const status = typeof text === 'string' ? JSON.parse(text) : null;
     const normalizedStatus = normalizeBridgeDaemonStatus(status);
@@ -105,10 +106,10 @@ async function probeHttp(pathname) {
     const response = await fetch(`https://ai-agent-bridge.khaledwalid164.workers.dev${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
     if (!response.ok) return { ok: false, status: response.status };
     if (pathname === '/health') {
-      const body = await response.json();
+      const body = await readBoundedJsonBody(response, 262144) /* round14 was unbounded */;
       return { ok: body?.ok === true && body?.budget === '$0', status: response.status };
     }
-    const body = await response.json();
+    const body = await readBoundedJsonBody(response, 262144) /* round14 was unbounded */;
     return { ok: pathname.endsWith('agent-card.json') ? body?.name === 'AI-Agent-Bridge' : true, status: response.status };
   } catch { return { ok: false, status: 'offline' }; }
 }

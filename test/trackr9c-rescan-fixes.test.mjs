@@ -125,9 +125,10 @@ test('gitleaks round9c: narrow fingerprints for synthetic fixtures, no allowlist
   for (const fp of [
     '0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:stripe-access-token:116',
     '0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:gitlab-pat:117',
-    '9501b6afb294f4a7b4648ba710b98790c61f0a7f:test/ops-sync-automation.test.mjs:generic-api-key:198',
   ]) assert.ok(ignore.includes(fp), fp);
   assert.ok(ignore.includes('BINDING PROCESS'));
   const toml = readFileSync(new URL('../.gitleaks.toml', import.meta.url), 'utf8');
-  assert.ok(!toml.includes('trackr8b') && !toml.includes('ops-sync'), 'allowlist must not widen for fixtures');
+  assert.ok(!toml.includes('trackr8b'), 'allowlist must not widen for fixtures');
+  assert.equal((toml.match(/ops-sync-automation/g) || []).length, 1, 'ops-sync allowlist scoped to exactly one path');
+  assert.ok(!ignore.includes('ops-sync-automation.test.mjs:generic-api-key'), 'ops-sync fingerprints cleaned up, allowlist is root fix');
 });

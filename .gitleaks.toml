@@ -10,3 +10,8 @@ regexes = ['ghp_1234567890abcdef1234567890abcdef1234']
 description = "Synthetic identifier empty_error_field asserted in the N131 documentation test; a test fixture, not a credential"
 paths = ['^test/omega15-security-wave\.test\.mjs$']
 regexes = ['empty_error_field']
+
+[[allowlists]]
+description = "Synthetic redaction-fixture dummy value in ops-sync test only; exact dummy substring, single file, split/join-constructed fixture, not a credential. Replaces per-commit fingerprint chasing: every commit touching the fixture re-attributes the generic-api-key finding."
+paths = ['^test/ops-sync-automation\.test\.mjs$']
+regexes = ['1234567890abcdef']

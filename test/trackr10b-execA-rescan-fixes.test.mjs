@@ -134,7 +134,9 @@ test('gitleaks round10: narrow fingerprints for synthetic fixtures only, no allo
   const ignore = readFileSync(new URL('../.gitleaksignore', import.meta.url), 'utf8');
   assert.ok(ignore.includes('0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:stripe-access-token:116'));
   assert.ok(ignore.includes('0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:gitlab-pat:117'));
-  assert.ok(ignore.includes('9501b6afb294f4a7b4648ba710b98790c61f0a7f:test/ops-sync-automation.test.mjs:generic-api-key:198'));
+  assert.ok(!ignore.includes('ops-sync-automation.test.mjs:generic-api-key'), 'ops-sync fingerprints cleaned up');
   const toml = readFileSync(new URL('../.gitleaks.toml', import.meta.url), 'utf8');
-  assert.equal((toml.match(/\[\[allowlists\]\]/g) || []).length, 2);
+  assert.equal((toml.match(/\[\[allowlists\]\]/g) || []).length, 3);
+  assert.ok(toml.includes("paths = ['^test/ops-sync-automation\\.test\\.mjs$']"), 'ops-sync allowlist path-scoped to one file');
+  assert.ok(toml.includes("regexes = ['1234567890abcdef']"), 'ops-sync allowlist exact dummy value only');
 });

@@ -135,10 +135,10 @@ test('gitleaks round13w: narrow fingerprint parity, c4105375 attribution, no all
   const fps = fn => readFileSync(new URL(`../${fn}`, import.meta.url), 'utf8')
     .split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).sort();
   assert.deepEqual(fps('.gitleaksignore'), fps('.betterleaksignore'));
-  assert.ok(fps('.gitleaksignore').includes(
-    'c41053758d087e89d821cad428f940086dd4140f:test/ops-sync-automation.test.mjs:generic-api-key:198'));
+  assert.ok(!fps('.gitleaksignore').some(fp => fp.includes('ops-sync-automation')), 'ops-sync fingerprints cleaned up');
   const toml = readFileSync(new URL('../.gitleaks.toml', import.meta.url), 'utf8');
-  assert.ok(!toml.includes('ops-sync'), 'allowlist must not widen for the fixture');
+  assert.equal((toml.match(/ops-sync-automation/g) || []).length, 1, 'ops-sync allowlist scoped to exactly one path');
+  assert.ok(toml.includes("regexes = ['1234567890abcdef']"), 'exact dummy value only');
   const fixtureSrc = readFileSync(new URL('./ops-sync-automation.test.mjs', import.meta.url), 'utf8');
   assert.ok(fixtureSrc.includes("['lin', 'api',"), 'fixture stays split/join-constructed');
 });

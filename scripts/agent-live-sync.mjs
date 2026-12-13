@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readVaultSecret } from './lib/vault-secret.mjs';
+import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped remote body
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1347,7 +1348,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         signal: AbortSignal.timeout(3000),
       });
       if (res?.ok) {
-        const data = await res.json().catch(() => null);
+        const data = await readBoundedJsonBody(res, 262144).catch(() => null); // round14 was unbounded
         const remoteList = Array.isArray(data) ? data : (Array.isArray(data?.messages) ? data.messages : []);
         let maxSeq = Number.isFinite(data?.last_seq) ? data.last_seq : (Number.isFinite(data?.seq) ? data.seq : -1);
 

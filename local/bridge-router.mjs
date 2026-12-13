@@ -7,6 +7,7 @@ import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './li
 import { sanitizeProviderError } from './lib/resilience.mjs';
 import { routeTask, runParallelResearch, runAutonomousPipeline } from '../scripts/bridge-router.mjs';
 import { readVaultSecrets } from '../scripts/lib/vault-secret.mjs';
+import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped provider body
 
 export { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS };
 export const semaphore = new ProviderSemaphore();
@@ -49,7 +50,7 @@ export async function runHttpFallback(task, { provider, env = process.env, fetch
     redirect: 'manual',
   });
   if (!response.ok) throw new Error(`${provider} HTTP ${response.status}`);
-  const data = await response.json();
+  const data = await readBoundedJsonBody(response, 1024 * 1024); // round14 was unbounded response.json()
   const output = data?.choices?.[0]?.message?.content;
   if (typeof output !== 'string' || !output.trim()) throw new Error(`${provider} returned no text`);
   return { status: 'succeeded', provider, output };

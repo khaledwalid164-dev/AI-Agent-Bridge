@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assertPublicUrl } from '../src/security.mjs';
+import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
@@ -55,7 +55,7 @@ export async function forwardOutlookAlert(payload, { secret, request = fetch, no
   const signed = signOutlookAlert(payload, secret, now);
   const response = await request(safeEndpoint, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`Outlook webhook HTTP ${response.status}`);
-  const result = await response.json();
+  const result = await readBoundedJsonBody(response, 262144); // round14 was unbounded
   return { http_status: response.status, deduped: result.deduped === true };
 }
 

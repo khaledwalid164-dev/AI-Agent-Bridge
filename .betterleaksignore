@@ -6,13 +6,11 @@
 # Synthetic redaction fixtures in round8b history (unit test only)
 0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:stripe-access-token:116
 0fc5a2119e117d05a3d1dd67dc65abe396c2eb3c:test/trackr8b-rescan-fixes.test.mjs:gitlab-pat:117
-# Synthetic redaction fixture in PR #136 history (unit test only)
-9501b6afb294f4a7b4648ba710b98790c61f0a7f:test/ops-sync-automation.test.mjs:generic-api-key:198
-# Round13w parity: narrow fingerprints unioned across .gitleaksignore/.betterleaksignore;
-# c4105375 is Instinct local-scan attribution of the same synthetic ops-sync fixture
-# (line 198, split/join-constructed, no live secret). Never widen allowlists for fixtures.
+# Synthetic ops-sync redaction fixture: covered by narrow path+exact-dummy
+# allowlist in .gitleaks.toml (root fix); per-commit fingerprints removed.
+# Round13w parity: narrow fingerprints unioned across .gitleaksignore/.betterleaksignore.
+# Never widen allowlists beyond a single exact path + exact dummy value.
 5a8920337ab288cf51678237d6cf89c427c2daa3:.agents/skills/workers-best-practices/references/configuration.md:generic-api-key:82
 669f30a7709401f189c17f5dc3083d5e3df6a8a3:.agents/skills/workers-best-practices/references/configuration.md:generic-api-key:82
 8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:126
 8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:151
-c41053758d087e89d821cad428f940086dd4140f:test/ops-sync-automation.test.mjs:generic-api-key:198

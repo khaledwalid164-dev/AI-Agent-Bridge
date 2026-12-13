@@ -104,6 +104,19 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\batlasv1\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Terraform Cloud
     .replace(/\blin_oauth_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w Linear OAuth
     .replace(/\bnrjs-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round13w New Relic browser
+    .replace(/\bE21AA[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round14 PayPal access token
+    .replace(/\btgp_v1_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round14 Together
+    .replace(/\bcreem_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round14 Creem
+    .replace(/\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}\b/g, '[TOKEN_REDACTED]') // round14 Discord bot token shape
+    .replace(/\bsb_publishable_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round14d Supabase publishable
+    .replace(/\b(?:sk|pk|rk)_(?:proj|car)_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round14d sk_proj_/Cartesia sk_car_
+    .replace(/\b(?:rpa|vck|dtn)_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round14d RunPod/Vercel/Daytona
+    .replace(/\bKGAT_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round14d Kaggle
+    .replace(/\b(?:ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|ASCA)[0-9A-Z]{16}\b/g, '[AWS_KEY_REDACTED]') // round14d AWS access-key prefixes beyond AKIA/ASIA
+    .replace(/\baccess_token\$(?:production|sandbox)\$[A-Za-z0-9_-]{8,}\$[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round14d PayPal/Braintree
+    .replace(/\bTEST-\d{8,}-[A-Za-z0-9-]{16,}\b/g, '[TOKEN_REDACTED]') // round14d MercadoPago test token
+    .replace(/\bAC[0-9a-f]{32}\b/g, '[TOKEN_REDACTED]') // round14d Twilio account SID shape
+    .replace(/\b[0-9a-f]{32}-us\d{1,2}\b/g, '[API_KEY_REDACTED]') // round14d Mailchimp
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
     .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
