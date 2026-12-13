@@ -79,10 +79,11 @@ jobs:
           # F5: one canary file per rule, asserted separately, so a single
           # broken rule cannot be masked by the other still triggering.
           printf '%s%s\n' 'ghp_' '1234567890abcdef1234567890abcdef1234' > /tmp/gitleaks-canary-github.txt
-          printf '%s%s\n' 'AKIA' 'IOSFODNN7EXAMPLE' > /tmp/gitleaks-canary-aws.txt
+          # Use a synthetic ID: the default AWS rule excludes IDs ending in EXAMPLE.
+          printf '%s%s\n' 'AKIA' 'AABCD2EFG3HIJ4KL' > /tmp/gitleaks-canary-aws.txt
           for canary in github aws; do
             set +e
-            /tmp/gitleaks detect --no-git --source "/tmp/gitleaks-canary-${canary}.txt" --no-banner
+            /tmp/gitleaks detect --no-git --source "/tmp/gitleaks-canary-${canary}.txt" --no-banner --redact
             CANARY_CODE=$?
             set -e
             rm -f "/tmp/gitleaks-canary-${canary}.txt"
