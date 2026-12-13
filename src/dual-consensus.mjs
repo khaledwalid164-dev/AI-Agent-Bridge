@@ -26,6 +26,7 @@
 // participant completes handoffs as itself (provider === target_agent).
 
 import { isTelegramAgentEnabled } from './telegram-agents.mjs';
+import { labelAgentReply } from './telegram-agents.mjs';
 
 export const DUAL_CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct']);
 export const CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
@@ -305,10 +306,10 @@ export function consensusFinalText({ votes, museVote, instinctVote, evaluation, 
   const dissent = evaluation?.dissent ?? [];
   const notVoted = [...(evaluation?.failed ?? []), ...(evaluation?.pending ?? [])];
   return [
-    winner.answer,
+    labelAgentReply(winnerAgent, winner.answer),
     '',
     `— ${namesOf(majority)} متفقين (أغلبية ${majority.length}/${participants.length}، جولة ${round}، تشابه ${Math.round((evaluation.similarity ?? 0) * 100)}٪).`,
-    ...dissent.flatMap(a => ['', `رأي مخالف — ${consensusDisplayName(a)}:\n${byAgent[a].answer}`]),
+    ...dissent.flatMap(a => ['', `رأي مخالف — ${consensusDisplayName(a)}:\n${labelAgentReply(a, byAgent[a].answer)}`]),
     ...(notVoted.length ? [`لسه مصوّتش/مكمّلش وقت القرار: ${namesOf(notVoted)}.`] : []),
     ...(uncertainties.length ? [`نقاط عدم يقين: ${uncertainties.join('؛ ')}`] : []),
   ].join('\n');
@@ -320,7 +321,7 @@ export function consensusDisagreementText({ votes, museVote, instinctVote, evalu
   const failed = participants.filter(a => byAgent[a] && !byAgent[a].ok);
   return [
     `${namesOf(participants)} اختلفوا بعد جولتين ومفيش أغلبية، فمش هخترع اتفاق مش موجود:`,
-    ...okAgents.flatMap(a => ['', `رأي ${consensusDisplayName(a)}:\n${byAgent[a].answer}`]),
+    ...okAgents.flatMap(a => ['', `رأي ${consensusDisplayName(a)}:\n${labelAgentReply(a, byAgent[a].answer)}`]),
     ...(failed.length ? ['', `مكمّلش: ${namesOf(failed)}.`] : []),
     '',
     `سبب عدم الاتفاق: ${evaluation.reason}. اختار أو اسأل سؤال أوضح وأعيد المحاولة.`,
@@ -331,7 +332,7 @@ export function consensusSingleAgentText({ agent, vote, failedAgent, failedAgent
   const others = failedAgents ?? (failedAgent ? [failedAgent] : participants.filter(a => a !== agent));
   const kind = participants.length === 2 ? 'ثنائي' : 'جماعي';
   return [
-    vote.answer,
+    labelAgentReply(agent, vote.answer),
     '',
     `— رد ${consensusDisplayName(agent)} بس: ${namesOf(others)} مكمّلش، فده مش اتفاق ${kind} ومش متتحقق منه من الباقيين.`,
   ].join('\n');

@@ -4,6 +4,7 @@ import { agentMeshRoutingStatus } from './agent-mesh-routing.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
+import { resolvePurposeToken } from './scoped-tokens.mjs';
 import { recommendModelForUser, renderClientAnalyticsReport } from './client-intelligence.mjs';
 import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
 
@@ -18,8 +19,9 @@ async function callBridgeState(env, path, init = {}) {
   const state = namespace.getByName('project');
   if (!state || typeof state.fetch !== 'function') throw new Error('BridgeState analytics endpoint is unavailable');
   const headers = new Headers(init.headers ?? {});
-  // N110: internal DO calls carry only the shared secret, never master.
-  const internalToken = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim()) || '';
+  // N110 + scoped tokens: internal DO calls carry only the
+  // internal-do purpose token (legacy shared until issued), never master.
+  const internalToken = resolvePurposeToken(env, 'internal-do').token;
   if (internalToken) headers.set('authorization', `Bearer ${internalToken}`);
   const response = await state.fetch(new Request(`https://bridge-state${path}`, {
     ...init,

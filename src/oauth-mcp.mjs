@@ -1,4 +1,5 @@
 import { assertPublicUrl, readBoundedTextBody, timingSafeEqual } from './security.mjs';
+import { verifyPurposeToken } from './scoped-tokens.mjs';
 
 const enc = new TextEncoder();
 const CODE_TTL_MS = 180 * 1000;
@@ -387,13 +388,23 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   }
   const token = auth.slice(7).trim();
   if (!token) return { authorized: false };
-  // F1: the daemon shared secret is not a control credential. It keeps
-  // MCP read/write (dispatch, email lease, chat) but bridge:control is
-  // reserved for the master token or an OAuth-allowlisted scope. Static
-  // is checked first so even if both secrets were set to the same value
-  // the reduced scope wins.
-  if (env.CF_WEBHOOK_SHARED_SECRET && timingSafeEqual(token, env.CF_WEBHOOK_SHARED_SECRET)) {
-    return { authorized: true, method: 'static', scope: 'mcp:read mcp:write', actor: 'daemon' };
+  // F1 + scoped tokens: static MCP credentials are the daemon and
+  // internal-mcp purpose tokens (legacy shared secret only until
+  // either purpose token is issued, and never under
+  // SCOPED_TOKENS_STRICT=1). They keep MCP read/write (dispatch,
+  // email lease, chat) but bridge:control is reserved for the master
+  // token or an OAuth-allowlisted scope. Static is checked first so
+  // even if values collided the reduced scope wins — and a purpose
+  // token colliding with another surface fails closed entirely.
+  const anyMcpPurposeIssued = ['BRIDGE_DAEMON_TOKEN', 'BRIDGE_INTERNAL_MCP_TOKEN']
+    .some(name => typeof env[name] === 'string' && env[name].trim());
+  for (const purpose of ['daemon', 'internal-mcp']) {
+    const verdict = verifyPurposeToken(env, purpose, token);
+    // Once either MCP purpose token exists, the legacy shared secret
+    // no longer enters MCP through the other purpose's fallback.
+    if (verdict.authorized && !(anyMcpPurposeIssued && verdict.source === 'legacy-shared')) {
+      return { authorized: true, method: 'static', scope: verdict.scope, actor: verdict.actor, purpose, source: verdict.source };
+    }
   }
   const masterToken = typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '';
   if (masterToken && timingSafeEqual(token, masterToken)) {

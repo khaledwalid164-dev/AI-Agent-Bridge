@@ -20,6 +20,7 @@ import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from
 import { installQuotaMeter } from './metering.mjs';
 import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
 import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
+import { verifyBearerPurpose } from './scoped-tokens.mjs';
 import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEnabled, meshAttributionLabel, meshConsensusStatus, meshContentHash, meshDedupKey, meshDigest, meshParticipants, planMeshRouting, verifyMeshEnvelope } from './mesh-consensus.mjs';
 
 // Migration files in strict numeric order. A test asserts this list
@@ -2026,11 +2027,11 @@ export class BridgeState extends OAuthState {
   async fetch(request) {
     const url = new URL(request.url);
     const authHeader = request.headers.get('authorization') || '';
-    // N110: one secret per surface — DO internal auth accepts ONLY the
-    // shared secret, never BRIDGE_MASTER_TOKEN.
-    const internalSecret = this.env.CF_WEBHOOK_SHARED_SECRET;
-    const internalAuth = typeof internalSecret === 'string' && internalSecret.trim()
-      && timingSafeEqual(authHeader, `Bearer ${internalSecret.trim()}`);
+    // N110 + scoped tokens: DO internal auth accepts ONLY the
+    // internal-do purpose token (legacy shared secret until
+    // BRIDGE_INTERNAL_DO_TOKEN is issued; never under
+    // SCOPED_TOKENS_STRICT=1), never master/daemon tokens.
+    const internalAuth = verifyBearerPurpose(this.env, 'internal-do', authHeader).authorized;
     if (['/chat/sync', '/provider-health', '/clients/profile', '/clients/plans', '/analytics/report', '/mesh/envelope', '/mesh/digest', '/mesh/anti-entropy', '/mesh/claim', '/mesh/status'].includes(url.pathname)) {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readJsonBody = async () => { try { return JSON.parse(await readBoundedTextBody(request, 32768) || '{}'); } catch { return {}; } }; // round5/6 defense-in-depth cap

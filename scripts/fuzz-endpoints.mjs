@@ -8,7 +8,7 @@ const routes = [
   '/mcp', '/a2a', '/inbox', '/email/route', '/email/release', '/webhooks/slack',
   '/webhooks/email', '/webhooks/notion', '/webhooks/linear', '/webhooks/telegram',
   '/analytics/users', '/analytics/users/u-1',
-  '/jobs/claim-next', '/jobs/complete', '/jobs/cloud-callback', '/oauth/register',
+  '/jobs/claim-next', '/jobs/complete', '/jobs/cloud-callback', '/mesh/relay', '/oauth/register',
   '/oauth/token', '/oauth/revoke', '/admin/audits', '/admin/purge-jobs',
 ];
 const bodies = [

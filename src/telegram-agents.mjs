@@ -95,6 +95,7 @@ export function parseTelegramBothCommand(text) {
 export const AUTHOR_DISPLAY_NAMES = Object.freeze({
   muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT',
 });
+export const AUTHOR_AGENTS = Object.freeze(Object.keys(AUTHOR_DISPLAY_NAMES));
 
 export function agentAuthorTag(agent) {
   const name = AUTHOR_DISPLAY_NAMES[agent];

@@ -2,6 +2,7 @@ import { classifyTaskRoute, executeLlmMeshCascade } from './llm-mesh.mjs';
 import { scheduleCloudExecutionIfEligible as scheduleCloudExecution } from './mcp.mjs';
 import { readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { envSecrets } from './reply-delivery.mjs';
+import { verifyPurposeToken } from './scoped-tokens.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
@@ -12,9 +13,7 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   // secret is never an external API credential. A dedicated
   // OPENCLAW_API_TOKEN, when configured, is the only accepted token;
   // otherwise the master token alone (existing clients), never dual.
-  const dedicated = typeof env.OPENCLAW_API_TOKEN === 'string' ? env.OPENCLAW_API_TOKEN.trim() : '';
-  const accepted = dedicated || (typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '');
-  if (!accepted || !timingSafeEqual(token, accepted)) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
+  if (!verifyPurposeToken(env, 'openclaw', token).authorized) return json({ error: { message: 'Unauthorized', type: 'authentication_error' } }, 401);
   // N149: bound body/messages, role allowlist, mode allowlist.
   let raw;
   try { raw = await readBoundedTextBody(request, 65536); } catch (err) { if (err?.code === 'PAYLOAD_TOO_LARGE') return json({ error: { message: 'Payload too large', type: 'invalid_request_error' } }, 413); raw = ''; }

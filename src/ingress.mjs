@@ -7,11 +7,12 @@ import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './opencl
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
-import { BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
+import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
-import { authorizePurpose } from './scoped-tokens.mjs';
+import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
+import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
@@ -37,7 +38,14 @@ const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 function getWebhookHmacSecret(env) {
   const hmac = typeof env.CF_HMAC_SECRET === 'string' ? env.CF_HMAC_SECRET.trim() : '';
   const daemon = typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' ? env.CF_WEBHOOK_SHARED_SECRET.trim() : '';
-  return hmac && daemon && !timingSafeEqual(hmac, daemon) ? hmac : null;
+  if (!hmac || !daemon || timingSafeEqual(hmac, daemon)) return null;
+  // Scoped tokens: the HMAC surface secret must also differ from every
+  // configured per-purpose token, or one value unlocks two surfaces.
+  for (const spec of Object.values(PURPOSE_TOKENS)) {
+    const value = typeof env[spec.envName] === 'string' ? env[spec.envName].trim() : '';
+    if (value && timingSafeEqual(hmac, value)) return null;
+  }
+  return hmac;
 }
 
 function authMisconfiguredResponse() {
@@ -89,8 +97,10 @@ function isEmailSenderAuthorized(payload, env) {
 }
 
 function doProxyHeader(env) {
-  // N110: internal DO calls carry only the shared secret, never master.
-  const token = (typeof env?.CF_WEBHOOK_SHARED_SECRET === 'string' && env.CF_WEBHOOK_SHARED_SECRET.trim()) || '';
+  // N110 + scoped tokens: internal DO calls carry only the
+  // internal-do purpose token (legacy shared secret until
+  // BRIDGE_INTERNAL_DO_TOKEN is issued), never master/daemon tokens.
+  const { token } = resolvePurposeToken(env, 'internal-do');
   return token ? { authorization: `Bearer ${token}` } : {};
 }
 
@@ -1916,7 +1926,7 @@ export async function handleIngress(request, env, ctx = null) {
   // internalAuth) and is never an external API credential. Internal
   // MCP/DO calls bypass ingress entirely (callBridgeState/proxyHeaders
   // carry the shared secret straight to the DO), so they are unaffected.
-  const masterAuthorized = () => Boolean(typeof env.BRIDGE_MASTER_TOKEN === 'string' && env.BRIDGE_MASTER_TOKEN.trim() && timingSafeEqual(request.headers.get('authorization') || '', `Bearer ${env.BRIDGE_MASTER_TOKEN.trim()}`));
+  const masterAuthorized = () => verifyBearerPurpose(env, 'operator', request.headers.get('authorization') || '').authorized;
   const proxyHeaders = () => doProxyHeader(env);
 
   if (path === '/v1/chat/completions') {
@@ -1934,6 +1944,52 @@ export async function handleIngress(request, env, ctx = null) {
       }
     }
     return res;
+  }
+  if (path === '/mesh/relay') {
+    // Decentralized mesh protocol decision endpoint (gate default-off,
+    // exact '1'). Stateless by design: peers own their seen-sets and
+    // relay claims and present them bounded; this route validates +
+    // signature-verifies the envelope and returns the relay decision.
+    // It dispatches nothing and sends nothing externally.
+    if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    if (!isMeshProtocolEnabled(env)) return Response.json({ error: 'mesh_protocol_disabled' }, { status: 403 });
+    const relayAuth = verifyBearerPurpose(env, 'mesh-relay', request.headers.get('authorization') || '');
+    if (relayAuth.reason === 'purpose_unconfigured' || relayAuth.reason === 'purpose_token_not_distinct') return authMisconfiguredResponse();
+    if (!relayAuth.authorized) return new Response('Unauthorized', { status: 401 });
+    const parsed = await readJsonBounded(request);
+    if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+    const envelope = parsed.data?.envelope;
+    const check = validateMeshEnvelope(envelope);
+    if (!check.ok) return Response.json({ error: 'invalid_mesh_envelope', issues: check.issues }, { status: 400 });
+    const authorEnvName = MESH_AUTHOR_TOKEN_ENV[envelope.author];
+    const authorToken = typeof env[authorEnvName] === 'string' ? env[authorEnvName].trim() : '';
+    const relayToken = resolvePurposeToken(env, 'mesh-relay').token;
+    if (authorToken && timingSafeEqual(authorToken, relayToken)) return authMisconfiguredResponse();
+    const verified = await verifyMeshEnvelope(envelope, () => authorToken || relayToken);
+    if (!verified.ok) return Response.json({ error: 'mesh_signature_invalid', issues: verified.issues }, { status: 401 });
+    const seenIds = Array.isArray(parsed.data?.seen_ids)
+      ? parsed.data.seen_ids.filter(v => typeof v === 'string' && v.length <= 400).slice(0, 1000) : [];
+    const seen = createMeshSeenSet(1000);
+    for (const key of seenIds) seen.add(key);
+    const claims = Array.isArray(parsed.data?.claims)
+      ? parsed.data.claims.filter(c => c && typeof c === 'object'
+        && typeof c.correlation_id === 'string' && typeof c.agent === 'string'
+        && typeof c.expires_at === 'number').slice(0, 64) : [];
+    const decision = decideMeshRelay({ envelope, seen, self: 'bridge-relay', claims });
+    const digest = await meshDigest([...seenIds, ...(decision.dedup_key ? [decision.dedup_key] : [])]);
+    return Response.json({
+      accepted: decision.action !== 'drop_invalid',
+      action: decision.action,
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      ...(decision.claimed_by ? { claimed_by: decision.claimed_by } : {}),
+      ...(decision.takeover_from ? { takeover_from: decision.takeover_from } : {}),
+      dedup_key: decision.dedup_key,
+      author_attribution: authorToken ? 'per-author-token' : 'mesh-membership-only',
+      ...(decision.action === 'deliver_and_relay'
+        ? { relay_to: selectRelayPeers({ envelope }), relay_envelope: decision.relay_envelope, claim: decision.claim }
+        : {}),
+      digest: { count: digest.count, hash: digest.hash },
+    });
   }
   if (path.startsWith('/mesh/')) {
     // Decentralized mesh consensus operator surface: master token only
@@ -2177,7 +2233,7 @@ export async function handleIngress(request, env, ctx = null) {
       // full status is MCP bridge_status (bridge:control).
       const full = await state().status();
       const { control_mode, daemons_connected, jobs, dead_letter, health } = full;
-      return Response.json({ control_mode, daemons_connected, jobs, dead_letter, ...(health ? { health } : {}), ...(workerVersion ? { worker_version: workerVersion } : {}) });
+      return Response.json({ control_mode, daemons_connected, jobs, dead_letter, purpose_tokens: purposeTokenStatus(env), mesh_protocol_enabled: isMeshProtocolEnabled(env), ...(health ? { health } : {}), ...(workerVersion ? { worker_version: workerVersion } : {}) });
     }
     // N121: unauthenticated /status exposes nothing beyond liveness
     // (also avoids a 500-row analytics scan per anonymous poll).
@@ -2408,8 +2464,8 @@ export async function handleIngress(request, env, ctx = null) {
     const rawSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
     // Author-labelled replies: known trio/quad authors are tagged from
     // the job/provider identity; unknown providers stay untagged.
-    const resultSummary = /^telegram:/i.test(result.reply_target ?? '')
-      ? labelAgentReply(result.target_agent ?? body.provider, rawSummary)
+    const resultSummary = result.reply_target && AUTHOR_AGENTS.includes(result.target_agent)
+      ? labelAgentReply(result.target_agent, rawSummary)
       : rawSummary;
     const replyStatus = await deliverReplyTarget({
       env,
@@ -2531,7 +2587,7 @@ export async function handleIngress(request, env, ctx = null) {
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
     const rawResultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
-    const resultSummary = isHandoff && /^telegram:/i.test(result.reply_target ?? '')
+    const resultSummary = isHandoff && AUTHOR_AGENTS.includes(jobRow.target_agent) && result.reply_target
       ? labelAgentReply(jobRow.target_agent, rawResultSummary)
       : rawResultSummary;
     const replyStatus = await deliverReplyTarget({

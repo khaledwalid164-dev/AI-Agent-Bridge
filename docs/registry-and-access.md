@@ -68,5 +68,9 @@ not an archive.
   configured, only it authorizes that purpose and the shared secret
   is rejected there; unset keeps legacy behaviour, so Khaled issues
   values and flips each purpose independently — no code change then.
-  Internal DO/MCP plumbing still uses the shared secret until a
-  later internal-token split.
+  Internal split landed in the mesh union: `BRIDGE_INTERNAL_DO_TOKEN`
+  (Worker→DO), `BRIDGE_INTERNAL_MCP_TOKEN` (static MCP),
+  `BRIDGE_MESH_RELAY_TOKEN` (`/mesh/relay`), plus distinctness
+  fail-closed, `SCOPED_TOKENS_STRICT=1` legacy kill-switch, and
+  author-labelled replies on every channel. Full table + mesh
+  protocol: `docs/scoped-tokens-and-mesh.md`.
