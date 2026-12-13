@@ -647,7 +647,7 @@ test('P2 #16: /webhooks/telegram awaits durable intake before returning 200 and 
     new Request('https://bridge.test/webhooks/telegram', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'tg-secret' },
-      body: JSON.stringify({ update_id: 9001, message: { message_id: 11, chat: { id: 100 }, from: { id: 1 }, text: 'hello' } }),
+      body: JSON.stringify({ update_id: 9001, message: { message_id: 11, chat: { id: 100 }, from: { id: 1 }, text: 'hello, run the durable intake check' } }),
     }),
     envOk,
     { waitUntil: p => bgPromises.push(p) },
@@ -679,7 +679,7 @@ test('P2 #16: /webhooks/telegram awaits durable intake before returning 200 and 
     new Request('https://bridge.test/webhooks/telegram', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'tg-secret' },
-      body: JSON.stringify({ update_id: 9002, message: { message_id: 12, chat: { id: 100 }, from: { id: 1 }, text: 'hello' } }),
+      body: JSON.stringify({ update_id: 9002, message: { message_id: 12, chat: { id: 100 }, from: { id: 1 }, text: 'hello, run the durable intake check' } }),
     }),
     envFail,
     { waitUntil: p => bgPromises.push(p) },

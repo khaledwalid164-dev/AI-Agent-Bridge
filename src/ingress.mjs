@@ -10,6 +10,7 @@ import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, parseTelegramAgentCommand, parseTelegramAgentsCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 import { DUAL_CONSENSUS_AGENTS, buildConsensusTask, consensusJobId, isDualConsensusEnabled, parseConsensusJobId, parseDualConsensusCommand } from './dual-consensus.mjs';
+import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
@@ -1492,6 +1493,34 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     await callDoAnalytics(env, doState, '/analytics/preferences', 'POST', { user_id: userId, channel: 'telegram', mute: topic });
     await sendTelegramReply(env, chatId, `Muted topic: "${topic}". Use /recommend to see updated suggestions.`, message.message_thread_id);
     return;
+  }
+
+  // Tier-0 deterministic fast-path (greeting, /help, /agents, status,
+  // time): whole-message exact matches only, text-only. Owner-allowlist
+  // gate FIRST — a non-owner candidate is audited as denied and falls
+  // through to normal dispatch unchanged with zero fast-path info leak
+  // (/agents non-owner keeps the owner-only refusal below). Owner
+  // Tier-0 replies are the bridge itself (no muse/instinct/dot
+  // impersonation, no tools/actions/secrets), create no dispatch job,
+  // and every decision emits a telegram_fast_path audit event (intent
+  // + decision only, never message text). Anything else escalates.
+  const fastPath = media.type === 'text' ? classifyTelegramFastPath(text) : null;
+  if (fastPath) {
+    const auditFastPath = async decision => {
+      await doState.recordHopTelemetry?.(eventId, 'telegram_fast_path', {
+        agent: 'bridge', status: decision, source: 'telegram',
+        extra: { intent: fastPath.intent, decision, owner: isOwner },
+      });
+    };
+    if (!isOwner) {
+      await auditFastPath('denied_non_owner');
+    } else {
+      typingHeartbeat?.stop();
+      await auditFastPath('handled');
+      await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+      await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser }), message.message_thread_id);
+      return;
+    }
   }
 
   // Direct agent routing (/muse /instinct /dot, @agent, /agents):

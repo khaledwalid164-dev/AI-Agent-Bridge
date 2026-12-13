@@ -203,7 +203,7 @@ test('P0 #1: explicit fallback boolean preserved across email, MCP, Telegram, re
     // Telegram interactive chat explicitly stores fallback: true
     const tgRes = await rig.postJson('/webhooks/telegram', {
       update_id: 7001,
-      message: { message_id: 1, chat: { id: 901 }, from: { id: 901 }, text: 'hello' },
+      message: { message_id: 1, chat: { id: 901 }, from: { id: 901 }, text: 'hello, run the interactive chat check' },
     }, { 'x-telegram-bot-api-secret-token': 'tg-sec' });
     assert.equal(tgRes.status, 200);
     const tgRow = JSON.parse(rig.db.prepare('SELECT decision_json FROM jobs WHERE idempotency_key=?').get('tg-7001').decision_json);

@@ -19,6 +19,24 @@ No live claim is made.
   the handoff task; raw bytes never enter the job payload. A bare
   `/muse` caption means "analyze the attached media".
 
+## Tier-0 deterministic fast-path (owner-only, code-only)
+
+Whole-message exact matches only, answered inside the Worker/bridge
+itself with no dispatch job, no tools/actions, and no secret names or
+values: greeting (EN/AR), `/help`, `/agents`, `status`/`/status`, and
+`time`/`/time` (Cairo + UTC). The owner-allowlist gate runs FIRST: a
+non-owner candidate is audited `denied_non_owner` and falls through to
+normal dispatch (or the `/agents` owner-only refusal) with zero
+fast-path info leak. Every decision emits a `telegram_fast_path`
+audit event (intent + decision only, never message text). Replies
+identify as the bridge itself — never impersonating Muse, Instinct,
+or dot. Anything else, including a complex question containing a
+greeting/help word, a slash command with args, or a media caption,
+escalates to normal dispatch unchanged. Named-agent gates and
+media/link rules (19.5MiB direct, 19.5-100MiB queued reference,
+>100MiB refused) are untouched. Proof:
+`test/telegram-fast-path.test.mjs`. Not live until a re-pinned deploy.
+
 ## Enable gates (fail-closed, exact `1`)
 
 | Agent | Gate | Optional TTL var |
