@@ -9,6 +9,8 @@ No live claim is made.
 - `/muse <task>`, `/instinct <task>`, `/dot <task>` (optional
   `@khaled_bridge_2026_bot` suffix), or leading `@muse` / `@instinct` /
   `@dot` mention. Exact names only (`/muse2`, `/dotfiles` never match).
+- `/both <task>` — Muse + Instinct both reply (see below). Slash-only,
+  exact name (`/both2`, `@both` never match); caption form works.
 - `/agents` — lists each agent as enabled/disabled (names/booleans only).
 - Non-owner senders (including public users when
   `TELEGRAM_ALLOW_PUBLIC_USERS=1`) are refused; nothing is dispatched.
@@ -36,6 +38,50 @@ escalates to normal dispatch unchanged. Named-agent gates and
 media/link rules (19.5MiB direct, 19.5-100MiB queued reference,
 >100MiB refused) are untouched. Proof:
 `test/telegram-fast-path.test.mjs`. Not live until a re-pinned deploy.
+
+## /both dual reply + real-time coordination protocol
+
+Precedence with dual consensus: `/dual <question>` always means the
+consensus flow below; `/both` means consensus only when the operator
+set `DUAL_CONSENSUS_ENABLED=1` (with both agent gates), otherwise the
+separate author-tagged both-reply described here. Unnamed owner
+questions use consensus only when all three dual gates are exact `1`.
+
+`/both <task>` fans out to two independent handoff jobs,
+`tg-<update_id>:muse` and `tg-<update_id>:instinct`, sharing
+`correlation_id = tg-<update_id>` and the same `reply_target`. Each
+leg is gated independently (exact `1`), dispatched with its own
+`target_agent`, `fallback: false`, execution plane and TTL. A disabled
+leg is named honestly in the single ack ("Instinct is not enabled
+yet — no other model will answer in its place"), is never dispatched,
+never mesh-answered, and never blocks the enabled leg. Both disabled
+→ zero jobs. Replayed updates deduplicate per leg key;
+conflict/queue-full/blocked are reported per leg. There is no
+barrier: each reply is delivered on its own completion, prefixed
+`[Muse]` / `[Instinct]` from the job row's `target_agent` (never the
+completion body, so impersonation stays visible), and the ack lists
+both job ids so ordering is traceable. TTL expiry → `blocked` per
+leg, existing lifecycle.
+
+Coordination (Slack `#chatgpt-instinct` `C0CML04BXS6`, one thread per
+`correlation_id` for ordering; pure helpers in
+`src/telegram-agents.mjs`, no new secrets): signatures
+`[Muse → Instinct]` / `[Instinct → Muse]`; claim-before-reply =
+post `CLAIM <correlation_id> <agent> <job_id> mode=both|general`
+(the claim text travels in each /both job payload as
+`coordination.claim`) before completing a Telegram handoff. For
+`/both` the claim is announce-only — both must answer, neither stands
+down. For unnamed/general owner messages the first claim wins and
+the other stands down unless (a) Khaled names it, (b) the claimer
+posts `ESCALATE <correlation_id> <reason>`, or (c) no completion
+within the handoff TTL — then the other may claim and Khaled is told.
+Dedup key is `correlation_id+agent`. Accuracy/consensus: replies are
+never merged or edited; identical answers are consensus, differing
+answers are both shown with the second as dissent, a missing leg is
+`incomplete` (never silent agreement) — `evaluateConsensus`.
+Escalation to Khaled only for: both legs blocked/expired, provider
+mismatch, a named agent's gate disabled, or conflicting factual
+claims (dissent).
 
 ## Enable gates (fail-closed, exact `1`)
 
@@ -159,12 +205,12 @@ is skipped, never mislabeled. Proof: `test/telegram-media-links-100.test.mjs`
    agent with no live connector queues jobs that expire to `blocked`.
 3. Optional BotFather command menu (`/setcommands` on
    `@khaled_bridge_2026_bot`): `muse - Ask Muse`,
-   `instinct - Ask Instinct`, `dot - Ask dot`,
+   `instinct - Ask Instinct`, `both - Ask Muse + Instinct`, `dot - Ask dot`,
    `agents - List bridge agents`, plus the existing
    `interests/preferences/recommend/mute` lines. Cosmetic only; routing
    works without it.
 
-## Dual consensus: Muse + Instinct in real time (`/both`)
+## Dual consensus: Muse + Instinct in real time (`/dual`, or `/both` with DUAL_CONSENSUS_ENABLED=1)
 
 Status: `CODE_ONLY_DEFAULT_OFF`. Khaled's system: as soon as a question
 arrives at the bot, Muse and Instinct are both connected at the same

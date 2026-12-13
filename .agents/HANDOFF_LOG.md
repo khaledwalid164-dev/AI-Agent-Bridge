@@ -325,3 +325,6 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T05:10:39.320Z] (cli) branch `main`: modified .github/workflows/cloud-agent-runner.yml, deploy/cloud-runner-contract.mjs, docs/CLAIMS.md, scripts/mutation-test.py, src/antigravity-adapter.mjs (+9 more).
 - [2026-12-13T17:35:39.702Z] (cli) branch `detached`: modified deploy/cloud-runner-contract.mjs, docs/CLAIMS.md, docs/OSS-PATTERN-ADOPTION.md, scripts/mutation-test.py, src/antigravity-adapter.mjs (+14 more).
 - [2026-12-13T17:38:08.332Z] (muse) branch `detached`: modified deploy/cloud-runner-contract.mjs, docs/CLAIMS.md, docs/OSS-PATTERN-ADOPTION.md, scripts/mutation-test.py, src/antigravity-adapter.mjs (+16 more).
+- [2026-12-13T17:54:38.481Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
+- [2026-12-13T18:00:39.485Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
+- [2026-12-13T18:01:57.003Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.

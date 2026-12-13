@@ -7,7 +7,7 @@ import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './opencl
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
-import { TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, parseTelegramAgentCommand, parseTelegramAgentsCommand, telegramAgentStatus } from './telegram-agents.mjs';
+import { BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 import { DUAL_CONSENSUS_AGENTS, buildConsensusTask, consensusJobId, isDualConsensusEnabled, parseConsensusJobId, parseDualConsensusCommand } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
@@ -1523,23 +1523,30 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
   }
 
-  // Direct agent routing (/muse /instinct /dot, @agent, /agents):
-  // owner-allowlist only, exact-'1' enable gates, fallback:false
-  // mandatory — a disabled/empty/non-owner command replies honestly
-  // and never dispatches or substitutes a mesh answer.
-  const dualCommand = parseDualConsensusCommand(text);
-  const agentCommand = dualCommand ? null : parseTelegramAgentCommand(text);
+  // Direct agent routing (/muse /instinct /dot, @agent, /agents),
+  // /both dual reply (Muse+Instinct fan-out, per-leg honesty) and
+  // dual consensus: owner-allowlist only, exact-'1' gates per leg,
+  // fallback:false mandatory. Precedence: /dual always means
+  // consensus; /both means consensus only when the operator set
+  // DUAL_CONSENSUS_ENABLED=1, otherwise both agents reply separately
+  // author-tagged and a disabled leg never blocks the enabled leg.
+  const dualRaw = parseDualConsensusCommand(text);
+  const isDualWord = /^\/dual(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(String(text ?? '').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').trimStart());
+  const dualCommand = dualRaw && (isDualWord || env.DUAL_CONSENSUS_ENABLED === '1') ? dualRaw : null;
+  const bothCommand = dualCommand ? null : parseTelegramBothCommand(text);
+  const agentCommand = (dualCommand || bothCommand) ? null : parseTelegramAgentCommand(text);
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text);
-  if (agentsCommand || agentCommand || dualCommand) {
+  if (agentsCommand || agentCommand || bothCommand || dualCommand) {
     typingHeartbeat?.stop();
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text: '', event_id: eventId });
     if (!isOwner) {
-      await sendTelegramReply(env, chatId, 'Named agents (/muse, /instinct, /dot) are owner-only. No task was dispatched.', message.message_thread_id);
+      await sendTelegramReply(env, chatId, 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.', message.message_thread_id);
       return;
     }
     if (agentsCommand) {
       const lines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
-      lines.push(`/both Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
+      lines.push(`/both Muse+Instinct: ${BOTH_AGENTS.map(a => `${TELEGRAM_AGENTS[a].displayName} ${isTelegramAgentEnabled(a, env) ? 'enabled' : 'disabled'}`).join(', ')}`);
+      lines.push(`/dual Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
       await sendTelegramReply(env, chatId, `Bridge agents:\n${lines.join('\n')}`, message.message_thread_id);
       return;
     }
@@ -1549,7 +1556,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
         return;
       }
       if (!dualCommand.task && media.type === 'text') {
-        await sendTelegramReply(env, chatId, 'Usage: /both <question>', message.message_thread_id);
+        await sendTelegramReply(env, chatId, 'Usage: /dual <question>', message.message_thread_id);
         return;
       }
       const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}) : { media };
@@ -1564,19 +1571,21 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await sendTelegramReply(env, chatId, 'Muse وInstinct بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…', message.message_thread_id);
       return;
     }
-    const { agent, task: agentTask } = agentCommand;
-    const entry = TELEGRAM_AGENTS[agent];
-    if (!isTelegramAgentEnabled(agent, env)) {
+    const targets = bothCommand ? [...BOTH_AGENTS] : [agentCommand.agent];
+    const agentTask = bothCommand ? bothCommand.task : agentCommand.task;
+    if (!bothCommand && !isTelegramAgentEnabled(targets[0], env)) {
+      const entry = TELEGRAM_AGENTS[targets[0]];
       await sendTelegramReply(env, chatId, `${entry.displayName} is not enabled yet — operator must deploy and set ${entry.enableEnv}=1. No task was dispatched and no other model will answer in its place.`, message.message_thread_id);
       return;
     }
     if (!agentTask && media.type === 'text') {
-      await sendTelegramReply(env, chatId, `Usage: /${entry.command} <task>`, message.message_thread_id);
+      await sendTelegramReply(env, chatId, bothCommand ? 'Usage: /both <task>' : `Usage: /${TELEGRAM_AGENTS[targets[0]].command} <task>`, message.message_thread_id);
       return;
     }
-    // Media caption + links bind to the named agent: derived media
+    // Media caption + links bind to the named agent(s): derived media
     // text / explicit unreadable marker / link excerpts travel with
     // the handoff task (raw bytes never enter the job payload).
+    // Processed once, shared by both /both legs.
     const agentUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
     const agentLinks = agentTask ? await extractTelegramUrlExcerpts(agentTask, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], agentTask, message.from ?? {}) : [];
     const agentFullTask = [
@@ -1589,22 +1598,37 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ...agentLinks.map(item => item.text),
     ].filter(Boolean).join('\n\n');
     const agentReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-    const dispatchedAgent = await doState.dispatchEvent(
-      eventId,
-      'telegram',
-      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: agentUnderstood.media_queue_entry } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) },
-      { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget },
-      { executionPlane: `${agent}-connector` },
-    );
-    const ack = dispatchedAgent?.queue_full
-      ? `Queue is full — your task was NOT queued for ${entry.displayName}. Please try again later.`
-      : dispatchedAgent?.blocked
-        ? `Bridge is not accepting tasks right now — your task was NOT queued for ${entry.displayName}.`
-        : dispatchedAgent?.conflict
-          ? `A conflicting task with this id already exists — nothing new was queued for ${entry.displayName}.`
-          : dispatchedAgent?.deduplicated
-            ? `Already queued for ${entry.displayName} (job ${eventId}); duplicate ignored.`
-            : `Queued for ${entry.displayName} (job ${eventId}). ${entry.displayName} replies here on completion; if it does not complete within the handoff TTL the job is marked blocked — it is never answered by another model.`;
+    const ackLines = [];
+    for (const agent of targets) {
+      const entry = TELEGRAM_AGENTS[agent];
+      if (!isTelegramAgentEnabled(agent, env)) {
+        ackLines.push(`${entry.displayName} is not enabled yet (${entry.enableEnv} must be exact 1 after deploy) — no task was dispatched for ${entry.displayName} and no other model will answer in its place.`);
+        continue;
+      }
+      const jobKey = bothCommand ? `${eventId}:${agent}` : eventId;
+      const coordination = bothCommand
+        ? { mode: 'both', correlation_id: eventId, peers: [...BOTH_AGENTS], claim: formatCoordinationClaim({ agent, correlationId: eventId, jobId: jobKey, mode: 'both' }), dedup_key: `${eventId}+${agent}` }
+        : { mode: 'single', correlation_id: eventId, dedup_key: `${eventId}+${agent}` };
+      const dispatchedAgent = await doState.dispatchEvent(
+        jobKey,
+        'telegram',
+        { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, correlation_id: eventId, coordination, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: agentUnderstood.media_queue_entry } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) },
+        { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget, correlation_id: eventId, coordination },
+        { executionPlane: `${agent}-connector` },
+      );
+      ackLines.push(dispatchedAgent?.queue_full
+        ? `Queue is full — your task was NOT queued for ${entry.displayName}. Please try again later.`
+        : dispatchedAgent?.blocked
+          ? `Bridge is not accepting tasks right now — your task was NOT queued for ${entry.displayName}.`
+          : dispatchedAgent?.conflict
+            ? `A conflicting task with this id already exists — nothing new was queued for ${entry.displayName}.`
+            : dispatchedAgent?.deduplicated
+              ? `Already queued for ${entry.displayName} (job ${jobKey}); duplicate ignored.`
+              : `Queued for ${entry.displayName} (job ${jobKey}). [${entry.displayName}] replies here on completion; if it does not complete within the handoff TTL the job is marked blocked — it is never answered by another model.`);
+    }
+    const ack = bothCommand
+      ? `Both reply (correlation ${eventId}):\n${ackLines.join('\n')}\nEach enabled agent replies separately, author-tagged, as it completes — neither waits for or substitutes the other.`
+      : ackLines.join('\n');
     await sendTelegramReply(env, chatId, ack, message.message_thread_id);
     return;
   }
@@ -2462,7 +2486,10 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
-    const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
+    const rawResultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);
+    const resultSummary = isHandoff && /^telegram:/i.test(result.reply_target ?? '')
+      ? labelAgentReply(jobRow.target_agent, rawResultSummary)
+      : rawResultSummary;
     const replyStatus = await deliverReplyTarget({
       env,
       replyTarget: result.reply_target ?? null,
