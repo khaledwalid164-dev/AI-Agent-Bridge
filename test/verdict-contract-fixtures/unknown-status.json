@@ -1,0 +1,5 @@
+{
+  "name": "unknown-status",
+  "output": "{\"verdict_version\":1,\"status\":\"unknown\"}",
+  "expect_invalid": true
+}

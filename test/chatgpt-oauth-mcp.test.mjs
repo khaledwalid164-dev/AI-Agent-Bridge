@@ -362,7 +362,7 @@ test('CIMD rejects SSRF URLs, metadata client_id mismatch, unregistered redirect
   }
 });
 
-test('E2E ChatGPT CIMD with none auth method, omitted scope, trailing-slash resource, form token exchange, and /mcp tools/list', async () => {
+test('E2E ChatGPT CIMD with none auth method, explicit scope, trailing-slash resource, form token exchange, and /mcp tools/list', async () => {
   const cimdClientId = 'https://chatgpt.com/connector/oauth/e2e-client.json';
   const cimdCallback = 'https://chatgpt.com/connector/oauth/cb-e2e-001';
   const origFetch = globalThis.fetch;
@@ -389,6 +389,7 @@ test('E2E ChatGPT CIMD with none auth method, omitted scope, trailing-slash reso
       code_challenge: challenge,
       code_challenge_method: 'S256',
       resource: `${origin}/mcp/`,
+      scope: 'mcp:read mcp:write offline_access',
       state: 'e2e-state',
     })}`);
     assert.equal(consent.status, 200);
@@ -402,6 +403,7 @@ test('E2E ChatGPT CIMD with none auth method, omitted scope, trailing-slash reso
         code_challenge: challenge,
         code_challenge_method: 'S256',
         resource: `${origin}/mcp/`,
+        scope: 'mcp:read mcp:write offline_access',
         state: 'e2e-state',
         pin: ownerPin,
       }),
@@ -469,4 +471,30 @@ test('E2E ChatGPT CIMD with none auth method, omitted scope, trailing-slash reso
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('SPEC-4 A-02: omitted OAuth scope defaults to mcp:read only, no refresh, dispatch hidden', async () => {
+  const f = fixture();
+  const verifier = 'a02-omitted-scope-verifier-with-entropy-1234567890';
+  const challenge = await sha256Base64Url(verifier);
+  const registered = await f.postJson('/oauth/register', { client_name: 'A02', redirect_uris: [redirectUri] });
+  assert.equal(registered.status, 201);
+  const { client_id: clientId } = await registered.json();
+  const consent = await f.call(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', resource: `${origin}/mcp`, state: 'a02' })}`);
+  assert.equal(consent.status, 200);
+  const approve = await f.call('/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: 'S256', resource: `${origin}/mcp`, state: 'a02', pin: ownerPin }) });
+  assert.equal(approve.status, 302);
+  const code = new URL(approve.headers.get('location')).searchParams.get('code');
+  const tokenRes = await f.call('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri, code, code_verifier: verifier }) });
+  assert.equal(tokenRes.status, 200);
+  const issued = await tokenRes.json();
+  assert.equal(issued.scope, 'mcp:read');
+  assert.equal(issued.refresh_token, undefined);
+  const toolsRes = await f.call('/mcp', { method: 'POST', headers: { authorization: `Bearer ${issued.access_token}`, accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+  const tools = (await toolsRes.json()).result.tools.map(x => x.name);
+  assert.ok(tools.includes('bridge_status'));
+  assert.ok(!tools.includes('bridge_dispatch'));
 });

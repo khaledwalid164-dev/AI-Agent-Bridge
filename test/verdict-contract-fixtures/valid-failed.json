@@ -1,0 +1,5 @@
+{
+  "name": "valid-failed",
+  "output": "{\"verdict_version\":1,\"status\":\"failed\",\"error\":{\"code\":\"boom\"}}",
+  "expect_invalid": true
+}

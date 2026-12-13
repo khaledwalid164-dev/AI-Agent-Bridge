@@ -7,7 +7,7 @@ const TOKEN_TTL_SECONDS = 3600; // 1 hour
 const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const CIMD_MAX_BYTES = 65_536;
 const CIMD_TIMEOUT_MS = 5000;
-const DEFAULT_SCOPE = 'mcp:read mcp:write offline_access';
+const DEFAULT_SCOPE = 'mcp:read'; // SPEC-4 step2: omitted scope = read-only; write/offline must be requested explicitly
 const ALLOWED_DCR_AUTH_METHODS = new Set(['none', 'private_key_jwt']);
 const ALLOWED_CIMD_AUTH_METHODS = new Set(['none', 'private_key_jwt']); // N138 secret methods dropped (unverifiable)
 const VALID_OAUTH_SCOPES = new Set(['mcp:read', 'mcp:write', 'offline_access']);

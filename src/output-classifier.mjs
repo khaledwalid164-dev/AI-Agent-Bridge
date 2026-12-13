@@ -558,7 +558,7 @@ function testReportFailure(normalized, text) {
 
 // ---- Main entry ----------------------------------------------------------
 
-export function detectFalseSuccessOutput(output, { mode = null } = {}) {
+export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = null, expectedAgent = null } = {}) {
   // Cloud fallbacks wrap provider output for provenance. Classification must
   // see the provider payload too; a prefix must never turn a rejected
   // review into success.
@@ -570,9 +570,36 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   // the output a structured claim — malformed/failed/unknown verdicts
   // fail closed here. A valid succeeded/partial verdict falls through
   // to the full scan below (gate only adds rejections, never approval).
-  const structuredGate = structuredVerdictGate(text, { mode });
+  const structuredGate = structuredVerdictGate(text, { mode, expectedJobId, expectedAgent });
   if (structuredGate && structuredGate !== 'structured_ok') {
     return { invalid: true, reason: structuredGate };
+  }
+  // SPEC-1 V-02 (property-found escape): prose + nested error JSON
+  // ({"result":{"error":...}} / {"result":{"success":false}}) escaped
+  // as success. Embedded parsed objects with a wrapper-nested non-empty
+  // error or success:false fail closed, same as top-level shapes.
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '{') continue;
+    let depth = 0; let inStr = false; let esc = false;
+    for (let j = i; j < text.length; j += 1) {
+      const ch = text[j];
+      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const obj = JSON.parse(text.slice(i, j + 1));
+            const nested = [obj?.result, obj?.outcome, obj?.data, obj?.response].filter(v => v && typeof v === 'object');
+            if (nested.some(v => (typeof v.error === 'string' && v.error.trim()) || v.success === false)) {
+              return { invalid: true, reason: 'provider_error' };
+            }
+          } catch { /* unparseable span: other shapes own it */ }
+          break;
+        }
+      }
+    }
   }
   if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };
   if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };
@@ -583,7 +610,8 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
 
   // Explicit indicators: prose always; fenced only when the block IS the
   // whole answer (N118/N126 quoted-example exception stays valid).
-  if (EXPLICIT_ERROR_INDICATOR_RE.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };
+  // SPEC-1 V-02 property-found: prose prefix must not launder an explicit marker mid-line.
+  if (EXPLICIT_ERROR_INDICATOR_RE.test(prose) || /(?:^|\s)(?:CRITICAL_FAILURE|ERROR_CODE)\s*[:=]\s*\S/.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };
   if (!prose && blocks.some(b => EXPLICIT_ERROR_INDICATOR_RE.test(b))) {
     return { invalid: true, reason: 'explicit_error_indicator' };
   }

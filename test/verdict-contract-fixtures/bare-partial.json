@@ -1,0 +1,6 @@
+{
+  "name": "bare-partial",
+  "output": "{\"verdict_version\":1,\"status\":\"partial\"}",
+  "expect_invalid": false,
+  "note": "I6: union allows bare partial; recorded, not silently tightened"
+}

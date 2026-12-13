@@ -1,0 +1,5 @@
+{
+  "name": "malformed-marker",
+  "output": "{\"verdict_version\":1,\"status\":\"succeeded\",}",
+  "expect_invalid": true
+}

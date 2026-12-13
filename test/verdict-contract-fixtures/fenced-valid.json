@@ -1,0 +1,5 @@
+{
+  "name": "fenced-valid",
+  "output": "done\n```json\n{\"verdict_version\":1,\"status\":\"succeeded\",\"evidence\":[{\"kind\":\"test\",\"ref\":\"825/814\"}]}\n```",
+  "expect_invalid": false
+}

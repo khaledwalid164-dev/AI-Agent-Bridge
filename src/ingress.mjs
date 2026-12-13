@@ -2811,9 +2811,10 @@ export async function handleIngress(request, env, ctx = null) {
     }
     let emailSenderCheck = { configured: false, authorized: false, sender: null };
     if (isEmail) {
-      const hasEmailSender = Boolean(payload.original_sender || payload.from || payload.sender);
       emailSenderCheck = isEmailSenderAuthorized(payload, env);
-      if ((emailSenderCheck.configured || hasEmailSender) && !emailSenderCheck.authorized) {
+      // SPEC-4 step2 (A-04): sender+allowlist unconditional — a payload
+      // with no sender fields must not pass (former hole).
+      if (!emailSenderCheck.authorized) {
         return Response.json({ error: 'sender_not_authorized', sender: emailSenderCheck.sender }, { status: 403 });
       }
     }

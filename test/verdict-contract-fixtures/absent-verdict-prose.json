@@ -1,0 +1,6 @@
+{
+  "name": "absent-verdict-prose",
+  "output": "All done, the change is in and tests pass.",
+  "expect_invalid": false,
+  "note": "absent-verdict prose still succeeds by design until SPEC-1 stage (c) Khaled flip"
+}

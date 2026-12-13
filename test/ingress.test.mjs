@@ -177,10 +177,10 @@ test('email webhook authenticates, stores once, and deduplicates replay', async 
   const secretValue = 'test-bridge-secret';
   const hmacSecret = 'test-independent-hmac-secret';
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const body = JSON.stringify({ message_id: 'email-1' });
+  const body = JSON.stringify({ message_id: 'email-1', from: 'owner@example.test' }); // SPEC-4 A-04 sender+allowlist unconditional
   const signature = `sha256=${createHmac('sha256', hmacSecret).update(`${timestamp}.${body}`).digest('hex')}`;
   const ids = new Set();
-  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, CF_HMAC_SECRET: hmacSecret, BRIDGE_STATE: { getByName: () => ({
+  const env = { CF_WEBHOOK_SHARED_SECRET: secretValue, CF_HMAC_SECRET: hmacSecret, ALLOWED_EMAIL_SENDERS: 'owner@example.test', BRIDGE_STATE: { getByName: () => ({
     dispatchEvent: async id => ids.has(id)
       ? { deduplicated: true, idempotency_key: id }
       : (ids.add(id), { deduplicated: false, status: 'queued', idempotency_key: id }),
@@ -197,12 +197,12 @@ test('email webhook authenticates, stores once, and deduplicates replay', async 
 test('email webhook returns retryable backpressure without consuming the event dedupe key', async () => {
   const hmacSecret = 'test-independent-hmac-secret';
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const body = JSON.stringify({ message_id: 'email-backpressure', subject: 'retry me' });
+  const body = JSON.stringify({ message_id: 'email-backpressure', subject: 'retry me', from: 'owner@example.test' });
   const signature = `sha256=${createHmac('sha256', hmacSecret).update(`${timestamp}.${body}`).digest('hex')}`;
   let dispatchCalls = 0;
   const env = {
     CF_WEBHOOK_SHARED_SECRET: 'test-bridge-secret',
-    CF_HMAC_SECRET: hmacSecret,
+    CF_HMAC_SECRET: hmacSecret, ALLOWED_EMAIL_SENDERS: 'owner@example.test',
     BRIDGE_STATE: { getByName: () => ({ dispatchEvent: async id => {
       dispatchCalls += 1;
       if (dispatchCalls === 1) return { queue_full: true, queue_depth: 50, retry_after_sec: 30 };

@@ -1,0 +1,5 @@
+{
+  "name": "success-false",
+  "output": "{\"success\":false}",
+  "expect_invalid": true
+}

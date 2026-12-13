@@ -1,0 +1,5 @@
+{
+  "name": "succeeded-no-evidence",
+  "output": "{\"verdict_version\":1,\"status\":\"succeeded\",\"evidence\":[]}",
+  "expect_invalid": true
+}

@@ -1,0 +1,5 @@
+{
+  "name": "wrong-version",
+  "output": "{\"verdict_version\":2,\"status\":\"succeeded\",\"evidence\":[{\"kind\":\"commit\",\"ref\":\"x\"}]}",
+  "expect_invalid": true
+}

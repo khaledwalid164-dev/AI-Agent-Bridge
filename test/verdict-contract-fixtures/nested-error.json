@@ -1,0 +1,5 @@
+{
+  "name": "nested-error",
+  "output": "{\"result\":{\"error\":\"provider down\"}}",
+  "expect_invalid": true
+}

@@ -58,7 +58,7 @@ MUTATIONS = [
     ("empty_output", "if (!visible) return { invalid: true, reason: 'empty_output' };", "if (!visible) return { invalid: false, reason: 'empty_output' };"),
     ("helper_failure", "if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };", "if (false) return { invalid: true, reason: 'helper_failure' };"),
     ("runtime_failure", "if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };", "if (false) return { invalid: true, reason: 'runtime_error_in_output' };"),
-    ("explicit_error_indicator", "if (EXPLICIT_ERROR_INDICATOR_RE.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };", "if (false) return { invalid: true, reason: 'explicit_error_indicator' };"),
+    ("explicit_error_indicator", "if (EXPLICIT_ERROR_INDICATOR_RE.test(prose) || /(?:^|\\s)(?:CRITICAL_FAILURE|ERROR_CODE)\\s*[:=]\\s*\\S/.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };", "if (false) return { invalid: true, reason: 'explicit_error_indicator' };"),
     ("errtrigger", "if (ERROR_TRIGGER_RE.test(prose) || blocks.some(b => ERROR_TRIGGER_RE.test(b))) {", "if (false) {"),
     ("refusal", "return { invalid: true, reason: 'model_refusal' };", "return { invalid: false, reason: 'model_refusal' };"),
     ("flag_false_bool", "if (value.kind === 'bool' && value.parsed === false) return 'rejected_or_not_ok';", "if (value.kind === 'bool' && value.parsed === true) return 'rejected_or_not_ok';"),
