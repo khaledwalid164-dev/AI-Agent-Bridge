@@ -171,13 +171,13 @@ function classifyJobFailure({ error = '', error_details = null, output = '', ter
 // Pre-commit false-success gate. The shared structured classifier
 // (src/output-classifier.mjs, N131/N132) is the single authority for every
 // layer; no worker-only shape list to drift from cloud/daemon/router.
-export function verifyPreCommitJobOutcome(output, { mode = null } = {}) {
+export function verifyPreCommitJobOutcome(output, { mode = null, expectedAgent = null } = {}) {
   // Unified verdict gate lives in src/verdict.mjs via the classifier:
   // verdict_version:1 marker gate + privileged unmarked-shape gate.
   // The SQL trigger stays a backstop for the classifier table; it
   // cannot parse verdict envelopes, so this JS gate is the authority
   // for that class (no SQL parity surface for envelopes).
-  return detectFalseSuccessOutput(output, { mode });
+  return detectFalseSuccessOutput(output, { mode, expectedAgent });
 }
 
 // Audit detail bound: redact like the OAuth path (the bridge path
@@ -3603,7 +3603,7 @@ export class BridgeState extends OAuthState {
           }, now);
           return { updated: false, invalid_success: true, reason: 'non_zero_exit_code' };
         }
-        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode });
+        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider });
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {
@@ -3760,7 +3760,7 @@ export class BridgeState extends OAuthState {
       const storedDecision = safeJsonParse(row.decision_json, {});
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
       if (ok) {
-        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode });
+        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider });
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {

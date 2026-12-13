@@ -1,18 +1,41 @@
 export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 5, goose: 2, 'claude-code': 5, muse: 3, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
 
+// Must mirror src/cloud-executor.mjs CLOUD_ONLY_TARGET_AGENTS minus
+// 'muse' (local/daemon.mjs special-cases muse before this guard).
+// Pinned by test/trackb-remaining-fixes.test.mjs set-equality: a stale
+// local set let the daemon claim instinct/dot/cohere/mesh jobs it must
+// never execute or impersonate (remaining-audit 2026-12-13 P1).
 export const CLOUD_ONLY_TARGET_AGENTS = new Set([
   'workers-ai',
   'gemini',
-  'antigravity-cloud',
   'gemini-api',
+  'antigravity-cloud',
   'github-runner',
   'antigravity-runner',
   'chemeng-cloud',
+  'instinct',
+  'dot',
   'multimodal',
   'zai',
+  'cohere',
   'nvidia-nim',
   'sambanova',
   'groq',
+  'ovhcloud',
+  'llm7',
+  'siliconflow',
+  'modelscope',
+  'mistral',
+  'huggingface',
+  'ollama',
+  'routeway',
+  'bazaarlink',
+  'orcarouter',
+  'unorouter',
+  'agnes',
+  'longcat',
+  'cheapllm',
+  'kilo',
   'llm-mesh',
 ]);
 
