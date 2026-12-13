@@ -9,6 +9,7 @@ import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExt
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, parseTelegramAgentCommand, parseTelegramAgentsCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
+import { DUAL_CONSENSUS_AGENTS, buildConsensusTask, consensusJobId, isDualConsensusEnabled, parseConsensusJobId, parseDualConsensusCommand } from './dual-consensus.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
@@ -1319,6 +1320,25 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   return { handled: false };
 }
 
+
+// Dual-consensus dispatch: BOTH agents get the question at the same time
+// as independent handoffs (fallback:false, no mesh impersonation, no
+// individual reply_target — only the consensus decision replies).
+async function dispatchDualConsensus(doState, { eventId, question, replyTarget, chatId, userId, message, mediaPayload = null }) {
+  await doState.createConsensusSession({ sessionId: eventId, question, replyTarget });
+  const results = {};
+  for (const agent of DUAL_CONSENSUS_AGENTS) {
+    const task = buildConsensusTask({ agent, question, round: 1 });
+    results[agent] = await doState.dispatchEvent(
+      consensusJobId(eventId, agent, 1), 'telegram',
+      { task, chat_id: chatId, user_id: userId, message_id: message?.message_id ?? null, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: eventId, round: 1 }, ...(mediaPayload ? { media: mediaPayload } : {}) },
+      { mode: 'router', source: 'telegram', task, target_agent: agent, fallback: false, untrusted_source: false },
+      { executionPlane: `${agent}-connector` },
+    );
+  }
+  return results;
+}
+
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   // N137: claim update_id before any side effect (Telegram retry dedup).
@@ -1478,9 +1498,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // owner-allowlist only, exact-'1' enable gates, fallback:false
   // mandatory — a disabled/empty/non-owner command replies honestly
   // and never dispatches or substitutes a mesh answer.
-  const agentCommand = parseTelegramAgentCommand(text);
+  const dualCommand = parseDualConsensusCommand(text);
+  const agentCommand = dualCommand ? null : parseTelegramAgentCommand(text);
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text);
-  if (agentsCommand || agentCommand) {
+  if (agentsCommand || agentCommand || dualCommand) {
     typingHeartbeat?.stop();
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text: '', event_id: eventId });
     if (!isOwner) {
@@ -1489,7 +1510,29 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
     if (agentsCommand) {
       const lines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
+      lines.push(`/both Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
       await sendTelegramReply(env, chatId, `Bridge agents:\n${lines.join('\n')}`, message.message_thread_id);
+      return;
+    }
+    if (dualCommand) {
+      if (!isDualConsensusEnabled(env)) {
+        await sendTelegramReply(env, chatId, 'Dual Muse+Instinct consensus is not enabled yet — operator must deploy and set DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1 and INSTINCT_ENABLED=1 (only after each agent proves it completes handoffs). No task was dispatched and no other model will answer in their place.', message.message_thread_id);
+        return;
+      }
+      if (!dualCommand.task && media.type === 'text') {
+        await sendTelegramReply(env, chatId, 'Usage: /both <question>', message.message_thread_id);
+        return;
+      }
+      const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}) : { media };
+      const dualQuestion = [dualCommand.task || `Analyze the attached ${media.type}.`,
+        dualUnderstood.transcript && `Transcript: ${dualUnderstood.transcript}`,
+        dualUnderstood.image_description && `Image description: ${dualUnderstood.image_description}`,
+        dualUnderstood.document_excerpt && `Document excerpt: ${dualUnderstood.document_excerpt}`,
+        dualUnderstood.media_unreadable && `[media_unreadable: ${dualUnderstood.media_unreadable_reason || 'unreadable'}] Do not invent its contents.`,
+      ].filter(Boolean).join('\n\n');
+      const dualReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
+      await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message });
+      await sendTelegramReply(env, chatId, 'Muse وInstinct بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…', message.message_thread_id);
       return;
     }
     const { agent, task: agentTask } = agentCommand;
@@ -1731,6 +1774,15 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     language_code: languageCode,
     event_id: eventId,
   });
+  // Khaled's dual system: every owner bot question goes to Muse AND
+  // Instinct in real time when the consensus gates are on. Explicit
+  // local/daemon tasks and queued media references keep their routes.
+  if (isOwner && isDualConsensusEnabled(env) && !isExplicitLocalTask && !referenceQueuedForDaemon) {
+    typingHeartbeat?.stop();
+    await dispatchDualConsensus(doState, { eventId, question: task, replyTarget, chatId, userId, message, mediaPayload });
+    await sendTelegramReply(env, chatId, 'Muse وInstinct بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…', message.message_thread_id);
+    return;
+  }
   const decision = {
     mode: modeResolution.mode,
     source: 'telegram',
@@ -2342,6 +2394,43 @@ export async function handleIngress(request, env, ctx = null) {
       }, { status: 409 });
     }
     const secrets = envSecrets(env);
+    // Dual-consensus vote: individual agent completions never reply
+    // directly; only the consensus decision (agree / escalate /
+    // honest disagreement / labeled single-agent) reaches Telegram.
+    const consensusRef = parseConsensusJobId(body.idempotency_key);
+    if (consensusRef && typeof doState.recordConsensusVote === 'function') {
+      const decision2 = await doState.recordConsensusVote({
+        sessionId: consensusRef.sessionId, agent: consensusRef.agent, round: consensusRef.round,
+        ok: body.ok, output: body.output ?? '',
+      });
+      if (decision2.action === 'escalate') {
+        for (const agent of DUAL_CONSENSUS_AGENTS) {
+          const task2 = buildConsensusTask({
+            agent, question: decision2.question, round: 2,
+            ownAnswer: agent === 'muse' ? decision2.muse_answer : decision2.instinct_answer,
+            peerAnswer: agent === 'muse' ? decision2.instinct_answer : decision2.muse_answer,
+          });
+          await doState.dispatchEvent(
+            consensusJobId(consensusRef.sessionId, agent, 2), 'telegram',
+            { task: task2, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: consensusRef.sessionId, round: 2 } },
+            { mode: 'router', source: 'telegram', task: task2, target_agent: agent, fallback: false, untrusted_source: false },
+            { executionPlane: `${agent}-connector` },
+          );
+        }
+      }
+      let replyStatus = { delivered: false, channel: 'telegram', reason: `consensus_${decision2.action}` };
+      if (decision2.action === 'final') {
+        replyStatus = await deliverReplyTarget({
+          env, replyTarget: decision2.reply_target ?? null,
+          idempotencyKey: consensusRef.sessionId, taskSummary: 'dual-consensus',
+          resultSummary: redactSensitiveText(decision2.text, secrets, 16000),
+          ok: true, provider: 'muse+instinct', jobStatus: 'succeeded', body: {}, secrets, state: doState,
+        });
+        await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, 'muse+instinct');
+      }
+      const { task: _t, reply_target: _r, ...publicResult2 } = result;
+      return Response.json({ ...publicResult2, consensus: { action: decision2.action, outcome: decision2.outcome ?? null }, reply_delivery: replyStatus });
+    }
     const rawTask = result.task ?? body.task ?? body.idempotency_key;
     const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
     const resultSummary = completionReplySummary(body, result.reply_target, secrets, result.status);

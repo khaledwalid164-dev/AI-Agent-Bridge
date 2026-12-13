@@ -18,6 +18,7 @@ import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } f
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
 import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
+import { consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateConsensus, parseConsensusVote } from './dual-consensus.mjs';
 
 // Migration files in strict numeric order. A test asserts this list
 // matches migrations/ on disk, so adding a file without listing it
@@ -613,6 +614,7 @@ export class BridgeState extends OAuthState {
       CREATE TABLE IF NOT EXISTS email_leases (lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS hitl_approvals (approval_id TEXT PRIMARY KEY, job_key TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, message_ts TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
       CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS consensus_sessions (session_id TEXT PRIMARY KEY, question TEXT NOT NULL, reply_target TEXT, status TEXT NOT NULL DEFAULT 'round1', muse_vote_json TEXT, instinct_vote_json TEXT, muse_round1_json TEXT, instinct_round1_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS notion_verification (id INTEGER PRIMARY KEY CHECK (id=1), token TEXT NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS scheduled_timers (kind TEXT NOT NULL, timer_key TEXT NOT NULL, due_ms INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, timer_key));
       CREATE INDEX IF NOT EXISTS idx_scheduled_timers_due_ms ON scheduled_timers (due_ms);
@@ -3684,6 +3686,81 @@ export class BridgeState extends OAuthState {
       );
       this.recordHopTelemetry(key, `${row.target_agent}_handoff_${nextStatus}`, { agent: provider, status: nextStatus, source: execution_plane, extra: { last_error_code: errorCode } }, now);
       return { updated: true, status: nextStatus, attempts: row.attempts + 1, last_error_code: errorCode, task: storedTask, reply_target: row.reply_target ?? null, execution_plane };
+    });
+  }
+
+  // Dual-consensus (Muse + Instinct) session state. Every transition is
+  // audited; the decision is deterministic (evaluateConsensus) and a
+  // final reply is produced exactly once (status flips to 'done' in the
+  // same transaction that decides it).
+  createConsensusSession({ sessionId, question, replyTarget }) {
+    const now = Date.now();
+    const inserted = this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO consensus_sessions (session_id, question, reply_target, status, created_at, updated_at) VALUES (?, ?, ?, 'round1', ?, ?)",
+      sessionId, String(question ?? '').slice(0, 8000), replyTarget ?? null, now, now,
+    );
+    if (inserted.rowsWritten) {
+      this.recordHopTelemetry(sessionId, 'consensus_started', { agent: 'muse+instinct', status: 'round1', source: 'dual-consensus' }, now);
+    }
+    return { created: Boolean(inserted.rowsWritten), session_id: sessionId };
+  }
+
+  recordConsensusVote({ sessionId, agent, round, ok, output }) {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec('SELECT * FROM consensus_sessions WHERE session_id=?', sessionId).toArray()[0];
+      if (!row || row.status === 'done') return { action: 'ignore', reason: row ? 'already_done' : 'no_session' };
+      if (!['muse', 'instinct'].includes(agent) || ![1, 2].includes(round)) return { action: 'ignore', reason: 'bad_vote' };
+      const vote = ok ? parseConsensusVote(typeof output === 'string' ? output : JSON.stringify(output ?? '')) : { ok: false, reason: 'agent_failed' };
+      const col = `${agent}_vote_json`;
+      const existing = row[col] ? safeJsonParse(row[col], null) : null;
+      if (existing && existing.round === round) return { action: 'ignore', reason: 'duplicate_vote' };
+      this.ctx.storage.sql.exec(`UPDATE consensus_sessions SET ${col}=?, updated_at=? WHERE session_id=?`,
+        JSON.stringify({ ...vote, round }), now, sessionId);
+      this.recordHopTelemetry(sessionId, 'consensus_vote', {
+        agent, status: vote.ok ? 'voted' : 'failed', source: 'dual-consensus',
+        extra: { round, structured: Boolean(vote.structured), confidence: vote.confidence ?? null },
+      }, now);
+      const fresh = this.ctx.storage.sql.exec('SELECT * FROM consensus_sessions WHERE session_id=?', sessionId).toArray()[0];
+      const museVote = fresh.muse_vote_json ? safeJsonParse(fresh.muse_vote_json, null) : null;
+      const instinctVote = fresh.instinct_vote_json ? safeJsonParse(fresh.instinct_vote_json, null) : null;
+      if (!museVote || !instinctVote || museVote.round !== round || instinctVote.round !== round) {
+        return { action: 'wait', session_id: sessionId, round };
+      }
+      const finish = (text, outcome, evaluation = null) => {
+        this.ctx.storage.sql.exec("UPDATE consensus_sessions SET status='done', updated_at=? WHERE session_id=?", now, sessionId);
+        this.recordHopTelemetry(sessionId, 'consensus_decided', {
+          agent: 'muse+instinct', status: outcome, source: 'dual-consensus',
+          extra: { round, reason: evaluation?.reason ?? outcome, similarity: evaluation?.similarity ?? null },
+        }, now);
+        return { action: 'final', session_id: sessionId, reply_target: fresh.reply_target, text, outcome };
+      };
+      if (!museVote.ok && !instinctVote.ok) return finish(consensusFailedText(), 'both_failed');
+      if (!museVote.ok || !instinctVote.ok) {
+        const survivor = museVote.ok ? 'muse' : 'instinct';
+        return finish(consensusSingleAgentText({
+          agent: survivor, vote: survivor === 'muse' ? museVote : instinctVote,
+          failedAgent: survivor === 'muse' ? 'instinct' : 'muse',
+        }), 'single_agent');
+      }
+      const evaluation = evaluateConsensus(museVote, instinctVote);
+      if (evaluation.agreed) return finish(consensusFinalText({ museVote, instinctVote, evaluation, round }), 'agreed', evaluation);
+      if (round === 1) {
+        this.ctx.storage.sql.exec(
+          "UPDATE consensus_sessions SET status='round2', muse_round1_json=?, instinct_round1_json=?, muse_vote_json=NULL, instinct_vote_json=NULL, updated_at=? WHERE session_id=?",
+          fresh.muse_vote_json, fresh.instinct_vote_json, now, sessionId,
+        );
+        this.recordHopTelemetry(sessionId, 'consensus_escalated', {
+          agent: 'muse+instinct', status: 'round2', source: 'dual-consensus',
+          extra: { reason: evaluation.reason, similarity: evaluation.similarity ?? null },
+        }, now);
+        return {
+          action: 'escalate', session_id: sessionId, question: fresh.question,
+          reply_target: fresh.reply_target, evaluation,
+          muse_answer: museVote.answer, instinct_answer: instinctVote.answer,
+        };
+      }
+      return finish(consensusDisagreementText({ museVote, instinctVote, evaluation }), 'disagreed', evaluation);
     });
   }
 

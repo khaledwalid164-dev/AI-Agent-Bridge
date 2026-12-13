@@ -145,3 +145,40 @@ is skipped, never mislabeled. Proof: `test/telegram-media-links-100.test.mjs`
    `agents - List bridge agents`, plus the existing
    `interests/preferences/recommend/mute` lines. Cosmetic only; routing
    works without it.
+
+## Dual consensus: Muse + Instinct in real time (`/both`)
+
+Status: `CODE_ONLY_DEFAULT_OFF`. Khaled's system: as soon as a question
+arrives at the bot, Muse and Instinct are both connected at the same
+time, agree in real time, and answer accurately.
+
+- Gates (exact `1`, all required): `DUAL_CONSENSUS_ENABLED=1` AND
+  `MUSE_ENABLED=1` AND `INSTINCT_ENABLED=1`. Any missing/other value:
+  ordinary questions keep the existing route; `/both <question>`
+  replies honestly that consensus is not enabled and dispatches
+  nothing. Enable only after each agent proves it completes handoffs.
+- When enabled, every owner bot question (text/media/links; explicit
+  local/daemon tasks and queued media references keep their routes)
+  dispatches TWO independent parallel handoffs (`target_agent=muse`
+  and `instinct`, `fallback:false`, no individual reply target — the
+  mesh never impersonates either). Neither sees the other's round-1
+  answer, so agreement is meaningful.
+- Each agent must return structured JSON: `answer`, `confidence`
+  (0..1), `claims[]`, `uncertainties[]`. Plain text is accepted but
+  held to a stricter agreement bar.
+- Deterministic agreement check (`src/dual-consensus.mjs`): token
+  similarity + numeric-claim parity (differing numbers = disagreement
+  regardless of prose) + minimum confidence. Agreement → ONE reply,
+  labeled as agreed, with combined uncertainties.
+- Disagreement → exactly one peer-review round: each agent sees both
+  round-1 answers and must confirm or revise (agreeing just to agree
+  is forbidden in the task contract). Still disagreeing → honest
+  both-views reply naming the disagreement reason; consensus is
+  never fabricated.
+- One agent fails/expires → the survivor's answer is delivered
+  labeled single-agent, explicitly NOT consensus. Both fail → honest
+  failure reply, no substitute model.
+- Sessions live in the `consensus_sessions` DO table; every
+  transition (`consensus_started/vote/escalated/decided`) is audited
+  in the hash-chained audit log; the final reply is decided exactly
+  once (duplicate votes ignored). Proof: `test/dual-consensus.test.mjs`.
