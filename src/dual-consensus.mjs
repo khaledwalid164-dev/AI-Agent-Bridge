@@ -200,6 +200,31 @@ export function negationCount(text) {
 export function negationConflict(a, b) {
   return (negationCount(a) > 0) !== (negationCount(b) > 0);
 }
+
+// Antonym contradiction in long near-identical text: similarity alone
+// would certify "the valve is safe to open" vs "the valve is unsafe
+// to open". Veto only asymmetric presence (one side has A without B,
+// the other B without A) so texts discussing both sides still agree.
+const ANTONYM_PAIRS = [
+  ['safe', 'unsafe'], ['increase', 'decrease'], ['increases', 'decreases'],
+  ['rise', 'fall'], ['rises', 'falls'], ['open', 'closed'],
+  ['enable', 'disable'], ['enabled', 'disabled'], ['allow', 'deny'],
+  ['allowed', 'denied'], ['pass', 'fail'], ['passed', 'failed'],
+  ['success', 'failure'], ['above', 'below'], ['higher', 'lower'],
+  ['آمن', 'خطر'], ['زيادة', 'نقصان'], ['يزيد', 'ينقص'],
+  ['مفتوح', 'مغلق'], ['يسمح', 'يمنع'], ['نجاح', 'فشل'],
+  ['يرتفع', 'ينخفض'], ['أعلى', 'أدنى'],
+];
+function wordSet(text) {
+  return new Set(normalizeDigits(text).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').split(/\s+/).filter(Boolean));
+}
+export function antonymConflict(a, b) {
+  const wa = wordSet(a); const wb = wordSet(b);
+  return ANTONYM_PAIRS.some(([x, y]) =>
+    (wa.has(x) && !wa.has(y) && wb.has(y) && !wb.has(x)) ||
+    (wa.has(y) && !wa.has(x) && wb.has(x) && !wb.has(y)));
+}
 function tokens(text) {
   return new Set(normalizeDigits(text).toLowerCase()
     .replace(/[^\p{L}\p{N}.%+-]+/gu, ' ').split(/\s+/)
@@ -279,6 +304,9 @@ export function evaluateConsensus(aVote, bVote) {
   const bText = [bVote.answer, ...(bVote.claims ?? [])].join('\n');
   if (negationConflict(aText, bText)) {
     return { agreed: false, reason: 'negation_conflict', similarity };
+  }
+  if (antonymConflict(aText, bText)) {
+    return { agreed: false, reason: 'antonym_conflict', similarity };
   }
   if (numericConflict(aText, bText)) {
     return { agreed: false, reason: 'numeric_conflict', similarity };

@@ -985,6 +985,9 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   if (Number.isFinite(extra.last_edge_seq) && extra.last_edge_seq >= 0) {
     payload.last_edge_seq = extra.last_edge_seq;
   }
+  if (Number.isInteger(extra.entry_count) && extra.entry_count >= 0) {
+    payload.entry_count = extra.entry_count;
+  }
 
   try {
     await mkdir(agentsDir, { recursive: true });
@@ -1075,31 +1078,51 @@ export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRep
     cursor = JSON.parse(await readFile(cursorPath, 'utf8'));
   } catch {}
 
-  let unseen = [];
-  if (cursor && typeof cursor.last_entry === 'string' && cursor.last_entry) {
-    const idx = chatLines.lastIndexOf(cursor.last_entry);
-    if (idx !== -1) {
-      unseen = chatLines.slice(idx + 1);
-    } else if (cursor.last_ts) {
-      unseen = chatLines.filter(line => extractChatLineAuthorAndTs(line).ts > cursor.last_ts);
-    } else {
-      unseen = chatLines.slice(-3);
-    }
+  // Duplicate-safe cursor: entry_count pins the exact position when
+  // identical lines repeat (lastIndexOf would skip unseen duplicates);
+  // it is trusted only when the line at that position still matches.
+  let unseenStart = null;
+  if (cursor && Number.isInteger(cursor.entry_count) && cursor.entry_count >= 0
+      && cursor.entry_count <= chatLines.length
+      && (cursor.entry_count === 0 || chatLines[cursor.entry_count - 1] === cursor.last_entry)) {
+    unseenStart = cursor.entry_count;
+  } else if (cursor && typeof cursor.last_entry === 'string' && cursor.last_entry) {
+    const idx = chatLines.indexOf(cursor.last_entry);
+    if (idx !== -1) unseenStart = idx + 1;
+  }
+  let unseen;
+  if (unseenStart !== null) {
+    unseen = chatLines.slice(unseenStart);
   } else if (cursor && cursor.last_ts) {
-    unseen = chatLines.filter(line => extractChatLineAuthorAndTs(line).ts > cursor.last_ts);
+    // Cursor entry deleted/rotated: same-ts lines are kept (>=) rather
+    // than silently lost; exact cursor line itself is excluded once.
+    unseenStart = chatLines.findIndex(line => extractChatLineAuthorAndTs(line).ts >= cursor.last_ts);
+    unseen = unseenStart === -1 ? [] : chatLines.slice(unseenStart)
+      .filter(line => line !== cursor.last_entry);
+    unseenStart = chatLines.length - unseen.length;
   } else {
-    unseen = chatLines.slice(-3);
+    unseenStart = Math.max(0, chatLines.length - 3);
+    unseen = chatLines.slice(unseenStart);
   }
 
   if (unseen.length === 0) return [];
-  const latestEntry = chatLines[chatLines.length - 1];
-  await writeSyncCursorFast(agentsDir, harness, latestEntry, nowDate);
-
   const normalizedHarness = String(harness || '').toLowerCase();
-  const partnerUnseen = unseen.filter(line => extractChatLineAuthorAndTs(line).author !== normalizedHarness);
-  return partnerUnseen
-    .slice(-3)
-    .map(line => sanitizeChatText(line.replace(/^\s*-\s+/, ''), 220))
+  // Return the OLDEST unseen partner lines (max 3) and advance the
+  // cursor only past what was actually returned (plus own lines
+  // before it): the old slice(-3)+advance-to-latest silently dropped
+  // every unseen line beyond the last three.
+  const partnerIdx = unseen
+    .map((line, i) => ({ line, i }))
+    .filter(({ line }) => extractChatLineAuthorAndTs(line).author !== normalizedHarness);
+  const returned = partnerIdx.slice(0, 3);
+  const advanceTo = returned.length
+    ? unseenStart + returned[returned.length - 1].i + 1
+    : chatLines.length;
+  await writeSyncCursorFast(agentsDir, harness,
+    chatLines[advanceTo - 1] ?? chatLines[chatLines.length - 1], nowDate,
+    { entry_count: advanceTo });
+  return returned
+    .map(({ line }) => sanitizeChatText(line.replace(/^\s*-\s+/, ''), 220))
     .filter(Boolean);
 }
 

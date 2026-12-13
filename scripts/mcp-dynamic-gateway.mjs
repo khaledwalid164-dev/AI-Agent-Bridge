@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -105,13 +105,34 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_chat_post', server: 'ai-agent-bridge', description: 'Post a chat message to the live cross-agent bridge chat stream.', parameters: { message: 'string', harness: 'string?', topic: 'string?', status: 'string?' } },
 ];
 
+export const MAX_CATALOG_BYTES = 1_048_576;
+export const MAX_CATALOG_ENTRIES = 512;
 export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
   if (!existsSync(registryPath)) return BUILTIN_CATALOG;
   try {
+    // Bounded: an oversized/corrupt registry must not be buffered whole
+    // or flood search results; fall back to the builtin catalog.
+    if (statSync(registryPath).size > MAX_CATALOG_BYTES) return BUILTIN_CATALOG;
     const custom = JSON.parse(await readFile(registryPath, 'utf8'));
-    if (Array.isArray(custom)) return [...BUILTIN_CATALOG, ...custom];
+    if (Array.isArray(custom)) {
+      const valid = custom.filter(t => t && typeof t.name === 'string' && typeof t.server === 'string')
+        .slice(0, MAX_CATALOG_ENTRIES);
+      return [...BUILTIN_CATALOG, ...valid];
+    }
   } catch {}
   return BUILTIN_CATALOG;
+}
+
+// Serializes async line handling: unbounded concurrent tools/call
+// handlers could stampede upstream/child processes and interleave
+// replies. One in-flight request, FIFO, errors never break the chain.
+export function createSerialQueue() {
+  let chain = Promise.resolve();
+  return task => {
+    const run = chain.then(task, task);
+    chain = run.catch(() => {});
+    return run;
+  };
 }
 
 export function searchCatalog(catalog, query = '', limit = 5) {
@@ -321,7 +342,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     process.exit(0);
   }
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on('line', async line => {
+  const enqueue = createSerialQueue();
+  rl.on('line', line => { enqueue(async () => {
     const trimmed = line.trim();
     if (!trimmed) return;
     try {
@@ -332,5 +354,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     } catch {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`);
     }
-  });
+  }); });
 }
