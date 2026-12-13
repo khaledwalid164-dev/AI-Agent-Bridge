@@ -24,7 +24,7 @@ export const ERROR_TRIGGER_RE = /^\s*(?:\[\s*)?(?:err(?:or)?[ _-]?trigger|trigge
 const PI_AI_ERROR_MARKER_RE = /(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)/i;
 const SENTINEL_FAILURE_RE = /(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$)))/i;
 export const SIMULATED_EXECUTION_RE = /\b(?:simulated|simulating)\s+(?:command\s+)?(?:execution|output|run)\b|\b(?:here is|this is)\s+(?:a\s+)?simulated\s+(?:execution|output|command run)\b|\bsimulated\s+(?:command\s+)?output\s*:|\b(?:cannot|unable to)\s+(?:actually\s+)?(?:run|execute)\s+(?:commands?|shell|terminal|scripts?)[^.\n]*,?\s+(?:so|here|i am simulating)\b/i;
-export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to|won't|will not)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to|won't|will not)|i\s+(?:won't|will not|refuse to|must decline to|have to decline to))\s+(?:complete|fulfill|perform|execute|run|access|assist|do|help)/i;
+export const MODEL_REFUSAL_RE = /^\s*(?:i(?:'m| am)\s+(?:sorry,?\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to|won't|will not)|i\s+apologize,?\s+(?:but\s+)?(?:i\s+)?(?:can't|cannot|could not|couldn't|am unable to|won't|will not)|sorry,?\s+i\s+(?:can't|cannot|could not|couldn't|won't|will not)|i\s+(?:can't|cannot|could not|couldn't|won't|will not|refuse to|must decline to|have to decline to))\s+(?:complete|fulfill|perform|execute|run|access|assist|do|help)/i; // round15 bare/sorry refusal kin
 export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+(?:i\s+)?(?:cannot|can't|am unable to|do not have the ability to))\s+(?:execute|run|perform|access)\s+(?:commands?|scripts?|code|tools?|terminal|system)|\bi\s+(?:do not|don't)\s+have (?:the (?:ability|capability) to|access to)\s+(?:execute|run|perform)\s+(?:commands?|scripts?|code|terminal|shell))\b/i;
 
 export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bModuleNotFoundError\b|\bnpm ERR!|^\s*panic:|\bENOENT:\s*no such file or directory\b|(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured|(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$))))/im;
@@ -166,7 +166,7 @@ function verdictFor(key, value) {
   // carry the same verdict table as the bare keys.
   if (VERDICT_KEYS.has(k) || k === 'status_text' || /_(?:status|state|outcome|result|verdict|phase)$/.test(k)) { // trackr4 status_text
     if (value.kind === 'bool' && value.parsed !== true) return 'verdict_failed'; // round5 status/result:false
-    const v = String(value.raw ?? '').trim().toLowerCase().replace(/[.!]+$/, ''); // trackr4 punctuation
+    const v = String(value.raw ?? '').trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[.!]+$/, ''); // trackr4 punctuation; round15 camel verdict values
     if ((value.kind === 'string' || value.kind === 'bare') && (VERDICT_FAIL.has(v) || /^http_?[45]\d\d$/.test(v))) { // round7 http_500 verdict
       return v === 'rejected' ? 'review_rejected' : `verdict_${v}`;
     }
@@ -331,7 +331,7 @@ function verdictFor(key, value) {
   // Round14 verdict values by suffix: status:"deployment_failed" is the
   // same verdict as status:"failed" for any prefix.
   if (VERDICT_KEYS.has(k) || /_(?:status|state|outcome|result|verdict|phase)$/.test(k)) {
-    const v = String(value.raw ?? '').trim().toLowerCase().replace(/[.!]+$/, '');
+    const v = String(value.raw ?? '').trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[.!]+$/, ''); // round15 camel verdict values
     if ((value.kind === 'string' || value.kind === 'bare')
       && !/^(?:not|no|never)_/.test(v)
       && /_(?:failed|failure|error|down|unavailable|expired|invalid|rejected|denied|blocked|timeout|timed_out|crashed|broken|unhealthy|exhausted|exceeded|full|stuck|corrupt|offline|unreachable|killed|terminated|revoked|cancelled|canceled|aborted|dead|outage|failing|errored|hung|frozen|missing|stale|damaged|unstable|overloaded|throttled|unauthorized|forbidden|not_found|crash|panic|incomplete|truncated|unresponsive|saturated|depleted|rate_limited)$/.test(v)) {
@@ -495,10 +495,13 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   if (PI_AI_ERROR_MARKER_RE.test(prose) && !/"error"\s*:/i.test(prose)) {
     return { invalid: true, reason: 'explicit_error_indicator' };
   }
+  // Round15: simulated framing wins over refusal reason ("I cannot run
+  // commands directly. Here is a simulated execution..." is simulated,
+  // not a plain refusal) now that bare "I cannot..." is a refusal.
+  if (SIMULATED_EXECUTION_RE.test(prose)) return { invalid: true, reason: 'simulated_execution' };
   if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
     return { invalid: true, reason: 'model_refusal' };
   }
-  if (SIMULATED_EXECUTION_RE.test(prose)) return { invalid: true, reason: 'simulated_execution' };
   if (HYPOTHETICAL_EXECUTION_RE.test(text)) return { invalid: true, reason: 'simulated_execution' };
   const isExecutionMode = ['ops', 'code', 'builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
   if (isExecutionMode && /\b(?:cannot|unable to)\s+(?:directly\s+)?(?:execute|run)\s+(?:commands?|shell|terminal|scripts?)\b/i.test(prose)) {
@@ -512,7 +515,18 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   // because the tail must end the line / be a short qualifier.
   if (/^\s*(?:error|failure|fatal)\s*[-\u2013\u2014:]\s*(?:timeout|timed out|task failed|task-failed)(?:\s+after\s+\S+)?\s*[.!]?\s*$/im.test(prose)
     || /^\s*(?:the\s+)?task\s+(?:has\s+)?failed\s*[:\-\u2013\u2014]\s*\S[^\n]*$/im.test(prose)
-    || /^(?:the\s+)?task\s+(?:has\s+)?failed\s*[.!]?$/i.test(prose)) {
+    || /^(?:the\s+)?task\s+(?:has\s+)?failed\s*[.!]?$/i.test(prose)
+    // Round15 (Executor B prose-variance spec): anchored whole-output
+    // short failure statements only. Discussion/changelog prose with a
+    // continuation ("Failure recorded in changelog; fix shipped...")
+    // stays valid because the whole output must be the statement.
+    || /^(?:[\u274c\u2716\u2717]\s*)?(?:failure|error) recorded[.!]?$/i.test(prose)
+    || /^(?:[\u274c\u2716\u2717]\s*)?failure\s*:\s*\S[^\n]{0,80}$/i.test(prose)
+    || /^(?:[\u274c\u2716\u2717]\s*)?(?:error|fatal|failure)\s*[-\u2013\u2014:]\s*(?:provider|service|upstream|backend) unavailable[.!]?$/i.test(prose)
+    || /^(?:[\u274c\u2716\u2717]\s*)?(?:failed|failure|error)[.!]?$/i.test(prose)
+    || /^(?:the\s+|all\s+)?(?:tasks?|jobs?|requests?|operations?|execution|build|tests?|deployment|run|process|command|pipeline|sync|backup|migration|upload|download)\s+(?:has\s+|have\s+)?failed[.!]?$/i.test(prose)
+    || /^unable to (?:complete|process|fulfill|execute|perform)(?: the| this)? (?:task|request|operation)[.!]?$/i.test(prose)
+    || /^the request could not be completed[.!]?$/i.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
 
@@ -551,6 +565,20 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
     || /<\s*(?!not[_-]|no[_-])[A-Za-z][\w-]*?[_-](?:failed|failure|down|expired|invalid|unavailable|unhealthy|broken|crashed|rejected|denied|blocked|full|exhausted|exceeded|timeout|timed_out|stuck|corrupt|corrupted|offline|unreachable|disconnected|halted|killed|terminated|revoked|compromised|breached|cancelled|canceled|aborted|dead|outage|failing|hung|frozen|saturated|depleted|unresponsive|incomplete|truncated|missing|stale|damaged|unstable|flaky|overloaded|throttled|rate_limited|unauthorized|forbidden|not_found|errored|crash|panic)\s*>\s*(?:true|1|yes)\b/i.test(text)
     || /<\s*(?!not[_-]|no[_-])[A-Za-z][\w-]*?[_-](?:errors|failures|exceptions|crashes|timeouts|deadlocks|outages|incidents|alerts|issues|problems)\s*>\s*[1-9]\d*\b/i.test(text)
     || /<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*(?!not_|no_|never_)[A-Za-z][\w-]*?_(?:failed|failure|error|down|unavailable|expired|invalid|rejected|denied|blocked|timeout|timed_out|crashed|broken|unhealthy|exhausted|exceeded|full|stuck|corrupt|offline|unreachable|killed|terminated|revoked|cancelled|canceled|aborted|dead|outage|failing|errored|hung|frozen|missing|stale|damaged|unstable|overloaded|throttled|unauthorized|forbidden|not_found|crash|panic|incomplete|truncated|unresponsive|saturated|depleted|rate_limited)\b/i.test(text)) { // round14d XML kin
+    return { invalid: true, reason: 'verdict_failed' };
+  }
+
+  // Round15 camelCase XML envelopes: <deploymentOk>false</deploymentOk>
+  // is the same verdict as <deployment_ok>false</deployment_ok>; the
+  // round14 generic XML rules required an [_-] separator, so camelCase
+  // tags/values escaped. Negated not/no/never prefixes stay valid.
+  if (/<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Ok|Healthy|Ready|Valid|Available|Passed|Succeeded|Success|Successful|Complete|Completed|Done|Finished|Alive|Working|Functional|Responsive|Accepted|Resolved|Approved|Passing|Stable|Accessible|Validated|Confirmed|Nominal|Serving|Intact|Sound|Okay|Green|Online|Operational|Connected|Reachable|Verified|Authenticated|Authorized)\s*>\s*(?:false|0|no)\b/i.test(text)
+    || /<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Failed|Failure|Down|Expired|Invalid|Unavailable|Unhealthy|Broken|Crashed|Rejected|Denied|Blocked|Full|Exhausted|Exceeded|Timeout|Stuck|Corrupt|Corrupted|Offline|Unreachable|Disconnected|Halted|Killed|Terminated|Revoked|Compromised|Breached|Cancelled|Canceled|Aborted|Dead|Outage|Failing|Hung|Frozen|Saturated|Depleted|Unresponsive|Incomplete|Truncated|Missing|Stale|Damaged|Unstable|Flaky|Overloaded|Throttled|Unauthorized|Forbidden|Errored|Crash|Panic)\s*>\s*(?:true|1|yes)\b/.test(text)
+    || /<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Errors|Failures|Exceptions|Crashes|Timeouts|Deadlocks|Outages|Incidents|Alerts|Issues|Problems)\s*>\s*[1-9]\d*\b/.test(text)
+    || /<\s*[A-Za-z][\w]*?(?:Error|Failure|Exception|Crash|Timeout|Rejected|Cancelled|Dead|Outage|Incident|Alert|Issue|Problem)Count|(?:error|exception|failure|crash|timeout)Count\s*>\s*[1-9]\d*\b/i.test(text)
+    || /<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Error|Exception|Fault)\s*>\s*(?!(?:none|null|nil|n\/a|ok|success|passed)\s*<)[^<\s][^<]*<\//.test(text)
+    || /<\s*error\s*>\s*(?!(?:none|null|nil|n\/a|ok|success|passed)\s*<)[^<\s][^<]*<\/error\s*>/i.test(text)
+    || /<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Failed|Failure|Error|Down|Unavailable|Expired|Invalid|Rejected|Denied|Blocked|Timeout|Crashed|Broken|Unhealthy|Exhausted|Exceeded|Offline|Unreachable|Killed|Terminated|Revoked|Cancelled|Canceled|Aborted|Dead|Outage|Failing|Errored|Hung|Frozen|Missing|Stale|Damaged|Unstable|Overloaded|Throttled|Unauthorized|Forbidden|Crash|Panic|Incomplete|Truncated|Unresponsive|Saturated|Depleted)\s*<\//.test(text)) {
     return { invalid: true, reason: 'verdict_failed' };
   }
 

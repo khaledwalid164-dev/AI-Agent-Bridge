@@ -1,6 +1,6 @@
 const enc = new TextEncoder();
 
-const PEM_KEY_RE = new RegExp(`-----B${'EGIN'} [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----E${'ND'} [A-Z0-9 ]*PRIVATE KEY-----|$)`, 'g');
+const PEM_KEY_RE = new RegExp(`-----B${'EGIN'} [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----E${'ND'} [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)`, 'g'); // round15 PGP PRIVATE KEY BLOCK
 
 export function redactSensitiveText(value, secrets = [], maxLength = 500) {
   let text = String(value ?? '');
@@ -27,11 +27,12 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bre_[A-Za-z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 Resend
     .replace(/\bsbp_[A-Za-z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 Supabase
     .replace(/\bhv[sb]\.[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Vault
-    .replace(/\bdp\.(?:st|sa|ct)\.[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Doppler
+    .replace(/\bdp\.(?:st|sa|ct|pt|scim)\.[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Doppler; round15 dp.pt/dp.scim
     .replace(/\bAGE-SECRET-KEY-1[A-Z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 age
     .replace(/\bEAACEdEose0cBA[A-Za-z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 Facebook
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:\/@]*):[^\s\/@]+@/gi, '$1:[REDACTED]@') // round7 URL credentials
     .replace(/\bpat_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b PAT
+    .replace(/\bpat[A-Za-z0-9]{14}\.[0-9a-f]{64}\b/g, '[TOKEN_REDACTED]') // round15 Airtable PAT (pat<id>.<64hex>, no underscore; before hex-secret rule)
     .replace(/\bGOCSPX-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round8b Google client secret
     .replace(/\bya29\.[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b Google OAuth
     .replace(/\bdapi[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b Databricks
@@ -117,8 +118,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bTEST-\d{8,}-[A-Za-z0-9-]{16,}\b/g, '[TOKEN_REDACTED]') // round14d MercadoPago test token
     .replace(/\bAC[0-9a-f]{32}\b/g, '[TOKEN_REDACTED]') // round14d Twilio account SID shape
     .replace(/\b[0-9a-f]{32}-us\d{1,2}\b/g, '[API_KEY_REDACTED]') // round14d Mailchimp
-    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9d Token scheme
-    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)(?:Token|ApiKey|API-Key)?\s*[^\s,;]+/gi, 'Authorization: [REDACTED]') // round9b Token scheme
+    .replace(/\bAuthorization\s*:\s*(?!Bearer\b|Basic\b)[^\r\n]+/gi, 'Authorization: [REDACTED]') // round9d/9b Token scheme; round15 whole-line (Digest response=/AWS4 Signature= kin leaked past first token)
     .replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, '$1: [REDACTED]')
     .replace(/\bgsk_[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
     .replace(/\bnvapi-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
@@ -128,7 +128,15 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
-    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
+    .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pin|owner[_-]?pin|otp|totp|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]')
+    .replace(/\bgloas-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round15 GitLab OAuth application secret
+    // Round15: camelCase credential names (authToken/apiSecret/userPassword)
+    // escaped the snake/kebab name table; suffix must end the name, so
+    // tokenCount/passwordHint/secretQuestion stay visible.
+    .replace(/\b([A-Za-z][A-Za-z0-9]*(?:Token|Secret|Password|Passphrase|Passwd|ApiKey|PrivateKey|AccessKey|SigningKey|EncryptionKey|MasterKey|Credential|Credentials))(["']?\s*[=:]\s*["']?)[^\s,;}"']+/g, '$1$2[REDACTED]')
+    // Round15: SECRET_VALUE/TOKEN_VALUE/API_TOKEN_VALUE kin — credential
+    // stem followed by _value/_text/_data escaped the suffix table.
+    .replace(/\b((?:[A-Za-z0-9]+[_-])*(?:secret|token|password|passwd|api[_-]?key|private[_-]?key)[_-](?:value|text|data))(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
   text = text
     .replace(/\bhttps:\/\/hooks\.slack\.com\/services\/[^\s"'<>]+/gi, 'https://hooks.slack.com/services/[REDACTED]') // round9 Slack webhook URL
     .replace(/\bhttps:\/\/(?:discord(?:app)?\.com)\/api\/webhooks\/[^\s"'<>]+/gi, 'https://discord.com/api/webhooks/[REDACTED]') // round9 Discord webhook URL
@@ -365,7 +373,18 @@ export async function readBoundedTextBody(source, limit) {
 // test doubles keep working through the fallback.
 export async function readBoundedJsonBody(source, limit = 65_536) {
   if (!source?.body?.getReader && typeof source?.text !== 'function' && typeof source?.json === 'function') {
-    return source.json();
+    // Round15: json()-only fallback had no declared-length precheck
+    // (every text() fallback got one in round13w), so an oversized
+    // declared body was buffered whole by json() before any check.
+    const declared = Number(source?.headers?.get?.('content-length'));
+    if (Number.isFinite(declared) && declared > limit) {
+      throw Object.assign(new Error('Payload too large'), { code: 'PAYLOAD_TOO_LARGE', status: 413 });
+    }
+    const parsed = await source.json();
+    if (enc.encode(JSON.stringify(parsed) ?? '').byteLength > limit) {
+      throw Object.assign(new Error('Payload too large'), { code: 'PAYLOAD_TOO_LARGE', status: 413 });
+    }
+    return parsed;
   }
   return JSON.parse(await readBoundedTextBody(source, limit));
 }
