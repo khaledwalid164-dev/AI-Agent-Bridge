@@ -1,0 +1,226 @@
+// Quota metering for Durable Object SQLite (DOT-3 reader).
+//
+// Why: the 2026-12-12 rows-read outage was diagnosed blind — no code
+// ever read cursor.rowsRead, so nobody could attribute quota burn to a
+// code path. This module wraps sql.exec and aggregates the cursor's
+// own rowsRead/rowsWritten counters by named scope (status, claim,
+// prune, audit, reconcile, constructor, ...) and by SQL label
+// (verb:table). Aggregation is in-memory only: metering itself issues
+// ZERO SQL, so it cannot burn the quota it measures. The honest
+// tradeoff: counters reset on DO eviction/reconstruction, so DOT-3
+// must sample deltas within one instance lifetime (since_boot_at +
+// instance_id identify the window). Durable per-event persistence was
+// rejected: it would add a rows-written per query to save rows-read
+// accounting — the exact failure class being measured.
+//
+// rowsRead semantics: Cloudflare's SqlStorageCursor exposes rowsRead /
+// rowsWritten as running totals; they are final only after the cursor
+// is consumed (toArray/one/iteration) or, for writes, after exec
+// returns. Finalization therefore happens on consumption, on direct
+// rowsRead/rowsWritten access, or on a microtask for ignored cursors.
+// Local test rigs (node:sqlite) have no rowsRead: the fallback counts
+// returned rows and flags rows_read_source accordingly — never
+// presented as Cloudflare's number.
+
+const MAX_LABELS = 128;
+
+export function sqlLabel(sql) {
+  const text = String(sql ?? '').replace(/\s+/g, ' ').trim();
+  const verb = (text.match(/^([A-Za-z]+)/)?.[1] ?? 'other').toLowerCase();
+  const table = text.match(/\b(?:FROM|INTO|UPDATE|TABLE(?:\s+IF\s+NOT\s+EXISTS)?|INDEX(?:\s+IF\s+NOT\s+EXISTS)?|TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?|JOIN)\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]?.toLowerCase();
+  return table ? `${verb}:${table}` : verb;
+}
+
+function emptyBucket() {
+  return { queries: 0, rows_read: 0, rows_written: 0 };
+}
+
+export function createQuotaMeter({ now = () => Date.now() } = {}) {
+  const bootAt = now();
+  const instanceId = globalThis.crypto?.randomUUID?.() ?? `meter-${bootAt}`;
+  let day = new Date(bootAt).toISOString().slice(0, 10);
+  const totals = emptyBucket();
+  const today = emptyBucket();
+  const byScope = new Map();
+  const byLabel = new Map();
+  const scopeStack = ['unscoped'];
+  let rowsReadSource = 'cursor';
+  let installed = false;
+
+  function bucket(map, key) {
+    let entry = map.get(key);
+    if (!entry) {
+      if (map.size >= MAX_LABELS) key = 'overflow';
+      entry = map.get(key) ?? emptyBucket();
+      map.set(key, entry);
+    }
+    return entry;
+  }
+
+  function record(scope, label, rowsRead, rowsWritten) {
+    const at = now();
+    const atDay = new Date(at).toISOString().slice(0, 10);
+    if (atDay !== day) {
+      day = atDay;
+      Object.assign(today, emptyBucket());
+    }
+    for (const target of [totals, today, bucket(byScope, scope), bucket(byLabel, label)]) {
+      target.queries += 1;
+      target.rows_read += rowsRead;
+      target.rows_written += rowsWritten;
+    }
+  }
+
+  function wrapCursor(cursor, scope, label) {
+    if (!cursor || typeof cursor !== 'object') {
+      record(scope, label, 0, 0);
+      return cursor;
+    }
+    let finalized = false;
+    let returnedRows = null;
+    const finalize = () => {
+      if (finalized) return;
+      finalized = true;
+      let rowsRead = Number(cursor.rowsRead);
+      if (!Number.isFinite(rowsRead)) {
+        rowsReadSource = 'returned_rows_fallback';
+        rowsRead = returnedRows ?? 0;
+      }
+      const rowsWritten = Number(cursor.rowsWritten);
+      record(scope, label, Math.max(0, rowsRead), Number.isFinite(rowsWritten) ? Math.max(0, rowsWritten) : 0);
+    };
+    // Ignored cursors (fire-and-forget INSERT/UPDATE/DDL) still count.
+    queueMicrotask(finalize);
+    return new Proxy(cursor, {
+      get(target, prop) {
+        if (prop === 'rowsRead' || prop === 'rowsWritten') {
+          finalize();
+          return target[prop];
+        }
+        if (prop === 'toArray' && typeof target.toArray === 'function') {
+          return (...args) => {
+            const rows = target.toArray(...args);
+            returnedRows = Array.isArray(rows) ? rows.length : 0;
+            finalize();
+            return rows;
+          };
+        }
+        if (prop === 'one' && typeof target.one === 'function') {
+          return (...args) => {
+            const row = target.one(...args);
+            returnedRows = row == null ? 0 : 1;
+            finalize();
+            return row;
+          };
+        }
+        if (prop === Symbol.iterator && typeof target[Symbol.iterator] === 'function') {
+          return function* iterate() {
+            let count = 0;
+            for (const row of target) {
+              count += 1;
+              yield row;
+            }
+            returnedRows = count;
+            finalize();
+          };
+        }
+        const value = target[prop];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
+
+  return {
+    get installed() { return installed; },
+    markInstalled(value) { installed = Boolean(value); },
+
+    // Wrap a sql.exec function. The returned function carries the meter
+    // so a second DO instance over the same storage reuses counters
+    // instead of double-wrapping.
+    wrapExec(exec) {
+      if (typeof exec !== 'function') return exec;
+      if (exec.__quotaMeter) return exec;
+      const meter = this;
+      const wrapped = function meteredExec(sql, ...params) {
+        const scope = scopeStack[scopeStack.length - 1];
+        const cursor = exec(sql, ...params);
+        return wrapCursor(cursor, scope, sqlLabel(sql));
+      };
+      wrapped.__quotaMeter = meter;
+      return wrapped;
+    },
+
+    // Named scope for DOT-3 attribution. Sync and async safe; nested
+    // scopes attribute to the innermost name.
+    withScope(name, fn) {
+      scopeStack.push(String(name || 'unscoped'));
+      try {
+        const result = fn();
+        if (result && typeof result.then === 'function') {
+          return result.finally(() => { scopeStack.pop(); });
+        }
+        scopeStack.pop();
+        return result;
+      } catch (error) {
+        scopeStack.pop();
+        throw error;
+      }
+    },
+
+    // Wrap instance methods so their SQL is attributed by name without
+    // editing method bodies (return paths stay untouched).
+    wrapMethods(instance, names) {
+      for (const name of names) {
+        const original = instance[name];
+        if (typeof original !== 'function' || original.__quotaScoped) continue;
+        const meter = this;
+        const scoped = function quotaScoped(...args) {
+          return meter.withScope(name, () => original.apply(this, args));
+        };
+        scoped.__quotaScoped = true;
+        try { instance[name] = scoped; } catch { /* frozen instance: labels still apply */ }
+      }
+    },
+
+    // DOT-3 named reader. Pure memory read: zero SQL, zero quota.
+    snapshot() {
+      const dump = map => Object.fromEntries(
+        [...map.entries()].sort((a, b) => b[1].rows_read - a[1].rows_read).map(([k, v]) => [k, { ...v }]),
+      );
+      return {
+        metering_installed: installed,
+        instance_id: instanceId,
+        since_boot_at: new Date(bootAt).toISOString(),
+        utc_day: day,
+        rows_read_source: rowsReadSource,
+        totals_since_boot: { ...totals },
+        totals_utc_today: { ...today },
+        by_scope: dump(byScope),
+        by_label: dump(byLabel),
+        persistence: 'in_memory_only_resets_on_eviction',
+      };
+    },
+  };
+}
+
+// Install metering on a Durable Object ctx. Assignment to
+// ctx.storage.sql.exec may be rejected if the platform object is
+// frozen; in that case report metering_installed:false honestly
+// instead of crashing construction. Returns the meter either way.
+export function installQuotaMeter(ctx) {
+  const sql = ctx?.storage?.sql;
+  if (!sql || typeof sql.exec !== 'function') {
+    const meter = createQuotaMeter();
+    meter.markInstalled(false);
+    return meter;
+  }
+  if (sql.exec.__quotaMeter) return sql.exec.__quotaMeter;
+  const meter = createQuotaMeter();
+  try {
+    sql.exec = meter.wrapExec(sql.exec.bind(sql));
+    meter.markInstalled(sql.exec.__quotaMeter === meter);
+  } catch {
+    meter.markInstalled(false);
+  }
+  return meter;
+}

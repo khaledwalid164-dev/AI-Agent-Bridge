@@ -5,7 +5,7 @@ import telegramUserAnalytics from '../migrations/0003-telegram-user-analytics.sq
 import telegramSeamlessIdentity from '../migrations/0004-telegram-seamless-identity.sql';
 import decentralizedMeshSync from '../migrations/0005-decentralized-mesh-sync.sql';
 import clientIntelligenceDb from '../migrations/0006-client-intelligence-db.sql';
-import migrations0005 from '../migrations/0007-user-interests-and-recommendations.sql';
+import userInterests from '../migrations/0007-user-interests-and-recommendations.sql';
 import conversationParity from '../migrations/0008-conversation-parity.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
@@ -16,6 +16,25 @@ import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, 
 import { updateLatencyEwma } from './llm-mesh.mjs';
 import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
+import { installQuotaMeter } from './metering.mjs';
+
+// Migration files in strict numeric order. A test asserts this list
+// matches migrations/ on disk, so adding a file without listing it
+// (or listing out of order) fails CI instead of silently drifting.
+// Previously the constructor ran 0005/0006 before 0004 and re-ran
+// every file on every cold start with no applied-version record.
+export const MIGRATION_ORDER = [
+  '0001-operational-state.sql',
+  '0002-slack-inbox.sql',
+  '0003-telegram-user-analytics.sql',
+  '0004-telegram-seamless-identity.sql',
+  '0005-decentralized-mesh-sync.sql',
+  '0006-client-intelligence-db.sql',
+  '0007-user-interests-and-recommendations.sql',
+  '0008-conversation-parity.sql',
+];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity];
+const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
@@ -215,7 +234,10 @@ export class OAuthState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.env = env ?? {};
-    initOAuthSchema(this.ctx.storage.sql);
+    // DOT-3 metering: wrap sql.exec before any schema work so cold
+    // start DDL is attributed too. Zero-SQL aggregation (metering.mjs).
+    this._quotaMeter = installQuotaMeter(this.ctx);
+    this._quotaMeter.withScope('constructor', () => initOAuthSchema(this.ctx.storage.sql));
     this.scheduleOAuthPrune();
   }
 
@@ -532,20 +554,22 @@ export class BridgeState extends OAuthState {
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
       this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     }
-    this.ctx.storage.sql.exec(migrations);
+    // Migrations: strict numeric order, applied once per stamp.
+    // Re-running eight DDL files on every cold start burned rows
+    // written/read for zero effect; the stamp in bridge_meta makes
+    // reconstruction a single indexed read. A crash before stamping
+    // re-runs the files, which stay idempotent (IF NOT EXISTS /
+    // INSERT OR IGNORE / SELECT 1 marker). Column guards below still
+    // run every construction (SQLite has no ADD COLUMN IF NOT EXISTS).
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    const appliedStamp = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'migrations_applied').toArray()[0]?.value;
+    if (appliedStamp !== MIGRATION_STAMP) {
+      for (const sql of MIGRATION_SQL) this.ctx.storage.sql.exec(sql);
+      this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'migrations_applied', MIGRATION_STAMP);
+    }
     const streamEpoch = crypto.randomUUID();
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
     this.getStreamEpoch = () => this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch;
-    this.ctx.storage.sql.exec(slackInbox);
-    this.ctx.storage.sql.exec(telegramUserAnalytics);
-    this.ctx.storage.sql.exec(decentralizedMeshSync);
-    this.ctx.storage.sql.exec(clientIntelligenceDb);
-    // SQLite lacks ADD COLUMN IF NOT EXISTS. Guard each additive migration
-    // against the live schema so DO reconstruction is safe.
-    this.ctx.storage.sql.exec(telegramSeamlessIdentity);
-    this.ctx.storage.sql.exec(migrations0005);
-    this.ctx.storage.sql.exec(conversationParity);
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
     if (!hasTelegramColumn('display_name')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN display_name TEXT');
@@ -611,10 +635,23 @@ export class BridgeState extends OAuthState {
     if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
       this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
     }
-    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_updated ON jobs (status, updated_at)');
+    // EXPLAIN audit (ExecB): claimNextJob's OR-status select was a
+    // full jobs SCAN + temp B-tree on every daemon poll. The wider
+    // (status, updated_at, idempotency_key) index serves claim order
+    // and prune's (status, updated_at) range; drop the narrower
+    // predecessor once, only when it exists (cold-start write class).
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS jobs_status_updated_key ON jobs (status, updated_at, idempotency_key)');
+    if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_status_updated'").toArray().length) {
+      this.ctx.storage.sql.exec('DROP INDEX jobs_status_updated');
+    }
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS inbound_events_received ON inbound_events (received_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS slack_inbox_received ON slack_inbox (received_at)');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
+    // EXPLAIN audit (ExecB): listAudits(eventType) COUNT + page were
+    // full audit_events scans; (event_type, seq) makes both index
+    // range scans. One extra index write per audit insert is the
+    // accepted tradeoff vs a <=1000-row scan per filtered poll.
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS idx_audit_event_seq ON audit_events (event_type, seq)');
     // N141: digest retry backoff columns + index for digest MIN.
     const profileCols = this.ctx.storage.sql.exec('PRAGMA table_info(client_profiles)').toArray();
     if (!profileCols.some(c => c.name === 'digest_next_attempt_at')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_next_attempt_at INTEGER');
@@ -1594,6 +1631,14 @@ export class BridgeState extends OAuthState {
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');
       END;
     `);
+    // DOT-3 named scopes: attribute SQL by entry point without
+    // touching method bodies. Innermost scope wins for nesting
+    // (e.g. recordHopTelemetry inside claimNextJob).
+    this._quotaMeter?.wrapMethods(this, [
+      'status', 'claimNextJob', 'completeJob', 'failJob', 'pruneExpired',
+      'listAudits', 'recordHopTelemetry', 'reconcileAlarm', 'alarm',
+      'routeEmail', 'releaseEmail', 'enqueue', 'jobStatus', 'listJobs', 'recordTelegramUserActivity',
+    ]);
     const startupNow = Date.now();
     this.ctx.storage.transactionSync(() => this.sweepExpiredLeases(startupNow));
     this.ctx.waitUntil?.(this.scheduleMaintenance(startupNow).catch(() => {}));
@@ -2126,6 +2171,11 @@ export class BridgeState extends OAuthState {
       }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
+      // Hibernation: acceptWebSocket (not server.accept()) keeps the
+      // socket across DO eviction; ping/pong auto-response is set in
+      // the constructor. Attachment survives hibernation so a woken
+      // instance can tell daemon sockets from any future role.
+      try { server.serializeAttachment?.({ role: 'daemon', connected_at: Date.now() }); } catch {}
       this.ctx.acceptWebSocket(server, ['daemon']);
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -2312,6 +2362,12 @@ export class BridgeState extends OAuthState {
     if (message === 'ping') {
       try { ws.send('pong'); } catch {}
     }
+  }
+
+  webSocketError() {
+    // Same offline-eligibility rearm as close; an errored socket is
+    // as gone as a closed one for deadline purposes.
+    this.webSocketClose();
   }
 
   webSocketClose() {
@@ -3237,13 +3293,22 @@ export class BridgeState extends OAuthState {
     const cloudListSql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
     const claimed = this.ctx.storage.transactionSync(() => {
       this.sweepExpiredLeases(now);
-      const selectSql = targetAgent
-        ? "SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?) ORDER BY updated_at,idempotency_key LIMIT 1"
-        : `SELECT idempotency_key FROM jobs WHERE (status='queued' OR (status='retry_wait' AND next_run_at<=?)) AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) ORDER BY updated_at,idempotency_key LIMIT 1`;
+      // EXPLAIN audit (ExecB): the previous single OR-status select
+      // planned as SCAN jobs + temp B-tree (every job row read per
+      // claim poll). Two indexed branches (queued / due retry_wait)
+      // each walk jobs_status_updated_key in claim order and stop at
+      // the first eligible row; the outer sort sees at most 2 rows.
+      // INDEXED BY pins the retry branch to claim order instead of
+      // jobs_claim range + sort of every due retry row. Semantics
+      // unchanged: oldest updated_at, key tie-break, same filters.
+      const targetFilter = targetAgent
+        ? "(target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?)"
+        : `(target_agent IS NULL OR target_agent NOT IN (${cloudListSql}))`;
+      const branch = statusClause => `SELECT idempotency_key, updated_at FROM (SELECT idempotency_key, updated_at FROM jobs INDEXED BY jobs_status_updated_key WHERE ${statusClause} AND attempts<3 AND ${targetFilter} ORDER BY updated_at, idempotency_key LIMIT 1)`;
+      const selectSql = `SELECT idempotency_key FROM (${branch("status='queued'")} UNION ALL ${branch("status='retry_wait' AND next_run_at<=?")}) ORDER BY updated_at, idempotency_key LIMIT 1`;
+      const selectParams = targetAgent ? [targetAgent, now, targetAgent] : [now];
       this.invalidateJobsStatusCounts();
-      const rows = targetAgent
-        ? this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, randomLeaseToken(), now + leaseMs, legacyFenceMode, now, now, targetAgent).toArray()
-        : this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, randomLeaseToken(), now + leaseMs, legacyFenceMode, now, now).toArray();
+      const rows = this.ctx.storage.sql.exec(`UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane='local-daemon',provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,next_run_at=NULL,lease_until=?,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=(${selectSql}) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,legacy_fence_mode`, randomLeaseToken(), now + leaseMs, legacyFenceMode, now, ...selectParams).toArray();
       const row = rows[0];
       if (!row) return null;
       this.recordHopTelemetry(row.idempotency_key, 'claimed', { agent: row.target_agent ?? targetAgent ?? 'auto', status: 'running', source: 'daemon' }, now);
@@ -3595,6 +3660,14 @@ export class BridgeState extends OAuthState {
   invalidateJobsStatusCounts() { this._jobsStatusCounts = null; this._statusDetailCache = null; }
   invalidateStatusDetails() { this._statusDetailCache = null; }
 
+  // DOT-3: named rowsRead/rowsWritten reader. Pure memory read —
+  // sampling it cannot burn the quota it reports. Counters reset on
+  // DO eviction; since_boot_at/instance_id delimit the window, so
+  // DOT-3 verification samples deltas within one instance lifetime.
+  quotaMeteringSnapshot() {
+    return this._quotaMeter?.snapshot() ?? { metering_installed: false };
+  }
+
   status() {
     const now = Date.now();
     // N140: status polling must not write. Counts use a DO-instance
@@ -3642,6 +3715,9 @@ export class BridgeState extends OAuthState {
       circuit_breakers: email.map(({ provider, cooldown_until }) => ({ provider, open: cooldown_until > Date.now(), cooldown_until })),
       recent_audits: audits.map(a => ({ id: String(a.seq), event_type: a.event_type, actor: a.source, details: safeJsonParse(a.detail, null), created_at: new Date(a.recorded_at).toISOString() })),
       audit_window: { retained: auditTotalRetained, retained_limit: MAX_AUDIT_ROWS, total_ever: Math.max(auditTotalEver, auditTotalRetained) },
+      // DOT-3 named reader: aggregated rowsRead/rowsWritten by scope
+      // and SQL label. In-memory snapshot, zero extra SQL per poll.
+      quota_metering: this.quotaMeteringSnapshot(),
     };
   }
 
@@ -3782,7 +3858,13 @@ export class BridgeState extends OAuthState {
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
       const jobs = this.ctx.storage.sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
       this.ctx.storage.sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
-      const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq NOT IN (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT ?)', MAX_AUDIT_ROWS).rowsWritten;
+      // EXPLAIN audit (ExecB): NOT IN (SELECT ... LIMIT 1000) scanned
+      // every retained row; deleting seq below the retained window's
+      // floor (1000th-newest seq) is a PK range delete after a
+      // bounded reverse-PK walk of at most MAX_AUDIT_ROWS entries.
+      // Equivalent: seq is unique, newest MAX_AUDIT_ROWS survive;
+      // with fewer rows the subquery is NULL and nothing deletes.
+      const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq < (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?)', MAX_AUDIT_ROWS - 1).rowsWritten;
       // N146 retention for previously unbounded tables.
       for (const [table, col] of [['telegram_user_events','created_at'],['sent_digests','sent_at'],['proactive_recommendations','created_at'],['conversation_turns','created_at']]) {
         try { this.ctx.storage.sql.exec(`DELETE FROM ${table} WHERE ${col} < ?`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff); } catch {}

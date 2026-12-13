@@ -13,6 +13,7 @@
   "workers_dev": true,
   "ai": { "binding": "AI" },
   "vars": {
+    "BRIDGE_ENV": "production",
     "SLACK_CHANNEL_ID": "C0CML04BXS6",
     "NOTION_DB_DAILY_OPS": "4271aa68f3c581479357d556b1b1efa6",
     "NOTION_DB_CONTENT_PIPELINE": "4271aa68f3c581b99f60e049c90eac6a",
@@ -29,5 +30,40 @@
     { "tag": "v1", "new_sqlite_classes": ["BridgeState"] },
     { "tag": "v2", "new_sqlite_classes": ["OAuthState"] }
   ],
-  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }]
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+  "env": {
+    "staging": {
+      "name": "ai-agent-bridge-staging",
+      "main": "src/worker.mjs",
+      "compatibility_date": "2026-11-28",
+      "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": false },
+        "traces": { "enabled": false, "persist": false }
+      },
+      "workers_dev": true,
+      "ai": { "binding": "AI" },
+      "vars": {
+        "BRIDGE_ENV": "staging",
+        "SLACK_CHANNEL_ID": "STAGING_NOT_CONFIGURED",
+        "NOTION_DB_DAILY_OPS": "STAGING_NOT_CONFIGURED",
+        "NOTION_DB_CONTENT_PIPELINE": "STAGING_NOT_CONFIGURED",
+        "NOTION_DB_AGENT_LEDGER": "STAGING_NOT_CONFIGURED",
+        "GITHUB_REPO": "STAGING_NOT_CONFIGURED"
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "BRIDGE_STATE", "class_name": "BridgeState" },
+          { "name": "OAUTH_STATE", "class_name": "OAuthState" }
+        ]
+      },
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["BridgeState"] },
+        { "tag": "v2", "new_sqlite_classes": ["OAuthState"] }
+      ],
+      "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }]
+    }
+  }
 }
