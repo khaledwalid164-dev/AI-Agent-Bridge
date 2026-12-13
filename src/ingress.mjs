@@ -8,6 +8,8 @@ import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './ll
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, parseTelegramAgentCommand, parseTelegramAgentsCommand, telegramAgentStatus } from './telegram-agents.mjs';
+import { classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
+export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
@@ -421,7 +423,7 @@ function telegramFirstUseNotice(from, displayName, { hasRealName = true } = {}) 
   return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
 }
 
-export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. All media/file/sticker types are accepted up to 19.5MB (the cloud Telegram Bot API download ceiling is 20MB; larger files such as 100MB cannot be downloaded by a cloud bot at all). If attached media is unreadable (media_unreadable marker), a link is unreadable (link_unreadable marker), or a file exceeds 19.5MB, politely ask the user in their language to compress/split it or send a direct HTTPS link; never invent media or link contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests.';
+export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. All media/file/sticker types are accepted up to 19.5MB (the cloud Telegram Bot API download ceiling is 20MB; larger files such as 100MB cannot be downloaded by a cloud bot at all). If attached media is unreadable (media_unreadable marker), a link is unreadable (link_unreadable marker), or a file exceeds 19.5MB (accepted up to 100MiB as a queued reference for the local daemon/named agent, not yet read), tell the user honestly in their language, or ask for a compressed copy/direct HTTPS link for immediate analysis; never invent media or link contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests.';
 
 function naturalMediaPrompt(mediaType, displayName, from) {
   const arabic = isArabicTelegramUser(from, displayName);
@@ -430,40 +432,7 @@ function naturalMediaPrompt(mediaType, displayName, from) {
     : `Help ${displayName} naturally using the attached ${mediaType}. Respond in their language, summarize or answer directly, and ask for clarification only if needed.`;
 }
 
-function telegramMedia(message) {
-  const candidates = [
-    ['animation', message.animation],
-    ['photo', message.photo?.at(-1)], ['voice', message.voice], ['audio', message.audio],
-    ['video', message.video], ['video_note', message.video_note], ['document', message.document], ['sticker', message.sticker],
-    ['photo', message.paid_media?.paid_media?.find(item => item?.type === 'photo')?.photo?.at(-1)],
-    ['video', message.paid_media?.paid_media?.find(item => item?.type === 'video')?.video],
-  ];
-  const [type, item] = candidates.find(([, value]) => value?.file_id) ?? ['text', null];
-  const thumb = item?.thumbnail ?? item?.thumb ?? null;
-  const mediaGroupId = message.media_group_id ? String(message.media_group_id) : null;
-  return {
-    type,
-    ...(mediaGroupId ? { media_group_id: mediaGroupId } : {}),
-    ...(item ? {
-      file_id: item.file_id,
-      file_unique_id: item.file_unique_id ?? null,
-      file_size: item.file_size ?? null,
-      mime_type: item.mime_type ?? null,
-      file_name: item.file_name ?? null,
-      width: item.width ?? null,
-      height: item.height ?? null,
-      duration: item.duration ?? null,
-      thumbnail_file_id: thumb?.file_id ?? null,
-      ...(mediaGroupId ? { media_group_id: mediaGroupId } : {}),
-      ...(type === 'sticker' ? {
-        emoji: item.emoji ?? null,
-        set_name: item.set_name ?? null,
-        is_animated: Boolean(item.is_animated),
-        is_video: Boolean(item.is_video),
-      } : {}),
-    } : {}),
-  };
-}
+const telegramMedia = parseTelegramMedia;
 
 // Non-file Telegram payloads (contact/location/venue/poll/dice/game/
 // checklist) carry real user intent; surface them as structured text
@@ -488,6 +457,10 @@ export function telegramStructuredText(message) {
   if (message.checklist && Array.isArray(message.checklist.tasks)) {
     parts.push(`[Checklist: ${String(message.checklist.title ?? '').slice(0, 200)} | ${message.checklist.tasks.map(t => String(t?.text ?? '').slice(0, 200)).filter(Boolean).join(' / ')}]`);
   }
+  if (message.story?.id != null) parts.push(`[Telegram story reference: story_id=${String(message.story.id).slice(0, 64)}; Bot API exposes no story file download]`);
+  if (message.invoice) parts.push(`[Invoice: ${String(message.invoice.title ?? '').slice(0, 200)} ${message.invoice.total_amount ?? ''} ${String(message.invoice.currency ?? '').slice(0, 8)}]`);
+  if (message.successful_payment) parts.push(`[Successful payment: ${message.successful_payment.total_amount ?? ''} ${String(message.successful_payment.currency ?? '').slice(0, 8)}; charge ids withheld]`);
+  if (message.gift || message.unique_gift) { const g = message.unique_gift ?? message.gift; parts.push(`[Gift: ${String(g.name ?? g.id ?? '').slice(0, 200)}]`); }
   return parts.join('\n');
 }
 
@@ -875,6 +848,9 @@ function formatStickerDescription(media) {
   if (media.set_name) parts.push(`from set "${media.set_name}"`);
   if (media.is_animated) parts.push('[animated]');
   else if (media.is_video) parts.push('[video]');
+  if (media.sticker_type && media.sticker_type !== 'regular') parts.push(`[${media.sticker_type}]`);
+  if (media.custom_emoji_id) parts.push(`custom_emoji_id=${media.custom_emoji_id}`);
+  if (media.premium_animation_file_id) parts.push('[premium_animation]');
   return parts.join(' ');
 }
 
@@ -919,16 +895,49 @@ async function transcribeAudioBytes(bytes, media, env, userPrompt = null) {
 
 export async function processTelegramMedia(media, env, userPrompt = null, from = null) {
   const result = { media };
-  if (media.file_size && media.file_size > telegramMediaCapBytes(media.type)) {
+  result.media_reference = telegramMediaReference(media);
+  result.media_size_class = classifyTelegramMediaSize(media);
+  result.media_status = result.media_size_class.status;
+  if (media.type === 'attachment') {
+    result.media_status = 'metadata_only';
+    result.document_excerpt = `[Telegram ${media.attachment_kind}: ${JSON.stringify(media.attachment ?? {}).slice(0, 4000)}]`;
+    return result;
+  }
+  if (media.type === 'story' || !media.file_id) {
+    result.media_status = 'metadata_only';
+    markMediaUnreadable(result, 'unsupported_format');
+    result.document_excerpt = `[Telegram story reference: story_id=${media.story_id ?? 'unknown'}; Bot API exposes no story file download]`;
+    return result;
+  }
+  if (result.media_size_class.status === 'over_reference_limit') {
     result.media_oversized = true;
+    markMediaUnreadable(result, 'over_reference_limit');
+    if (media.type === 'sticker') result.image_description = formatStickerDescription(media);
+    return result;
+  }
+  if (media.file_size && media.file_size > telegramMediaCapBytes(media.type)) {
+    // >19.5MiB to 100MiB: accepted as queued reference for local
+    // daemon/named agent; cloud Bot API cannot download >20MB.
+    result.media_oversized = true;
+    result.media_reference_queued = true;
+    result.media_status = 'reference_queued';
     markMediaUnreadable(result, 'oversized');
     if (media.type === 'sticker') result.image_description = formatStickerDescription(media);
+    if (media.thumbnail_file_id) {
+      const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
+      if (thumbBytes) {
+        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env,
+          userPrompt?.trim() || 'Describe this thumbnail only; the full file was not downloaded.');
+        if (desc) result.thumbnail_description = desc.slice(0, 4000);
+      }
+    }
     return result;
   }
   if (media.type === 'sticker') result.sticker_description = formatStickerDescription(media);
   const bytes = await getTelegramMediaBytes(media, env).catch(() => null);
   if (!bytes) {
     markMediaUnreadable(result, 'download_failed');
+    result.media_reference_queued = true; result.media_status = 'reference_queued';
     if (media.type === 'sticker') result.image_description = result.sticker_description;
     return result;
   }
@@ -955,11 +964,11 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
     const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt);
     if (transcript) result.transcript = transcript;
     else markMediaUnreadable(result, 'transcription_failed');
-  } else if (media.type === 'photo') {
+  } else if (media.type === 'photo' || (media.type === 'paid_media' && media.paid_media_kind !== 'video')) {
     const desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt);
     if (desc) result.image_description = desc;
     else markMediaUnreadable(result, 'vision_failed');
-  } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation') {
+  } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation' || media.type === 'paid_media') {
     if (env.GEMINI_API_KEY) {
       const videoMime = normalizeGeminiMimeType(media.mime_type, media.type);
       const d = videoMime ? await callGeminiInline(env, bytes, videoMime, effectivePrompt || 'Summarize this video.') : null;
@@ -1073,6 +1082,7 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
     // 7z/rar and every other unknown binary land here: explicit, honest.
     if (!result.document_refused && !result.document_excerpt && !result.image_description && !result.transcript && !result.media_unreadable) {
       markMediaUnreadable(result, 'document_unreadable');
+      result.media_reference_queued = true; result.media_status = 'reference_queued';
     }
   }
   for (const key of ['transcript', 'image_description', 'document_excerpt', 'sticker_description']) {
@@ -1376,7 +1386,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const text = [String(message.text ?? message.caption ?? '').trim(), telegramStructuredText(message)].filter(Boolean).join('\n');
   const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
   const phoneNumber = sharedTelegramPhone(message, chatId, userId);
-  const isImmediateOnboarding = startCommand || (phoneNumber && !text && media.type === 'text');
+  const isImmediateOnboarding = startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')));
   let typingHeartbeat = null;
   if (!isImmediateOnboarding) {
     typingHeartbeat = startTelegramTypingHeartbeat(env, chatId, message.message_thread_id);
@@ -1392,7 +1402,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
   const cmdMute = /^\/mute\s+/i.test(text);
   const arabicUser = isArabicTelegramUser(message.from ?? {}, `${displayName} ${text}`);
-  if (startCommand || (phoneNumber && !text && media.type === 'text')) {
+  if (startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')))) {
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
     await doState.upsertClientProfile?.({
       user_id: userId,
@@ -1483,21 +1493,22 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     // Media caption + links bind to the named agent: derived media
     // text / explicit unreadable marker / link excerpts travel with
     // the handoff task (raw bytes never enter the job payload).
-    const agentUnderstood = media.file_id ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
+    const agentUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
     const agentLinks = agentTask ? await extractTelegramUrlExcerpts(agentTask, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], agentTask, message.from ?? {}) : [];
     const agentFullTask = [
       agentTask || `Analyze the attached ${media.type}.`,
       agentUnderstood.transcript && `Transcript: ${agentUnderstood.transcript}`,
       agentUnderstood.image_description && `Image description: ${agentUnderstood.image_description}`,
       agentUnderstood.document_excerpt && `Document excerpt: ${agentUnderstood.document_excerpt}`,
-      agentUnderstood.media_unreadable && `[media_unreadable: ${agentUnderstood.media_unreadable_reason || 'unreadable'}] The attached ${media.type} could not be read; tell the user honestly and do not invent its contents.`,
+      agentUnderstood.thumbnail_description && `Thumbnail description (full file not read): ${agentUnderstood.thumbnail_description}`,
+      agentUnderstood.media_unreadable && `[media_unreadable: ${agentUnderstood.media_unreadable_reason || 'unreadable'}] The attached ${media.type} could not be read${agentUnderstood.media_reference_queued ? '; it is queued as a reference (file_id in payload) for the local daemon/named agent' : ''}; tell the user honestly and do not invent its contents.`,
       ...agentLinks.map(item => item.text),
     ].filter(Boolean).join('\n\n');
     const agentReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
     const dispatchedAgent = await doState.dispatchEvent(
       eventId,
       'telegram',
-      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}) },
+      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}) },
       { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget },
       { executionPlane: `${agent}-connector` },
     );
@@ -1625,13 +1636,15 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
 
-  const understood = media.file_id ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
+  const understood = media.type !== 'text' ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
   const mediaCapMb = (telegramMediaCapBytes(media.type) / (1024 * 1024)).toFixed(1);
-  const oversizeNotice = understood.media_oversized
+  const oversizeNotice = understood.media_unreadable_reason === 'over_reference_limit'
+    ? `[media_unreadable: over_reference_limit] [Note: The attached ${media.type} exceeds the 100MiB reference-acceptance limit. It was not downloaded or read. Ask the user to split or compress it. Do not invent its contents.]`
+    : understood.media_oversized
     ? (arabicUser
         ? `[media_unreadable: oversized] [ملاحظة: حجم الملف المرفق يتجاوز حد ${mediaCapMb} ميغابايت — وهو سقف تنزيل Telegram Bot API السحابي (20 ميغابايت)، فلا يمكن للبوت تنزيل ملفات أكبر مثل 100 ميغابايت أصلاً. يرجى ضغطه/تقسيمه أو إرسال رابط HTTPS مباشر. لا تخترع محتواه.]`
-        : `[media_unreadable: oversized] [Note: The attached ${media.type} exceeds the ${mediaCapMb}MB limit — the cloud Telegram Bot API download ceiling is 20MB, so larger files (e.g. 100MB) cannot be downloaded by the bot at all. Please compress/split it or send a direct HTTPS link. Do not invent its contents.]`)
+        : `[media_unreadable: oversized] [Note: The attached ${media.type} exceeds the ${mediaCapMb}MB limit — the cloud Telegram Bot API download ceiling is 20MB, so larger files cannot be downloaded by the cloud bot at all; this file (up to 100MiB) is accepted and queued as a reference for the local daemon/named agent and has not been read yet. Tell the user honestly, or ask for a compressed copy/direct HTTPS link for immediate analysis. Do not invent its contents.]`)
     : (understood.media_unreadable && media.type !== 'text'
         ? (arabicUser
             ? `[media_unreadable: ${understood.media_unreadable_reason || 'unreadable'}] [ملاحظة: تعذّرت قراءة الملف المرفق (${media.type}). أخبر المستخدم بصراحة واطلب إعادة إرساله عبر تيليجرام مباشرة. لا تصف أو تخترع محتواه.]`
@@ -1650,6 +1663,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     understood.transcript && !voiceDirectPrompt && `Transcript: ${understood.transcript}`,
     understood.image_description && `Image description: ${understood.image_description}`,
     understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`,
+    understood.thumbnail_description && `Thumbnail description (full file not read): ${understood.thumbnail_description}`,
     oversizeNotice,
     TELEGRAM_CHANNEL_INSTRUCTION,
     ...urlExcerpts.map(item => item.text),
@@ -1667,8 +1681,9 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     ['code', 'ops', 'review'].includes(prefix) ||
     /\b(git|repo|repository|commit|branch|worktree|worktrees|stash|daemon|localhost|powershell|bash|terminal|run command|run tests|npm test|cargo test|edit file|write file|read file|local files)\b/i.test(effectiveText)
   );
-  const executionPlane = isExplicitLocalTask ? 'local-daemon' : 'cloudflare-edge';
-  const targetAgent = isMultimodal
+  const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
+  const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
+  const targetAgent = referenceQueuedForDaemon ? 'auto' : isMultimodal
     ? 'multimodal'
     : (isExplicitLocalTask ? 'auto' : 'llm-mesh');
 
@@ -1709,7 +1724,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     source: 'telegram',
     task,
     untrusted_source: !isOwner,
-    fallback: true,
+    fallback: !referenceQueuedForDaemon,
     target_agent: targetAgent,
     execution_plane: executionPlane,
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
@@ -1729,6 +1744,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ...(understood.image_description ? { image_description: understood.image_description } : {}),
       ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}),
       ...(understood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: understood.media_unreadable_reason || 'unreadable' } : {}),
+      ...(understood.media_reference ? { media_reference: understood.media_reference } : {}),
+      ...(understood.media_status ? { media_status: understood.media_status } : {}),
+      ...(understood.media_reference_queued ? { media_reference_queued: true } : {}),
+      ...(understood.thumbnail_description ? { thumbnail_description: understood.thumbnail_description } : {}),
       ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}),
       ...(genResult.generated_media ? { generated_media: genResult.generated_media } : {}),
       reply_target: replyTarget,

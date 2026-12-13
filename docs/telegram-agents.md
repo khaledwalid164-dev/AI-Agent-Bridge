@@ -75,8 +75,17 @@ lowest wins:
 
 So every media/file/sticker type is accepted and understood up to
 **19.5MiB** (uniform cap, safely under the 20MB Bot API ceiling);
-above that the job carries `[media_unreadable: oversized]` with the
-honest ceiling explanation and the compress/split/direct-link options.
+above that (to **100MiB**) the file is **accepted and queued as a
+reference** (`media_reference` with file_id/name/MIME/size/thumbnail,
+`media_reference_queued` + audit event, thumbnail labeled as thumbnail
+only): owner media queues to the local daemon (`target_agent=auto`,
+`fallback:false`, 24h TTL `TELEGRAM_MEDIA_REFERENCE_TTL_MS`,
+expiry→blocked), agent captions carry the reference in the named
+agent's handoff job. Above 100MiB: explicit `over_reference_limit`,
+not downloaded/read. Parser (`src/telegram-media.mjs`) also preserves
+sticker type/custom_emoji_id/needs_repainting/premium_animation,
+audio performer/title, video cover, paid-media count, story and
+invoice/payment/gift metadata.
 Understanding coverage: photo, voice, audio, video, video_note,
 animation, static/animated (.tgs Lottie text)/video (.webm) stickers,
 paid media, and documents across text/code (incl. ipynb, subtitles,

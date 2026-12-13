@@ -2881,6 +2881,8 @@ export class BridgeState extends OAuthState {
       ? payload.media_unreadable_reason.slice(0, 120)
       : (typeof payload?.media?.media_unreadable_reason === 'string' ? payload.media.media_unreadable_reason.slice(0, 120) : null);
     const mediaUnreadable = payload?.media_unreadable === true || payload?.media?.media_unreadable === true;
+    const mediaReferenceQueued = payload?.media_reference_queued === true || payload?.media?.media_reference_queued === true;
+    const mediaReferenceTtlMs = Math.min(7 * 24 * 3600 * 1000, Math.max(60000, Number(this.env.TELEGRAM_MEDIA_REFERENCE_TTL_MS) || 24 * 3600 * 1000));
     const mode = decision?.mode ?? payload?.mode ?? 'router';
     const approvalId = typeof payload?.approval_id === 'string' ? payload.approval_id : typeof decision?.approval_id === 'string' ? decision.approval_id : null;
     const expectedTaskHash = PRIVILEGED_MODES.has(mode) && approvalId
@@ -2949,10 +2951,11 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec(
         "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)",
         key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
-        source === 'telegram' && !isExternalHandoffAgent(targetAgent) && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + TELEGRAM_OFFLINE_DEADLINE_MS : null,
+        source === 'telegram' && !isExternalHandoffAgent(targetAgent) && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null,
       );
       this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: (isExternalHandoffAgent(targetAgent) || mediaUnreadable) ? { ...(isExternalHandoffAgent(targetAgent) ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } : null }, timestamp);
       if (mediaUnreadable) this.recordHopTelemetry(key, 'media_unreadable', { agent: targetAgent ?? 'auto', status: 'unreadable', source, extra: { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null } }, timestamp);
+      if (mediaReferenceQueued) this.recordHopTelemetry(key, 'media_reference_queued', { agent: targetAgent ?? 'auto', status: 'reference_queued', source, extra: { media_reference_queued: true, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null, file_size: Number(payload?.media_reference?.file_size ?? payload?.media?.file_size) || null, extension: typeof (payload?.media_reference?.extension ?? payload?.media?.extension) === 'string' ? String(payload?.media_reference?.extension ?? payload?.media?.extension).slice(0, 16) : null } }, timestamp);
       return {
         deduplicated: false,
         idempotency_key: key,
