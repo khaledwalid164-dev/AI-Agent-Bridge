@@ -215,12 +215,18 @@ export function extractStructuredVerdicts(output) {
 function privilegedUnmarkedVerdictGate(output, mode) {
   if (!['builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase())) return null;
   const verdicts = extractStructuredVerdicts(output);
-  if (verdicts.length === 0) return null;
+  if (verdicts.length === 0) {
+    // Builder-reviewer is an approval mode: a deleted/absent verdict
+    // must never pass as legacy prose (external-review finding #4).
+    // Autonomous-pipeline is read-only prose, so it stays legacy here;
+    // its unknown/conflict/reject verdicts still fail closed below.
+    return String(mode).toLowerCase() === 'builder-reviewer'
+      ? 'structured_verdict_missing' : null;
+  }
   if (verdicts.some(x => x.polarity === 'unknown')) return 'structured_verdict_unknown';
   if (new Set(verdicts.map(x => x.polarity)).size > 1) return 'structured_verdict_conflict';
   // A single explicit rejection in a privileged mode is a rejection,
-  // never a legacy pass (deleted/absent verdicts stay legacy prose;
-  // builder approval itself is enforced by the router strict gate).
+  // never a legacy pass.
   if (verdicts.some(x => x.polarity === 'reject')) return 'structured_verdict_rejected';
   return null;
 }

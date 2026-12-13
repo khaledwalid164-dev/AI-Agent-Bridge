@@ -329,7 +329,7 @@ test('structured verdict gate: privileged unknown/conflict fail closed, prose un
   assert.equal(structuredVerdictGate('{"verdict":"maybe"}', { mode: 'builder-reviewer' }), 'structured_verdict_unknown');
   assert.equal(structuredVerdictGate('{"verdict":"approved","review":{"verdict":"rejected"}}', { mode: 'autonomous-pipeline' }), 'structured_verdict_conflict');
   assert.equal(structuredVerdictGate('{"verdict":"approved"}', { mode: 'builder-reviewer' }), null);
-  assert.equal(structuredVerdictGate('Implemented the fix and tests pass.', { mode: 'builder-reviewer' }), null);
+  assert.equal(structuredVerdictGate('Implemented the fix and tests pass.', { mode: 'builder-reviewer' }), 'structured_verdict_missing');
   assert.equal(structuredVerdictGate('{"verdict":"maybe"}', { mode: 'router' }), null);
   assert.deepEqual(extractStructuredVerdicts('plain prose'), []);
 
