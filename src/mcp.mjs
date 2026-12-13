@@ -4,6 +4,7 @@ import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramR
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
 import { recommendModelForUser, renderClientAnalyticsReport } from './client-intelligence.mjs';
+import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
 
 const MCP_CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -56,6 +57,7 @@ function mcpJson(body, init = {}) {
 
 const TOOL_REQUIRED_SCOPE = Object.freeze({
   bridge_status: 'mcp:read',
+  bridge_capabilities: 'mcp:read',
   bridge_job_status: 'mcp:read',
   bridge_job_result: 'mcp:read',
   bridge_jobs_list: 'mcp:read',
@@ -525,6 +527,7 @@ export async function handleMcpRequest({
     result = {
       tools: [
         { name: 'bridge_status', description: 'Read the BridgeState status dashboard.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+        { name: 'bridge_capabilities', description: 'Universal capability registry for every agent + honest route plan (routing/fallback/consensus/media/links/tools) for an optional request. Read-only; unknown capability fails closed; named agent never substituted.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, mode: { type: 'string' }, named_agent: { type: 'string', enum: VALID_TARGET_AGENTS }, media: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, bytes: { type: 'number' } }, additionalProperties: false } }, links: { type: 'array', items: { type: 'string' } }, tools: { type: 'array', items: { type: 'string' } } }, additionalProperties: false } },
         {
           name: 'bridge_dispatch',
           description: 'Enqueue an authorized task in BridgeState (executes immediately on cloud when eligible and RUNNING).',
@@ -724,6 +727,9 @@ export async function handleMcpRequest({
         }
         const workerVersion = workerVersionMetadata(env);
         if (workerVersion) value.worker_version = workerVersion;
+      }
+      else if (name === 'bridge_capabilities') {
+        value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: args.media ?? [], links: args.links ?? [], tools: args.tools ?? [] }, env, namedAgent: args.named_agent ?? null }) };
       }
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {

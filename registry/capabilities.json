@@ -1,0 +1,651 @@
+{
+  "registry_version": 1,
+  "taxonomy": [
+    "text",
+    "code",
+    "research",
+    "vision",
+    "audio",
+    "video",
+    "document",
+    "link",
+    "tool_use",
+    "file_ops",
+    "shell",
+    "consensus"
+  ],
+  "levels": [
+    "native",
+    "handoff",
+    "queued",
+    "unsupported",
+    "unknown"
+  ],
+  "note": "Generated mirror: registry/capabilities.json. unknown = unproven, fail-closed. Secret fields are NAMES only (see registry/agents.json).",
+  "agents": {
+    "muse": {
+      "capabilities": {
+        "text": "handoff",
+        "code": "handoff",
+        "research": "handoff",
+        "vision": "handoff",
+        "audio": "handoff",
+        "video": "queued",
+        "document": "handoff",
+        "link": "handoff",
+        "tool_use": "handoff",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "native"
+      }
+    },
+    "instinct": {
+      "capabilities": {
+        "text": "handoff",
+        "code": "handoff",
+        "research": "handoff",
+        "vision": "handoff",
+        "audio": "handoff",
+        "video": "queued",
+        "document": "handoff",
+        "link": "handoff",
+        "tool_use": "handoff",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "native"
+      }
+    },
+    "dot": {
+      "capabilities": {
+        "text": "handoff",
+        "code": "handoff",
+        "research": "handoff",
+        "vision": "handoff",
+        "audio": "handoff",
+        "video": "queued",
+        "document": "handoff",
+        "link": "handoff",
+        "tool_use": "handoff",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "native"
+      }
+    },
+    "chatgpt": {
+      "capabilities": {
+        "text": "handoff",
+        "code": "handoff",
+        "research": "handoff",
+        "vision": "handoff",
+        "audio": "handoff",
+        "video": "queued",
+        "document": "handoff",
+        "link": "handoff",
+        "tool_use": "handoff",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "native"
+      }
+    },
+    "codex": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "claude": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "claude-code": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "goose": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "dsh": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "auto": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "native",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "unknown",
+        "link": "unknown",
+        "tool_use": "unknown",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "unknown"
+      }
+    },
+    "llm-mesh": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "native",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "unknown",
+        "link": "unknown",
+        "tool_use": "unknown",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "native"
+      }
+    },
+    "antigravity-cloud": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "unknown",
+        "link": "unknown",
+        "tool_use": "unknown",
+        "file_ops": "unknown",
+        "shell": "unknown",
+        "consensus": "unknown"
+      }
+    },
+    "github-runner": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "antigravity-runner": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "chemeng-cloud": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "multimodal": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "native",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "unknown",
+        "link": "unknown",
+        "tool_use": "unknown",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "zai": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "native",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "nvidia-nim": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "sambanova": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "cohere": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "groq": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "ovhcloud": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "llm7": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "siliconflow": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "modelscope": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "mistral": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "huggingface": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "ollama": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "routeway": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "bazaarlink": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "orcarouter": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "unorouter": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "agnes": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "longcat": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "cheapllm": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "kilo": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "workers-ai": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "native",
+        "vision": "native",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "gemini": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "native",
+        "vision": "native",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
+    "gemini-api": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unsupported",
+        "audio": "unsupported",
+        "video": "unsupported",
+        "document": "unsupported",
+        "link": "unsupported",
+        "tool_use": "unsupported",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    }
+  }
+}
