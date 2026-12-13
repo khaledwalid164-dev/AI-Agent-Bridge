@@ -376,7 +376,9 @@ test('Telegram extracts safe https URLs, handles stickers & Gemini/Z.ai vision f
     assert.match(dispatched[0].payload.task, /\[UNTRUSTED WEB CONTENT\]/);
     assert.match(dispatched[0].payload.task, /Safe article summary here/);
     assert.doesNotMatch(dispatched[0].payload.task, /evil\(\)/);
-    assert.equal(dispatched[0].payload.url_excerpts.length, 1);
+    assert.equal(dispatched[0].payload.url_excerpts.length, 2); // safe excerpt + explicit private-link unreadable
+    assert.match(dispatched[0].payload.task, /\[link_unreadable: blocked_private_url\]/);
+    assert.deepEqual(dispatched[0].payload.url_excerpts.map(u => u.ok), [true, false]);
 
     await handleIngress(new Request('https://bridge.test/webhooks/telegram', {
       method: 'POST',

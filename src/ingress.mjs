@@ -1,5 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
@@ -421,7 +421,7 @@ function telegramFirstUseNotice(from, displayName, { hasRealName = true } = {}) 
   return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
 }
 
-export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If attached media is unreadable (media_unreadable marker) or exceeds its per-type limit (photo 6MB, sticker 2MB, voice/audio 10MB, video/animation 12MB, document 8MB), politely ask the user in their language to re-send or compress it directly in Telegram; never invent media contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests.';
+export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. All media/file/sticker types are accepted up to 19.5MB (the cloud Telegram Bot API download ceiling is 20MB; larger files such as 100MB cannot be downloaded by a cloud bot at all). If attached media is unreadable (media_unreadable marker), a link is unreadable (link_unreadable marker), or a file exceeds 19.5MB, politely ask the user in their language to compress/split it or send a direct HTTPS link; never invent media or link contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests.';
 
 function naturalMediaPrompt(mediaType, displayName, from) {
   const arabic = isArabicTelegramUser(from, displayName);
@@ -435,6 +435,8 @@ function telegramMedia(message) {
     ['animation', message.animation],
     ['photo', message.photo?.at(-1)], ['voice', message.voice], ['audio', message.audio],
     ['video', message.video], ['video_note', message.video_note], ['document', message.document], ['sticker', message.sticker],
+    ['photo', message.paid_media?.paid_media?.find(item => item?.type === 'photo')?.photo?.at(-1)],
+    ['video', message.paid_media?.paid_media?.find(item => item?.type === 'video')?.video],
   ];
   const [type, item] = candidates.find(([, value]) => value?.file_id) ?? ['text', null];
   const thumb = item?.thumbnail ?? item?.thumb ?? null;
@@ -461,6 +463,32 @@ function telegramMedia(message) {
       } : {}),
     } : {}),
   };
+}
+
+// Non-file Telegram payloads (contact/location/venue/poll/dice/game/
+// checklist) carry real user intent; surface them as structured text
+// instead of dispatching an empty task. Phone numbers are withheld.
+export function telegramStructuredText(message) {
+  if (!message || typeof message !== 'object') return '';
+  const parts = [];
+  if (message.contact && !(message.contact.user_id != null && message.from?.id != null && String(message.contact.user_id) === String(message.from.id))) {
+    const name = [message.contact.first_name, message.contact.last_name].filter(v => typeof v === 'string' && v.trim()).join(' ');
+    parts.push(`[Shared contact: ${name || 'unnamed'}${message.contact.vcard ? ' (vCard attached, contents withheld)' : ''}; phone number withheld]`);
+  }
+  if (message.location && Number.isFinite(message.location.latitude) && Number.isFinite(message.location.longitude)) {
+    parts.push(`[Shared location: ${message.location.latitude}, ${message.location.longitude}${message.location.live_period ? ' (live)' : ''}]`);
+  }
+  if (message.venue) parts.push(`[Shared venue: ${String(message.venue.title ?? '').slice(0, 200)} — ${String(message.venue.address ?? '').slice(0, 300)}]`);
+  if (message.poll) {
+    const opts = Array.isArray(message.poll.options) ? message.poll.options.map(o => String(o?.text ?? '').slice(0, 200)).filter(Boolean) : [];
+    parts.push(`[Poll: ${String(message.poll.question ?? '').slice(0, 500)}${opts.length ? ` | options: ${opts.join(' / ')}` : ''}]`);
+  }
+  if (message.dice) parts.push(`[Dice ${String(message.dice.emoji ?? '').slice(0, 8)}: ${message.dice.value ?? '?'}]`);
+  if (message.game) parts.push(`[Game: ${String(message.game.title ?? '').slice(0, 200)}]`);
+  if (message.checklist && Array.isArray(message.checklist.tasks)) {
+    parts.push(`[Checklist: ${String(message.checklist.title ?? '').slice(0, 200)} | ${message.checklist.tasks.map(t => String(t?.text ?? '').slice(0, 200)).filter(Boolean).join(' / ')}]`);
+  }
+  return parts.join('\n');
 }
 
 export function uint8ToBase64(bytes) {
@@ -535,11 +563,11 @@ export async function extractZipEntries(bytes, maxEntries = 50) {
   }
   return entries;
 }
-export async function decompressDeflateRaw(compressedBytes, limit = 65536) {
+export async function decompressDeflateRaw(compressedBytes, limit = 65536, format = 'deflate-raw') {
   if (!compressedBytes || compressedBytes.byteLength === 0) return '';
   try {
     if (typeof DecompressionStream === 'function') {
-      const ds = new DecompressionStream('deflate-raw');
+      const ds = new DecompressionStream(format);
       const writer = ds.writable.getWriter();
       writer.write(compressedBytes).catch(() => {});
       writer.close().catch(() => {});
@@ -619,20 +647,79 @@ export async function extractOfficeDocumentText(bytes, fileName = '', mimeType =
         }
         if (slideTexts.length > 0) return `[PPTX: ${fileName || 'presentation.pptx'}]\n${slideTexts.join('\n\n')}`;
       }
+      const odfEntry = entries.find(e => e.fileName === 'content.xml');
+      if (odfEntry) {
+        const xml = odfEntry.method === 8 ? await decompressDeflateRaw(odfEntry.data, 262144) : new TextDecoder().decode(odfEntry.data.subarray(0, 262144));
+        if (xml) { const plain = xmlToPlainText(xml); if (plain) return `[ODF: ${fileName || 'document'}]\n${plain}`; }
+      }
+      const epubEntries = entries.filter(e => /\.(xhtml|html|htm)$/i.test(e.fileName) && !/nav|toc/i.test(e.fileName)).slice(0, 10);
+      if (epubEntries.length) {
+        const texts = [];
+        for (const e of epubEntries) {
+          const xml = e.method === 8 ? await decompressDeflateRaw(e.data, 262144) : new TextDecoder().decode(e.data.subarray(0, 262144));
+          if (xml) { const plain = xmlToPlainText(xml); if (plain) texts.push(plain); }
+        }
+        if (texts.length) return `[EPUB: ${fileName || 'book.epub'}]\n${texts.join('\n\n')}`;
+      }
     }
   } catch {}
   return ''; // extraction failed: caller marks media_unreadable, no fabricated excerpt
 }
 
+export function extractTarEntries(bytes, maxEntries = 40) {
+  const entries = [];
+  if (!bytes || bytes.byteLength < 512) return entries;
+  let off = 0;
+  const dec = new TextDecoder();
+  while (off + 512 <= bytes.byteLength && entries.length < maxEntries) {
+    const name = dec.decode(bytes.subarray(off, off + 100)).replace(/\0.*$/, '').trim();
+    if (!name) break;
+    const sizeText = dec.decode(bytes.subarray(off + 124, off + 136)).replace(/\0.*$/, '').trim();
+    const size = Number.parseInt(sizeText, 8);
+    if (!Number.isFinite(size) || size < 0) break;
+    const prefix = dec.decode(bytes.subarray(off + 345, off + 500)).replace(/\0.*$/, '').trim();
+    entries.push({ fileName: prefix ? `${prefix}/${name}` : name, uncompressedSize: size });
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return entries;
+}
+
 export async function extractArchiveSummary(bytes, fileName = '') {
   try {
     const entries = await extractZipEntries(bytes, 40);
-    if (entries.length > 0) {
-      const fileList = entries.map(e => `${e.fileName} (${e.uncompressedSize || e.compressedSize} bytes)`).join('\n');
-      return `[Archive: ${fileName || 'archive.zip'} (${entries.length} files)]:\n${fileList}`;
+    const list = entries.length ? entries : extractTarEntries(bytes, 40);
+    if (list.length > 0) {
+      const fileList = list.map(e => `${e.fileName} (${e.uncompressedSize || e.compressedSize} bytes)`).join('\n');
+      return `[Archive: ${fileName || 'archive'} (${list.length} files listed; contents not extracted)]:\n${fileList}`;
     }
   } catch {}
-  return `[Archive: ${fileName || 'archive'} (${bytes?.byteLength ?? 0} bytes)]`;
+  return ''; // unreadable archive: caller marks media_unreadable, never a fake summary
+}
+
+// Legacy binary Office (.doc/.xls/.ppt) and RTF: bounded printable-string
+// extraction only, honestly labeled; empty result => unreadable.
+export function extractLegacyDocumentStrings(bytes, fileName = '') {
+  if (!bytes?.byteLength) return '';
+  const runs = [];
+  const isPrintable = c => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127) || c >= 0xa0;
+  // UTF-16LE runs (dominant in legacy Office).
+  let cur = '';
+  for (let i = 0; i + 1 < bytes.byteLength && runs.join(' ').length < 12000; i += 2) {
+    const lo = bytes[i], hi = bytes[i + 1];
+    if (hi === 0 && isPrintable(lo)) cur += String.fromCharCode(lo);
+    else { if (cur.trim().length >= 4) runs.push(cur.trim()); cur = ''; }
+  }
+  if (cur.trim().length >= 4) runs.push(cur.trim());
+  if (runs.join(' ').length < 40) {
+    cur = '';
+    for (let i = 0; i < bytes.byteLength && runs.join(' ').length < 12000; i++) {
+      if (isPrintable(bytes[i]) && bytes[i] < 127) cur += String.fromCharCode(bytes[i]);
+      else { if (cur.trim().length >= 6 && /[a-zA-Z]{3,}/.test(cur)) runs.push(cur.trim()); cur = ''; }
+    }
+    if (cur.trim().length >= 6) runs.push(cur.trim());
+  }
+  const text = runs.join(' ').replace(/\s+/g, ' ').trim().slice(0, 12000);
+  return text.length >= 20 ? `[Legacy document strings: ${fileName || 'document'} (partial extraction)]\n${text}` : '';
 }
 
 export const GEMINI_INLINE_MIME_TYPES = Object.freeze(new Set([
@@ -675,7 +762,7 @@ export async function callGeminiInline(env, bytes, mimeType, prompt) {
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: cleanMime, data: uint8ToBase64(bytes) } }] }],
       }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(30000),
     });
     if (!res.ok || res.status >= 300) return null;
     const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
@@ -717,7 +804,7 @@ async function describeMediaWithFreeVision(bytes, media, env, prompt = null) {
           messages: [{ role: 'user', content: [{ type: 'text', text: defaultPrompt }, { type: 'image_url', image_url: { url: `data:${geminiMime};base64,${base64}` } }] }],
           max_tokens: 512,
         }),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(30000),
       });
       if (res.ok) {
         const data = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
@@ -768,7 +855,7 @@ async function getTelegramMediaBytes(mediaOrFileId, env) {
   let currentUrl = fileUrl.toString();
   let response = null;
   for (let hop = 0; hop <= 3; hop += 1) {
-    response = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    response = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     const location = response.headers.get('location');
     try { await response.body?.cancel?.(); } catch {}
@@ -791,7 +878,13 @@ function formatStickerDescription(media) {
   return parts.join(' ');
 }
 
-export const TELEGRAM_MEDIA_CAPS = Object.freeze({ photo: 6*1024*1024, sticker: 2*1024*1024, voice: 10*1024*1024, audio: 10*1024*1024, video: 12*1024*1024, video_note: 12*1024*1024, animation: 12*1024*1024, document: 8*1024*1024 });
+// Every type is accepted up to the cloud Bot API ceiling: getFile
+// downloads max 20MB (core.telegram.org/bots/api), so 19.5MB is the
+// safe cap for ALL types. 100MB is impossible via the cloud Bot API
+// (a local Bot API server would be required) and would also exceed
+// the 128MB Workers isolate once base64-encoded.
+export const TELEGRAM_BOT_API_DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024;
+export const TELEGRAM_MEDIA_CAPS = Object.freeze({ photo: TELEGRAM_MAX_MEDIA_BYTES, sticker: TELEGRAM_MAX_MEDIA_BYTES, voice: TELEGRAM_MAX_MEDIA_BYTES, audio: TELEGRAM_MAX_MEDIA_BYTES, video: TELEGRAM_MAX_MEDIA_BYTES, video_note: TELEGRAM_MAX_MEDIA_BYTES, animation: TELEGRAM_MAX_MEDIA_BYTES, document: TELEGRAM_MAX_MEDIA_BYTES });
 export function telegramMediaCapBytes(type) {
   return TELEGRAM_MEDIA_CAPS[type] ?? TELEGRAM_MAX_MEDIA_BYTES;
 }
@@ -800,29 +893,53 @@ function markMediaUnreadable(result, reason) {
   result.media_unreadable_reason = reason;
   return result;
 }
+async function transcribeAudioBytes(bytes, media, env, userPrompt = null) {
+  let transcript = null;
+  if (env.AI?.run && bytes.byteLength <= 10 * 1024 * 1024) {
+    try {
+      const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: Array.from(bytes) });
+      if (typeof transcription?.text === 'string') transcript = transcription.text.slice(0, 12000);
+    } catch {}
+  }
+  if (!transcript && env.GROQ_API_KEY) {
+    try {
+      const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(30000) });
+      if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').slice(0, 12000);
+    } catch {}
+  }
+  if (!transcript && env.GEMINI_API_KEY) {
+    const audioMime = normalizeGeminiMimeType(media.mime_type, media.type === 'document' ? 'audio' : media.type);
+    const audioPrompt = userPrompt?.trim() ? `${userPrompt.trim()}\n\nTranscribe and respond to this audio.` : 'Transcribe this audio.';
+    const t = audioMime ? await callGeminiInline(env, bytes, audioMime, audioPrompt) : null;
+    if (t) transcript = t;
+  }
+  return transcript || null;
+}
+
 export async function processTelegramMedia(media, env, userPrompt = null, from = null) {
   const result = { media };
-  // N137: per-type media cap before download/base64 to providers.
   if (media.file_size && media.file_size > telegramMediaCapBytes(media.type)) {
     result.media_oversized = true;
     markMediaUnreadable(result, 'oversized');
     if (media.type === 'sticker') result.image_description = formatStickerDescription(media);
     return result;
   }
-  if (media.type === 'sticker') {
-    result.sticker_description = formatStickerDescription(media);
-  }
+  if (media.type === 'sticker') result.sticker_description = formatStickerDescription(media);
   const bytes = await getTelegramMediaBytes(media, env).catch(() => null);
   if (!bytes) {
-    if (media.file_size && media.file_size > telegramMediaCapBytes(media.type)) {
-      result.media_oversized = true;
-      markMediaUnreadable(result, 'oversized');
-    } else {
-      markMediaUnreadable(result, 'download_failed');
-    }
+    markMediaUnreadable(result, 'download_failed');
     if (media.type === 'sticker') result.image_description = result.sticker_description;
     return result;
   }
+  return processTelegramMediaBytes(media, bytes, env, userPrompt, from, result);
+}
+
+// Bytes-level understanding shared by Telegram downloads and direct
+// HTTPS file links: every extension family is either understood or
+// explicitly marked media_unreadable — never silently dropped.
+export async function processTelegramMediaBytes(media, bytes, env, userPrompt = null, from = null, result = { media }) {
+  if (media.type === 'sticker' && !result.sticker_description) result.sticker_description = formatStickerDescription(media);
   if (bytes.byteLength > telegramMediaCapBytes(media.type)) {
     result.media_oversized = true;
     markMediaUnreadable(result, 'oversized');
@@ -835,26 +952,7 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
     : 'Analyze this image/file and answer clearly.');
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
-    let transcript = null;
-    if (env.AI?.run && bytes.byteLength <= 10 * 1024 * 1024) {
-      try {
-        const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: Array.from(bytes) });
-        if (typeof transcription?.text === 'string') transcript = transcription.text.slice(0, 12000);
-      } catch {}
-    }
-    if (!transcript && env.GROQ_API_KEY) {
-      try {
-        const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
-        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(15000) });
-        if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').slice(0, 12000);
-      } catch {}
-    }
-    if (!transcript && env.GEMINI_API_KEY) {
-      const audioMime = normalizeGeminiMimeType(media.mime_type, media.type);
-      const audioPrompt = userPrompt?.trim() ? `${userPrompt.trim()}\n\nTranscribe and respond to this audio.` : 'Transcribe this audio.';
-      const t = await callGeminiInline(env, bytes, audioMime, audioPrompt);
-      if (t) transcript = t;
-    }
+    const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt);
     if (transcript) result.transcript = transcript;
     else markMediaUnreadable(result, 'transcription_failed');
   } else if (media.type === 'photo') {
@@ -864,71 +962,119 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
   } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation') {
     if (env.GEMINI_API_KEY) {
       const videoMime = normalizeGeminiMimeType(media.mime_type, media.type);
-      const d = await callGeminiInline(env, bytes, videoMime, effectivePrompt || 'Summarize this video.');
+      const d = videoMime ? await callGeminiInline(env, bytes, videoMime, effectivePrompt || 'Summarize this video.') : null;
       if (d) result.image_description = d;
     }
-    if (!result.image_description && (media.thumbnail_file_id || media.thumb?.file_id || media.thumbnail?.file_id)) {
-      const thumbId = media.thumbnail_file_id ?? media.thumb?.file_id ?? media.thumbnail?.file_id;
-      const thumbBytes = await getTelegramMediaBytes({ file_id: thumbId, type: 'photo' }, env).catch(() => null);
+    if (!result.image_description && media.thumbnail_file_id) {
+      const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
         const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt);
-        if (desc) result.image_description = desc;
+        if (desc) result.image_description = `[thumbnail only] ${desc}`;
       }
     }
     if (!result.image_description) markMediaUnreadable(result, 'vision_failed');
   } else if (media.type === 'sticker') {
-    const isStatic = !media.is_animated && !media.is_video && (!media.mime_type || /webp|png|jpeg|jpg/i.test(media.mime_type));
-    const visionDesc = isStatic ? await describeMediaWithFreeVision(bytes, media, env, effectivePrompt) : '';
-    if (isStatic && !visionDesc) markMediaUnreadable(result, 'vision_failed');
+    let visionDesc = '';
+    if (media.is_video) {
+      // Video sticker (.webm): Gemini video path, never image models.
+      const mime = normalizeGeminiMimeType(media.mime_type || 'video/webm', 'video');
+      if (env.GEMINI_API_KEY && mime) visionDesc = await callGeminiInline(env, bytes, mime, effectivePrompt) || '';
+    } else if (media.is_animated) {
+      // Animated sticker (.tgs = gzipped Lottie JSON): text layers only.
+      const json = await decompressDeflateRaw(bytes, 262144, 'gzip').catch(() => null);
+      if (json) {
+        try {
+          const texts = [];
+          const walk = (v, depth) => {
+            if (depth > 8 || texts.length >= 20 || !v || typeof v !== 'object') return;
+            if (typeof v.t === 'string' && v.t.trim()) texts.push(v.t.trim().slice(0, 200));
+            for (const child of Object.values(v)) walk(child, depth + 1);
+          };
+          walk(JSON.parse(json), 0);
+          if (texts.length) visionDesc = `animated sticker text: ${[...new Set(texts)].join(' | ')}`.slice(0, 2000);
+        } catch {}
+      }
+    } else if (!media.mime_type || /webp|png|jpeg|jpg|gif/i.test(media.mime_type)) {
+      visionDesc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt);
+    }
+    if (!visionDesc) markMediaUnreadable(result, 'vision_failed');
     result.image_description = visionDesc ? `${result.sticker_description} — ${visionDesc}`.slice(0, 4000) : result.sticker_description;
   } else if (media.type === 'document') {
-    const type = String(media.mime_type ?? '').toLowerCase();
+    const type = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
     const fileName = String(media.file_name ?? '').toLowerCase();
-    // N136: credential-bearing files are refused outright — contents
-    // are never excerpted into a task sent to providers.
     const isCredentialFile = /(^|\/)\.env(\..*)?$/.test(fileName) || /\.env(\..*)?$/.test(fileName)
       || /\.(pem|key|p12|pfx|kdbx|keystore|jks)$/i.test(fileName)
       || /(^|\/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\..*)?$/.test(fileName)
       || /(^|\/)(\.npmrc|\.netrc|\.git-credentials|credentials(\..*)?|secrets?(\..*)?)$/.test(fileName);
-    const isTextOrCode = /^(text\/|application\/(json|csv|xml|javascript|x-javascript|x-sh|x-yaml|yaml))/.test(type)
-      || /\.(txt|json|csv|tsv|md|markdown|py|ts|tsx|js|jsx|mjs|cjs|sh|bash|zsh|ps1|bat|cmd|sql|yaml|yml|xml|html|htm|css|scss|cpp|c|h|hpp|cs|java|rs|go|php|rb|swift|kt|log|out|err|trace|ini|toml|conf|diff|patch)$/i.test(fileName);
+    const isTextOrCode = /^(text\/|application\/(json|csv|xml|javascript|x-javascript|x-sh|x-yaml|yaml|toml|x-tex))/.test(type)
+      || /\.(txt|json|jsonl|ndjson|csv|tsv|md|markdown|rst|tex|bib|ipynb|py|pyw|ts|tsx|js|jsx|mjs|cjs|sh|bash|zsh|fish|ps1|bat|cmd|sql|yaml|yml|xml|html|htm|xhtml|css|scss|sass|less|cpp|cxx|cc|c|h|hpp|cs|java|rs|go|php|rb|swift|kt|kts|scala|pl|pm|lua|r|clj|ex|exs|erl|hs|ml|fs|vb|asm|s|cu|glsl|wgsl|proto|graphql|gql|vue|svelte|astro|log|out|err|trace|ini|cfg|conf|properties|toml|gradle|cmake|mk|diff|patch|srt|vtt|ass|ics|vcf|eml|gitignore|dockerignore|editorconfig)$/i.test(fileName)
+      || /(^|\/)(dockerfile|makefile|cmakelists\.txt)$/i.test(fileName);
     if (isCredentialFile) {
       result.document_excerpt = '[Credential file refused: contents withheld and not sent to providers. Remove secrets and resend a redacted copy if analysis is needed.]';
       result.document_refused = true;
+    } else if (/\.svg$/i.test(fileName) || type === 'image/svg+xml') {
+      const svgText = xmlToPlainText(new TextDecoder().decode(bytes.subarray(0, 262144)).replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' '));
+      if (svgText) result.document_excerpt = `[SVG text: ${fileName || 'image.svg'}]\n${svgText}`.slice(0, 12000);
     } else if (isTextOrCode) {
-      // N136: text/code excerpts are redacted like every other excerpt.
       result.document_excerpt = redactSensitiveText(new TextDecoder().decode(bytes).slice(0, 12000), envSecrets(env), 12000);
+    } else if (/\.rtf$/i.test(fileName) || type === 'application/rtf') {
+      const raw = new TextDecoder('latin1').decode(bytes.subarray(0, 524288));
+      const plain = raw.replace(/\\'[0-9a-f]{2}/gi, ' ').replace(/\\[a-z]+-?\d* ?/gi, ' ').replace(/[{}]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (plain.length >= 20) result.document_excerpt = `[RTF: ${fileName || 'document.rtf'}]\n${plain}`.slice(0, 12000);
     } else if (type === 'application/pdf' || /\.pdf$/i.test(fileName)) {
-      const pdfLimit = TELEGRAM_MAX_MEDIA_BYTES;
-      if (bytes.byteLength <= pdfLimit) {
-        const pdfPrompt = userPrompt?.trim()
-          ? `${userPrompt.trim()}\n\nExtract readable text and answer user request based on this PDF document in its original language.`
-          : 'Extract readable text and concise key summary from this PDF document verbatim in its original language (Arabic/English).';
-        const geminiText = await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt);
-        if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
-      }
+      const pdfPrompt = userPrompt?.trim()
+        ? `${userPrompt.trim()}\n\nExtract readable text and answer user request based on this PDF document in its original language.`
+        : 'Extract readable text and concise key summary from this PDF document verbatim in its original language (Arabic/English).';
+      const geminiText = env.GEMINI_API_KEY ? await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt) : null;
+      if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       if (!result.document_excerpt) {
         const raw = new TextDecoder('latin1').decode(bytes);
-        const strings = [...raw.matchAll(/\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
+        const strings = [...raw.matchAll(/\(((?:\\.|[^\\()])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
         if (strings.length) result.document_excerpt = redactSensitiveText(strings.join(' ').slice(0, 12000), envSecrets(env), 12000);
       }
-    } else if (/\.(docx|xlsx|pptx)$/i.test(fileName) || /wordprocessingml|spreadsheetml|presentationml/i.test(type)) {
+    } else if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp|epub)$/i.test(fileName) || /wordprocessingml|spreadsheetml|presentationml|opendocument|epub/i.test(type)) {
       const officeText = await extractOfficeDocumentText(bytes, fileName, type, env, effectivePrompt);
       if (officeText) result.document_excerpt = redactSensitiveText(officeText.slice(0, 12000), envSecrets(env), 12000);
-    } else if (/\.(zip|tar|gz|7z)$/i.test(fileName) || /application\/(zip|x-zip-compressed|x-tar|gzip)/i.test(type)) {
+    } else if (/\.(doc|xls|ppt)$/i.test(fileName) || /msword|ms-excel|ms-powerpoint/i.test(type)) {
+      const legacy = extractLegacyDocumentStrings(bytes, fileName);
+      if (legacy) result.document_excerpt = redactSensitiveText(legacy, envSecrets(env), 12000);
+    } else if (/\.(zip|jar|apk|tar)$/i.test(fileName) || /application\/(zip|x-zip-compressed|x-tar|java-archive)/i.test(type)) {
       const archiveSummary = await extractArchiveSummary(bytes, fileName);
       if (archiveSummary) result.document_excerpt = redactSensitiveText(archiveSummary.slice(0, 12000), envSecrets(env), 12000);
-    } else if (/^image\//.test(type) || /\.(jpe?g|png|webp|gif)$/i.test(fileName)) {
-      const imgMime = type.startsWith('image/') ? type : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : 'image/jpeg');
-      const desc = await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt);
+    } else if (/\.gz$/i.test(fileName) || type === 'application/gzip') {
+      const text = await decompressDeflateRaw(bytes, 12000, 'gzip').catch(() => null);
+      if (text && /^[\s\S]*$/.test(text) && !/[\x00-\x08\x0e-\x1f]/.test(text)) {
+        result.document_excerpt = redactSensitiveText(text.slice(0, 12000), envSecrets(env), 12000);
+      }
+    } else if (/^audio\//.test(type) || /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|wma|amr|aiff?)$/i.test(fileName)) {
+      const mime = type.startsWith('audio/') ? type : (/\.mp3$/i.test(fileName) ? 'audio/mpeg' : /\.wav$/i.test(fileName) ? 'audio/wav' : /\.m4a$/i.test(fileName) ? 'audio/mp4' : /\.(ogg|oga|opus)$/i.test(fileName) ? 'audio/ogg' : '');
+      const transcript = await transcribeAudioBytes(bytes, { ...media, mime_type: mime || media.mime_type }, env, userPrompt);
+      if (transcript) result.transcript = transcript;
+      else markMediaUnreadable(result, 'transcription_failed');
+    } else if (/^video\//.test(type) || /\.(mp4|mov|webm|mkv|avi|m4v|3gp|wmv|flv)$/i.test(fileName)) {
+      const mime = type.startsWith('video/') ? type : (/\.webm$/i.test(fileName) ? 'video/webm' : /\.mov$/i.test(fileName) ? 'video/quicktime' : /\.mp4|m4v$/i.test(fileName) ? 'video/mp4' : '');
+      const geminiMime = mime ? normalizeGeminiMimeType(mime, 'video') : null;
+      const d = env.GEMINI_API_KEY && geminiMime ? await callGeminiInline(env, bytes, geminiMime, effectivePrompt) : null;
+      if (d) result.image_description = d;
+      else if (media.thumbnail_file_id) {
+        const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
+        if (thumbBytes) {
+          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt);
+          if (desc) result.image_description = `[thumbnail only] ${desc}`;
+        }
+      }
+      if (!result.image_description) markMediaUnreadable(result, 'vision_failed');
+    } else if (/^image\//.test(type) || /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|avif)$/i.test(fileName)) {
+      const imgMime = type.startsWith('image/') ? type : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : /\.(jpe?g)$/i.test(fileName) ? 'image/jpeg' : '');
+      const desc = imgMime ? await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt) : '';
       if (desc) result.image_description = desc;
+      else markMediaUnreadable(result, 'vision_failed');
     }
-    if (!result.document_refused && !result.document_excerpt && !result.image_description) {
-      markMediaUnreadable(result, /^image\//.test(type) ? 'vision_failed' : 'document_unreadable');
+    // 7z/rar and every other unknown binary land here: explicit, honest.
+    if (!result.document_refused && !result.document_excerpt && !result.image_description && !result.transcript && !result.media_unreadable) {
+      markMediaUnreadable(result, 'document_unreadable');
     }
   }
-  // N136: every media-derived text field is redacted before it can
-  // enter a dispatched task, regardless of which branch produced it.
   for (const key of ['transcript', 'image_description', 'document_excerpt', 'sticker_description']) {
     if (typeof result[key] === 'string' && result[key]) {
       result[key] = redactSensitiveText(result[key], envSecrets(env), 12000);
@@ -936,6 +1082,7 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
   }
   return result;
 }
+
 
 async function callDoAnalytics(env, doState, path, method = 'GET', body = null) {
   const authHeaders = doProxyHeader(env);
@@ -1008,25 +1155,59 @@ function extractPlanOrDigestIntent(text) {
   return null;
 }
 
-async function extractTelegramUrlExcerpts(text, env, isOwner = true) {
+// Links: text/caption URLs + Telegram entities (url/text_link).
+// HTTPS only (http = explicit link_unreadable, never fetched — SSRF
+// posture unchanged: assertPublicUrl on every hop inside
+// fetchSafeUrlContent, manual redirects, owner gate). Direct file
+// links (pdf/image/audio/video/document) are understood through the
+// same bytes pipeline as Telegram attachments. Every failure is an
+// explicit [link_unreadable: <reason>] entry — never silent, never
+// invented.
+export function extractTelegramUrls(text, entities = []) {
+  const found = [];
+  for (const e of Array.isArray(entities) ? entities : []) {
+    if (e?.type === 'text_link' && typeof e.url === 'string') found.push(e.url);
+    else if (e?.type === 'url' && Number.isInteger(e.offset) && Number.isInteger(e.length)) {
+      found.push(String(text || '').slice(e.offset, e.offset + e.length));
+    }
+  }
+  const matches = String(text || '').match(/https?:\/\/[^\s<>()\]"']+/gi) || [];
+  found.push(...matches.map(item => item.replace(/[.,;!?)]+$/, '')));
+  return [...new Set(found.map(u => u.trim()).filter(Boolean))].slice(0, 4);
+}
+
+async function extractTelegramUrlExcerpts(text, env, isOwner = true, entities = [], userPrompt = null, from = null) {
   if (env?.TELEGRAM_ALLOW_URL_FETCH === '0') return [];
   if (!isOwner && env?.TELEGRAM_ALLOW_URL_FETCH !== '1') return []; // N137 public opt-in
-  const matches = String(text || '').match(/https:\/\/[^\s<>()\]"']+/gi) || [];
-  const urls = [...new Set(matches.map(item => item.replace(/[.,;!?)]+$/, '')))].slice(0, 2);
-  if (urls.length === 0) return [];
+  const urls = extractTelegramUrls(text, entities);
   const excerpts = [];
   for (const rawUrl of urls) {
+    const unreadable = reason => excerpts.push({
+      url: rawUrl.slice(0, 512), title: '', ok: false,
+      text: `[link_unreadable: ${reason}] The link ${rawUrl.slice(0, 256)} could not be read (${reason}). Tell the user honestly; do not invent its contents.`,
+    });
+    if (/^http:\/\//i.test(rawUrl)) { unreadable('insecure_http'); continue; }
+    if (!/^https:\/\//i.test(rawUrl)) { unreadable('unsupported_scheme'); continue; }
+    if (/^https:\/\/api\.telegram\.org\/file\/bot/i.test(rawUrl)) { unreadable('blocked_telegram_file_url'); continue; }
     try {
-      if (!/^https:\/\//i.test(rawUrl)) continue;
-      const fetched = await fetchSafeUrlContent({ url: rawUrl, env });
-      if (fetched?.ok && fetched.text) {
+      const fetched = await fetchSafeUrlContent({ url: rawUrl, env, includeBytes: true, maxBytes: TELEGRAM_MAX_MEDIA_BYTES });
+      if (fetched?.bytes?.byteLength) {
+        const pathName = (() => { try { return decodeURIComponent(new URL(fetched.url).pathname.split('/').at(-1) || ''); } catch { return ''; } })();
+        const understood = await processTelegramMediaBytes(
+          { type: 'document', file_name: pathName || null, mime_type: fetched.contentType || null, file_size: fetched.bytes.byteLength },
+          fetched.bytes, env, userPrompt, from);
+        const derived = understood.transcript || understood.image_description || understood.document_excerpt;
+        if (derived && !understood.media_unreadable) {
+          excerpts.push({ url: fetched.url, title: pathName, ok: true, text: `URL file (${fetched.url}):\n[UNTRUSTED WEB CONTENT]\n${derived.slice(0, 4000)}` });
+        } else unreadable(understood.media_unreadable_reason || 'document_unreadable');
+      } else if (fetched?.ok && fetched.text) {
         const header = `URL (${fetched.url}${fetched.title ? ` — ${fetched.title}` : ''})`;
-        const content = fetched.text.startsWith('[UNTRUSTED WEB CONTENT]')
-          ? fetched.text
-          : `[UNTRUSTED WEB CONTENT]\n${fetched.text}`;
-        excerpts.push({ url: fetched.url, title: fetched.title || '', text: `${header}:\n${content.slice(0, 3000)}` });
+        const content = fetched.text.startsWith('[UNTRUSTED WEB CONTENT]') ? fetched.text : `[UNTRUSTED WEB CONTENT]\n${fetched.text}`;
+        excerpts.push({ url: fetched.url, title: fetched.title || '', ok: true, text: `${header}:\n${content.slice(0, 4000)}` });
+      } else {
+        unreadable(/SSRF_BLOCKED/.test(fetched?.error || '') ? 'blocked_private_url' : 'fetch_failed');
       }
-    } catch {}
+    } catch { unreadable('fetch_failed'); }
   }
   return excerpts;
 }
@@ -1192,7 +1373,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     if (rate && !rate.allowed) return;
   }
   const media = telegramMedia(message);
-  const text = String(message.text ?? message.caption ?? '').trim();
+  const text = [String(message.text ?? message.caption ?? '').trim(), telegramStructuredText(message)].filter(Boolean).join('\n');
   const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
   const phoneNumber = sharedTelegramPhone(message, chatId, userId);
   const isImmediateOnboarding = startCommand || (phoneNumber && !text && media.type === 'text');
@@ -1275,11 +1456,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // owner-allowlist only, exact-'1' enable gates, fallback:false
   // mandatory — a disabled/empty/non-owner command replies honestly
   // and never dispatches or substitutes a mesh answer.
-  const agentCommand = media.type === 'text' ? parseTelegramAgentCommand(text) : null;
+  const agentCommand = parseTelegramAgentCommand(text);
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text);
   if (agentsCommand || agentCommand) {
     typingHeartbeat?.stop();
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text: '', event_id: eventId });
     if (!isOwner) {
       await sendTelegramReply(env, chatId, 'Named agents (/muse, /instinct, /dot) are owner-only. No task was dispatched.', message.message_thread_id);
       return;
@@ -1295,16 +1476,29 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await sendTelegramReply(env, chatId, `${entry.displayName} is not enabled yet — operator must deploy and set ${entry.enableEnv}=1. No task was dispatched and no other model will answer in its place.`, message.message_thread_id);
       return;
     }
-    if (!agentTask) {
+    if (!agentTask && media.type === 'text') {
       await sendTelegramReply(env, chatId, `Usage: /${entry.command} <task>`, message.message_thread_id);
       return;
     }
+    // Media caption + links bind to the named agent: derived media
+    // text / explicit unreadable marker / link excerpts travel with
+    // the handoff task (raw bytes never enter the job payload).
+    const agentUnderstood = media.file_id ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
+    const agentLinks = agentTask ? await extractTelegramUrlExcerpts(agentTask, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], agentTask, message.from ?? {}) : [];
+    const agentFullTask = [
+      agentTask || `Analyze the attached ${media.type}.`,
+      agentUnderstood.transcript && `Transcript: ${agentUnderstood.transcript}`,
+      agentUnderstood.image_description && `Image description: ${agentUnderstood.image_description}`,
+      agentUnderstood.document_excerpt && `Document excerpt: ${agentUnderstood.document_excerpt}`,
+      agentUnderstood.media_unreadable && `[media_unreadable: ${agentUnderstood.media_unreadable_reason || 'unreadable'}] The attached ${media.type} could not be read; tell the user honestly and do not invent its contents.`,
+      ...agentLinks.map(item => item.text),
+    ].filter(Boolean).join('\n\n');
     const agentReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
     const dispatchedAgent = await doState.dispatchEvent(
       eventId,
       'telegram',
-      { task: agentTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector` },
-      { mode: 'router', source: 'telegram', task: agentTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget },
+      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}) },
+      { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget },
       { executionPlane: `${agent}-connector` },
     );
     const ack = dispatchedAgent?.queue_full
@@ -1432,12 +1626,12 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 
   const understood = media.file_id ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
-  const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner) : [];
-  const mediaCapMb = Math.round(telegramMediaCapBytes(media.type) / (1024 * 1024));
+  const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
+  const mediaCapMb = (telegramMediaCapBytes(media.type) / (1024 * 1024)).toFixed(1);
   const oversizeNotice = understood.media_oversized
     ? (arabicUser
-        ? `[media_unreadable: oversized] [ملاحظة: حجم الملف المرفق يتجاوز حد ${mediaCapMb} ميغابايت لنوعه (${media.type}). يرجى إرساله مضغوطاً أو مقطعاً ليتم تحليله. لا تخترع محتواه.]`
-        : `[media_unreadable: oversized] [Note: The attached ${media.type} exceeds its ${mediaCapMb}MB limit. Please compress or split it so it can be analyzed. Do not invent its contents.]`)
+        ? `[media_unreadable: oversized] [ملاحظة: حجم الملف المرفق يتجاوز حد ${mediaCapMb} ميغابايت — وهو سقف تنزيل Telegram Bot API السحابي (20 ميغابايت)، فلا يمكن للبوت تنزيل ملفات أكبر مثل 100 ميغابايت أصلاً. يرجى ضغطه/تقسيمه أو إرسال رابط HTTPS مباشر. لا تخترع محتواه.]`
+        : `[media_unreadable: oversized] [Note: The attached ${media.type} exceeds the ${mediaCapMb}MB limit — the cloud Telegram Bot API download ceiling is 20MB, so larger files (e.g. 100MB) cannot be downloaded by the bot at all. Please compress/split it or send a direct HTTPS link. Do not invent its contents.]`)
     : (understood.media_unreadable && media.type !== 'text'
         ? (arabicUser
             ? `[media_unreadable: ${understood.media_unreadable_reason || 'unreadable'}] [ملاحظة: تعذّرت قراءة الملف المرفق (${media.type}). أخبر المستخدم بصراحة واطلب إعادة إرساله عبر تيليجرام مباشرة. لا تصف أو تخترع محتواه.]`
@@ -1535,7 +1729,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ...(understood.image_description ? { image_description: understood.image_description } : {}),
       ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}),
       ...(understood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: understood.media_unreadable_reason || 'unreadable' } : {}),
-      ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title }) => ({ url: u, title })) } : {}),
+      ...(urlExcerpts.length ? { url_excerpts: urlExcerpts.map(({ url: u, title, ok }) => ({ url: u, title, ok })) } : {}),
       ...(genResult.generated_media ? { generated_media: genResult.generated_media } : {}),
       reply_target: replyTarget,
       target_agent: targetAgent,

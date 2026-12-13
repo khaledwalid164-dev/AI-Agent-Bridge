@@ -319,6 +319,7 @@ export function assertPublicUrl(rawUrl) {
   let url;
   try { url = new URL(rawUrl); } catch { throw new Error('SSRF_BLOCKED: invalid URL'); }
   if (url.protocol !== 'https:') throw new Error('SSRF_BLOCKED: https required');
+  if (url.port && url.port !== '443') throw new Error('SSRF_BLOCKED: only port 443 is allowed');
   if (url.username || url.password) throw new Error('SSRF_BLOCKED: credentials in URL are not allowed');
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.arpa') ||

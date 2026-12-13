@@ -339,13 +339,13 @@ test('media: MIME passthrough truthful — png stays png, heic skipped not misla
   assert.equal(heic.image_description, undefined);
 });
 
-test('media: size limits per type; oversized marked before download', async () => {
-  assert.equal(telegramMediaCapBytes('photo'), 6 * 1024 * 1024);
-  assert.equal(telegramMediaCapBytes('document'), 8 * 1024 * 1024);
-  assert.equal(telegramMediaCapBytes('animation'), 12 * 1024 * 1024);
+test('media: uniform 19.5MiB Bot-API-ceiling cap; oversized marked before download', async () => {
+  assert.equal(telegramMediaCapBytes('photo'), Math.floor(19.5 * 1024 * 1024));
+  assert.equal(telegramMediaCapBytes('document'), Math.floor(19.5 * 1024 * 1024));
+  assert.equal(telegramMediaCapBytes('animation'), Math.floor(19.5 * 1024 * 1024));
   let fetchCalls = 0;
   const out = await withFetch(async () => { fetchCalls++; return Response.json({ ok: true }); },
-    () => processTelegramMedia({ type: 'photo', file_id: 'big', file_size: 7 * 1024 * 1024 }, mediaEnv({}), null, {}));
+    () => processTelegramMedia({ type: 'photo', file_id: 'big', file_size: 100 * 1024 * 1024 }, mediaEnv({}), null, {}));
   assert.equal(fetchCalls, 0);
   assert.equal(out.media_oversized, true);
   assert.equal(out.media_unreadable, true);

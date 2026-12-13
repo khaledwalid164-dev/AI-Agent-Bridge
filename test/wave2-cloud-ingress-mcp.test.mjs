@@ -454,7 +454,7 @@ test('P2 #20: chained error diagnostics surface root failures while redacting se
 // 3. src/ingress.mjs (P0 #3, P1 #10, Dot, P2 #16 & P0 #2)
 // ---------------------------------------------------------------------------
 
-test('P0 #3 & P1 #10: Telegram media download follows <=3 public HTTPS redirects, blocks private/HTTP & >3 hops, and enforces 8MB doc vs 6MB photo cap', async () => {
+test('P0 #3 & P1 #10: Telegram media download follows <=3 public HTTPS redirects, blocks private/HTTP & >3 hops, and enforces uniform 19.5MiB Bot-API cap', async () => {
   const originalFetch = globalThis.fetch;
   const fetchedUrls = [];
   const dispatched = [];
@@ -539,7 +539,7 @@ test('P0 #3 & P1 #10: Telegram media download follows <=3 public HTTPS redirects
     );
     assert.equal(tooManyHopsPayload.document_excerpt, undefined);
 
-    // 7 MiB file_size metadata accepted for document (cap 8 MiB)
+    // 7 MiB file_size metadata accepted for document (cap 19.5 MiB)
     const doc7MbPayload = await sendTelegramMediaUpdate(
       1005,
       { message_id: 5, chat: { id: 100 }, from: { id: 1 }, document: { file_id: 'doc-7mb', file_name: 'big.txt', mime_type: 'text/plain' } },
@@ -551,16 +551,16 @@ test('P0 #3 & P1 #10: Telegram media download follows <=3 public HTTPS redirects
     );
     assert.equal(doc7MbPayload.document_excerpt, 'DOC_7MB_ALLOWED');
 
-    // 7 MiB file_size metadata rejected for photo (cap 6 MiB)
+    // 100 MiB photo rejected before download (Bot API ceiling 20MB)
     const photo7MbPayload = await sendTelegramMediaUpdate(
       1006,
-      { message_id: 6, chat: { id: 100 }, from: { id: 1 }, photo: [{ file_id: 'photo-7mb' }] },
+      { message_id: 6, chat: { id: 100 }, from: { id: 1 }, photo: [{ file_id: 'photo-100mb', file_size: 100 * 1024 * 1024 }] },
       href => {
-        if (href.includes('/getFile')) return Response.json({ ok: true, result: { file_path: 'photos/big.jpg', file_size: 7 * 1024 * 1024 } });
         assert.fail(`Oversized photo download should have been rejected before fetching: ${href}`);
       },
     );
     assert.equal(photo7MbPayload.image_description, undefined);
+    assert.equal(photo7MbPayload.media_unreadable_reason, 'oversized');
   } finally {
     globalThis.fetch = originalFetch;
   }

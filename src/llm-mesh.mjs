@@ -793,7 +793,7 @@ export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImp
   return { ok: false, bytes: null, contentType: null, provider: 'workers-ai' };
 }
 
-export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch } = {}) {
+export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch, includeBytes = false, maxBytes = 0 } = {}) {
   let current = String(url ?? '');
   try {
     current = assertPublicUrl(current);
@@ -808,9 +808,20 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
         continue;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const isTextual = !contentType || /^(text\/|application\/(json|xml|xhtml\+xml|javascript|csv|yaml|x-yaml))/.test(contentType);
+      if (!isTextual) {
+        // Direct file link (pdf/image/audio/video/archive/...): return
+        // bounded bytes for the caller's media pipeline, or an honest
+        // unsupported marker — never decode binary as text.
+        if (includeBytes && maxBytes > 0) {
+          const fileBytes = await safeResponseBytes(response, maxBytes);
+          return { ok: true, url: current, title: '', text: '', bytes: fileBytes, contentType };
+        }
+        throw new Error(`unsupported_content_type:${contentType}`);
+      }
       const bytes = await safeResponseBytes(response);
       let body = new TextDecoder().decode(bytes);
-      const contentType = response.headers.get('content-type') || '';
       if (/html/i.test(contentType) || /<html|<body/i.test(body)) {
         const title = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/<[^>]*>/g, '').trim() || '';
         body = body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();

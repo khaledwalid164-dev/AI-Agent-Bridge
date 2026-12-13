@@ -12,7 +12,12 @@ No live claim is made.
 - `/agents` — lists each agent as enabled/disabled (names/booleans only).
 - Non-owner senders (including public users when
   `TELEGRAM_ALLOW_PUBLIC_USERS=1`) are refused; nothing is dispatched.
-- Empty task → usage reply, no dispatch.
+- Empty task → usage reply, no dispatch. With media attached, the
+  command may be the caption (`/muse <task>` + photo/video/document/
+  sticker/voice): derived media text (or the explicit
+  `[media_unreadable: <reason>]` marker) and link excerpts travel with
+  the handoff task; raw bytes never enter the job payload. A bare
+  `/muse` caption means "analyze the attached media".
 
 ## Enable gates (fail-closed, exact `1`)
 
@@ -51,19 +56,59 @@ defaults to the target agent. All false-success / exit-code / SQL-trigger
 checks apply unchanged. On completion the reply is delivered to the
 originating Telegram chat.
 
-## Media honesty (same wave)
+## Media, files, stickers, links — actual limits (proven, not promised)
 
-When Telegram media cannot be read, the dispatched task carries an
-explicit `[media_unreadable: <reason>]` marker (`vision_failed`,
-`transcription_failed`, `download_failed`, `document_unreadable`,
-`oversized`), the payload carries `media_unreadable` +
-`media_unreadable_reason`, and a `media_unreadable` audit event records
-the reason — no fabricated description is inserted. Per-type size limits
-are photo 6MB, sticker 2MB, voice/audio 10MB, video/animation 12MB,
-document 8MB (19.5MB is only the Bot API download ceiling). Images over
-the 4MB LLaVA limit skip LLaVA instead of being truncated; animation is
-video and is never sent to image models; unsupported MIME types are
-skipped rather than mislabeled (e.g. HEIC is never sent as JPEG).
+**100MB understanding via the cloud bot is impossible.** Three ceilings,
+lowest wins:
+
+1. Telegram cloud Bot API `getFile` download: **20MB max**
+   (core.telegram.org/bots/api, File object). A local Bot API server
+   lifts this (unlimited download, 2000MB upload) but needs an
+   always-on host, `logOut` from cloud (10-minute lockout back), and
+   webhook re-pointing — a Khaled decision, not code alone.
+2. Cloudflare Workers: **128MB memory per isolate** (shared across
+   concurrent requests), Free CPU 10ms/request, inbound body 100MB on
+   Free/Pro domains (developers.cloudflare.com/workers/platform/limits).
+   Buffering + base64 of 100MB (~133MB base64 alone) cannot fit.
+3. Provider inline payloads are likewise bounded; bytes are never
+   truncated to fit (a truncated file is corrupt and fabricates).
+
+So every media/file/sticker type is accepted and understood up to
+**19.5MiB** (uniform cap, safely under the 20MB Bot API ceiling);
+above that the job carries `[media_unreadable: oversized]` with the
+honest ceiling explanation and the compress/split/direct-link options.
+Understanding coverage: photo, voice, audio, video, video_note,
+animation, static/animated (.tgs Lottie text)/video (.webm) stickers,
+paid media, and documents across text/code (incl. ipynb, subtitles,
+config), PDF, DOCX/XLSX/PPTX (+macro variants), ODT/ODS/ODP, EPUB,
+legacy DOC/XLS/PPT (labeled partial string extraction), RTF, SVG text,
+ZIP/JAR/APK/TAR listing, GZIP text, audio documents (transcribed),
+video documents (Gemini-supported MIME or thumbnail-only, labeled),
+image documents (truthful MIME; HEIC/BMP/TIFF/AVIF explicit
+unreadable). 7z/RAR and unknown binaries are explicit
+`document_unreadable`. Credential files are refused, contents withheld.
+Contact/location/venue/poll/dice/game/checklist are structured text
+(phone numbers withheld).
+
+Links: text/caption URLs plus Telegram `url`/`text_link` entities, up
+to 4 per message, owner-gated fetch. HTTPS + port 443 only;
+`assertPublicUrl` revalidated on every redirect hop (private/local/
+credentialed URLs blocked); http links are explicit
+`[link_unreadable: insecure_http]`, never fetched. HTML/text links
+yield `[UNTRUSTED WEB CONTENT]` excerpts; direct file links
+(PDF/image/audio/video/document) go through the same bytes pipeline
+as attachments (≤19.5MiB, streamed cap). Every failure is an explicit
+`[link_unreadable: <reason>]` entry in the task and `url_excerpts`
+(`ok:false`) — never silent, never invented. Agent commands carry
+link excerpts too.
+
+Media failures carry `[media_unreadable: <reason>]`
+(`vision_failed`, `transcription_failed`, `download_failed`,
+`document_unreadable`, `oversized`) in task + payload + audit event.
+Images over the 4MB LLaVA limit skip LLaVA instead of truncating;
+animation/video stickers never go to image models; unsupported MIME
+is skipped, never mislabeled. Proof: `test/telegram-media-links-100.test.mjs`
++ `test/telegram-agents-media.test.mjs`.
 
 ## Khaled-only activation (after deploy of a re-pinned SHA)
 
