@@ -629,7 +629,7 @@ export class BridgeState extends OAuthState {
     // Round12 marker: recreate once for system_ok json_tree parity
     // (marker rotated json_tree -> 'system_ok' so existing DBs pick it up).
     // round12 marker rotated system_ok -> pipeline_ok
-    if (!triggerSql.includes('not ok')) /* round16 marker deploymentFailed -> not ok (TAP parity) */ this.ctx.storage.sql.exec(`
+    if (!triggerSql.includes('test result: failed')) /* round17 marker not ok -> test result: failed (test-report parity) */ this.ctx.storage.sql.exec(`
       DROP TRIGGER IF EXISTS trg_no_false_success_update;
       CREATE TRIGGER trg_no_false_success_update
       BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs
@@ -1574,6 +1574,20 @@ export class BridgeState extends OAuthState {
           OR LOWER(NEW.result_json) LIKE '"bail out!%' OR LOWER(NEW.result_json) LIKE '%\\nbail out!%'
           OR LOWER(NEW.result_json) GLOB '*\\n# fail [1-9]*' OR LOWER(NEW.result_json) GLOB '"# fail [1-9]*')
           AND LOWER(NEW.result_json) NOT LIKE '%# todo%' AND LOWER(NEW.result_json) NOT LIKE '%# skip%')
+        -- Round17 test-report parity (test result: failed marker):
+        -- runner summary verdicts in the stringified result. Narrow
+        -- anchored phrases only; classifier remains the authority.
+        OR LOWER(NEW.result_json) LIKE '%test result: failed%'
+        OR LOWER(NEW.result_json) LIKE '%--- fail:%'
+        OR LOWER(NEW.result_json) LIKE '%failures!%'
+        OR LOWER(NEW.result_json) LIKE '%failure: build failed%'
+        OR LOWER(NEW.result_json) GLOB '*tests run: [0-9]*, failures: [1-9]*'
+        OR LOWER(NEW.result_json) GLOB '*tests run: [0-9]*, errors: [1-9]*'
+        OR LOWER(NEW.result_json) GLOB '*<testsuite*failures=*[1-9]*'
+        OR LOWER(NEW.result_json) GLOB '*<testsuite*errors=*[1-9]*'
+        OR LOWER(NEW.result_json) GLOB '*[1-9]* failed,* passed*'
+        OR LOWER(NEW.result_json) GLOB '*[1-9]* examples, [1-9]* failure*'
+        OR LOWER(NEW.result_json) GLOB '*tests: [0-9]*, assertions: [0-9]*, failures: [1-9]*'
      )
       BEGIN
         SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');

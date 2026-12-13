@@ -494,6 +494,66 @@ function tapFailure(normalized, text) {
   return false;
 }
 
+// Round17 test-report grammar: TAP (round16) was one dialect; every
+// other runner's summary verdict escaped the same way (proven on
+// 8b89d0b: pytest/go/cargo/jest/vitest/mocha/rspec/phpunit/maven/
+// gradle/ctest/bazel/JUnit-XML/make/cmake/tsc/gcc summaries all
+// invalid:false). A report whose own summary counts failures is not
+// success. Line-anchored, count>0 only: passing summaries (0 failed),
+// discussion prose mentioning a format mid-line, and degraded stay
+// valid. Stringified envelopes unfolded like TAP.
+function testReportFailure(normalized, text) {
+  const unfolded = normalized.replace(/\\r\\n|\\n/g, '\n').replace(/\\t/g, '  ');
+  const raw = text.replace(/\\n/g, '\n');
+  // Strip a stringified-envelope wrapper prefix so anchoring holds.
+  const lines = unfolded.split(/\r?\n/).map(l => l.replace(/^[\s{\["']*(?:result|output|stdout|text)["']?\s*[:=]\s*["']?/i, ''));
+  const pats = [
+    // pytest / unittest / generic count summary (tail-anchored)
+    /^\s*(?:=+\s*)?(?:\d+\s+passed,\s*)?[1-9]\d*\s+failed(?:\s*[,;|]|\s+in\s+[\d.]+s?\b|\s*$)/i,
+    /^\s*FAILED\s+\S*(?:::|\.py\b|test)/i,
+    /^\s*short test summary info\b/i, // only counts with a FAILED line below; handled separately
+    // go test
+    /^\s*--- FAIL:/,
+    /^FAIL\s+\S+\s+[\d.]+s\s*$/,
+    /^FAIL\s*$/,
+    // cargo
+    /^\s*test result:\s*FAILED\b/i,
+    // jest / vitest
+    /^\s*(?:Test Suites|Test Files|Tests)[:\s].*\b[1-9]\d*\s+failed\b/i,
+    // mocha / ava
+    /^\s*[1-9]\d*\s+(?:failing|tests?\s+failed)\s*$/i,
+    // rspec
+    /^\s*\d+\s+examples?,\s*[1-9]\d*\s+failures?\b/i,
+    // phpunit
+    /^\s*FAILURES!\s*$/,
+    /^\s*Tests:\s*\d+,\s*Assertions:\s*\d+,\s*(?:Failures|Errors):\s*[1-9]\d*\b/i,
+    // maven surefire / gradle / ctest / bazel
+    /(?:^|\s)Tests run:\s*\d+,\s*(?:Failures:\s*[1-9]\d*|Errors:\s*[1-9]\d*)/i,
+    /^\s*\d+\s+tests?\s+completed,\s*[1-9]\d*\s+failed\b/i,
+    /^\s*FAILURE:\s*Build failed\b/i,
+    /\b[1-9]\d*\s+tests?\s+failed\s+out\s+of\s+\d+\b/i,
+    /^\/\/\S+\s+FAILED\b/,
+    // make / cmake / compilers (anchored diagnostics)
+    /^\s*make(?:\[\d+\])?:\s*\*\*\*.*\bError\s+[1-9]\d*\b/,
+    /^\s*CMake Error\b/,
+    /^\s*\S+\(\d+,\d+\):\s*error\s+TS\d+:/,
+    /^\s*\S+:\d+:\d+:\s*(?:fatal\s+)?error:/,
+  ];
+  for (const line of lines) {
+    for (let i = 0; i < pats.length; i++) {
+      if (i === 2) continue; // short-summary header alone is not a verdict
+      if (pats[i].test(line)) return true;
+    }
+  }
+  // JUnit/xUnit XML report attributes + failure elements (raw: normalize
+  // may mangle tags). failures="0"/errors="0" stay valid.
+  if (/<testsuites?\b[^>]*\b(?:failures|errors)="[1-9]\d*"/i.test(raw)) return true;
+  if (/<failure(?:\s[^>]*)?>/i.test(raw) && /<test(?:suite|case)\b/i.test(raw)) return true;
+  // eslint summary on raw (symbol may be stripped by normalize)
+  if (/^\s*\S?\s*\d+\s+problems?\s+\([1-9]\d*\s+errors?\b/im.test(raw)) return true;
+  return false;
+}
+
 // ---- Main entry ----------------------------------------------------------
 
 export function detectFalseSuccessOutput(output, { mode = null } = {}) {
@@ -566,6 +626,10 @@ export function detectFalseSuccessOutput(output, { mode = null } = {}) {
   // Round16: TAP failure grammar (not ok / Bail out! / # fail N /
   // zero-plan) over the whole normalized output, fences included.
   if (tapFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };
+  // Round17: test-runner/compiler report summaries (pytest/go/cargo/
+  // jest/rspec/phpunit/maven/gradle/JUnit-XML/make/tsc...) over the
+  // whole normalized output, fences included.
+  if (testReportFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };
 
   // Structured verdict table over the whole normalized output (fences and
   // embedded envelopes included — shape must not matter, N118/N131).
