@@ -1,27 +1,48 @@
-// Dual-agent (Muse + Instinct) real-time consensus for Telegram.
+// Multi-agent (Muse + Instinct [+ dot] [+ ChatGPT]) real-time consensus
+// for Telegram. Dual is the base; dot joins as trio and ChatGPT as quad
+// only when their own exact-'1' gate pairs are set (see below).
 //
-// Khaled's system: as soon as a question arrives at the bot, BOTH agents
-// are connected at the same time, agree in real time, and answer
-// accurately. Implemented honestly:
-//  - Round 1: independent parallel handoffs (neither sees the other's
-//    answer first, so agreement means something), fallback:false — the
-//    mesh never impersonates either agent.
+// Khaled's system: as soon as a question arrives at the bot, ALL enabled
+// participants are connected at the same time, agree in real time, and
+// answer accurately. Implemented honestly:
+//  - Round 1: independent parallel handoffs (nobody sees another's answer
+//    first, so agreement means something), fallback:false — the mesh
+//    never impersonates any participant, ChatGPT included.
 //  - Deterministic agreement check (token similarity + numeric-claim
-//    parity + structured confidence). Agreement -> ONE reply.
-//  - Disagreement -> exactly one peer-review escalation round where each
-//    agent sees the other's answer and must confirm or revise.
-//  - Still disagreeing -> honest both-views reply. Consensus is never
+//    parity + structured confidence), pairwise. A pairwise-agreeing
+//    clique larger than half the participants is a majority decision;
+//    dissenting views are shown labeled, never hidden or merged. An
+//    early majority that pending votes cannot overturn decides at once,
+//    with pending/failed participants named.
+//  - No majority -> exactly one peer-review escalation round where each
+//    participant sees every round-1 answer and must confirm or revise.
+//  - Still no majority -> honest all-views reply. Consensus is never
 //    fabricated; a single surviving agent is labeled single-agent.
-// Fail-closed gates, exact '1' only, all default-off: DUAL_CONSENSUS_ENABLED
-// AND MUSE_ENABLED AND INSTINCT_ENABLED. Nothing here deploys or enables
-// anything; enabling requires proof each agent completes handoffs.
+// Fail-closed gates, exact '1' only, all default-off:
+// DUAL_CONSENSUS_ENABLED AND MUSE_ENABLED AND INSTINCT_ENABLED, plus
+// DOT_CONSENSUS_ENABLED AND DOT_ENABLED for dot, plus
+// CHATGPT_CONSENSUS_ENABLED AND CHATGPT_ENABLED for ChatGPT. Nothing
+// here deploys or enables anything; enabling requires proof each
+// participant completes handoffs as itself (provider === target_agent).
 
 import { isTelegramAgentEnabled } from './telegram-agents.mjs';
 
 export const DUAL_CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct']);
+export const CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
+export const CONSENSUS_DISPLAY_NAMES = Object.freeze({
+  muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT',
+});
 export const DUAL_CONSENSUS_GATE_ENV = 'DUAL_CONSENSUS_ENABLED';
 export const CONSENSUS_AGREEMENT_THRESHOLD = 0.55;
 export const CONSENSUS_MAX_ROUNDS = 2;
+
+// Optional participants: BOTH the consensus opt-in and the agent's own
+// enable gate must be exact '1'. dot reuses its Telegram handoff gate;
+// ChatGPT is consensus-only (no /chatgpt command) with its own pair.
+const OPTIONAL_PARTICIPANT_GATES = Object.freeze({
+  dot: Object.freeze(['DOT_CONSENSUS_ENABLED', 'DOT_ENABLED']),
+  chatgpt: Object.freeze(['CHATGPT_CONSENSUS_ENABLED', 'CHATGPT_ENABLED']),
+});
 
 export function isDualConsensusEnabled(env) {
   if (!env || typeof env !== 'object') return false;
@@ -29,22 +50,65 @@ export function isDualConsensusEnabled(env) {
     && DUAL_CONSENSUS_AGENTS.every(agent => isTelegramAgentEnabled(agent, env));
 }
 
+export function isConsensusParticipantEnabled(agent, env) {
+  if (!env || typeof env !== 'object') return false;
+  if (DUAL_CONSENSUS_AGENTS.includes(agent)) return isDualConsensusEnabled(env);
+  const gates = OPTIONAL_PARTICIPANT_GATES[agent];
+  return Boolean(gates) && isDualConsensusEnabled(env)
+    && gates.every(name => env[name] === '1');
+}
+
+// Participants for an unnamed//dual question under the current gates:
+// [] when dual consensus is off (callers keep their existing route),
+// otherwise dual, trio (+dot), or quad (+dot+ChatGPT; ChatGPT can join
+// without dot, giving muse+instinct+chatgpt).
+export function consensusParticipants(env) {
+  if (!isDualConsensusEnabled(env)) return [];
+  return CONSENSUS_AGENTS.filter(agent => isConsensusParticipantEnabled(agent, env));
+}
+
+export const CONSENSUS_MODES = Object.freeze({
+  dual: DUAL_CONSENSUS_AGENTS,
+  trio: Object.freeze(['muse', 'instinct', 'dot']),
+  quad: CONSENSUS_AGENTS,
+});
+
+// Explicit /trio and /quad never silently degrade to fewer participants:
+// every named participant's gates must be exact '1'.
+export function isConsensusModeEnabled(mode, env) {
+  const required = CONSENSUS_MODES[mode];
+  if (!required || !isDualConsensusEnabled(env)) return false;
+  return required.every(agent => isConsensusParticipantEnabled(agent, env));
+}
+
 export function dualConsensusStatus(env) {
   return {
     enabled: isDualConsensusEnabled(env),
     gate_env: DUAL_CONSENSUS_GATE_ENV,
-    agents: DUAL_CONSENSUS_AGENTS.map(agent => ({ agent, enabled: isTelegramAgentEnabled(agent, env) })),
+    participants: consensusParticipants(env),
+    modes: Object.fromEntries(Object.keys(CONSENSUS_MODES).map(mode => [mode, isConsensusModeEnabled(mode, env)])),
+    agents: CONSENSUS_AGENTS.map(agent => ({ agent, enabled: isConsensusParticipantEnabled(agent, env) })),
   };
 }
 
-// `/both <task>` / `/dual <task>` explicit form; exact names only.
-export function parseDualConsensusCommand(text) {
-  const normalized = String(text ?? '')
-    .replace(/[​-‏‪-‮⁦-⁩﻿]/g, '')
+function normalizeCommandText(text) {
+  return String(text ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
     .trimStart()
-    .replace(/^／/, '/');
-  const m = normalized.match(/^\/(both|dual)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
-  return m ? { task: String(m[2] ?? '').trim() } : null;
+    .replace(/^\uFF0F/, '/');
+}
+
+// `/dual|/both|/trio|/quad <task>` explicit forms; exact names only.
+export function parseConsensusCommand(text) {
+  const m = normalizeCommandText(text).match(/^\/(dual|both|trio|quad)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (!m) return null;
+  const word = m[1].toLowerCase();
+  return { mode: word === 'both' ? 'dual' : word, word, task: String(m[2] ?? '').trim() };
+}
+
+export function parseDualConsensusCommand(text) {
+  const parsed = parseConsensusCommand(text);
+  return parsed && parsed.mode === 'dual' ? { task: parsed.task } : null;
 }
 
 export function consensusJobId(sessionId, agent, round) {
@@ -52,7 +116,7 @@ export function consensusJobId(sessionId, agent, round) {
 }
 
 export function parseConsensusJobId(jobId) {
-  const m = String(jobId ?? '').match(/^(.+):dual:(muse|instinct):r([12])$/);
+  const m = String(jobId ?? '').match(/^(.+):dual:(muse|instinct|dot|chatgpt):r([12])$/);
   return m ? { sessionId: m[1], agent: m[2], round: Number(m[3]) } : null;
 }
 
@@ -65,24 +129,32 @@ const ANSWER_CONTRACT = [
   'Never invent facts, numbers, or sources.',
 ].join('\n');
 
-export function buildConsensusTask({ agent, question, round = 1, peerAnswer = null, ownAnswer = null }) {
-  const peer = agent === 'muse' ? 'Instinct' : 'Muse';
-  const self = agent === 'muse' ? 'Muse' : 'Instinct';
+export function consensusDisplayName(agent) {
+  return CONSENSUS_DISPLAY_NAMES[agent] ?? String(agent ?? '');
+}
+
+export function buildConsensusTask({ agent, question, round = 1, peerAnswer = null, peerAnswers = null, ownAnswer = null, participants = DUAL_CONSENSUS_AGENTS }) {
+  const self = consensusDisplayName(agent);
+  const peers = participants.filter(a => a !== agent);
+  const peerNames = peers.map(consensusDisplayName).join(' + ');
   if (round === 1) {
     return [
-      `[dual-consensus round 1] You are ${self}. The owner asked the Telegram bot a question.`,
-      `${peer} is answering the SAME question independently in parallel; you cannot see their answer yet.`,
+      `[consensus round 1] You are ${self}. The owner asked the Telegram bot a question.`,
+      `${peerNames} ${peers.length === 1 ? 'is' : 'are'} answering the SAME question independently in parallel; you cannot see their answers yet.`,
       'Answer on your own merits so agreement between you is meaningful.',
       '', `Question:\n${question}`, '', ANSWER_CONTRACT,
     ].join('\n');
   }
+  const peerBlocks = peerAnswers && typeof peerAnswers === 'object'
+    ? peers.filter(a => peerAnswers[a] != null).map(a => `${consensusDisplayName(a)} round-1 answer:\n${peerAnswers[a]}`)
+    : (peerAnswer != null ? [`${peerNames} round-1 answer:\n${peerAnswer}`] : []);
   return [
-    `[dual-consensus round 2 — peer review] You are ${self}. You and ${peer} answered independently and DISAGREED.`,
-    'Review both answers, check the facts again, then confirm or revise yours.',
-    'Agreeing just to agree is forbidden: if the peer is wrong, keep your answer and say why in uncertainties.',
+    `[consensus round 2 — peer review] You are ${self}. The participants (${participants.map(consensusDisplayName).join(' + ')}) answered independently and reached NO majority.`,
+    'Review every answer, check the facts again, then confirm or revise yours.',
+    'Agreeing just to agree is forbidden: if a peer is wrong, keep your answer and say why in uncertainties.',
     '', `Question:\n${question}`,
     '', `Your round-1 answer:\n${ownAnswer ?? ''}`,
-    '', `${peer} round-1 answer:\n${peerAnswer ?? ''}`,
+    ...peerBlocks.flatMap(block => ['', block]),
     '', ANSWER_CONTRACT,
   ].join('\n');
 }
@@ -138,55 +210,133 @@ export function numericConflict(a, b) {
   return false;
 }
 
-export function evaluateConsensus(museVote, instinctVote) {
-  if (!museVote?.ok || !instinctVote?.ok) return { agreed: false, reason: 'missing_vote' };
-  const similarity = answerSimilarity(museVote.answer, instinctVote.answer);
-  if (numericConflict(museVote.answer, instinctVote.answer)) {
+export function evaluateConsensus(aVote, bVote) {
+  if (!aVote?.ok || !bVote?.ok) return { agreed: false, reason: 'missing_vote' };
+  const similarity = answerSimilarity(aVote.answer, bVote.answer);
+  if (numericConflict(aVote.answer, bVote.answer)) {
     return { agreed: false, reason: 'numeric_conflict', similarity };
   }
-  const bothStructured = museVote.structured && instinctVote.structured;
+  const bothStructured = aVote.structured && bVote.structured;
   const bar = bothStructured ? CONSENSUS_AGREEMENT_THRESHOLD : 0.8;
   if (similarity < bar) return { agreed: false, reason: 'low_similarity', similarity };
-  const confidences = [museVote.confidence, instinctVote.confidence].filter(c => c != null);
+  const confidences = [aVote.confidence, bVote.confidence].filter(c => c != null);
   if (confidences.length && Math.min(...confidences) < 0.4) {
     return { agreed: false, reason: 'low_confidence', similarity };
   }
   return { agreed: true, reason: 'agreement', similarity };
 }
 
-export function consensusFinalText({ museVote, instinctVote, evaluation, round }) {
-  const winner = (instinctVote.confidence ?? 0) > (museVote.confidence ?? 0) ? instinctVote : museVote;
-  const uncertainties = [...new Set([...(museVote.uncertainties ?? []), ...(instinctVote.uncertainties ?? [])])];
+// Majority evaluation over structured votes. votes: {agent: vote} for the
+// participants who have voted this round (failed votes have ok:false);
+// participants is the full expected set. The winning bloc is the largest
+// pairwise-agreeing clique (ties: higher total confidence, then
+// participant order); it decides only when larger than half the
+// participants, so 2/3 and 3/4 decide, 2/4 never does. Dissenting ok
+// votes, failed, and still-pending participants are all reported.
+export function evaluateMultiConsensus(votes = {}, participants = DUAL_CONSENSUS_AGENTS) {
+  const expected = [...participants];
+  const okAgents = expected.filter(a => votes[a]?.ok);
+  const failed = expected.filter(a => votes[a] && !votes[a].ok);
+  const pending = expected.filter(a => !votes[a]);
+  const majorityNeeded = Math.floor(expected.length / 2) + 1;
+  let best = [];
+  let bestScore = null;
+  const subsets = [];
+  for (let mask = 0; mask < (1 << okAgents.length); mask++) {
+    const subset = okAgents.filter((_, i) => mask & (1 << i));
+    if (subset.length >= 2) subsets.push(subset);
+  }
+  for (const subset of subsets) {
+    let clique = true;
+    let similaritySum = 0;
+    let pairs = 0;
+    for (let i = 0; i < subset.length && clique; i++) {
+      for (let j = i + 1; j < subset.length; j++) {
+        const ev = evaluateConsensus(votes[subset[i]], votes[subset[j]]);
+        if (!ev.agreed) { clique = false; break; }
+        similaritySum += ev.similarity ?? 0;
+        pairs++;
+      }
+    }
+    if (!clique) continue;
+    const confidence = subset.reduce((sum, a) => sum + (votes[a].confidence ?? 0), 0);
+    const score = [subset.length, confidence];
+    if (!bestScore || score[0] > bestScore[0] || (score[0] === bestScore[0] && score[1] > bestScore[1])) {
+      best = subset;
+      bestScore = score;
+      best.similarity = pairs ? similaritySum / pairs : null;
+    }
+  }
+  const agreed = best.length >= majorityNeeded;
+  return {
+    agreed,
+    reason: agreed
+      ? (best.length === expected.length ? 'unanimous_agreement' : 'majority_agreement')
+      : (okAgents.length < 2 ? 'insufficient_votes' : 'no_majority'),
+    majority: agreed ? [...best] : [],
+    bloc: [...best],
+    dissent: okAgents.filter(a => !best.includes(a)),
+    failed,
+    pending,
+    ok_agents: okAgents,
+    majority_needed: majorityNeeded,
+    similarity: best.similarity ?? null,
+  };
+}
+
+function namesOf(agents) {
+  return agents.map(consensusDisplayName).join(' + ');
+}
+
+function normalizeVotesArg({ votes, museVote, instinctVote }) {
+  if (votes && typeof votes === 'object') return votes;
+  const out = {};
+  if (museVote) out.muse = museVote;
+  if (instinctVote) out.instinct = instinctVote;
+  return out;
+}
+
+export function consensusFinalText({ votes, museVote, instinctVote, evaluation, round, participants = DUAL_CONSENSUS_AGENTS }) {
+  const byAgent = normalizeVotesArg({ votes, museVote, instinctVote });
+  const majority = evaluation?.majority?.length ? evaluation.majority : Object.keys(byAgent).filter(a => byAgent[a]?.ok);
+  const winnerAgent = [...majority].sort((a, b) => (byAgent[b]?.confidence ?? 0) - (byAgent[a]?.confidence ?? 0))[0];
+  const winner = byAgent[winnerAgent];
+  const uncertainties = [...new Set(majority.flatMap(a => byAgent[a]?.uncertainties ?? []))];
+  const dissent = evaluation?.dissent ?? [];
+  const notVoted = [...(evaluation?.failed ?? []), ...(evaluation?.pending ?? [])];
   return [
     winner.answer,
     '',
-    `— Muse + Instinct متفقين (جولة ${round}، تشابه ${Math.round((evaluation.similarity ?? 0) * 100)}٪).`,
+    `— ${namesOf(majority)} متفقين (أغلبية ${majority.length}/${participants.length}، جولة ${round}، تشابه ${Math.round((evaluation.similarity ?? 0) * 100)}٪).`,
+    ...dissent.flatMap(a => ['', `رأي مخالف — ${consensusDisplayName(a)}:\n${byAgent[a].answer}`]),
+    ...(notVoted.length ? [`لسه مصوّتش/مكمّلش وقت القرار: ${namesOf(notVoted)}.`] : []),
     ...(uncertainties.length ? [`نقاط عدم يقين: ${uncertainties.join('؛ ')}`] : []),
   ].join('\n');
 }
 
-export function consensusDisagreementText({ museVote, instinctVote, evaluation }) {
+export function consensusDisagreementText({ votes, museVote, instinctVote, evaluation, participants = DUAL_CONSENSUS_AGENTS }) {
+  const byAgent = normalizeVotesArg({ votes, museVote, instinctVote });
+  const okAgents = participants.filter(a => byAgent[a]?.ok);
+  const failed = participants.filter(a => byAgent[a] && !byAgent[a].ok);
   return [
-    'Muse وInstinct اختلفوا بعد جولتين، فمش هخترع اتفاق مش موجود:',
-    '',
-    `رأي Muse:\n${museVote.answer}`,
-    '',
-    `رأي Instinct:\n${instinctVote.answer}`,
+    `${namesOf(participants)} اختلفوا بعد جولتين ومفيش أغلبية، فمش هخترع اتفاق مش موجود:`,
+    ...okAgents.flatMap(a => ['', `رأي ${consensusDisplayName(a)}:\n${byAgent[a].answer}`]),
+    ...(failed.length ? ['', `مكمّلش: ${namesOf(failed)}.`] : []),
     '',
     `سبب عدم الاتفاق: ${evaluation.reason}. اختار أو اسأل سؤال أوضح وأعيد المحاولة.`,
   ].join('\n');
 }
 
-export function consensusSingleAgentText({ agent, vote, failedAgent }) {
-  const self = agent === 'muse' ? 'Muse' : 'Instinct';
-  const other = failedAgent === 'muse' ? 'Muse' : 'Instinct';
+export function consensusSingleAgentText({ agent, vote, failedAgent, failedAgents = null, participants = DUAL_CONSENSUS_AGENTS }) {
+  const others = failedAgents ?? (failedAgent ? [failedAgent] : participants.filter(a => a !== agent));
+  const kind = participants.length === 2 ? 'ثنائي' : 'جماعي';
   return [
     vote.answer,
     '',
-    `— رد ${self} بس: ${other} مكمّلش، فده مش اتفاق ثنائي ومش متتحقق منه من الطرفين.`,
+    `— رد ${consensusDisplayName(agent)} بس: ${namesOf(others)} مكمّلش، فده مش اتفاق ${kind} ومش متتحقق منه من الباقيين.`,
   ].join('\n');
 }
 
-export function consensusFailedText() {
-  return 'Muse وInstinct الاتنين مكمّلوش الرد، فمفيش إجابة موثوقة دلوقتي. جرّب تاني بعد شوية — مش هبعت رد من نموذج تاني باسمهم.';
+export function consensusFailedText(participants = DUAL_CONSENSUS_AGENTS) {
+  return `${namesOf(participants)} كلهم مكمّلوش الرد، فمفيش إجابة موثوقة دلوقتي. جرّب تاني بعد شوية — مش هبعت رد من نموذج تاني باسمهم.`;
 }

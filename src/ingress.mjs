@@ -9,7 +9,7 @@ import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExt
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
-import { DUAL_CONSENSUS_AGENTS, buildConsensusTask, consensusJobId, isDualConsensusEnabled, parseConsensusJobId, parseDualConsensusCommand } from './dual-consensus.mjs';
+import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
@@ -1322,17 +1322,18 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
 }
 
 
-// Dual-consensus dispatch: BOTH agents get the question at the same time
-// as independent handoffs (fallback:false, no mesh impersonation, no
+// Consensus dispatch: EVERY participant (dual muse+instinct, trio
+// +dot, quad +ChatGPT) gets the question at the same time as an
+// independent handoff (fallback:false, no mesh impersonation, no
 // individual reply_target — only the consensus decision replies).
-async function dispatchDualConsensus(doState, { eventId, question, replyTarget, chatId, userId, message, mediaPayload = null }) {
-  await doState.createConsensusSession({ sessionId: eventId, question, replyTarget });
+async function dispatchDualConsensus(doState, { eventId, question, replyTarget, chatId, userId, message, mediaPayload = null, participants }) {
+  await doState.createConsensusSession({ sessionId: eventId, question, replyTarget, participants });
   const results = {};
-  for (const agent of DUAL_CONSENSUS_AGENTS) {
-    const task = buildConsensusTask({ agent, question, round: 1 });
+  for (const agent of participants) {
+    const task = buildConsensusTask({ agent, question, round: 1, participants });
     results[agent] = await doState.dispatchEvent(
       consensusJobId(eventId, agent, 1), 'telegram',
-      { task, chat_id: chatId, user_id: userId, message_id: message?.message_id ?? null, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: eventId, round: 1 }, ...(mediaPayload ? { media: mediaPayload } : {}) },
+      { task, chat_id: chatId, user_id: userId, message_id: message?.message_id ?? null, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: eventId, round: 1, participants }, ...(mediaPayload ? { media: mediaPayload } : {}) },
       { mode: 'router', source: 'telegram', task, target_agent: agent, fallback: false, untrusted_source: false },
       { executionPlane: `${agent}-connector` },
     );
@@ -1530,9 +1531,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // consensus; /both means consensus only when the operator set
   // DUAL_CONSENSUS_ENABLED=1, otherwise both agents reply separately
   // author-tagged and a disabled leg never blocks the enabled leg.
-  const dualRaw = parseDualConsensusCommand(text);
-  const isDualWord = /^\/dual(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(String(text ?? '').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').trimStart());
-  const dualCommand = dualRaw && (isDualWord || env.DUAL_CONSENSUS_ENABLED === '1') ? dualRaw : null;
+  const consensusRaw = parseConsensusCommand(text);
+  const dualCommand = consensusRaw && (consensusRaw.word !== 'both' || env.DUAL_CONSENSUS_ENABLED === '1') ? consensusRaw : null;
   const bothCommand = dualCommand ? null : parseTelegramBothCommand(text);
   const agentCommand = (dualCommand || bothCommand) ? null : parseTelegramAgentCommand(text);
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text);
@@ -1546,17 +1546,25 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     if (agentsCommand) {
       const lines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
       lines.push(`/both Muse+Instinct: ${BOTH_AGENTS.map(a => `${TELEGRAM_AGENTS[a].displayName} ${isTelegramAgentEnabled(a, env) ? 'enabled' : 'disabled'}`).join(', ')}`);
-      lines.push(`/dual Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
+      lines.push(`/dual consensus (${consensusParticipants(env).map(consensusDisplayName).join('+') || 'Muse+Instinct'}): ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
+      lines.push(`/trio Muse+Instinct+dot consensus: ${isConsensusModeEnabled('trio', env) ? 'enabled' : 'disabled'}`);
+      lines.push(`/quad Muse+Instinct+dot+ChatGPT consensus: ${isConsensusModeEnabled('quad', env) ? 'enabled' : 'disabled'}`);
       await sendTelegramReply(env, chatId, `Bridge agents:\n${lines.join('\n')}`, message.message_thread_id);
       return;
     }
     if (dualCommand) {
-      if (!isDualConsensusEnabled(env)) {
-        await sendTelegramReply(env, chatId, 'Dual Muse+Instinct consensus is not enabled yet — operator must deploy and set DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1 and INSTINCT_ENABLED=1 (only after each agent proves it completes handoffs). No task was dispatched and no other model will answer in their place.', message.message_thread_id);
+      const participants = dualCommand.mode === 'dual' ? (consensusParticipants(env).length ? consensusParticipants(env) : [...CONSENSUS_MODES.dual]) : [...CONSENSUS_MODES[dualCommand.mode]];
+      if (!isConsensusModeEnabled(dualCommand.mode, env)) {
+        const gateHint = dualCommand.mode === 'quad'
+          ? 'DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1, INSTINCT_ENABLED=1, DOT_CONSENSUS_ENABLED=1, DOT_ENABLED=1, CHATGPT_CONSENSUS_ENABLED=1 and CHATGPT_ENABLED=1'
+          : dualCommand.mode === 'trio'
+            ? 'DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1, INSTINCT_ENABLED=1, DOT_CONSENSUS_ENABLED=1 and DOT_ENABLED=1'
+            : 'DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1 and INSTINCT_ENABLED=1';
+        await sendTelegramReply(env, chatId, `${dualCommand.mode} consensus (${participants.map(consensusDisplayName).join('+')}) is not enabled yet — operator must deploy and set ${gateHint} (only after each participant proves it completes handoffs as itself). No task was dispatched, it was not silently reduced to fewer participants, and no other model will answer in their place.`, message.message_thread_id);
         return;
       }
       if (!dualCommand.task && media.type === 'text') {
-        await sendTelegramReply(env, chatId, 'Usage: /dual <question>', message.message_thread_id);
+        await sendTelegramReply(env, chatId, `Usage: /${dualCommand.word} <question>`, message.message_thread_id);
         return;
       }
       const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}) : { media };
@@ -1567,8 +1575,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
         dualUnderstood.media_unreadable && `[media_unreadable: ${dualUnderstood.media_unreadable_reason || 'unreadable'}] Do not invent its contents.`,
       ].filter(Boolean).join('\n\n');
       const dualReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-      await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message });
-      await sendTelegramReply(env, chatId, 'Muse وInstinct بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…', message.message_thread_id);
+      await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, participants });
+      await sendTelegramReply(env, chatId, `${participants.map(consensusDisplayName).join(' و')} بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`, message.message_thread_id);
       return;
     }
     const targets = bothCommand ? [...BOTH_AGENTS] : [agentCommand.agent];
@@ -1832,8 +1840,9 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // local/daemon tasks and queued media references keep their routes.
   if (isOwner && isDualConsensusEnabled(env) && !isExplicitLocalTask && !referenceQueuedForDaemon) {
     typingHeartbeat?.stop();
-    await dispatchDualConsensus(doState, { eventId, question: task, replyTarget, chatId, userId, message, mediaPayload });
-    await sendTelegramReply(env, chatId, 'Muse وInstinct بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…', message.message_thread_id);
+    const participants = consensusParticipants(env);
+    await dispatchDualConsensus(doState, { eventId, question: task, replyTarget, chatId, userId, message, mediaPayload, participants });
+    await sendTelegramReply(env, chatId, `${participants.map(consensusDisplayName).join(' و')} بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`, message.message_thread_id);
     return;
   }
   const decision = {
@@ -2425,7 +2434,9 @@ export async function handleIngress(request, env, ctx = null) {
       execution_plane: body.execution_plane ?? 'github-cloud',
     };
     const jobRow = typeof doState.jobStatus === 'function' ? await doState.jobStatus(body.idempotency_key) : null;
-    const isHandoff = isExternalHandoffAgent(jobRow?.target_agent) && typeof doState.completeExternalHandoff === 'function';
+    const isHandoff = (isExternalHandoffAgent(jobRow?.target_agent)
+      || (jobRow?.target_agent === 'chatgpt' && jobRow?.execution_plane === 'chatgpt-connector'))
+      && typeof doState.completeExternalHandoff === 'function';
     if (isHandoff) {
       // Completion provider must equal the target agent (enforced in
       // completeExternalHandoff); default it to the target when omitted.
@@ -2457,15 +2468,15 @@ export async function handleIngress(request, env, ctx = null) {
         ok: body.ok, output: body.output ?? '',
       });
       if (decision2.action === 'escalate') {
-        for (const agent of DUAL_CONSENSUS_AGENTS) {
+        for (const agent of decision2.participants) {
           const task2 = buildConsensusTask({
-            agent, question: decision2.question, round: 2,
-            ownAnswer: agent === 'muse' ? decision2.muse_answer : decision2.instinct_answer,
-            peerAnswer: agent === 'muse' ? decision2.instinct_answer : decision2.muse_answer,
+            agent, question: decision2.question, round: 2, participants: decision2.participants,
+            ownAnswer: decision2.answers?.[agent] ?? null,
+            peerAnswers: decision2.answers ?? {},
           });
           await doState.dispatchEvent(
             consensusJobId(consensusRef.sessionId, agent, 2), 'telegram',
-            { task: task2, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: consensusRef.sessionId, round: 2 } },
+            { task: task2, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: consensusRef.sessionId, round: 2, participants: decision2.participants } },
             { mode: 'router', source: 'telegram', task: task2, target_agent: agent, fallback: false, untrusted_source: false },
             { executionPlane: `${agent}-connector` },
           );
@@ -2475,11 +2486,11 @@ export async function handleIngress(request, env, ctx = null) {
       if (decision2.action === 'final') {
         replyStatus = await deliverReplyTarget({
           env, replyTarget: decision2.reply_target ?? null,
-          idempotencyKey: consensusRef.sessionId, taskSummary: 'dual-consensus',
+          idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
           resultSummary: redactSensitiveText(decision2.text, secrets, 16000),
-          ok: true, provider: 'muse+instinct', jobStatus: 'succeeded', body: {}, secrets, state: doState,
+          ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets, state: doState,
         });
-        await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, 'muse+instinct');
+        await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
       }
       const { task: _t, reply_target: _r, ...publicResult2 } = result;
       return Response.json({ ...publicResult2, consensus: { action: decision2.action, outcome: decision2.outcome ?? null }, reply_delivery: replyStatus });

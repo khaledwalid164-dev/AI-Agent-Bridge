@@ -14,7 +14,7 @@
 // exact-'1', default-off, fallback:false) and media/link rules
 // (19.5MiB direct, 19.5-100MiB queue, >100MiB refuse) are untouched.
 import { telegramAgentStatus } from './telegram-agents.mjs';
-import { isDualConsensusEnabled } from './dual-consensus.mjs';
+import { isConsensusModeEnabled, isDualConsensusEnabled } from './dual-consensus.mjs';
 
 export const TELEGRAM_FAST_PATH_INTENTS = Object.freeze(['greeting', 'help', 'agents', 'status', 'time']);
 
@@ -100,11 +100,14 @@ export function buildTelegramFastPathReply(intent, { env = {}, now = Date.now(),
           '/time — current time (Cairo + UTC)',
           '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
           '/both <question> — Muse+Instinct consensus (must be enabled)',
+          '/trio <question> — Muse+Instinct+dot consensus · /quad <question> — +ChatGPT (must be enabled)',
           'Anything else goes through normal dispatch unchanged. Media: up to 19.5MiB read directly, 19.5-100MiB queued as a queued_unread reference, over 100MiB refused explicitly.',
         ].join('\n');
     case 'agents': {
       const lines = agentLines(env);
       lines.push(`/both Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
+      lines.push(`/trio Muse+Instinct+dot consensus: ${isConsensusModeEnabled('trio', env) ? 'enabled' : 'disabled'}`);
+      lines.push(`/quad Muse+Instinct+dot+ChatGPT consensus: ${isConsensusModeEnabled('quad', env) ? 'enabled' : 'disabled'}`);
       return `Bridge agents:\n${lines.join('\n')}`;
     }
     case 'status':

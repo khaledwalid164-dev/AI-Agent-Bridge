@@ -191,12 +191,16 @@ export function hasAnyMeshKey(env = {}) {
   return Object.values(MESH_PROVIDER_CONFIGS).some(cfg => isMeshProviderEnabled(cfg, env));
 }
 
-export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false, forceCloudFallback = false } = {}) {
+export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false, forceCloudFallback = false, consensus = false } = {}) {
   // Instinct/dot are never answered by the mesh, checked before the
   // forceCloudFallback early-true so no failover path can impersonate.
+  // A ChatGPT consensus-participant job is likewise never
+  // mesh-answered; ordinary chatgpt routing (incl. P1 #6 offline
+  // fallback semantics) is unchanged.
   // Muse keeps its existing semantics (N109: fallback:false blocks the
   // mesh branch below; executeOnCloud also throws on fallback:false).
   if (targetAgent === 'instinct' || targetAgent === 'dot') return false;
+  if (targetAgent === 'chatgpt' && consensus === true) return false;
   if (forceCloudFallback === true) return true;
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
@@ -358,7 +362,9 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const target = job.target_agent || 'auto';
   // No mesh impersonation of external-handoff agents (terminal class).
-  if (target === 'instinct' || target === 'dot' || (target === 'muse' && job.fallback === false)) {
+  const isChatgptConsensusJob = target === 'chatgpt'
+    && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');
+  if (target === 'instinct' || target === 'dot' || (target === 'muse' && job.fallback === false) || isChatgptConsensusJob) {
     throw new Error(`unsupported target_agent: ${target} (external handoff only)`);
   }
   const startedAt = Date.now();

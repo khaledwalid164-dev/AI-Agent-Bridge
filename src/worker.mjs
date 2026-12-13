@@ -18,7 +18,7 @@ import { splitTelegramReply, deliverReplyTarget, recordTelegramReplyDelivery } f
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
 import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
-import { consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateConsensus, parseConsensusVote } from './dual-consensus.mjs';
+import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 
 // Migration files in strict numeric order. A test asserts this list
 // matches migrations/ on disk, so adding a file without listing it
@@ -621,6 +621,10 @@ export class BridgeState extends OAuthState {
       INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
       UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever' AND value < COALESCE((SELECT MAX(seq) FROM audit_events), 0);
     `);
+    const consensusCols = this.ctx.storage.sql.exec('PRAGMA table_info(consensus_sessions)').toArray();
+    if (!consensusCols.some(c => c.name === 'participants_json')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN participants_json TEXT');
+    if (!consensusCols.some(c => c.name === 'votes_json')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN votes_json TEXT');
+    if (!consensusCols.some(c => c.name === 'round1_votes_json')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN round1_votes_json TEXT');
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);
     if (!hasColumn('result_json')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN result_json TEXT');
@@ -2595,7 +2599,7 @@ export class BridgeState extends OAuthState {
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
     const earliestMuse = this.ctx.storage.sql.exec(
-      `SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE target_agent IN (${EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',')}) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL`,
+      `SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE (target_agent IN (${EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',')}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL`,
     ).toArray()[0]?.next_handoff ?? null;
     const connected = this.activeDaemonSockets(now).length;
     // dot checklist 1: offline/notice MINs only when eligible (RUNNING +
@@ -2795,12 +2799,12 @@ export class BridgeState extends OAuthState {
 
     const handoffSql = EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',');
     const expiredMuse = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,target_agent FROM jobs WHERE target_agent IN (${handoffSql}) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
+      `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffSql}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
       now,
     ).toArray();
     for (const row of expiredMuse) {
       const agent = row.target_agent;
-      const label = agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName;
+      const label = agent === 'chatgpt' ? 'ChatGPT' : (agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName);
       this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
@@ -2815,11 +2819,11 @@ export class BridgeState extends OAuthState {
     }
     this.invalidateJobsStatusCounts();
     const legacyMuse = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,target_agent FROM jobs WHERE target_agent IN (${handoffSql}) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
+      `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffSql}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
     ).toArray();
     for (const row of legacyMuse) {
       const agent = row.target_agent;
-      const label = agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName;
+      const label = agent === 'chatgpt' ? 'ChatGPT' : (agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName);
       this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error=?,updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} target has no configured executor; legacy handoff reconciled`, now, row.idempotency_key);
       this.recordHopTelemetry(row.idempotency_key, `${agent}_legacy_handoff_reconciled`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
       museExpired += 1;
@@ -2983,12 +2987,21 @@ export class BridgeState extends OAuthState {
     const targetAgent = decision?.target_agent ?? payload?.target_agent ?? null;
     const replyTarget = decision?.reply_target ?? payload?.reply_target ?? null;
     const correlationId = decision?.correlation_id ?? payload?.correlation_id ?? key;
-    const executionPlane = isExternalHandoffAgent(targetAgent)
+    // ChatGPT is a consensus-only handoff participant: a chatgpt job
+    // carrying a consensus session with fallback:false queues on
+    // chatgpt-connector with a handoff TTL and is never daemon-claimed
+    // or mesh-answered. Ordinary chatgpt routing is unchanged.
+    const isChatgptConsensusHandoff = targetAgent === 'chatgpt'
+      && typeof payload?.consensus?.session_id === 'string' && payload.consensus.session_id.length > 0
+      && decision?.fallback === false;
+    const isHandoffTarget = isExternalHandoffAgent(targetAgent) || isChatgptConsensusHandoff;
+    const executionPlane = isHandoffTarget
       ? `${targetAgent}-connector`
       : (targetAgent === 'multimodal' ? 'cloudflare-edge' : (options.executionPlane || 'local-daemon'));
     const maxQueued = clampInt(options.maxQueued ?? this.env.MAX_QUEUED_JOBS, 50, 1, 10_000);
-    const handoffExpiresAt = isExternalHandoffAgent(targetAgent)
-      ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env[TELEGRAM_AGENTS[targetAgent].ttlEnv] ?? MUSE_HANDOFF_TTL_MS) || MUSE_HANDOFF_TTL_MS)
+    const handoffTtlEnv = isChatgptConsensusHandoff ? 'CHATGPT_HANDOFF_TTL_MS' : TELEGRAM_AGENTS[targetAgent]?.ttlEnv;
+    const handoffExpiresAt = isHandoffTarget
+      ? timestamp + Math.max(1000, Number(options.handoffTtlMs ?? this.env[handoffTtlEnv] ?? MUSE_HANDOFF_TTL_MS) || MUSE_HANDOFF_TTL_MS)
       : null;
     // Media honesty audit: explicit unreadable marker + reason travel in
     // the payload; surface them in telemetry so blind media jobs are
@@ -3067,9 +3080,9 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec(
         "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)",
         key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
-        source === 'telegram' && !isExternalHandoffAgent(targetAgent) && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null,
+        source === 'telegram' && !isHandoffTarget && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null,
       );
-      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: (isExternalHandoffAgent(targetAgent) || mediaUnreadable) ? { ...(isExternalHandoffAgent(targetAgent) ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } : null }, timestamp);
+      this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: (isHandoffTarget || mediaUnreadable) ? { ...(isHandoffTarget ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } : null }, timestamp);
       if (mediaUnreadable) this.recordHopTelemetry(key, 'media_unreadable', { agent: targetAgent ?? 'auto', status: 'unreadable', source, extra: { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null } }, timestamp);
       if (mediaReferenceQueued) this.recordHopTelemetry(key, 'media_reference_queued', { agent: targetAgent ?? 'auto', status: 'reference_queued', source, extra: { media_reference_queued: true, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null, file_size: Number(payload?.media_reference?.file_size ?? payload?.media?.file_size) || null, extension: typeof (payload?.media_reference?.extension ?? payload?.media?.extension) === 'string' ? String(payload?.media_reference?.extension ?? payload?.media?.extension).slice(0, 16) : null } }, timestamp);
       return {
@@ -3083,7 +3096,7 @@ export class BridgeState extends OAuthState {
     });
 
     if (!outcome.deduplicated && !outcome.conflict && !outcome.blocked && !outcome.queue_full) {
-      if (!isExternalHandoffAgent(targetAgent)) this.broadcastJobAvailable(key, targetAgent);
+      if (!isHandoffTarget) this.broadcastJobAvailable(key, targetAgent);
       const isCloudOnlyTarget = Boolean(targetAgent && CLOUD_ONLY_TARGET_AGENTS.includes(targetAgent));
       const allowFailover = decision?.untrusted_source ? decision?.fallback === true : decision?.fallback !== false;
       const cloudAvailable = isCloudEligible({ targetAgent: targetAgent ?? 'auto', daemonsConnected: 0, env: this.env, fallback: allowFailover });
@@ -3117,11 +3130,11 @@ export class BridgeState extends OAuthState {
       this.invalidateJobsStatusCounts();
       const rows = allowEarlyRetry
         ? this.ctx.storage.sql.exec(
-            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
+            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND COALESCE(execution_plane,'') NOT LIKE '%-connector' AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
             randomLeaseToken(), executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key,
           ).toArray()
         : this.ctx.storage.sql.exec(
-            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
+            "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND COALESCE(execution_plane,'') NOT LIKE '%-connector' AND (status='queued' OR (status='retry_wait' AND (next_run_at IS NULL OR next_run_at<=?))) RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
             randomLeaseToken(), executionPlane, now + DEFAULT_JOB_LEASE_MS, fenceModeVal, now, key, now,
           ).toArray();
       const row = rows[0];
@@ -3382,8 +3395,8 @@ export class BridgeState extends OAuthState {
       // jobs_claim range + sort of every due retry row. Semantics
       // unchanged: oldest updated_at, key tie-break, same filters.
       const targetFilter = targetAgent
-        ? "(target_agent IS NULL OR target_agent='auto' OR target_agent='chatgpt' OR target_agent=?)"
-        : `(target_agent IS NULL OR target_agent NOT IN (${cloudListSql}))`;
+        ? "(target_agent IS NULL OR target_agent='auto' OR (target_agent='chatgpt' AND COALESCE(execution_plane,'local-daemon')<>'chatgpt-connector') OR target_agent=?)"
+        : `(target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) AND NOT (target_agent='chatgpt' AND execution_plane='chatgpt-connector')`;
       const branch = statusClause => `SELECT idempotency_key, updated_at FROM (SELECT idempotency_key, updated_at FROM jobs INDEXED BY jobs_status_updated_key WHERE ${statusClause} AND attempts<3 AND ${targetFilter} ORDER BY updated_at, idempotency_key LIMIT 1)`;
       const selectSql = `SELECT idempotency_key FROM (${branch("status='queued'")} UNION ALL ${branch("status='retry_wait' AND next_run_at<=?")}) ORDER BY updated_at, idempotency_key LIMIT 1`;
       const selectParams = targetAgent ? [targetAgent, now, targetAgent] : [now];
@@ -3614,8 +3627,10 @@ export class BridgeState extends OAuthState {
     if (ok && exit_code) return { updated: false, invalid_success: true, reason: 'nonzero_exit_code' };
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
-      const row = this.ctx.storage.sql.exec('SELECT attempts,status,attempts_summary,payload_json,decision_json,reply_target,target_agent FROM jobs WHERE idempotency_key=?', key).toArray()[0];
-      if (!row || !isExternalHandoffAgent(row.target_agent) || !['queued', 'retry_wait'].includes(row.status)) {
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status,attempts_summary,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      const isChatgptConsensusRow = row?.target_agent === 'chatgpt' && row?.execution_plane === 'chatgpt-connector'
+        && typeof safeJsonParse(row.payload_json, {})?.consensus?.session_id === 'string';
+      if (!row || !(isExternalHandoffAgent(row.target_agent) || isChatgptConsensusRow) || !['queued', 'retry_wait'].includes(row.status)) {
         return { updated: false };
       }
       // Anti-impersonation: completion provider must equal the job's
@@ -3678,7 +3693,7 @@ export class BridgeState extends OAuthState {
         code: errorCode,
         status: nextStatus,
       });
-      const sanitized = sanitizeDiagnosticError(error || `${row.target_agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[row.target_agent].displayName} external handoff failed`, error_details, this.sensitiveValues);
+      const sanitized = sanitizeDiagnosticError(error || `${row.target_agent === 'chatgpt' ? 'ChatGPT' : (row.target_agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[row.target_agent].displayName)} external handoff failed`, error_details, this.sensitiveValues);
       this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,updated_at=? WHERE idempotency_key=?',
@@ -3689,20 +3704,27 @@ export class BridgeState extends OAuthState {
     });
   }
 
-  // Dual-consensus (Muse + Instinct) session state. Every transition is
-  // audited; the decision is deterministic (evaluateConsensus) and a
-  // final reply is produced exactly once (status flips to 'done' in the
-  // same transaction that decides it).
-  createConsensusSession({ sessionId, question, replyTarget }) {
+  // Multi-agent consensus session state (dual Muse+Instinct, trio
+  // +dot, quad +ChatGPT). Every transition is audited; the decision is
+  // deterministic (evaluateMultiConsensus majority) and a final reply
+  // is produced exactly once (status flips to 'done' in the same
+  // transaction that decides it). Legacy dual rows without
+  // participants_json read as [muse, instinct] with votes from the
+  // legacy per-agent columns.
+  createConsensusSession({ sessionId, question, replyTarget, participants = ['muse', 'instinct'] }) {
     const now = Date.now();
+    const roster = CONSENSUS_AGENTS.filter(a => participants.includes(a));
     const inserted = this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO consensus_sessions (session_id, question, reply_target, status, created_at, updated_at) VALUES (?, ?, ?, 'round1', ?, ?)",
-      sessionId, String(question ?? '').slice(0, 8000), replyTarget ?? null, now, now,
+      "INSERT OR IGNORE INTO consensus_sessions (session_id, question, reply_target, status, participants_json, created_at, updated_at) VALUES (?, ?, ?, 'round1', ?, ?, ?)",
+      sessionId, String(question ?? '').slice(0, 8000), replyTarget ?? null, JSON.stringify(roster), now, now,
     );
     if (inserted.rowsWritten) {
-      this.recordHopTelemetry(sessionId, 'consensus_started', { agent: 'muse+instinct', status: 'round1', source: 'dual-consensus' }, now);
+      this.recordHopTelemetry(sessionId, 'consensus_started', {
+        agent: roster.join('+'), status: 'round1', source: 'dual-consensus',
+        extra: { participants: roster },
+      }, now);
     }
-    return { created: Boolean(inserted.rowsWritten), session_id: sessionId };
+    return { created: Boolean(inserted.rowsWritten), session_id: sessionId, participants: roster };
   }
 
   recordConsensusVote({ sessionId, agent, round, ok, output }) {
@@ -3710,57 +3732,86 @@ export class BridgeState extends OAuthState {
     return this.ctx.storage.transactionSync(() => {
       const row = this.ctx.storage.sql.exec('SELECT * FROM consensus_sessions WHERE session_id=?', sessionId).toArray()[0];
       if (!row || row.status === 'done') return { action: 'ignore', reason: row ? 'already_done' : 'no_session' };
-      if (!['muse', 'instinct'].includes(agent) || ![1, 2].includes(round)) return { action: 'ignore', reason: 'bad_vote' };
+      const storedRoster = row.participants_json ? safeJsonParse(row.participants_json, null) : null;
+      const participants = Array.isArray(storedRoster) && storedRoster.length
+        ? CONSENSUS_AGENTS.filter(a => storedRoster.includes(a))
+        : ['muse', 'instinct'];
+      if (!participants.includes(agent) || ![1, 2].includes(round)) return { action: 'ignore', reason: 'bad_vote' };
+      const votes = row.votes_json ? (safeJsonParse(row.votes_json, {}) ?? {}) : {};
+      if (!row.votes_json) {
+        for (const legacy of ['muse', 'instinct']) {
+          const col = row[`${legacy}_vote_json`];
+          if (col) votes[legacy] = safeJsonParse(col, null);
+        }
+      }
+      if (votes[agent] && votes[agent].round === round) return { action: 'ignore', reason: 'duplicate_vote' };
       const vote = ok ? parseConsensusVote(typeof output === 'string' ? output : JSON.stringify(output ?? '')) : { ok: false, reason: 'agent_failed' };
-      const col = `${agent}_vote_json`;
-      const existing = row[col] ? safeJsonParse(row[col], null) : null;
-      if (existing && existing.round === round) return { action: 'ignore', reason: 'duplicate_vote' };
-      this.ctx.storage.sql.exec(`UPDATE consensus_sessions SET ${col}=?, updated_at=? WHERE session_id=?`,
-        JSON.stringify({ ...vote, round }), now, sessionId);
+      votes[agent] = { ...vote, round };
+      const legacyCol = agent === 'muse' || agent === 'instinct' ? `, ${agent}_vote_json=?` : '';
+      const legacyParams = legacyCol ? [JSON.stringify(votes[agent])] : [];
+      this.ctx.storage.sql.exec(
+        `UPDATE consensus_sessions SET votes_json=?${legacyCol}, updated_at=? WHERE session_id=?`,
+        JSON.stringify(votes), ...legacyParams, now, sessionId,
+      );
       this.recordHopTelemetry(sessionId, 'consensus_vote', {
         agent, status: vote.ok ? 'voted' : 'failed', source: 'dual-consensus',
-        extra: { round, structured: Boolean(vote.structured), confidence: vote.confidence ?? null },
+        extra: { round, structured: Boolean(vote.structured), confidence: vote.confidence ?? null, participants },
       }, now);
-      const fresh = this.ctx.storage.sql.exec('SELECT * FROM consensus_sessions WHERE session_id=?', sessionId).toArray()[0];
-      const museVote = fresh.muse_vote_json ? safeJsonParse(fresh.muse_vote_json, null) : null;
-      const instinctVote = fresh.instinct_vote_json ? safeJsonParse(fresh.instinct_vote_json, null) : null;
-      if (!museVote || !instinctVote || museVote.round !== round || instinctVote.round !== round) {
-        return { action: 'wait', session_id: sessionId, round };
-      }
-      const finish = (text, outcome, evaluation = null) => {
+      const roundVotes = Object.fromEntries(participants
+        .filter(a => votes[a] && votes[a].round === round)
+        .map(a => [a, votes[a]]));
+      const evaluation = evaluateMultiConsensus(roundVotes, participants);
+      const allVoted = evaluation.pending.length === 0;
+      const finish = (text, outcome, evalExtra = evaluation) => {
         this.ctx.storage.sql.exec("UPDATE consensus_sessions SET status='done', updated_at=? WHERE session_id=?", now, sessionId);
         this.recordHopTelemetry(sessionId, 'consensus_decided', {
-          agent: 'muse+instinct', status: outcome, source: 'dual-consensus',
-          extra: { round, reason: evaluation?.reason ?? outcome, similarity: evaluation?.similarity ?? null },
+          agent: participants.join('+'), status: outcome, source: 'dual-consensus',
+          extra: {
+            round, reason: evalExtra?.reason ?? outcome, similarity: evalExtra?.similarity ?? null,
+            participants, majority: evalExtra?.majority ?? [], dissent: evalExtra?.dissent ?? [],
+            failed: evalExtra?.failed ?? [], pending: evalExtra?.pending ?? [],
+          },
         }, now);
-        return { action: 'final', session_id: sessionId, reply_target: fresh.reply_target, text, outcome };
+        return { action: 'final', session_id: sessionId, reply_target: row.reply_target, text, outcome, participants, evaluation: evalExtra };
       };
-      if (!museVote.ok && !instinctVote.ok) return finish(consensusFailedText(), 'both_failed');
-      if (!museVote.ok || !instinctVote.ok) {
-        const survivor = museVote.ok ? 'muse' : 'instinct';
+      // Majority already reached (pending votes cannot overturn a
+      // >half bloc): decide now, naming dissent/failed/pending.
+      if (evaluation.agreed) {
+        return finish(
+          consensusFinalText({ votes: roundVotes, evaluation, round, participants }),
+          evaluation.reason === 'unanimous_agreement' ? 'agreed' : 'majority',
+        );
+      }
+      if (!allVoted) return { action: 'wait', session_id: sessionId, round, participants };
+      if (evaluation.ok_agents.length === 0) return finish(consensusFailedText(participants), 'all_failed');
+      if (evaluation.ok_agents.length === 1) {
+        const survivor = evaluation.ok_agents[0];
         return finish(consensusSingleAgentText({
-          agent: survivor, vote: survivor === 'muse' ? museVote : instinctVote,
-          failedAgent: survivor === 'muse' ? 'instinct' : 'muse',
+          agent: survivor, vote: roundVotes[survivor],
+          failedAgents: participants.filter(a => a !== survivor), participants,
         }), 'single_agent');
       }
-      const evaluation = evaluateConsensus(museVote, instinctVote);
-      if (evaluation.agreed) return finish(consensusFinalText({ museVote, instinctVote, evaluation, round }), 'agreed', evaluation);
       if (round === 1) {
         this.ctx.storage.sql.exec(
-          "UPDATE consensus_sessions SET status='round2', muse_round1_json=?, instinct_round1_json=?, muse_vote_json=NULL, instinct_vote_json=NULL, updated_at=? WHERE session_id=?",
-          fresh.muse_vote_json, fresh.instinct_vote_json, now, sessionId,
+          "UPDATE consensus_sessions SET status='round2', round1_votes_json=?, muse_round1_json=?, instinct_round1_json=?, votes_json='{}', muse_vote_json=NULL, instinct_vote_json=NULL, updated_at=? WHERE session_id=?",
+          JSON.stringify(roundVotes),
+          roundVotes.muse ? JSON.stringify(roundVotes.muse) : null,
+          roundVotes.instinct ? JSON.stringify(roundVotes.instinct) : null,
+          now, sessionId,
         );
         this.recordHopTelemetry(sessionId, 'consensus_escalated', {
-          agent: 'muse+instinct', status: 'round2', source: 'dual-consensus',
-          extra: { reason: evaluation.reason, similarity: evaluation.similarity ?? null },
+          agent: participants.join('+'), status: 'round2', source: 'dual-consensus',
+          extra: { reason: evaluation.reason, similarity: evaluation.similarity ?? null, participants, dissent: evaluation.dissent, failed: evaluation.failed },
         }, now);
         return {
-          action: 'escalate', session_id: sessionId, question: fresh.question,
-          reply_target: fresh.reply_target, evaluation,
-          muse_answer: museVote.answer, instinct_answer: instinctVote.answer,
+          action: 'escalate', session_id: sessionId, question: row.question,
+          reply_target: row.reply_target, evaluation, participants,
+          answers: Object.fromEntries(evaluation.ok_agents.map(a => [a, roundVotes[a].answer])),
+          muse_answer: roundVotes.muse?.answer ?? null,
+          instinct_answer: roundVotes.instinct?.answer ?? null,
         };
       }
-      return finish(consensusDisagreementText({ museVote, instinctVote, evaluation }), 'disagreed', evaluation);
+      return finish(consensusDisagreementText({ votes: roundVotes, evaluation, participants }), 'disagreed');
     });
   }
 

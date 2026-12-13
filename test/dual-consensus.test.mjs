@@ -77,7 +77,7 @@ test('parser + job ids exact', () => {
   assert.deepEqual(dc.parseDualConsensusCommand('/both what is 2+2?'), { task: 'what is 2+2?' });
   assert.equal(dc.parseDualConsensusCommand('/bothx hi'), null);
   assert.deepEqual(dc.parseConsensusJobId('tg-9:dual:instinct:r2'), { sessionId: 'tg-9', agent: 'instinct', round: 2 });
-  assert.equal(dc.parseConsensusJobId('tg-9:dual:dot:r1'), null);
+  assert.deepEqual(dc.parseConsensusJobId('tg-9:dual:dot:r1'), { sessionId: 'tg-9', agent: 'dot', round: 1 });
 });
 
 test('agreement: similar structured answers agree; numeric conflict never does', () => {

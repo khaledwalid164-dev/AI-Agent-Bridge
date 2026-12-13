@@ -246,3 +246,39 @@ time, agree in real time, and answer accurately.
   transition (`consensus_started/vote/escalated/decided`) is audited
   in the hash-chained audit log; the final reply is decided exactly
   once (duplicate votes ignored). Proof: `test/dual-consensus.test.mjs`.
+
+## Trio/quad consensus: +dot, +ChatGPT (`/trio`, `/quad`)
+
+Status: `CODE_ONLY_DEFAULT_OFF`. The dual consensus above generalizes:
+dot joins as third participant and ChatGPT as fourth, each only under
+its own exact-`1` gate pair — `DOT_CONSENSUS_ENABLED=1` AND
+`DOT_ENABLED=1` for dot, `CHATGPT_CONSENSUS_ENABLED=1` AND
+`CHATGPT_ENABLED=1` for ChatGPT (optional `CHATGPT_HANDOFF_TTL_MS`).
+Unnamed owner questions and `/dual` use every participant whose gates
+are on; explicit `/trio` / `/quad` require their full roster and are
+never silently reduced to fewer participants. ChatGPT is
+consensus-only (no `/chatgpt` command): its consensus job queues on
+`chatgpt-connector` with `fallback:false` and a handoff TTL, the
+daemon cannot claim it, the mesh cannot answer it
+(`isCloudEligible`/`executeOnCloud` refuse consensus-marked
+`chatgpt` jobs, including forced cloud fallback; cloud claim
+refuses every `*-connector` plane), and completion
+provider must equal `chatgpt` — ordinary `chatgpt` routing with
+fallback unchanged.
+
+Decision rule: structured votes (`answer`/`confidence`/`claims`/
+`uncertainties`) are compared pairwise (similarity + numeric parity +
+confidence, as dual). The largest pairwise-agreeing bloc decides only
+when larger than half the participants (2/3 trio, 3/4 quad; 2/4 never
+decides). An early majority pending votes cannot overturn decides at
+once. The reply names the majority, shows dissenting views labeled,
+and names failed/pending participants — dissent is never hidden or
+merged. No majority → one peer-review round with every round-1
+answer → still none → honest all-views reply. One survivor is
+labeled single-agent; all fail is an honest failure. Sessions store
+`participants_json`/`votes_json`/`round1_votes_json` (legacy dual rows
+read as muse+instinct); `consensus_started/vote/escalated/decided`
+audit extras carry participants/majority/dissent/failed/pending.
+Proof: `test/trio-quad-consensus.test.mjs`. Enable only after dot and
+ChatGPT each prove they complete handoffs as themselves; deploy and
+gate enabling are Khaled-only, production pin unchanged.
