@@ -1,24 +1,45 @@
 name: Test bridge protocol
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - name: Parse every workflow YAML file
         run: |
           ruby -e 'require "yaml"; Dir.glob(".github/workflows/*.{yml,yaml}").sort.each { |path| YAML.parse_file(path); puts "valid YAML: #{path}" }'
+      - name: Lint workflows with pinned actionlint (F10)
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if curl -fsSL --retry 2 --max-time 60 \
+                https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+                -o /tmp/actionlint.tar.gz \
+              && echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz" | sha256sum -c - \
+              && tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then echo "actionlint installer failed after 3 bounded attempts"; exit 1; fi
+            sleep $((attempt * 5))
+          done
+          # Schema/expression checks; shellcheck/pyflakes integration off for
+          # deterministic output across runner images.
+          /tmp/actionlint -shellcheck= -pyflakes=
       - run: npm test
       - run: node scripts/fuzz-endpoints.mjs
       - run: python3 scripts/mutation-test.py
@@ -27,9 +48,9 @@ jobs:
       - run: npm run self-check -- --ci
   secret-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -39,7 +60,7 @@ jobs:
           for attempt in 1 2 3; do
             echo "gitleaks installer attempt $attempt of 3"
             rm -f /tmp/gitleaks.tar.gz /tmp/gitleaks
-            if curl -fsSL --retry 2 --max-time 120 \
+            if curl -fsSL --retry 2 --max-time 60 \
                 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
                 -o /tmp/gitleaks.tar.gz \
               && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c - \
@@ -55,25 +76,30 @@ jobs:
       - name: Run gitleaks canary self-test and scan
         run: |
           set -euo pipefail
-          printf '%s%s\n' 'ghp_' '1234567890abcdef1234567890abcdef1234' > /tmp/gitleaks-canary.txt
-          printf '%s%s\n' 'AKIA' 'IOSFODNN7EXAMPLE' >> /tmp/gitleaks-canary.txt
-          set +e
-          /tmp/gitleaks detect --no-git --source /tmp/gitleaks-canary.txt --no-banner
-          CANARY_CODE=$?
-          set -e
-          rm -f /tmp/gitleaks-canary.txt
-          if [ "$CANARY_CODE" -ne 1 ]; then
-            echo "gitleaks canary self-test failed (expected exit 1, got $CANARY_CODE)"
-            exit 1
-          fi
+          # F5: one canary file per rule, asserted separately, so a single
+          # broken rule cannot be masked by the other still triggering.
+          printf '%s%s\n' 'ghp_' '1234567890abcdef1234567890abcdef1234' > /tmp/gitleaks-canary-github.txt
+          printf '%s%s\n' 'AKIA' 'IOSFODNN7EXAMPLE' > /tmp/gitleaks-canary-aws.txt
+          for canary in github aws; do
+            set +e
+            /tmp/gitleaks detect --no-git --source "/tmp/gitleaks-canary-${canary}.txt" --no-banner
+            CANARY_CODE=$?
+            set -e
+            rm -f "/tmp/gitleaks-canary-${canary}.txt"
+            if [ "$CANARY_CODE" -ne 1 ]; then
+              echo "gitleaks ${canary} canary self-test failed (expected exit 1, got $CANARY_CODE)"
+              exit 1
+            fi
+          done
           /tmp/gitleaks detect --source . --log-opts="--all" --no-banner --exit-code 1
       - name: Install betterleaks CLI v1.10.1 (bounded installer retry)
+        if: always()
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
             echo "betterleaks installer attempt $attempt of 3"
             rm -f /tmp/betterleaks.tar.gz /tmp/betterleaks
-            if curl -fsSL --retry 2 --max-time 120 \
+            if curl -fsSL --retry 2 --max-time 60 \
                 https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz \
                 -o /tmp/betterleaks.tar.gz \
               && echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  /tmp/betterleaks.tar.gz" | sha256sum -c - \
@@ -87,4 +113,23 @@ jobs:
           echo "betterleaks installer failed after 3 bounded attempts (download, checksum, or extraction)"
           exit 1
       - name: Scan repository with betterleaks
+        if: always()
         run: /tmp/betterleaks dir . --no-banner --exit-code 1
+  ci:
+    # F1 aggregate gate (alls-green pattern). Required checks for branch
+    # protection are ci + evals + guardian: evals/guardian live in separate
+    # workflows and cannot be needs: targets here, so ci alone must never be
+    # the single required check. if: always() + explicit result inspection —
+    # a skipped aggregate must never count as success.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [test, secret-scan]
+    if: always()
+    steps:
+      - name: Require every needed job to succeed
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
+        run: |
+          test "$TEST_RESULT" = "success"
+          test "$SECRET_SCAN_RESULT" = "success"
