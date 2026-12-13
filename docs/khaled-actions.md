@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `8b89d0b` + round17 test-report-grammar wave (suite 756/745/0/11) and is NOT deployed.
+> Current `main` is `04568c9` (Track B remaining-fixes, suite 941/930/0/11) and is NOT deployed; production remains pin `014b835`. External-review Track B fixes on `04568c9` (suite 953/942/0/11) are prepared as an unpushed patch pending union coordination; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
 
 Production is quota-down until **2026-12-13 00:00 UTC / 02:00 EET**; the
 deployed Worker may still return quota errors until the reset. Poll as

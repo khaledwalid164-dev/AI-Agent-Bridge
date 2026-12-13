@@ -87,7 +87,7 @@ test('OAuth resource and authorization server discovery expose RFC metadata', as
   const server = await f.call('/.well-known/oauth-authorization-server');
   assert.equal(resource.status, 200);
   assert.equal(server.status, 200);
-  assert.deepEqual(await resource.json(), { resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], scopes_supported: ['mcp:read', 'mcp:write', 'bridge:control', 'offline_access'] });
+  assert.deepEqual(await resource.json(), { resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], scopes_supported: ['mcp:read', 'mcp:private', 'mcp:write', 'bridge:control', 'offline_access'] });
   const metadata = await server.json();
   assert.equal(metadata.issuer, origin);
   assert.equal(metadata.authorization_endpoint, `${origin}/oauth/authorize`);

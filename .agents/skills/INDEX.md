@@ -1,0 +1,18 @@
+# Skills index
+
+Precedence: task-specific skill > general skill > AGENTS.md defaults. Conflicting always/never directives in the same scope must be resolved here before use.
+
+- ai-agent-bridge-live — .agents/skills/ai-agent-bridge-live/SKILL.md
+- cantera — .agents/skills/cantera/SKILL.md
+- caveman — .agents/skills/caveman/SKILL.md
+- coolprop-db — .agents/skills/coolprop-db/SKILL.md
+- database-lookup — .agents/skills/database-lookup/SKILL.md
+- design-doc-mermaid — .agents/skills/design-doc-mermaid/SKILL.md
+- differential-review — .agents/skills/differential-review/SKILL.md
+- literature-review — .agents/skills/literature-review/SKILL.md
+- mcp-server-review — .agents/skills/mcp-server-review/SKILL.md
+- pycalphad — .agents/skills/pycalphad/SKILL.md
+- scientific-visualization — .agents/skills/scientific-visualization/SKILL.md
+- security-audit-skill — .agents/skills/security-audit-skill/SKILL.md
+- workers-best-practices — .agents/skills/workers-best-practices/SKILL.md
+- wrangler — .agents/skills/wrangler/SKILL.md

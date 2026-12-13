@@ -1,5 +1,9 @@
 # Handoff Log
 
+## 2026-12-13 — Track B remaining-fixes on 66ecd94 (Muse)
+
+- P1 local CLOUD_ONLY parity (src minus muse), P2 signature-mismatch reject wired to provider, P3 registry mesh secret names, P4 deterministic classifier corpus, P5/P6 registry semantics notes, P7 docs sync. Suite 941/930/0/11, evals 5/5, drift pass. Code-only, gates default-off, production pin `014b835` unchanged; deploy/B4 Khaled-only.
+
 ## 2026-12-03 — Shared memory and OAuth consolidation
 
 - PR #7 (`feat/drift-guardian`) closed as superseded by PR #8. The close note records that PR #8 test, evals, and Drift Guardian passed, while the Gemini Diff Reviewer was quota-blocked.
@@ -332,3 +336,9 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T18:38:01.830Z] (cli) branch `main`: modified docs/CLAIMS.md, docs/registry-and-access.md, registry/access-matrix.json, scripts/bridge-router.mjs, scripts/fuzz-endpoints.mjs (+12 more).
 - [2026-12-13T18:28:22Z] (muse) branch `main`: CLAIM direct agent-to-agent mesh routing on 511d40e — src/agent-mesh-routing.mjs, test/agent-mesh-routing.test.mjs, docs/agent-mesh-routing.md, src/mcp.mjs (status only), CHANGELOG.md, docs/CLAIMS.md; direct-first, intermediaries documented fallback only, UNPROVEN default-off, prod 014b835 unchanged.
 - [2026-12-13T18:45:43.827Z] (cli) branch `main`: modified CHANGELOG.md, README.md, docs/CLAIMS.md, src/worker.mjs, docs/agent-mesh.md (+3 more).
+- [2026-12-13T19:43:28.440Z] (cli) branch `main`: modified local/lib/resilience.mjs, registry/agents.json, src/output-classifier.mjs, src/worker.mjs, test/trackb-remaining-fixes.test.mjs.
+- [2026-12-13T20:33:39.872Z] (cli) branch `main`: modified docs/CLAIMS.md, src/ingress.mjs, src/worker.mjs, docs/slo.md, migrations/0011-subject-router.sql (+11 more).
+- [2026-12-13T21:40:16.404Z] (cli) branch `main`: modified docs/CLAIMS.md, src/ingress.mjs, src/worker.mjs, docs/slo.md, migrations/0011-subject-router.sql (+11 more).
+- [2026-12-13T21:46:40.041Z] (cli) branch `main`: modified local/daemon.mjs, plugins/chemeng-core-mcp/server.py, plugins/chemeng-core-mcp/tests/test_chemeng_core.py, scripts/agent-live-sync.mjs, scripts/bridge-router.mjs (+21 more).
+- [2026-12-13T21:50:36.104Z] (cli) branch `main`: modified CHANGELOG.md, docs/khaled-actions.md, local/daemon.mjs, migrations/0012-delivery-outbox.sql, plugins/chemeng-core-mcp/server.py (+24 more).
+- [2026-12-13T22:09:56.295Z] (cli) branch `main`: modified local/daemon.mjs, scripts/gmail-instinct-apps-script.gs, src/ingress.mjs, src/mcp.mjs, src/oauth-mcp.mjs (+12 more).

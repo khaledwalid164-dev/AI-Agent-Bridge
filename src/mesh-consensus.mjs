@@ -265,19 +265,39 @@ export function meshDedupKey(envelope) {
 // digest hashes hold the same set; otherwise diffDigests names the
 // exact ids to offer (I have, you lack) and want (you have, I lack).
 export async function meshDigest(envelopes = []) {
-  const ids = [...new Set(envelopes.map(e => String(e?.id ?? '')).filter(Boolean))].sort();
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ids.join('\n')));
+  // Digest commits to id AND content hash: same id with different
+  // payload must not look converged (external review).
+  const byId = new Map();
+  for (const e of envelopes) {
+    const id = String(e?.id ?? '');
+    if (id && !byId.has(id)) byId.set(id, e);
+  }
+  const entries = [];
+  for (const id of [...byId.keys()].sort()) {
+    entries.push({ id, hash: (await meshContentHash(byId.get(id))).slice(0, 32) });
+  }
+  const ids = entries.map(e => e.id);
+  const digest = await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(entries.map(e => `${e.id}:${e.hash}`).join('\n')));
   const hash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-  return { count: ids.length, ids, hash };
+  return { count: ids.length, ids, entries, hash };
 }
 
-export function diffDigests(localIds = [], remoteIds = []) {
-  const local = new Set(localIds.map(String));
-  const remote = new Set(remoteIds.map(String));
+// Accepts bare id arrays (legacy) or {id,hash} entry arrays. With
+// hashes present, same-id/different-hash is a conflict: reported and
+// never in_sync.
+export function diffDigests(localInput = [], remoteInput = []) {
+  const norm = input => new Map((input ?? []).map(item => typeof item === 'string'
+    ? [item, null] : [String(item?.id ?? ''), item?.hash ?? null]).filter(([id]) => id));
+  const local = norm(localInput); const remote = norm(remoteInput);
+  const conflicts = [...local.keys()]
+    .filter(id => remote.has(id) && local.get(id) && remote.get(id) && local.get(id) !== remote.get(id))
+    .sort();
+  const offer = [...local.keys()].filter(id => !remote.has(id)).sort();
+  const want = [...remote.keys()].filter(id => !local.has(id)).sort();
   return {
-    offer: [...local].filter(id => !remote.has(id)).sort(),
-    want: [...remote].filter(id => !local.has(id)).sort(),
-    in_sync: local.size === remote.size && [...local].every(id => remote.has(id)),
+    offer, want, conflicts,
+    in_sync: offer.length === 0 && want.length === 0 && conflicts.length === 0,
   };
 }
 

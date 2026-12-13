@@ -36,7 +36,7 @@ export const SCOPED_TOKENS_STRICT_ENV = 'SCOPED_TOKENS_STRICT';
 export const PURPOSE_TOKENS = Object.freeze({
   daemon: Object.freeze({
     envName: 'BRIDGE_DAEMON_TOKEN', legacyShared: true,
-    scope: 'mcp:read mcp:write', actor: 'daemon',
+    scope: 'mcp:read mcp:private mcp:write', actor: 'daemon',
     surface: 'daemon routes (/jobs/*, /ws/daemon, /ai/complete, /hitl/request) + static MCP',
   }),
   'internal-do': Object.freeze({
@@ -46,7 +46,7 @@ export const PURPOSE_TOKENS = Object.freeze({
   }),
   'internal-mcp': Object.freeze({
     envName: 'BRIDGE_INTERNAL_MCP_TOKEN', legacyShared: true,
-    scope: 'mcp:read mcp:write', actor: 'internal-mcp',
+    scope: 'mcp:read mcp:private mcp:write', actor: 'internal-mcp',
     surface: 'static MCP bearer (never bridge:control)',
   }),
   'job-callback': Object.freeze({
@@ -71,7 +71,7 @@ export const PURPOSE_TOKENS = Object.freeze({
   }),
   operator: Object.freeze({
     envName: 'BRIDGE_MASTER_TOKEN', legacyShared: false,
-    scope: 'mcp:read mcp:write bridge:control', actor: 'master',
+    scope: 'mcp:read mcp:private mcp:write bridge:control', actor: 'master',
     surface: 'operator/admin routes + bridge:control',
   }),
 });

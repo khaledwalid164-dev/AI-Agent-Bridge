@@ -130,7 +130,8 @@ test('simultaneous claims merge to one deterministic winner on every node', () =
 });
 
 test('anti-entropy plan: want/offer by version vector, in-sync detection', async () => {
-  assert.deepEqual(versionVector([{ from: 'muse', seq: 3 }, { from: 'muse', seq: 5 }, { from: 'dot', seq: 2 }]), { muse: 5, dot: 2 });
+  // Contiguous, not max: {1,3} is 1 with a gap at 2 (external review).
+  assert.deepEqual(versionVector([{ from: 'muse', seq: 1 }, { from: 'muse', seq: 3 }, { from: 'dot', seq: 1 }, { from: 'dot', seq: 2 }]), { muse: 1, dot: 2 });
   const plan = planAntiEntropy({ muse: 5, dot: 2 }, { muse: 3, instinct: 7 });
   assert.deepEqual(plan.want, [{ origin: 'instinct', after_seq: 0, up_to_seq: 7 }]);
   assert.deepEqual(plan.offer, [

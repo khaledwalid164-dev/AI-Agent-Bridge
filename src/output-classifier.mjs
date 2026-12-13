@@ -556,6 +556,61 @@ function testReportFailure(normalized, text) {
   return false;
 }
 
+
+// ---- Signature attribution gate (remaining-audit 2026-12-13 P2) -------
+// A cloud job whose provider is gemini signed itself "Antigravity Cloud
+// Engine" and passed as succeeded: free-text attribution was never
+// checked against the provider field, which is the truth. When the
+// caller supplies expectedAgent (the actual provider), an explicit
+// signature naming a DIFFERENT known agent in the head/tail attribution
+// zone fails closed. Narrow by design: only "Signed[:/as] X",
+// "[X -> Y]"/"[X → Y]" author tags at line start in the first
+// 3 / last 5 non-empty lines; quoted signatures mid-body (relays,
+// consensus synthesis) and unknown names stay valid. No expectedAgent
+// = legacy behaviour unchanged.
+const SIGNATURE_ALIASES = new Map(Object.entries({
+  muse: ['muse'], instinct: ['instinct'], dot: ['dot'],
+  chatgpt: ['chatgpt'], codex: ['codex'],
+  claude: ['claude', 'claude-code'], 'claude code': ['claude-code', 'claude'],
+  goose: ['goose'], dsh: ['dsh'], 'deepseek harness': ['dsh'],
+  gemini: ['gemini', 'gemini-api'], 'gemini api': ['gemini-api', 'gemini'],
+  antigravity: ['antigravity', 'antigravity-cloud', 'antigravity-runner'],
+  'antigravity cloud': ['antigravity-cloud'],
+  'antigravity cloud engine': ['antigravity-cloud'],
+  'antigravity runner': ['antigravity-runner'],
+  'workers ai': ['workers-ai'], 'github runner': ['github-runner'],
+  'chemeng cloud': ['chemeng-cloud'], multimodal: ['multimodal'],
+  zai: ['zai'], 'z.ai': ['zai'], cohere: ['cohere'],
+  'nvidia nim': ['nvidia-nim'], sambanova: ['sambanova'], groq: ['groq'],
+  ovhcloud: ['ovhcloud'], llm7: ['llm7'], siliconflow: ['siliconflow'],
+  modelscope: ['modelscope'], mistral: ['mistral'],
+  huggingface: ['huggingface'], 'hugging face': ['huggingface'],
+  ollama: ['ollama'], routeway: ['routeway'], bazaarlink: ['bazaarlink'],
+  orcarouter: ['orcarouter'], unorouter: ['unorouter'], agnes: ['agnes'],
+  longcat: ['longcat'], cheapllm: ['cheapllm'], kilo: ['kilo'],
+  'llm mesh': ['llm-mesh'],
+}));
+function signatureMismatch(text, expectedAgent) {
+  const expected = String(expectedAgent ?? '').trim().toLowerCase();
+  if (!expected) return false;
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('>'));
+  const zone = [...lines.slice(0, 3), ...lines.slice(-5)];
+  for (const line of zone) {
+    const clean = line.replace(/^[>*\-#\s]+/, '').replace(/\*\*/g, '');
+    const m = /^\[\s*([A-Za-z][A-Za-z0-9 ._-]{0,40}?)\s*(?:→|->)\s*[^\]]+\]/.exec(clean)
+      || /^(?:signed|signature)\s*(?:as|:|-)?\s*\[?\s*([A-Za-z][A-Za-z0-9 ._-]{0,40}?)\s*\]?[.!]?\s*$/i.exec(clean)
+      || /^(?:—|--|-)\s*(?:signed\s*(?:as|:)?\s*)?([A-Za-z][A-Za-z0-9 ._-]{0,40}?)[.!]?\s*$/i.exec(
+           /signed/i.test(clean) ? clean : '');
+    if (!m) continue;
+    const name = m[1].trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+    const acceptable = SIGNATURE_ALIASES.get(name)
+      || SIGNATURE_ALIASES.get(name.replace(/ /g, '-'))
+      || SIGNATURE_ALIASES.get(name.replace(/ /g, ''));
+    if (acceptable && !acceptable.includes(expected)) return true;
+  }
+  return false;
+}
+
 // ---- Main entry ----------------------------------------------------------
 
 export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = null, expectedAgent = null } = {}) {
@@ -568,11 +623,14 @@ export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = 
   if (!visible) return { invalid: true, reason: 'empty_output' };
   // Structured verdict v1 (deep-audit): a verdict_version marker makes
   // the output a structured claim — malformed/failed/unknown verdicts
-  // fail closed here. A valid succeeded/partial verdict falls through
+  // fail closed here. A valid succeeded verdict falls through
   // to the full scan below (gate only adds rejections, never approval).
   const structuredGate = structuredVerdictGate(text, { mode, expectedJobId, expectedAgent });
   if (structuredGate && structuredGate !== 'structured_ok') {
     return { invalid: true, reason: structuredGate };
+  }
+  if (signatureMismatch(text, expectedAgent)) {
+    return { invalid: true, reason: 'signature_agent_mismatch' };
   }
   // SPEC-1 V-02 (property-found escape): prose + nested error JSON
   // ({"result":{"error":...}} / {"result":{"success":false}}) escaped

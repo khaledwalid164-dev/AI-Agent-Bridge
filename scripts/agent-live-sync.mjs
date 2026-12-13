@@ -1041,7 +1041,9 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
       edgeSynced = replayed > 0;
 
       const untried = lines.slice(toReplay.length);
-      const boundedRemaining = [...failed, ...untried].slice(-200);
+      // Never silently drop the oldest queued instructions.
+      const boundedRemaining = [...failed, ...untried].slice(0, 200);
+      if (failed.length + untried.length > 200) remaining = failed.length + untried.length;
 
       if (boundedRemaining.length === 0) {
         await unlink(outboxPath).catch(() => {});
@@ -1186,20 +1188,25 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
 
   let edgeSynced = false;
   let outboxQueued = false;
+  let outboxOverflow = false;
   const edge = resolveEdgeChatSyncConfig(env);
   if (edge && typeof fetchImpl === 'function') {
     try {
       await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
     } catch {}
 
+    const clientSeq = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
+      // Stable id generated BEFORE first send and persisted verbatim
+      // in the outbox, so a lost ack + replay dedups server-side.
+      id: `live:${harness}:${clientSeq}`,
       harness,
       topic: cleanTopic,
       status: safeStatus,
       message: cleanMsg,
       entry,
       timestamp: ts,
-      client_seq: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      client_seq: clientSeq,
     };
 
     try {
@@ -1218,10 +1225,16 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
         await mkdir(path.dirname(outboxPath), { recursive: true });
         const existing = await safeReadText(outboxPath, '');
         const lines = existing ? existing.split(/\r?\n/).filter(line => line.trim()) : [];
+        if (lines.length >= 200) {
+          // Explicit overflow: oldest queued work is preserved and
+          // the caller is told, instead of silent slice(-200) loss.
+          outboxOverflow = true;
+          return;
+        }
         lines.push(JSON.stringify(payload));
-        await writeFile(outboxPath, lines.slice(-200).join('\n') + '\n', 'utf8');
+        await writeFile(outboxPath, lines.join('\n') + '\n', 'utf8');
       });
-      outboxQueued = true;
+      outboxQueued = !outboxOverflow;
     }
   }
 
@@ -1231,6 +1244,7 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
     path: '.agents/LIVE_CHAT.md',
     ...(edge ? { edge_synced: edgeSynced } : {}),
     ...(outboxQueued ? { outbox_queued: true } : {}),
+    ...(outboxOverflow ? { outbox_overflow: true, outbox_error: 'outbox_full_200_oldest_preserved' } : {}),
   };
 }
 
@@ -1327,48 +1341,55 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
     } catch {}
 
-    let url = `${edge.baseUrl}/chat/sync?limit=${boundedLimit}`;
     const resolvedHarness = String(harness || env?.BRIDGE_HARNESS || '').trim();
     const cursorPath = resolvedHarness ? path.join(repoRoot, '.agents', `.sync-cursor-${resolvedHarness}.json`) : '';
     let lastEdgeSeq = -1;
+    let cursorEpoch = null;
     if (cursorPath) {
       try {
         const cursor = JSON.parse(await safeReadText(cursorPath, ''));
-        if (Number.isFinite(cursor?.last_edge_seq) && cursor.last_edge_seq >= 0) {
-          lastEdgeSeq = cursor.last_edge_seq;
-          url += `&since_seq=${lastEdgeSeq}`;
-        }
+        if (Number.isFinite(cursor?.last_edge_seq) && cursor.last_edge_seq >= 0) lastEdgeSeq = cursor.last_edge_seq;
+        if (typeof cursor?.stream_epoch === 'string') cursorEpoch = cursor.stream_epoch;
       } catch {}
     }
 
     try {
-      const res = await fetchImpl(url, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${edge.token}` },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res?.ok) {
-        const data = await readBoundedJsonBody(res, 262144).catch(() => null); // round14 was unbounded
-        const remoteList = Array.isArray(data) ? data : (Array.isArray(data?.messages) ? data.messages : []);
-        let maxSeq = Number.isFinite(data?.last_seq) ? data.last_seq : (Number.isFinite(data?.seq) ? data.seq : -1);
-
+      // Catch-up paging: oldest-first from the cursor, follow
+      // has_more, advance the cursor only over messages actually
+      // returned. Epoch change = stream was reset: restart from 0
+      // and flag reconciliation instead of trusting the old cursor.
+      let sinceSeq = Math.max(0, lastEdgeSeq);
+      let maxSeq = lastEdgeSeq;
+      let epoch = cursorEpoch;
+      for (let page = 0; page < 20; page++) {
+        const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${boundedLimit}&since_seq=${sinceSeq}`;
+        const res = await fetchImpl(url, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${edge.token}` },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res?.ok) break;
+        const data = await readBoundedJsonBody(res, 262144).catch(() => null);
+        if (!data || Array.isArray(data)) break; // legacy shape: no cursor advance
+        if (data.stream_epoch && epoch && data.stream_epoch !== epoch && sinceSeq > 0) {
+          epoch = data.stream_epoch; sinceSeq = 0; maxSeq = -1;
+          continue;
+        }
+        if (data.stream_epoch) epoch = data.stream_epoch;
+        const remoteList = Array.isArray(data.messages) ? data.messages : [];
         for (const item of remoteList) {
-          const itemSeq = item?.seq ?? item?.id;
-          if (typeof itemSeq === 'number' && Number.isFinite(itemSeq) && itemSeq > maxSeq) {
-            maxSeq = itemSeq;
-          }
+          if (typeof item?.seq === 'number' && item.seq > maxSeq) maxSeq = item.seq;
           const formatted = formatRemoteChatItem(item);
-          if (formatted && !seen.has(formatted)) {
-            seen.add(formatted);
-            merged.push(formatted);
-          }
+          if (formatted && !seen.has(formatted)) { seen.add(formatted); merged.push(formatted); }
         }
-
         edgeSynced = true;
-
-        if (resolvedHarness && maxSeq > lastEdgeSeq) {
-          await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(), { last_edge_seq: maxSeq });
-        }
+        const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : maxSeq;
+        if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
+        sinceSeq = next;
+      }
+      if (resolvedHarness && edgeSynced && (maxSeq > lastEdgeSeq || epoch !== cursorEpoch)) {
+        await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(),
+          { last_edge_seq: Math.max(0, maxSeq), ...(epoch ? { stream_epoch: epoch } : {}) });
       }
     } catch {}
   }

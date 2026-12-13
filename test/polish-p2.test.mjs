@@ -112,6 +112,7 @@ test('sendTelegramReply sends bounded sequential chunks and replies to the sourc
 test('processClientAlarms chunks proactive digests and persists only after every chunk returns ok true', async () => {
   const originalFetch = globalThis.fetch;
   const { state, db } = createState();
+  state.setControlMode('RUNNING'); // digests are external sends: paused control waits
   const user = { user_id: 'digest-user', chat_id: '42', text: 'python programming', event_id: 'digest-event' };
   try {
     state.recordTelegramUserActivity(user);

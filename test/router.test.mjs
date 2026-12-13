@@ -35,7 +35,7 @@ test('builder-reviewer has a deterministic maximum of two fix iterations', async
   const calls = [];
   let reviewCount = 0;
   const result = await runBuilderReviewer('change safely', {
-    root: 'repo', worktree: 'isolated-worktree',
+    root: 'repo', worktree: 'isolated-worktree', patchPath: `${TEST_TEMP_DIR}/builder-review-test.patch`,
     exec: async (...args) => calls.push(args),
     getDiff: async () => 'diff only',
     review: async diff => { assert.equal(diff, 'diff only'); reviewCount += 1; return { approved: false, feedback: `finding ${reviewCount}` }; },

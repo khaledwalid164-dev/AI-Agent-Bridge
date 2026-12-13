@@ -1,5 +1,7 @@
 param(
-  [string]$WorkspaceRoot = $env:AI_BRIDGE_WORKSPACE
+  [string]$WorkspaceRoot = $env:AI_BRIDGE_WORKSPACE,
+  [switch]$Preview,
+  [switch]$AllowProfileWrites
 )
 
 Set-StrictMode -Version Latest
@@ -22,6 +24,27 @@ if ($WorkspaceRoot.Length -gt [System.IO.Path]::GetPathRoot($WorkspaceRoot).Leng
   $WorkspaceRoot = $WorkspaceRoot.TrimEnd('\')
 }
 $env:AI_BRIDGE_WORKSPACE = $WorkspaceRoot
+
+# Preflight (external review P0): list every write destination BEFORE
+# mutating anything. Profile writes (Goose/cc-connect under
+# USERPROFILE) break the E:-only rule when the profile is on C:, so
+# they stop setup unless explicitly allowed. -Preview prints and exits.
+$gooseDirPreview = Join-Path $env:USERPROFILE '.config\goose'
+$ccDirPreview = Join-Path $env:USERPROFILE '.config\cc-connect'
+$profileWrites = @($gooseDirPreview, $ccDirPreview) | Where-Object {
+  -not $_.StartsWith($WorkspaceRoot, [System.StringComparison]::OrdinalIgnoreCase)
+}
+Write-Host '=== Preflight: write destinations ===' -ForegroundColor Cyan
+Write-Host "Workspace (E:-only target): $WorkspaceRoot"
+Write-Host "User environment variables: AI_BRIDGE_WORKSPACE, CODEX_HOME, caches/state under workspace"
+foreach ($path in $profileWrites) { Write-Host "PROFILE WRITE (outside workspace): $path" -ForegroundColor Yellow }
+if ($Preview) {
+  Write-Host 'Preview only: nothing was written, registered, or installed.'
+  return
+}
+if ($profileWrites.Count -gt 0 -and -not $AllowProfileWrites) {
+  throw 'Setup would write Goose/cc-connect config under USERPROFILE (outside the workspace, possibly C:). Re-run with -AllowProfileWrites to accept that, or -Preview to inspect. Nothing was written yet.'
+}
 
 Write-Host "=== 1. Provision workspace directories at $WorkspaceRoot ===" -ForegroundColor Cyan
 $workspaceDirs = @(
@@ -90,13 +113,22 @@ if (-not (Test-Path -LiteralPath $ccConfig)) {
   Copy-Item -LiteralPath (Join-Path $repoRoot 'local\cc-connect\config.example.toml') -Destination $ccConfig
 }
 
-Write-Host '=== 3. Register crash-safe Windows Task Scheduler daemon ===' -ForegroundColor Cyan
+Write-Host '=== 3. Verify tests and Cloudflare dry run ===' -ForegroundColor Cyan
+npm.cmd ci
+if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed. Check Node.js/npm and the selected workspace cache path.' }
+npm.cmd test
+if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+$env:WRANGLER_SEND_METRICS = 'false'
+npx.cmd --no-install wrangler deploy --dry-run --outdir (Join-Path $WorkspaceRoot 'tmp\wrangler-dry-run')
+if ($LASTEXITCODE -ne 0) { throw 'Wrangler dry-run failed' }
+
+Write-Host '=== 4. Register (only after tests pass) crash-safe Windows Task Scheduler daemon ===' -ForegroundColor Cyan
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
 $daemonScript = Join-Path $repoRoot 'local\daemon.mjs'
 $dpapiVault = Join-Path $WorkspaceRoot 'secrets\master-keys.dpapi'
 $dpapiLoader = Join-Path $WorkspaceRoot 'scripts\use-vault-secret.ps1'
 if (-not $nodeExe) {
-  Write-Warning 'Node.js was not found; daemon task was not registered. Install Node.js 22+ and rerun setup.'
+  Write-Warning 'Node.js was not found; daemon task was not registered. Install Node.js 24+ and rerun setup.'
 } elseif (-not ((Test-Path -LiteralPath $dpapiVault) -and (Test-Path -LiteralPath $dpapiLoader))) {
   Write-Warning "Daemon task was not registered because the DPAPI vault or loader is missing at $WorkspaceRoot. Configure the local vault first, then rerun setup."
 } else {
@@ -121,14 +153,5 @@ if (-not $nodeExe) {
     Write-Warning "Scheduled task registration requires elevated permissions or already exists: $($_.Exception.Message)"
   }
 }
-
-Write-Host '=== 4. Verify tests and Cloudflare dry run ===' -ForegroundColor Cyan
-npm.cmd ci
-if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed. Check Node.js/npm and the selected workspace cache path.' }
-npm.cmd test
-if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
-$env:WRANGLER_SEND_METRICS = 'false'
-npx.cmd --no-install wrangler deploy --dry-run --outdir (Join-Path $WorkspaceRoot 'tmp\wrangler-dry-run')
-if ($LASTEXITCODE -ne 0) { throw 'Wrangler dry-run failed' }
 
 Write-Host '=== DONE ===' -ForegroundColor Green

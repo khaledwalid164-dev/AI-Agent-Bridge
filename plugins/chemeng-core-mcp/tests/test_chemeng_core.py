@@ -40,6 +40,21 @@ class ChemEngClosureTests(unittest.TestCase):
                 heat_duty_w=200000.0,
             )
 
+    def test_balance_verdict_is_enthalpy_reference_invariant(self):
+        # External review: same residual must get same verdict at any datum.
+        for shift in (0.0, 100000.0):
+            with self.assertRaises(ValueError):
+                SERVER.verify_mass_energy_balance(
+                    inlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": shift}],
+                    outlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": shift + 0.0005}],
+                )
+        res = SERVER.verify_mass_energy_balance(
+            inlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 100000.0}],
+            outlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 110000.0}],
+            heat_duty_w=20000.0,
+        )
+        self.assertTrue(res["closed"])
+
     def test_thermo_flash_rejects_non_positive_si(self):
         with self.assertRaises(ValueError):
             SERVER.thermo_flash("Water", -10.0, 101325.0)

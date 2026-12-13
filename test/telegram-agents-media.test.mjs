@@ -227,7 +227,7 @@ test('handoff lifecycle per agent: plane/TTL, no offline deadline, expiry blocke
     // daemon claim must not steal a cloud-only handoff job
     assert.equal(f.state.claimNextJob({}), null);
     // resume schedules nothing for handoff agents
-    assert.deepEqual(await f.state.resumeCloudJobs(Date.now()), { scheduled: 0 });
+    assert.equal((await f.state.resumeCloudJobs(Date.now())).scheduled, 0);
     // expiry -> blocked, never succeeded
     f.db.prepare('UPDATE jobs SET handoff_expires_at=? WHERE idempotency_key=?').run(Date.now() - 1, `tg-${agent}`);
     f.state.sweepExpiredLeases(Date.now());

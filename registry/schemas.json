@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "note": "Mirror of BUILTIN_SCHEMAS in src/expected-output.mjs; test asserts equality. Immutable once published: add a new .vN ref instead of editing.",
+  "schemas": {
+    "bridge.success-envelope.v1": {
+      "type": "object",
+      "required": [
+        "success"
+      ],
+      "properties": {
+        "success": {
+          "enum": [
+            true
+          ]
+        },
+        "result": {},
+        "output": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "bridge.text.v1": {
+      "type": "string",
+      "minLength": 1
+    },
+    "bridge.verdict.v1": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "succeeded",
+            "partial"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

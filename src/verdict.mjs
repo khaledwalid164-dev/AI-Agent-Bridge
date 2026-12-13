@@ -218,12 +218,16 @@ function privilegedUnmarkedVerdictGate(output, mode) {
   if (verdicts.length === 0) return null;
   if (verdicts.some(x => x.polarity === 'unknown')) return 'structured_verdict_unknown';
   if (new Set(verdicts.map(x => x.polarity)).size > 1) return 'structured_verdict_conflict';
+  // A single explicit rejection in a privileged mode is a rejection,
+  // never a legacy pass (deleted/absent verdicts stay legacy prose;
+  // builder approval itself is enforced by the router strict gate).
+  if (verdicts.some(x => x.polarity === 'reject')) return 'structured_verdict_rejected';
   return null;
 }
 
 // Gate for the classifier: null = no structured claim (legacy path
 // decides); otherwise a failure reason string, or 'structured_ok' when
-// a valid succeeded/partial verdict is present (legacy scan still runs
+// a valid succeeded verdict is present (legacy scan still runs
 // on top — this gate only ever adds rejections, never approvals).
 export function structuredVerdictGate(output, { mode = null, expectedJobId = null, expectedAgent = null } = {}) {
   const parsed = parseStructuredVerdict(output);
@@ -236,6 +240,7 @@ export function structuredVerdictGate(output, { mode = null, expectedJobId = nul
     const { status } = parsed.verdict;
     if (status === 'failed' || status === 'blocked') return 'structured_verdict_failed';
     if (status === 'unknown') return 'structured_verdict_unknown';
+    if (status === 'partial') return 'structured_verdict_partial';
     return 'structured_ok';
   }
   return privilegedUnmarkedVerdictGate(output, mode);

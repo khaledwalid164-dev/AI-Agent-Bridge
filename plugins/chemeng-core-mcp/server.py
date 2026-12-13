@@ -82,9 +82,21 @@ def verify_mass_energy_balance(
     # First Law steady-state open system: sum(m_in * h_in) + Q_in - W_out = sum(m_out * h_out)
     energy_in_total = h_in + heat_val - work_val
     energy_residual = abs(energy_in_total - h_out)
-    energy_rel = energy_residual / max(abs(energy_in_total), abs(h_out), 1e-12)
+    # Reference-invariant scale (external review): dividing by total
+    # enthalpy rates makes the verdict depend on the arbitrary
+    # enthalpy datum. Scale by duty instead — enthalpy differences
+    # from the outlet-mean datum, plus heat/work — and allow a small
+    # absolute tolerance so near-zero duties are not impossible.
+    datum = (h_out / m_out) if m_out > 0 else 0.0
+    duty_scale = abs(heat_val) + abs(work_val)
+    for s in inlet_streams:
+        duty_scale += abs(float(s["mass_flow_kg_s"]) * (float(s["enthalpy_j_kg"]) - datum))
+    for s in outlet_streams:
+        duty_scale += abs(float(s["mass_flow_kg_s"]) * (float(s["enthalpy_j_kg"]) - datum))
+    energy_rel = energy_residual / max(duty_scale, 1e-12)
+    energy_abs_tolerance_w = 1e-6
 
-    closed = mass_rel < CLOSURE_TOLERANCE and energy_rel < CLOSURE_TOLERANCE
+    closed = mass_rel < CLOSURE_TOLERANCE and (energy_rel < CLOSURE_TOLERANCE or energy_residual <= energy_abs_tolerance_w)
     result = {
         "units": {"mass_flow": "kg/s", "enthalpy": "J/kg", "energy_rate": "W"},
         "mass_in_kg_s": m_in,
@@ -93,6 +105,8 @@ def verify_mass_energy_balance(
         "energy_in_w": energy_in_total,
         "energy_out_w": h_out,
         "energy_relative_error": energy_rel,
+        "energy_residual_w": energy_residual,
+        "energy_duty_scale_w": duty_scale,
         "tolerance": CLOSURE_TOLERANCE,
         "closed": closed,
     }

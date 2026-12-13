@@ -89,13 +89,18 @@ test('N133 resolvers read exactly one surface name each; BRIDGE_SECRET never res
   for (const read of [readDaemonSecret, readMasterToken, readHmacSecret]) {
     assert.throws(() => read({ env: { BRIDGE_SECRET: 'legacy-only' }, platform: 'linux' }), /not set|unavailable/);
   }
-  assert.deepEqual(Object.keys(CREDENTIAL_SURFACES).sort(), ['daemon', 'hmac', 'master']);
+  assert.deepEqual(Object.keys(CREDENTIAL_SURFACES).sort(), ['daemon', 'daemon-purpose', 'hmac', 'job-callback', 'master']);
 });
 
 test('N133 scripts present the credential of their surface (source-level)', () => {
   const src = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
-  for (const p of ['scripts/local-daemon.mjs', 'local/daemon.mjs', 'scripts/mcp-dynamic-gateway.mjs', 'scripts/self-heal.mjs', 'scripts/bridge-router.mjs']) {
+  for (const p of ['scripts/mcp-dynamic-gateway.mjs', 'scripts/self-heal.mjs', 'scripts/bridge-router.mjs']) {
     assert.match(src(p), /readDaemonSecret\(/, p);
+  }
+  // Daemons present split purpose credentials (external-review P0):
+  // WS = daemon purpose, /jobs/* = job-callback, never one value.
+  for (const p of ['scripts/local-daemon.mjs', 'local/daemon.mjs']) {
+    assert.match(src(p), /resolveDaemonCredentials\(|readBridgeCredentials\(/, p);
     assert.doesNotMatch(src(p), /readVaultSecret\('BRIDGE_MASTER_TOKEN'\)/, p);
   }
   assert.doesNotMatch(src('scripts/outlook-instinct-forwarder.mjs'), /env\.BRIDGE_SECRET|env\.CF_WEBHOOK_SHARED_SECRET/);

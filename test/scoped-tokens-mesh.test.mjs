@@ -50,7 +50,7 @@ test('scoped tokens: each purpose token works only on its own surface', () => {
     // Legacy shared secret is retired on every surface once issued.
     assert.equal(verifyPurposeToken(FULL_ENV, purpose, 'legacy-shared-fixture').authorized, false, purpose);
   }
-  assert.equal(verifyPurposeToken(FULL_ENV, 'daemon', 'daemon-fixture').scope, 'mcp:read mcp:write');
+  assert.equal(verifyPurposeToken(FULL_ENV, 'daemon', 'daemon-fixture').scope, 'mcp:read mcp:private mcp:write');
   assert.match(verifyPurposeToken(FULL_ENV, 'operator', 'operator-fixture').scope, /bridge:control/);
   assert.equal(verifyPurposeToken(FULL_ENV, 'nope', 'daemon-fixture').reason, 'unknown_purpose');
   assert.equal(verifyBearerPurpose(FULL_ENV, 'daemon', 'Bearer daemon-fixture').authorized, true);
@@ -94,7 +94,7 @@ test('scoped tokens: copy-pasted identical values fail closed, status leaks no v
 test('scoped tokens: static MCP accepts daemon/internal-mcp only, never control or shared-after-issuance', async () => {
   const req = token => new Request('https://bridge.test/mcp', { headers: { authorization: `Bearer ${token}` } });
   const daemon = await verifyBearerOrOAuthToken(req('daemon-fixture'), FULL_ENV, null);
-  assert.deepEqual([daemon.authorized, daemon.actor, daemon.scope], [true, 'daemon', 'mcp:read mcp:write']);
+  assert.deepEqual([daemon.authorized, daemon.actor, daemon.scope], [true, 'daemon', 'mcp:read mcp:private mcp:write']);
   const internal = await verifyBearerOrOAuthToken(req('internal-mcp-fixture'), FULL_ENV, null);
   assert.deepEqual([internal.authorized, internal.actor], [true, 'internal-mcp']);
   for (const token of ['legacy-shared-fixture', 'internal-do-fixture', 'mesh-relay-fixture', 'runner-callback-fixture']) {

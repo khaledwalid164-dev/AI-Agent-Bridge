@@ -10,6 +10,12 @@ const VAULT_READER = 'E:\\AI-Workspace\\scripts\\use-vault-secret.ps1';
 // name anymore and is never read as one.
 export const CREDENTIAL_SURFACES = Object.freeze({
   daemon: Object.freeze({ vaultName: 'BRIDGE_DAEMON_SECRET', envNames: Object.freeze(['CF_WEBHOOK_SHARED_SECRET', 'BRIDGE_DAEMON_SECRET']) }),
+  // Scoped purpose tokens (external-review P0): the Windows client
+  // must present DIFFERENT credentials for /ws/daemon (daemon
+  // purpose) and /jobs/* lifecycle (job-callback purpose), matching
+  // src/scoped-tokens.mjs. Names only; values Khaled-issued.
+  'daemon-purpose': Object.freeze({ vaultName: 'BRIDGE_DAEMON_TOKEN', envNames: Object.freeze(['BRIDGE_DAEMON_TOKEN']) }),
+  'job-callback': Object.freeze({ vaultName: 'BRIDGE_JOB_CALLBACK_TOKEN', envNames: Object.freeze(['BRIDGE_JOB_CALLBACK_TOKEN']) }),
   master: Object.freeze({ vaultName: 'BRIDGE_MASTER_TOKEN', envNames: Object.freeze(['BRIDGE_MASTER_TOKEN']) }),
   hmac: Object.freeze({ vaultName: 'CF_HMAC_SECRET', envNames: Object.freeze(['CF_HMAC_SECRET']) }),
 });
@@ -111,6 +117,39 @@ function readSurfaceSecret(surface, { env = process.env, platform = process.plat
 
 /** Daemon/shared surface: /jobs/*, /ws/daemon, /ai/complete, /mcp static. */
 export function readDaemonSecret(options = {}) { return readSurfaceSecret('daemon', options); }
+export function readDaemonPurposeToken(options = {}) { return readSurfaceSecret('daemon-purpose', options); }
+export function readJobCallbackToken(options = {}) { return readSurfaceSecret('job-callback', options); }
+/**
+ * Resolve the two credentials the local client presents. Purpose
+ * tokens win per surface; the legacy shared secret fills only a
+ * surface whose purpose token is not issued yet (server mirrors this
+ * until SCOPED_TOKENS_STRICT=1). If a purpose token equals the other
+ * surface's credential the config is rejected by NAME — presenting
+ * one value for both purposes is exactly the P0 incompatibility.
+ * Returns sources by env NAME only, never values in errors/logs.
+ */
+export function resolveDaemonCredentials({ env = process.env, platform = process.platform, spawnSyncImpl } = {}) {
+  const opts = { env, platform, ...(spawnSyncImpl ? { spawnSyncImpl } : {}) };
+  const tryRead = fn => { try { return fn(opts); } catch { return ''; } };
+  const daemonPurpose = tryRead(readDaemonPurposeToken);
+  const jobPurpose = tryRead(readJobCallbackToken);
+  const legacy = (daemonPurpose && jobPurpose) ? '' : tryRead(readDaemonSecret);
+  const daemon = daemonPurpose || legacy;
+  const jobCallback = jobPurpose || legacy;
+  if (!daemon || !jobCallback) {
+    throw new Error('Bridge credentials unavailable: need BRIDGE_DAEMON_TOKEN + BRIDGE_JOB_CALLBACK_TOKEN (purpose) or legacy BRIDGE_DAEMON_SECRET');
+  }
+  const daemonSource = daemonPurpose ? 'BRIDGE_DAEMON_TOKEN' : 'legacy-shared';
+  const jobSource = jobPurpose ? 'BRIDGE_JOB_CALLBACK_TOKEN' : 'legacy-shared';
+  if (daemon === jobCallback && (daemonPurpose || jobPurpose)) {
+    throw new Error(`purpose_token_not_distinct: ${daemonSource} and ${jobSource} resolve to the same value; issue distinct purpose tokens`);
+  }
+  return {
+    daemon, jobCallback, daemonSource, jobSource,
+    scoped: Boolean(daemonPurpose && jobPurpose),
+    legacyFallback: !daemonPurpose || !jobPurpose,
+  };
+}
 /** Operator surface: master-only routes (/chat/sync, /admin/*, analytics). */
 export function readMasterToken(options = {}) { return readSurfaceSecret('master', options); }
 /** Webhook HMAC surface: /inbox, /email/* signing. Never a bearer. */

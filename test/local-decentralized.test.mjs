@@ -149,7 +149,7 @@ test('edge gossip fallback mirrors/syncs POST and GET /chat/sync when configured
   const onlineRead = await readLiveChatMessages(repo, 20, {
     env: edgeEnv,
     fetchImpl: async (url, init) => {
-      assert.equal(String(url), 'https://bridge.example.workers.dev/chat/sync?limit=20');
+      assert.equal(String(url), 'https://bridge.example.workers.dev/chat/sync?mode=catchup&limit=20&since_seq=0');
       assert.equal(init.method, 'GET');
       return {
         ok: true,

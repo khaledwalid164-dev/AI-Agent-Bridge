@@ -65,11 +65,11 @@ test('Telegram analytics and profile route through BridgeState and mask email/to
  assert.equal(JSON.parse((await invalid.json()).result.content[0].text).error,'limit must be an integer from 1 to 50');
 });
 
-test('Telegram profile enforces mcp:read scope', async () => {
+test('Telegram profile enforces mcp:private scope', async () => {
  const e=env();const oauthToken='ab_oauth_read-denied';
  const state=e.BRIDGE_STATE.getByName();state.verifyOAuthToken=async hash=>hash===await sha256Hex(oauthToken)?{valid:true,scope:'mcp:write',audience:'https://bridge.test/mcp'}:{valid:false};
  const response=await handleIngress(new Request('https://bridge.test/mcp',{method:'POST',headers:{authorization:`Bearer ${oauthToken}`,'content-type':'application/json',accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:93,method:'tools/call',params:{name:'bridge_telegram_user_profile',arguments:{user_id:'42'}}})}),e);
- assert.equal(response.status,403);assert.match(response.headers.get('www-authenticate'),/scope="mcp:read"/);
+ assert.equal(response.status,403);assert.match(response.headers.get('www-authenticate'),/scope="mcp:private"/);
 });
 test('MCP tools/call executes status, durable dispatch, provenance, release, and control',async()=>{
  const e=env();const status=await handleIngress(req({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'bridge_status'}}),e);assert.deepEqual(JSON.parse((await status.json()).result.content[0].text),{control_mode:'RUNNING',jobs:{queued:0},dead_letter:0,email:[],circuit_breakers:[],agent_mesh_routing:{proof:'UNPROVEN',enabled:false,gate_env:'AGENT_MESH_ROUTING_ENABLED',intermediary_fallback_enabled:false,intermediary_gate_env:'AGENT_MESH_INTERMEDIARY_FALLBACK_ENABLED',preference:'direct_first',direct_channel:'bridge-handoff',intermediary_channels:['github','slack','notion','linear'],intermediary_policy:'fallback_only_when_direct_unavailable_and_exhausted',fallback:false}});

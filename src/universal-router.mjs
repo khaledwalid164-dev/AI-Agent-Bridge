@@ -159,12 +159,27 @@ export function classifyUniversalRequest({ text = '', media = [], links = [], to
     linkPlan.push({ url: String(raw).slice(0, 512), verdict });
   }
   const body = String(text ?? '');
-  if (/\b(code|bug|refactor|implement|function|script|repo|commit|test)\b/i.test(body)) required.add('code');
-  if (/\b(research|investigate|compare|sources|survey|deep analysis)\b/i.test(body)) required.add('research');
-  if (/\b(shell|terminal|run command|deploy script)\b/i.test(body)) required.add('shell');
-  if (/\b(file|folder|directory|edit .*\.md|write .*\.json)\b/i.test(body)) required.add('file_ops');
-  if ((Array.isArray(tools) && tools.length > 0) || /\b(tool|mcp|api call)\b/i.test(body)) required.add('tool_use');
-  const consensus = mode === 'council' || /\b(consensus|council|debate|both agents|multi-agent)\b/i.test(body);
+  // External-review P1: Arabic (MSA + Egyptian) requests classified
+  // 0/24 while English hit 18/24. Mention-vs-request guard first:
+  // "explain/translate/what is X" (اشرح/ترجم/ما معنى) stays text-only
+  // unless an explicit action verb is also present, so "tensile test"
+  // and "translate the word file" do not trigger code/file_ops.
+  const mentionOnly = /^\s*(explain|what\s+(is|does|are)|translate|define|اشرح|ما\s+(معنى|المقصود)|ترجم|يعني\s+إيه|إيه\s+معنى)/i.test(body)
+    && !/(اكتب|صلّح|صلح|ابحث|دوّر|انقل|أنشئ|انشئ|غيّر|احفظ|شغّل|نفّذ|استخدم|استدع|برمج|قارن|write|fix|run|move|create|research|compare|build)/i.test(body);
+  if (!mentionOnly) {
+    if (/\b(code|bug|refactor|implement|function|script|repo|commit|test)\b/i.test(body)
+      || /(كود|برمج|دالة|خطأ\s*برمجي|صلّح|صلح\s+الخطأ|سكربت|مستودع)/.test(body)) required.add('code');
+    if (/\b(research|investigate|compare|sources|survey|deep analysis|papers?|literature)\b/i.test(body)
+      || /(قارن|مقارنة|مصادر|ابحث|دوّر|دور\s+على|أدبيات|ورقتين|أوراق|منشور|دراسات|مراجع|بحث\s+في)/.test(body)) required.add('research');
+    if (/\b(shell|terminal|run command|deploy script|powershell)\b/i.test(body)
+      || /(طرفية|سطر\s*الأوامر|باورشيل|شغّل\s+الأمر|نفّذ.*أمر)/.test(body)) required.add('shell');
+    if (/\b(file|folder|directory|edit .*\.md|write .*\.json|rename|move the file|save .*disk)\b/i.test(body)
+      || /(ملف|مجلد|انقل|غيّر\s+اسم|احفظ.*(قرص|تقرير|ملف)|أنشئ\s+مجلد|انشئ\s+مجلد)/.test(body)) required.add('file_ops');
+    if ((Array.isArray(tools) && tools.length > 0) || /\b(tool|mcp|api call|invoke)\b/i.test(body)
+      || /(أداة|استدعِ|استدعي|واجهة\s+الخدمة|آلة\s+حاسبة\s+خارجية)/.test(body)) required.add('tool_use');
+  } else if (Array.isArray(tools) && tools.length > 0) required.add('tool_use');
+  const consensus = mode === 'council' || (!mentionOnly && (/\b(consensus|council|debate|both agents|multi-agent|vote)\b/i.test(body)
+    || /(وكيلين|مجلس\s+الوكلاء|مناظرة|يصوتوا|تصويت|يتفقوا|اتفاق\s+الوكلاء)/.test(body)));
   if (consensus) required.add('consensus');
   return { required: [...required], consensus, media: mediaPlan, links: linkPlan, limits };
 }

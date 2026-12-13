@@ -293,29 +293,79 @@ export class ClaimTable {
 // before exchanging bodies (anti-entropy), and gossip fanout spreads
 // new envelopes to a deterministic subset each round (no broadcast storm,
 // no leader). TTL + dedup bound every flood.
+// Highest CONTIGUOUS seq per origin (seqs are 1-based): {1,3} -> 1,
+// not 3. The old max-only vector declared peers in_sync while seq 2
+// was missing (external review). Gaps are reported separately.
 export function versionVector(envelopes) {
-  const vector = {};
+  const seen = new Map();
   for (const e of envelopes ?? []) {
-    const seq = e?.seq;
-    if (e?.from && Number.isInteger(seq)) vector[e.from] = Math.max(vector[e.from] ?? 0, seq);
+    if (e?.from && Number.isInteger(e.seq) && e.seq >= 1) {
+      if (!seen.has(e.from)) seen.set(e.from, new Set());
+      seen.get(e.from).add(e.seq);
+    }
+  }
+  const vector = {};
+  for (const [origin, seqs] of seen) {
+    let contiguous = 0;
+    while (seqs.has(contiguous + 1)) contiguous++;
+    vector[origin] = contiguous;
   }
   return vector;
 }
-export async function meshDigest(envelopes) {
-  const ids = [...new Set((envelopes ?? []).map(e => `${e.from}:${e.id}`))].sort();
-  return { count: ids.length, vector: versionVector(envelopes), root: await sha256Hex(ids.join('\n')) };
+export function sequenceGaps(envelopes) {
+  const seen = new Map();
+  for (const e of envelopes ?? []) {
+    if (e?.from && Number.isInteger(e.seq) && e.seq >= 1) {
+      if (!seen.has(e.from)) seen.set(e.from, new Set());
+      seen.get(e.from).add(e.seq);
+    }
+  }
+  const gaps = {};
+  for (const [origin, seqs] of seen) {
+    const max = Math.max(...seqs);
+    const missing = [];
+    for (let s = 1; s <= max; s++) if (!seqs.has(s)) missing.push(s);
+    if (missing.length) gaps[origin] = missing;
+  }
+  return gaps;
 }
-// What to request from / offer to a peer, by version vector alone.
-export function planAntiEntropy(localVector, remoteVector) {
+export async function meshDigest(envelopes) {
+  // Root commits to id AND content (canonical envelope), so same-id
+  // different-payload peers cannot look converged.
+  const entries = [...new Map((envelopes ?? []).filter(e => e?.from && e?.id)
+    .map(e => [`${e.from}:${e.id}`, e])).entries()]
+    .map(([key, e]) => ({ key, hash: null, envelope: e })).sort((a, b) => a.key.localeCompare(b.key));
+  for (const entry of entries) entry.hash = (await sha256Hex(canonicalJcs(entry.envelope))).slice(0, 32);
+  const ids = entries.map(e => e.key);
+  return {
+    count: ids.length, ids, entries: entries.map(({ key, hash }) => ({ key, hash })),
+    vector: versionVector(envelopes), gaps: sequenceGaps(envelopes),
+    root: await sha256Hex(entries.map(e => `${e.key}:${e.hash}`).join('\n')),
+  };
+}
+// What to request from / offer to a peer. Accepts bare vectors or
+// digests {vector, root, gaps}: equal vectors with different roots or
+// known gaps are NOT in_sync — an audit exchange is required.
+export function planAntiEntropy(localInput, remoteInput) {
+  const localVector = localInput?.vector ?? localInput ?? {};
+  const remoteVector = remoteInput?.vector ?? remoteInput ?? {};
   const want = []; const offer = [];
-  const origins = new Set([...Object.keys(localVector ?? {}), ...Object.keys(remoteVector ?? {})]);
+  const origins = new Set([...Object.keys(localVector), ...Object.keys(remoteVector)]);
   for (const origin of [...origins].sort()) {
-    const local = localVector?.[origin] ?? 0;
-    const remote = remoteVector?.[origin] ?? 0;
+    const local = localVector[origin] ?? 0;
+    const remote = remoteVector[origin] ?? 0;
     if (remote > local) want.push({ origin, after_seq: local, up_to_seq: remote });
     if (local > remote) offer.push({ origin, after_seq: remote, up_to_seq: local });
   }
-  return { want, offer, in_sync: want.length === 0 && offer.length === 0 };
+  const rootMismatch = Boolean(localInput?.root && remoteInput?.root && localInput.root !== remoteInput.root);
+  const hasGaps = [localInput?.gaps, remoteInput?.gaps]
+    .some(g => g && Object.values(g).some(list => list?.length));
+  const auditRequired = rootMismatch || hasGaps;
+  return {
+    want, offer, audit_required: auditRequired,
+    reason: rootMismatch ? 'digest_root_mismatch' : hasGaps ? 'sequence_gaps' : null,
+    in_sync: want.length === 0 && offer.length === 0 && !auditRequired,
+  };
 }
 // Deterministic fanout: same (envelope, peer set, round) -> same subset
 // on every node, so retries don't re-flood different peers each time.
@@ -328,17 +378,32 @@ export async function gossipPeers({ envelopeId, peers, fanout = 3, round = 0, ex
 }
 // Merge two envelope logs: union by (from,id), HLC order, tombstones
 // (kind 'mesh.tombstone', payload.target_id) suppress their target.
-export function mergeEnvelopeLogs(local, remote) {
+export function mergeEnvelopeLogsWithConflicts(local, remote) {
   const byKey = new Map();
+  const conflicts = [];
   for (const e of [...(local ?? []), ...(remote ?? [])]) {
-    if (e?.from && e?.id) byKey.set(`${e.from}:${e.id}`, e);
+    if (!(e?.from && e?.id)) continue;
+    const key = `${e.from}:${e.id}`;
+    const existing = byKey.get(key);
+    if (!existing) { byKey.set(key, e); continue; }
+    const a = canonicalJcs(existing); const b = canonicalJcs(e);
+    if (a === b) continue;
+    // Same (from,id), different content: deterministic winner
+    // (lexicographically smaller canonical form) regardless of merge
+    // order, and the conflict is reported — never last-writer-wins.
+    if (!conflicts.some(c => c.key === key)) conflicts.push({ key, kept: a < b ? 'first' : 'second' });
+    if (b < a) byKey.set(key, e);
   }
   const tombstoned = new Set([...byKey.values()]
     .filter(e => e.kind === 'mesh.tombstone' && e.payload?.target_id)
     .map(e => `${e.payload.target_from ?? e.from}:${e.payload.target_id}`));
-  return [...byKey.values()]
+  const merged = [...byKey.values()]
     .filter(e => e.kind === 'mesh.tombstone' || !tombstoned.has(`${e.from}:${e.id}`))
     .sort((a, b) => hlcCompare(a.hlc, b.hlc) || `${a.from}:${a.id}`.localeCompare(`${b.from}:${b.id}`));
+  return { merged, conflicts };
+}
+export function mergeEnvelopeLogs(local, remote) {
+  return mergeEnvelopeLogsWithConflicts(local, remote).merged;
 }
 
 // ------------------------------------------------------------ consensus
@@ -348,7 +413,18 @@ export function mergeEnvelopeLogs(local, remote) {
 // honesty rules for the mesh-wide case.
 export function tallyMeshVotes({ participants, votes } = {}) {
   const roster = [...new Set(participants ?? [])];
-  const cast = (votes ?? []).filter(v => roster.includes(v?.agent));
+  const allCast = (votes ?? []).filter(v => roster.includes(v?.agent));
+  // One voter, one choice: a voter casting conflicting choices is
+  // excluded entirely and reported (old code counted them in both
+  // camps and could manufacture a majority).
+  const choicesByAgent = new Map();
+  for (const vote of allCast) {
+    if (!choicesByAgent.has(vote.agent)) choicesByAgent.set(vote.agent, new Set());
+    choicesByAgent.get(vote.agent).add(String(vote.choice ?? ''));
+  }
+  const conflictingVoters = [...choicesByAgent.entries()]
+    .filter(([, choices]) => choices.size > 1).map(([agent]) => agent).sort();
+  const cast = allCast.filter(v => !conflictingVoters.includes(v.agent));
   const byChoice = new Map();
   for (const vote of cast) {
     const key = String(vote.choice ?? '');
@@ -368,6 +444,7 @@ export function tallyMeshVotes({ participants, votes } = {}) {
     majority,
     label: roster.length <= 1 ? 'single-agent' : (majority ? 'majority' : 'no-majority'),
     dissent: majority ? ranked.slice(1) : ranked,
+    conflicting_voters: conflictingVoters,
   };
 }
 
