@@ -197,8 +197,37 @@ const NEGATION_RE = /(?:^|[^\p{L}])(لا|لم|لن|ليس|ليست|غير|أبد
 export function negationCount(text) {
   return [...normalizeDigits(text).toLowerCase().matchAll(NEGATION_RE)].length;
 }
+const NEGATION_WORDS = new Set(['لا','لم','لن','ليس','ليست','غير','أبدا','أبداً','not','no','never','cannot',"can't","won't","doesn't","don't","isn't","aren't",'without']);
+// Scoped negation (residual of presence-only veto): a conflict is a
+// token one side negates (within 3 words after a negation word, same
+// clause) that the other side asserts un-negated — or vice versa.
+// Both sides negating different things, or the same thing, is not a
+// contradiction; presence asymmetry alone no longer vetoes paraphrase
+// like "not unsafe" vs "safe" (antonym veto still applies there).
+export function negationScopes(text) {
+  const words = normalizeDigits(text).toLowerCase()
+    .replace(/[^\p{L}\p{N}'’]+/gu, ' ').split(/\s+/).filter(Boolean);
+  const STOP = new Set(['the','a','an','and','or','is','are','was','were','in','on','of','to','في','من','إلى','على','أن','ما']);
+  const negated = new Set(); const asserted = new Set();
+  let scope = 0;
+  for (const w of words) {
+    if (NEGATION_WORDS.has(w)) { scope = 2; continue; }
+    if (['and','or','but','و','لكن','ثم'].includes(w)) { scope = 0; continue; } // clause break ends negation scope
+    if (STOP.has(w)) continue;
+    if (scope > 0) { negated.add(w); scope--; } else asserted.add(w);
+  }
+  for (const w of negated) asserted.delete(w);
+  return { negated, asserted };
+}
 export function negationConflict(a, b) {
-  return (negationCount(a) > 0) !== (negationCount(b) > 0);
+  const sa = negationScopes(a); const sb = negationScopes(b);
+  for (const w of sa.negated) if (sb.asserted.has(w)) return true;
+  for (const w of sb.negated) if (sa.asserted.has(w)) return true;
+  // Bare negation with no scoped token (e.g. answer is just "no")
+  // vs an affirmative answer remains a conflict.
+  const bareA = negationCount(a) > 0 && sa.negated.size === 0;
+  const bareB = negationCount(b) > 0 && sb.negated.size === 0;
+  return bareA !== bareB && (bareA ? sb.asserted.size > 0 : sa.asserted.size > 0);
 }
 
 // Antonym contradiction in long near-identical text: similarity alone

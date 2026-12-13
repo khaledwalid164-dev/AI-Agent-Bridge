@@ -409,7 +409,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   }
   if (!trimmedTarget && env.REPLY_DEFAULT_SLACK !== '1') return { delivered: false, channel: null, error: 'no_reply_target' }; // N143
   if (env.SLACK_BOT_TOKEN && (isExplicitSlack || !trimmedTarget)) {
-    let channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
+    let channel = env.SLACK_CHANNEL_ID || null; // no hardcoded ID fallback: wrangler vars supply it; staging sentinel fails closed below
     let threadTs;
     if (/^slack:/i.test(trimmedTarget)) {
       const [, ch, ts] = trimmedTarget.split(':');
@@ -417,6 +417,9 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       if (ts) threadTs = ts;
     } else if (trimmedTarget && /^\d+\.\d+$/.test(trimmedTarget)) {
       threadTs = trimmedTarget;
+    }
+    if (!channel || channel === 'STAGING_NOT_CONFIGURED') {
+      return { delivered: false, channel: 'slack', error: 'missing_slack_channel' };
     }
     const fullText = ok
       ? `Bridge task: ${taskSummary}\nResult: ${resultSummary}`
@@ -677,4 +680,30 @@ export function workerVersionMetadata(env = {}) {
     if (typeof value[key] === 'string' && value[key].length <= 160) metadata[key] = value[key];
   }
   return Object.keys(metadata).length ? metadata : null;
+}
+
+// Delivery-outbox gate for EVERY completion delivery path (Claude/
+// queue #2 residual): claim the durable intent before sending, mark
+// sent/ambiguous/failed after; sent/ambiguous intents are never
+// resent. Falls back to direct delivery only when the caller has no
+// intent or the state lacks outbox methods (legacy test doubles).
+// intent may be an object, or null with enqueue={jobKey,replyTarget,
+// output} to create it here (consensus final: no job completion txn).
+export async function deliverViaOutbox({ state, intent = null, enqueue = null, ...delivery }) {
+  let row = intent;
+  if (!row && enqueue && typeof state?.enqueueDeliveryIntent === 'function') {
+    row = await state.enqueueDeliveryIntent(enqueue.jobKey, enqueue.replyTarget, enqueue.output);
+  }
+  if (!row || typeof state?.claimDeliveryIntent !== 'function') {
+    return deliverReplyTarget({ ...delivery, state });
+  }
+  const claimed = await state.claimDeliveryIntent(row.id);
+  if (!claimed) {
+    return { delivered: row.status === 'sent', channel: row.channel,
+      reason: `outbox_${row.status}`, outbox_id: row.id, outbox_status: row.status };
+  }
+  const replyStatus = await deliverReplyTarget({ ...delivery, state });
+  const mark = replyStatus.delivered ? 'sent' : replyStatus.ambiguous ? 'ambiguous' : 'failed';
+  await state.markDeliveryIntent?.(row.id, mark, replyStatus.error ?? null);
+  return { ...replyStatus, outbox_id: row.id, outbox_status: mark };
 }

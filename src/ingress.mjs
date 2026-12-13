@@ -2,7 +2,7 @@ import { verifySlackEvent } from './slack-ingress.mjs';
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
-import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
+import { completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
@@ -2518,44 +2518,13 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = result.reply_target && AUTHOR_AGENTS.includes(result.target_agent)
       ? labelAgentReply(result.target_agent, rawSummary)
       : rawSummary;
-    // Delivery outbox: claim the durable intent before sending, mark
-    // sent/ambiguous/failed after. Already-sent or ambiguous intents
-    // are not resent; a duplicate completion only finishes pending
-    // delivery (crash-window recovery).
-    const intent = Array.isArray(result.delivery_outbox) ? result.delivery_outbox[0] : null;
-    let replyStatus;
-    if (intent && typeof doState.claimDeliveryIntent === 'function') {
-      const claimed = await doState.claimDeliveryIntent(intent.id);
-      if (!claimed) {
-        replyStatus = { delivered: intent.status === 'sent', channel: intent.channel,
-          reason: `outbox_${intent.status}`, outbox_id: intent.id };
-      } else {
-        replyStatus = await deliverReplyTarget({
-          env, replyTarget: result.reply_target ?? null,
-          idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
-          ok: body.ok, provider: body.provider ?? null,
-          jobStatus: result.status, body, secrets, state: doState,
-        });
-        const mark = replyStatus.delivered ? 'sent'
-          : replyStatus.ambiguous ? 'ambiguous' : 'failed';
-        await doState.markDeliveryIntent(intent.id, mark, replyStatus.error ?? null);
-        replyStatus = { ...replyStatus, outbox_id: intent.id, outbox_status: mark };
-      }
-    } else {
-      replyStatus = await deliverReplyTarget({
-        env,
-        replyTarget: result.reply_target ?? null,
-        idempotencyKey: body.idempotency_key,
-        taskSummary,
-        resultSummary,
-        ok: body.ok,
-        provider: body.provider ?? null,
-        jobStatus: result.status,
-        body,
-        secrets,
-        state: doState,
-      });
-    }
+    const replyStatus = await deliverViaOutbox({
+      state: doState, intent: result.delivery_outbox?.[0] ?? null,
+      env, replyTarget: result.reply_target ?? null,
+      idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
+      ok: body.ok, provider: body.provider ?? null,
+      jobStatus: result.status, body, secrets,
+    });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
     return Response.json({
@@ -2649,11 +2618,13 @@ export async function handleIngress(request, env, ctx = null) {
       }
       let replyStatus = { delivered: false, channel: 'telegram', reason: `consensus_${decision2.action}` };
       if (decision2.action === 'final') {
-        replyStatus = await deliverReplyTarget({
+        replyStatus = await deliverViaOutbox({
+          state: doState,
+          enqueue: decision2.reply_target ? { jobKey: consensusRef.sessionId, replyTarget: decision2.reply_target, output: decision2.text } : null,
           env, replyTarget: decision2.reply_target ?? null,
           idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
           resultSummary: redactSensitiveText(decision2.text, secrets, 16000),
-          ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets, state: doState,
+          ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
         });
         await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
       }
@@ -2666,7 +2637,8 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = isHandoff && AUTHOR_AGENTS.includes(jobRow.target_agent) && result.reply_target
       ? labelAgentReply(jobRow.target_agent, rawResultSummary)
       : rawResultSummary;
-    const replyStatus = await deliverReplyTarget({
+    const replyStatus = await deliverViaOutbox({
+      state: doState, intent: result.delivery_outbox?.[0] ?? null,
       env,
       replyTarget: result.reply_target ?? null,
       idempotencyKey: body.idempotency_key,
@@ -2677,7 +2649,6 @@ export async function handleIngress(request, env, ctx = null) {
       jobStatus: result.status,
       body,
       secrets,
-      state: doState,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -2708,7 +2679,8 @@ export async function handleIngress(request, env, ctx = null) {
     const ttlMs = Math.min(3600_000, Math.max(60_000, (Number(ttl_seconds) || 900) * 1000));
     const expiresAt = Date.now() + ttlMs;
     const approvalId = crypto.randomUUID();
-    const channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
+    const channel = env.SLACK_CHANNEL_ID;
+    if (!channel || channel === 'STAGING_NOT_CONFIGURED') return Response.json({ error: 'SLACK_CHANNEL_ID is not configured' }, { status: 503 });
     const safeSummary = escapeSlackMrkdwn(redactSensitiveText(String(summary || action), envSecrets(env)).slice(0, 500));
     const safeJobKey = escapeSlackMrkdwn(job_key);
     const safeAction = escapeSlackMrkdwn(action);
