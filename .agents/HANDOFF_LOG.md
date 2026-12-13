@@ -329,3 +329,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T18:00:39.485Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
 - [2026-12-13T18:01:57.003Z] (cli) branch `main`: modified docs/telegram-agents.md, src/ingress.mjs, src/telegram-agents.mjs, test/telegram-both-reply.test.mjs.
 - [2026-12-13T18:26:27.393Z] (cli) branch `main`: modified CHANGELOG.md, README.md, docs/CLAIMS.md, docs/registry-and-access.md, registry/access-matrix.json (+8 more).
+- [2026-12-13T18:28:22Z] (muse) branch `main`: CLAIM direct agent-to-agent mesh routing on 511d40e — src/agent-mesh-routing.mjs, test/agent-mesh-routing.test.mjs, docs/agent-mesh-routing.md, src/mcp.mjs (status only), CHANGELOG.md, docs/CLAIMS.md; direct-first, intermediaries documented fallback only, UNPROVEN default-off, prod 014b835 unchanged.

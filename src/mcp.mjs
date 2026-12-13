@@ -1,5 +1,6 @@
 import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
+import { agentMeshRoutingStatus } from './agent-mesh-routing.mjs';
 import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
@@ -727,6 +728,9 @@ export async function handleMcpRequest({
         }
         const workerVersion = workerVersionMetadata(env);
         if (workerVersion) value.worker_version = workerVersion;
+        // Direct-first agent mesh routing: names/booleans only, UNPROVEN,
+        // gates exact-'1' default-off (src/agent-mesh-routing.mjs).
+        value.agent_mesh_routing = agentMeshRoutingStatus(env);
       }
       else if (name === 'bridge_capabilities') {
         value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: args.media ?? [], links: args.links ?? [], tools: args.tools ?? [] }, env, namedAgent: args.named_agent ?? null }) };
