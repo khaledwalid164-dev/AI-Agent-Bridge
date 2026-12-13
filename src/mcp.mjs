@@ -105,10 +105,45 @@ const TERMINAL_FALSE_SUCCESS_REASONS = new Set([
   'schema_rejected',
 ]);
 
-function sanitizePublicJob(job) {
+function redactPublicValue(value, secrets = []) {
+  if (typeof value === 'string') return redactSensitiveText(value, secrets, Number.MAX_SAFE_INTEGER);
+  if (Array.isArray(value)) return value.map(item => redactPublicValue(item, secrets));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactPublicValue(v, secrets)]));
+  }
+  return value;
+}
+
+function sanitizePublicJob(job, secrets = []) {
   if (!job || typeof job !== 'object') return job;
   const { lease_token: _omittedLeaseToken, ...rest } = job;
+  for (const field of ['output', 'error', 'error_details', 'payload_json', 'decision_json']) {
+    if (rest[field] !== undefined && rest[field] !== null) {
+      rest[field] = redactPublicValue(rest[field], secrets);
+    }
+  }
   return rest;
+}
+
+async function deliverReplyWithOutbox(doState, completeResult, deliverArgs) {
+  const intent = Array.isArray(completeResult?.delivery_outbox) ? completeResult.delivery_outbox[0] : null;
+  if (intent && typeof doState?.claimDeliveryIntent === 'function') {
+    const claimed = await doState.claimDeliveryIntent(intent.id);
+    if (!claimed) {
+      return {
+        delivered: intent.status === 'sent',
+        channel: intent.channel,
+        reason: `outbox_${intent.status}`,
+        outbox_id: intent.id,
+      };
+    }
+    const replyStatus = await deliverReplyTarget(deliverArgs);
+    const mark = replyStatus.delivered ? 'sent'
+      : replyStatus.ambiguous ? 'ambiguous' : 'failed';
+    await doState.markDeliveryIntent?.(intent.id, mark, replyStatus.error ?? null);
+    return { ...replyStatus, outbox_id: intent.id, outbox_status: mark };
+  }
+  return deliverReplyTarget(deliverArgs);
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
@@ -749,8 +784,9 @@ export async function handleMcpRequest({
         const lookupKey = args.idempotency_key ?? args.job_id ?? args.id;
         if (typeof lookupKey !== 'string' || !lookupKey) throw new Error('idempotency_key is required');
         const found = await doState.jobStatus(lookupKey);
-        value = addMuseHandoffMetadata(found ? sanitizePublicJob(found) : { error: 'Job not found' });
+        value = addMuseHandoffMetadata(found ? sanitizePublicJob(found, envSecrets(env)) : { error: 'Job not found' });
       } else if (name === 'bridge_jobs_list') {
+        const secrets = envSecrets(env);
         const listed = await doState.listJobs({
           status: args.status ?? null,
           provider: args.provider ?? null,
@@ -758,19 +794,20 @@ export async function handleMcpRequest({
           offset: args.offset ?? 0,
         });
         if (Array.isArray(listed)) {
-          value = { jobs: listed.map(sanitizePublicJob), total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
+          value = { jobs: listed.map(j => sanitizePublicJob(j, secrets)), total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
         } else {
-          value = { ...listed, jobs: (listed?.jobs ?? []).map(sanitizePublicJob) };
+          value = { ...listed, jobs: (listed?.jobs ?? []).map(j => sanitizePublicJob(j, secrets)) };
         }
       } else if (name === 'bridge_audit_list') {
         if (typeof doState.listAudits !== 'function') {
           value = { audits: [], total: 0, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
         } else {
-          value = await doState.listAudits({
+          const rawAudits = await doState.listAudits({
             eventType: args.event_type ?? null,
             limit: args.limit ?? 50,
             offset: args.offset ?? 0,
           });
+          value = redactPublicValue(rawAudits, envSecrets(env));
         }
       } else if (name === 'bridge_telegram_user_analytics') {
         if (args.activity_status !== undefined && typeof args.activity_status !== 'string') throw new Error('activity_status must be a string');
@@ -903,7 +940,8 @@ export async function handleMcpRequest({
         for (let page = 0; page < 1 && matches.length < 20; page += 1) { // N148 scan <=50
           const listed = await doState.listJobs({ limit: 50, offset: page * 50 });
           const rawJobs = Array.isArray(listed) ? listed : (listed?.jobs ?? []);
-          const jobs = rawJobs.map(sanitizePublicJob);
+          const secrets = envSecrets(env);
+          const jobs = rawJobs.map(j => sanitizePublicJob(j, secrets));
           for (const j of jobs) {
             if (!q || `${j.idempotency_key} ${j.status} ${j.provider ?? ''} ${j.target_agent ?? ''} ${j.error ?? ''}`.toLowerCase().includes(q)) {
               matches.push({
@@ -919,7 +957,7 @@ export async function handleMcpRequest({
         value = { results: matches };
       } else if (name === 'fetch') {
         if (typeof args.id !== 'string' || !args.id) throw new Error('id is required');
-        const job = sanitizePublicJob(await doState.jobStatus(args.id));
+        const job = sanitizePublicJob(await doState.jobStatus(args.id), envSecrets(env));
         if (!job) value = { error: 'Job not found' };
         else {
           value = {

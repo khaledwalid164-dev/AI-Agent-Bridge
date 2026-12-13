@@ -159,27 +159,42 @@ export function classifyUniversalRequest({ text = '', media = [], links = [], to
     linkPlan.push({ url: String(raw).slice(0, 512), verdict });
   }
   const body = String(text ?? '');
-  // External-review P1: Arabic (MSA + Egyptian) requests classified
-  // 0/24 while English hit 18/24. Mention-vs-request guard first:
-  // "explain/translate/what is X" (اشرح/ترجم/ما معنى) stays text-only
-  // unless an explicit action verb is also present, so "tensile test"
-  // and "translate the word file" do not trigger code/file_ops.
-  const mentionOnly = /^\s*(explain|what\s+(is|does|are)|translate|define|اشرح|ما\s+(معنى|المقصود)|ترجم|يعني\s+إيه|إيه\s+معنى)/i.test(body)
-    && !/(اكتب|صلّح|صلح|ابحث|دوّر|انقل|أنشئ|انشئ|غيّر|احفظ|شغّل|نفّذ|استخدم|استدع|برمج|قارن|write|fix|run|move|create|research|compare|build)/i.test(body);
+  const normBody = body
+    .replace(/\u0640/g, '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي');
+  // Scrub domain false-positive traps before capability matching so
+  // non-software phrases never trigger code/file_ops/consensus.
+  const DOMAIN_TRAP_RE = /\b(?:tensile\s+test|blood\s+test|lab\s+test|ph\s+test|city\s+council|town\s+council|student\s+council|word\s+file|coupon\s+code|promo\s+code|discount\s+code|zip\s+code|postal\s+code|area\s+code|dress\s+code)\b|(?:اختبار\s+الشد|مجلس\s+المدينه|لجنه\s+المدينه|ملف\s+وورد|كلمه\s+ملف|كود\s+خصم|كود\s+التفعيل|كود\s+البريد)/giu;
+  const READ_ONLY_REVIEW_RE = /(?:من\s+غير\s+تعديل|بدون\s+تعديل|للشرح\s+فقط|فقط\s+للشرح|للقراءه\s+فقط|formatting\s+tips|meeting\s+minutes|read[- ]only|without\s+(?:edit|modify)ing|do\s+not\s+(?:edit|modify)|don't\s+(?:edit|modify))/iu;
+  const scrubbed = normBody.replace(DOMAIN_TRAP_RE, ' ');
+  const readOnlyReview = READ_ONLY_REVIEW_RE.test(normBody);
+  // External-review P1: Arabic (MSA + Egyptian + Franco) requests with
+  // morphological normalization. Mention-vs-request & read-only guard:
+  // "explain/translate/what is X" (اشرح/ترجم/ما معني) or read-only
+  // review phrasing stays text-only unless an explicit action verb is
+  // present (and not read-only).
+  const mentionOnly = readOnlyReview || (
+    /^\s*(explain|what\s+(is|does|are)|translate|define|اشرح|ما\s+(معني|المقصود)|ترجم|يعني\s+ايه|ايه\s+معني)/i.test(normBody)
+    && !/(اكتب|صلح|ابحث|دور\s+علي|انقل|انشئ|غير\s+اسم|احفظ|شغل\s+الامر|نفذ|استخدم|استدع|برمج|قارن|write|fix|run|move|create|research|compare|build)/i.test(scrubbed)
+  );
   if (!mentionOnly) {
-    if (/\b(code|bug|refactor|implement|function|script|repo|commit|test)\b/i.test(body)
-      || /(كود|برمج|دالة|خطأ\s*برمجي|صلّح|صلح\s+الخطأ|سكربت|مستودع)/.test(body)) required.add('code');
-    if (/\b(research|investigate|compare|sources|survey|deep analysis|papers?|literature)\b/i.test(body)
-      || /(قارن|مقارنة|مصادر|ابحث|دوّر|دور\s+على|أدبيات|ورقتين|أوراق|منشور|دراسات|مراجع|بحث\s+في)/.test(body)) required.add('research');
-    if (/\b(shell|terminal|run command|deploy script|powershell)\b/i.test(body)
-      || /(طرفية|سطر\s*الأوامر|باورشيل|شغّل\s+الأمر|نفّذ.*أمر)/.test(body)) required.add('shell');
-    if (/\b(file|folder|directory|edit .*\.md|write .*\.json|rename|move the file|save .*disk)\b/i.test(body)
-      || /(ملف|مجلد|انقل|غيّر\s+اسم|احفظ.*(قرص|تقرير|ملف)|أنشئ\s+مجلد|انشئ\s+مجلد)/.test(body)) required.add('file_ops');
-    if ((Array.isArray(tools) && tools.length > 0) || /\b(tool|mcp|api call|invoke)\b/i.test(body)
-      || /(أداة|استدعِ|استدعي|واجهة\s+الخدمة|آلة\s+حاسبة\s+خارجية)/.test(body)) required.add('tool_use');
+    if (/\b(code|bug|refactor|implement|function|script|repo|commit|test|debug)\b/i.test(scrubbed)
+      || /\bbuild\b.*\b(calculator|app|script|tool|function)\b/i.test(scrubbed)
+      || /(كود|برمج|داله|خطا\s*برمجي|صلح|سكربت|سكريبت|مستودع)/.test(scrubbed)) required.add('code');
+    if (/\b(research|investigate|compare|sources|survey|deep analysis|papers?|literature)\b/i.test(scrubbed)
+      || /(قارن|مقارنه|مصادر|ابحث|دور\s+علي|ادبيات|ورقتين|اوراق|منشور|دراسات|مراجع|بحث\s+في)/.test(scrubbed)) required.add('research');
+    if (/\b(shell|terminal|run command|deploy script|powershell)\b/i.test(scrubbed)
+      || /(طرفيه|سطر\s*الاوامر|باورشيل|شغل\s+الامر|نفذ\s+الامر|نفذ.*امر)/.test(scrubbed)) required.add('shell');
+    if (/\b(file|folder|directory|edit .*\.md|write .*\.json|rename|move the file|save .*disk)\b/i.test(scrubbed)
+      || /(ملف|مجلد|فولدر|انقل|غير\s+اسم|احفظ.*(قرص|تقرير|ملف)|انشئ\s+(مجلد|فولدر|ملف))/.test(scrubbed)) required.add('file_ops');
+    if ((Array.isArray(tools) && tools.length > 0) || /\b(tool|mcp|api call|invoke)\b/i.test(scrubbed)
+      || /(اداه|استدع|استدعي|واجهه\s+الخدمه|اله\s+حاسبه\s+خارجيه)/.test(scrubbed)) required.add('tool_use');
   } else if (Array.isArray(tools) && tools.length > 0) required.add('tool_use');
-  const consensus = mode === 'council' || (!mentionOnly && (/\b(consensus|council|debate|both agents|multi-agent|vote)\b/i.test(body)
-    || /(وكيلين|مجلس\s+الوكلاء|مناظرة|يصوتوا|تصويت|يتفقوا|اتفاق\s+الوكلاء)/.test(body)));
+  const consensus = mode === 'council' || (!mentionOnly && (/\b(consensus|council|debate|both agents|multi-agent|vote|yetef2o)\b/i.test(scrubbed)
+    || /(وكيلين|مجلس\s+الوكلاء|مناظره|يصوتوا|تصويت|يتفقوا|يتناقشوا|اتفاق\s+الوكلاء)/.test(scrubbed)));
   if (consensus) required.add('consensus');
   return { required: [...required], consensus, media: mediaPlan, links: linkPlan, limits };
 }

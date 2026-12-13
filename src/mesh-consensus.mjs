@@ -304,24 +304,47 @@ export function diffDigests(localInput = [], remoteInput = []) {
 // Merge two envelope sets (partition heal). Dedup by id; same id with
 // different content hash is a conflict — kept out of `merged` and
 // reported, never silently picked. Result is Lamport-ordered.
-export async function mergeMeshEnvelopes(local = [], remote = []) {
+export async function mergeMeshEnvelopes(local = [], remote = [], { quarantine = [] } = {}) {
+  const localItems = Array.isArray(local) ? local : (local?.merged ?? []);
+  const remoteItems = Array.isArray(remote) ? remote : (remote?.merged ?? []);
+  const quarantined = new Set([
+    ...(quarantine ?? []),
+    ...(Array.isArray(local) ? [] : (local?.quarantine ?? [])),
+    ...(Array.isArray(remote) ? [] : (remote?.quarantine ?? [])),
+  ]);
   const byId = new Map();
-  const conflicts = [];
-  for (const envelope of [...local, ...remote]) {
+  const conflictsById = new Map();
+  for (const envelope of [...localItems, ...remoteItems]) {
     if (!envelope?.id) continue;
+    const id = envelope.id;
     const hash = await meshContentHash(envelope);
-    const existing = byId.get(envelope.id);
-    if (!existing) { byId.set(envelope.id, { envelope, hash }); continue; }
+    if (quarantined.has(id)) {
+      const entry = conflictsById.get(id) ?? { id, hashes: new Set() };
+      entry.hashes.add(hash.slice(0, 16));
+      conflictsById.set(id, entry);
+      continue;
+    }
+    const existing = byId.get(id);
+    if (!existing) { byId.set(id, { envelope, hash }); continue; }
     if (existing.hash !== hash) {
-      conflicts.push({ id: envelope.id, local_hash: existing.hash.slice(0, 16), remote_hash: hash.slice(0, 16) });
-      byId.delete(envelope.id);
+      quarantined.add(id);
+      byId.delete(id);
+      const entry = conflictsById.get(id) ?? { id, hashes: new Set() };
+      entry.hashes.add(existing.hash.slice(0, 16));
+      entry.hashes.add(hash.slice(0, 16));
+      conflictsById.set(id, entry);
     }
   }
-  const conflictIds = new Set(conflicts.map(c => c.id));
+  const conflicts = [...conflictsById.values()]
+    .map(({ id, hashes }) => {
+      const sorted = [...hashes].sort();
+      return { id, hashes: sorted, local_hash: sorted[0] ?? null, remote_hash: sorted[1] ?? sorted[0] ?? null };
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
   const merged = [...byId.values()].map(v => v.envelope)
-    .filter(e => !conflictIds.has(e.id))
+    .filter(e => !quarantined.has(e.id))
     .sort(compareEnvelopes);
-  return { merged, conflicts };
+  return { merged, conflicts, quarantine: [...quarantined].sort() };
 }
 
 // ---- Consensus over signed mesh votes --------------------------------

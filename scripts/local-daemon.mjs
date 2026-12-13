@@ -375,7 +375,9 @@ async function main() {
 
   const connectWs = () => {
     try {
-      const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${credentials.daemon}` } });
+      // Node global WebSocket ignores {headers}; server (src/ingress daemonAuthorized)
+      // accepts bridge-daemon-auth.<base64url> subprotocol + echoes bridge-daemon-v1.
+      const ws = new WebSocket(wsUrl, ['bridge-daemon-v1', `bridge-daemon-auth.${Buffer.from(String(credentials.daemon), 'utf8').toString('base64url')}`]);
       activeWs = ws;
       ws.addEventListener('open', async () => {
         wsConnected = true;
@@ -409,7 +411,7 @@ async function main() {
     } catch (err) {
       const delay = fullJitterBackoff(reconnectAttempt);
       reconnectAttempt += 1;
-      log(`wss init error: ${safeDiagnostic(err?.message ?? err)}; retrying in ${delay}ms`).catch(() => {});
+      log(`wss init error: ${safeDiagnostic(err?.message ?? err, [secret, credentials.daemon])}; retrying in ${delay}ms`).catch(() => {});
       setTimeout(connectWs, delay);
     }
   };
@@ -447,7 +449,7 @@ async function main() {
       try {
         await drainQueue(secret);
       } catch (error) {
-        await log(`drain error: ${safeDiagnostic(error?.message ?? error)}`);
+        await log(`drain error: ${safeDiagnostic(error?.message ?? error, [secret, credentials.daemon])}`);
       }
     }
     await sleep(5000);

@@ -65,11 +65,20 @@ try {
     $body = ''
     $entryId = ''
     $sender = ''
+    $authResults = ''
     try {
       $subject = [string]$item.Subject
       $body = [string]$item.Body
       $entryId = [string]$item.EntryID
       $sender = [string]$item.SenderEmailAddress
+      # Topmost Authentication-Results from transport headers (PR_TRANSPORT_MESSAGE_HEADERS)
+      # so the forwarder can verify SPF/DKIM; forged lower headers are ignored downstream.
+      try {
+        $transportHeaders = [string]$item.PropertyAccessor.GetProperty('http://schemas.microsoft.com/mapi/proptag/0x007D001F')
+        $unfolded = $transportHeaders -replace "\r?\n[ \t]+", ' '
+        $authMatch = [regex]::Match($unfolded, '(?im)^Authentication-Results:[^\r\n]*')
+        if ($authMatch.Success) { $authResults = $authMatch.Value -replace '^Authentication-Results:\s*', '' }
+      } catch {}
     } catch {
       continue
     }
@@ -80,6 +89,7 @@ try {
         Payload = @{
           message_id = $(if ($entryId) { "outlook-$entryId" } else { "outlook-$([guid]::NewGuid().ToString('N'))" })
           from = $sender
+          authentication_results = $authResults
           subject = $subject
           body = $(if ($body.Length -gt 8000) { $body.Substring(0, 8000) } else { $body })
         }

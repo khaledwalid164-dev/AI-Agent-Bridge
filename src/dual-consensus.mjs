@@ -191,13 +191,28 @@ export function normalizeDigits(text) {
   return String(text ?? '')
     .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
     .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
-    .replace(/\u066B/g, '.').replace(/\u066C/g, '');
+    .replace(/\u066B/g, '.')
+    .replace(/\u066C/g, '')
+    .replace(/[\u2212\u2013\u2014]/g, '-')
+    .replace(/(\d),(?=\d{3}(?:,\d{3})*(?!\d))/g, '$1');
 }
-const NEGATION_RE = /(?:^|[^\p{L}])(لا|لم|لن|ليس|ليست|غير|أبدا|أبداً|not|no|never|cannot|can't|won't|doesn't|don't|isn't|aren't|without)(?=$|[^\p{L}])/giu;
+// Phase0 selective: Arabic orthographic normalization so negation /
+// antonym matching is not defeated by diacritics, tatweel, or
+// إ/أ/آ, ة/ه, ى/ي spelling variants. Scoped-negation semantics
+// (wave4) are preserved; only the word inventory widens.
+export function normalizeArabic(text) {
+  return String(text ?? '')
+    .replace(/\u0640/g, '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي');
+}
+const NEGATION_RE = /(?:^|[^\p{L}])(لا|لم|لن|ليس|ليست|ليسوا|غير|مش|موش|مفيش|مافيش|بدون|بلا|ممنوع|مستحيل|ابدا|كلا|not|no|never|cannot|can't|won't|doesn't|don't|isn't|aren't|without)(?=$|[^\p{L}])/giu;
 export function negationCount(text) {
-  return [...normalizeDigits(text).toLowerCase().matchAll(NEGATION_RE)].length;
+  return [...normalizeArabic(normalizeDigits(text)).toLowerCase().matchAll(NEGATION_RE)].length;
 }
-const NEGATION_WORDS = new Set(['لا','لم','لن','ليس','ليست','غير','أبدا','أبداً','not','no','never','cannot',"can't","won't","doesn't","don't","isn't","aren't",'without']);
+const NEGATION_WORDS = new Set(['لا','لم','لن','ليس','ليست','ليسوا','غير','مش','موش','مفيش','مافيش','بدون','بلا','ممنوع','مستحيل','ابدا','كلا','not','no','never','cannot',"can't","won't","doesn't","don't","isn't","aren't",'without']);
 // Scoped negation (residual of presence-only veto): a conflict is a
 // token one side negates (within 3 words after a negation word, same
 // clause) that the other side asserts un-negated — or vice versa.
@@ -205,7 +220,7 @@ const NEGATION_WORDS = new Set(['لا','لم','لن','ليس','ليست','غير
 // contradiction; presence asymmetry alone no longer vetoes paraphrase
 // like "not unsafe" vs "safe" (antonym veto still applies there).
 export function negationScopes(text) {
-  const words = normalizeDigits(text).toLowerCase()
+  const words = normalizeArabic(normalizeDigits(text)).toLowerCase()
     .replace(/[^\p{L}\p{N}'’]+/gu, ' ').split(/\s+/).filter(Boolean);
   const STOP = new Set(['the','a','an','and','or','is','are','was','were','in','on','of','to','في','من','إلى','على','أن','ما']);
   const negated = new Set(); const asserted = new Set();

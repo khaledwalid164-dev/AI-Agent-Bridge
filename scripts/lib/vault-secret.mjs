@@ -131,9 +131,13 @@ export function readJobCallbackToken(options = {}) { return readSurfaceSecret('j
 export function resolveDaemonCredentials({ env = process.env, platform = process.platform, spawnSyncImpl } = {}) {
   const opts = { env, platform, ...(spawnSyncImpl ? { spawnSyncImpl } : {}) };
   const tryRead = fn => { try { return fn(opts); } catch { return ''; } };
+  const strict = env?.SCOPED_TOKENS_STRICT === '1';
   const daemonPurpose = tryRead(readDaemonPurposeToken);
   const jobPurpose = tryRead(readJobCallbackToken);
-  const legacy = (daemonPurpose && jobPurpose) ? '' : tryRead(readDaemonSecret);
+  if (strict && (!daemonPurpose || !jobPurpose)) {
+    throw new Error('SCOPED_TOKENS_STRICT=1 requires both BRIDGE_DAEMON_TOKEN and BRIDGE_JOB_CALLBACK_TOKEN; legacy fallback is disabled');
+  }
+  const legacy = (strict || (daemonPurpose && jobPurpose)) ? '' : tryRead(readDaemonSecret);
   const daemon = daemonPurpose || legacy;
   const jobCallback = jobPurpose || legacy;
   if (!daemon || !jobCallback) {

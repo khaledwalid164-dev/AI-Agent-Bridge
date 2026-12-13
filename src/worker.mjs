@@ -19,7 +19,7 @@ import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePer
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
-import { splitTelegramReply, deliverReplyTarget, deliverViaOutbox, recordTelegramReplyDelivery } from './reply-delivery.mjs';
+import { envSecrets, splitTelegramReply, deliverReplyTarget, deliverViaOutbox, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
 import { checkExpectedOutput, resolveExpectedOutputSchema } from './expected-output.mjs';
@@ -294,6 +294,7 @@ export class OAuthState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.env = env ?? {};
+    this.sensitiveValues = envSecrets(this.env);
     // DOT-3 metering: wrap sql.exec before any schema work so cold
     // start DDL is attributed too. Zero-SQL aggregation (metering.mjs).
     this._quotaMeter = installQuotaMeter(this.ctx);
@@ -447,23 +448,35 @@ export class OAuthState extends DurableObject {
     return { ok: true };
   }
 
-  checkOAuthPinRateLimit(bucket, now = Date.now()) {
-    for (const key of [bucket || 'ip:unknown']) { // N138 no global lockout DoS
-      const rec = this.ctx.storage.sql.exec('SELECT locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
-      if (rec && rec.locked_until > now) {
-        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.locked_until - now) / 1000)) };
-      }
-    }
-    return { allowed: true };
+  _normalizePinBuckets(buckets) {
+    const list = Array.isArray(buckets) ? buckets : [buckets];
+    const normalized = [...new Set(list.map(b => String(b || '').trim()).filter(Boolean))];
+    return normalized.length ? normalized : ['ip:unknown'];
   }
 
-  recordOAuthPinFailure(bucket, now = Date.now()) {
-    const bump = (key, globalScale = 1) => {
+  checkOAuthPinRateLimit(buckets, now = Date.now()) {
+    const keys = this._normalizePinBuckets(buckets);
+    return this.ctx.storage.transactionSync(() => {
+      let maxRetry = 0;
+      for (const key of keys) {
+        const rec = this.ctx.storage.sql.exec('SELECT locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
+        if (rec && rec.locked_until > now) {
+          maxRetry = Math.max(maxRetry, Math.max(1, Math.ceil((rec.locked_until - now) / 1000)));
+        }
+      }
+      return maxRetry > 0 ? { allowed: false, retryAfterSec: maxRetry } : { allowed: true };
+    });
+  }
+
+  recordOAuthPinFailure(buckets, now = Date.now()) {
+    const keys = this._normalizePinBuckets(buckets);
+    const bump = (key) => {
       const rec = this.ctx.storage.sql.exec('SELECT failures, first_failure_at, locked_until FROM oauth_pin_attempts WHERE bucket=?', key).toArray()[0];
       const expired = !rec || (now - rec.first_failure_at) >= OAUTH_PIN_WINDOW_MS;
       const failures = expired ? 1 : rec.failures + 1;
       const firstFailureAt = expired ? now : rec.first_failure_at;
       let lockedUntil = (!expired && rec.locked_until > now) ? rec.locked_until : 0;
+      const globalScale = key === 'global:owner_pin' ? 3 : 1;
       const t1 = 5 * globalScale;
       const t2 = 8 * globalScale;
       const t3 = 10 * globalScale;
@@ -472,11 +485,22 @@ export class OAuthState extends DurableObject {
       else if (failures >= t1) lockedUntil = Math.max(lockedUntil, now + 60_000);
       this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_pin_attempts (bucket, failures, first_failure_at, locked_until) VALUES (?, ?, ?, ?)', key, failures, firstFailureAt, lockedUntil);
     };
-    this.ctx.storage.transactionSync(() => { bump(bucket || 'ip:unknown', 1); });
+    this.ctx.storage.transactionSync(() => {
+      for (const key of keys) bump(key);
+    });
   }
 
-  resetOAuthPinFailures(bucket) {
-    this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE bucket=?', bucket || 'ip:unknown');
+  clearOAuthPinFailures(buckets) {
+    const keys = this._normalizePinBuckets(buckets);
+    this.ctx.storage.transactionSync(() => {
+      for (const key of keys) {
+        this.ctx.storage.sql.exec('DELETE FROM oauth_pin_attempts WHERE bucket=?', key);
+      }
+    });
+  }
+
+  resetOAuthPinFailures(buckets) {
+    return this.clearOAuthPinFailures(buckets);
   }
 
   consumeOAuthJti({ jti, clientId, expiresAt }) {
@@ -540,9 +564,7 @@ export class OAuthState extends DurableObject {
         return { ok: false, family_revoked: Boolean(row.family_id) };
       }
       if (row.expires_at <= nowIso || row.client_id !== clientId || (row.audience && audience !== undefined && audience !== row.audience)) return { ok: false };
-      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0 AND revoked=0', refreshTokenHash);
-      if (updated.rowsWritten !== 1) return { ok: false };
-      // N138: honor scope narrowing (subset only).
+      // SEC-06 / N138: validate scope narrowing BEFORE consuming so invalid_scope never burns the token.
       let effectiveScope = row.scope;
       if (requestedScope) {
         const granted = new Set(String(row.scope).split(/\s+/).filter(Boolean));
@@ -550,6 +572,8 @@ export class OAuthState extends DurableObject {
         if (!wanted.length || wanted.some(x => !granted.has(x))) return { ok: false, reason: 'invalid_scope' };
         effectiveScope = wanted.join(' ');
       }
+      const updated = this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET consumed=1 WHERE token_hash=? AND consumed=0 AND revoked=0', refreshTokenHash);
+      if (updated.rowsWritten !== 1) return { ok: false };
       const fid = row.family_id || crypto.randomUUID();
       this.ctx.storage.sql.exec('INSERT INTO oauth_tokens (token_hash, client_id, scope, audience, expires_at, revoked, family_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)', newAccessTokenHash, row.client_id, effectiveScope, row.audience, accessExpiresAt, fid, createdAt);
       this.ctx.storage.sql.exec('INSERT INTO oauth_refresh_tokens (token_hash, client_id, scope, audience, expires_at, consumed, family_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)', newRefreshTokenHash, row.client_id, effectiveScope, row.audience, refreshExpiresAt, fid, createdAt);
@@ -558,12 +582,11 @@ export class OAuthState extends DurableObject {
   }
 
   getOAuthTokenClient({ tokenHash, tokenTypeHint = null }) {
-    if (!tokenTypeHint || tokenTypeHint === 'access_token') {
-      const row = this.ctx.storage.sql.exec('SELECT client_id FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
-      if (row) return row.client_id;
-    }
-    if (!tokenTypeHint || tokenTypeHint === 'refresh_token') {
-      const row = this.ctx.storage.sql.exec('SELECT client_id FROM oauth_refresh_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+    const tables = tokenTypeHint === 'refresh_token'
+      ? ['oauth_refresh_tokens', 'oauth_tokens']
+      : ['oauth_tokens', 'oauth_refresh_tokens'];
+    for (const table of tables) {
+      const row = this.ctx.storage.sql.exec(`SELECT client_id FROM ${table} WHERE token_hash=?`, tokenHash).toArray()[0];
       if (row) return row.client_id;
     }
     return null;
@@ -571,21 +594,36 @@ export class OAuthState extends DurableObject {
 
   revokeOAuthToken({ tokenHash, tokenTypeHint = null }) {
     return this.ctx.storage.transactionSync(() => {
-      let revokedCount = 0;
-      if (!tokenTypeHint || tokenTypeHint === 'access_token') {
+      const revokeAccess = () => {
+        const row = this.ctx.storage.sql.exec('SELECT token_hash FROM oauth_tokens WHERE token_hash=?', tokenHash).toArray()[0];
+        if (!row) return { matched: false, count: 0 };
         const res = this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE token_hash=? AND revoked=0', tokenHash);
-        revokedCount += res.rowsWritten;
-      }
-      if (!tokenTypeHint || tokenTypeHint === 'refresh_token') {
+        return { matched: true, count: res.rowsWritten };
+      };
+      const revokeRefresh = () => {
         const row = this.ctx.storage.sql.exec('SELECT family_id, client_id FROM oauth_refresh_tokens WHERE token_hash=?', tokenHash).toArray()[0];
-        if (row) {
-          if (row.family_id) {
-            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id).rowsWritten;
-            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id).rowsWritten;
-          } else {
-            revokedCount += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE token_hash=?', tokenHash).rowsWritten;
-          }
+        if (!row) return { matched: false, count: 0 };
+        let count = 0;
+        if (row.family_id) {
+          count += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', row.family_id).rowsWritten;
+          count += this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', row.family_id).rowsWritten;
+        } else {
+          count += this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE token_hash=?', tokenHash).rowsWritten;
         }
+        return { matched: true, count };
+      };
+      let revokedCount = 0;
+      if (tokenTypeHint === 'refresh_token') {
+        const r = revokeRefresh();
+        revokedCount += r.count;
+        if (!r.matched) revokedCount += revokeAccess().count;
+      } else if (tokenTypeHint === 'access_token') {
+        const a = revokeAccess();
+        revokedCount += a.count;
+        if (!a.matched) revokedCount += revokeRefresh().count;
+      } else {
+        revokedCount += revokeAccess().count;
+        revokedCount += revokeRefresh().count;
       }
       if (revokedCount > 0) {
         this.recordHopTelemetry(null, 'oauth_token_revoked', { agent: 'oauth', status: 'revoked', source: 'oauth', extra: { token_type_hint: tokenTypeHint, count: revokedCount } });
@@ -2105,12 +2143,17 @@ export class BridgeState extends OAuthState {
     let scheduled = 0;
     const tasks = [];
     let scanned = 0;
+    let cursorUpdatedAt = -1;
+    let cursorKey = '';
     for (let page = 0; page < 16 && scheduled < 8; page++) {
     const rows = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at,heartbeat_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1))))) ORDER BY updated_at,idempotency_key LIMIT 32 OFFSET ?`,
-      now, connected, page * 32,
+      `SELECT idempotency_key,decision_json,target_agent,execution_plane,next_run_at,status,updated_at,heartbeat_at FROM jobs WHERE attempts<3 AND (status='queued' OR (status='retry_wait' AND (next_run_at<=? OR (execution_plane='local-daemon' AND ?=0 AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1))))) AND (updated_at > ? OR (updated_at = ? AND idempotency_key > ?)) ORDER BY updated_at, idempotency_key LIMIT 32`,
+      now, connected, cursorUpdatedAt, cursorUpdatedAt, cursorKey,
     ).toArray();
     if (!rows.length) break;
+    const lastRow = rows[rows.length - 1];
+    cursorUpdatedAt = Number(lastRow.updated_at ?? 0);
+    cursorKey = String(lastRow.idempotency_key ?? '');
     scanned += rows.length;
     for (const row of rows) {
       if (scheduled >= 8) break;
@@ -2315,7 +2358,7 @@ export class BridgeState extends OAuthState {
           channel: source,
           // Caller priority_class is downgrade-only (P0): 'control'
           // derives solely from approval-consumed privileged modes.
-          priorityClass: normalizePriorityClass(payload?.priority_class ?? decision?.priority_class, { mode, source }),
+          priorityClass: normalizePriorityClass(payload?.priority_class ?? decision?.priority_class, { approvalConsumed: PRIVILEGED_MODES.has(mode), mode, source }),
           quotaPressure: slo.quota_pressure,
           inflight: queuedCount,
         });
@@ -2974,6 +3017,67 @@ export class BridgeState extends OAuthState {
       now, now - staleMs);
     return { ambiguous: result.rowsWritten ?? 0 };
   }
+  // Phase0 (adapted): retry pending/failed delivery intents from the
+  // alarm. 'ambiguous'/'sent' are never claimable (claimDeliveryIntent
+  // enforces), so a maybe-sent reply is never blindly resent. Rows
+  // whose job_key is not a job (consensus-session intents) are left
+  // untouched pre-claim: their content is not reconstructible here
+  // and claiming would burn attempts toward a false 'failed'.
+  // A 60s floor after the last update avoids hot-looping a failing
+  // channel on every alarm tick.
+  async drainPendingDeliveries(now = Date.now(), limit = 10) {
+    if (this.controlMode() !== 'RUNNING') return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0 };
+    const safeLimit = clampInt(limit, 10, 1, 50);
+    const pending = this.ctx.storage.sql.exec(
+      "SELECT id,job_key,channel,part,reply_target,status,attempts FROM delivery_outbox WHERE status IN ('pending','failed') AND attempts<3 AND updated_at<=? ORDER BY created_at ASC LIMIT ?",
+      now - 60_000, safeLimit,
+    ).toArray();
+    let drained = 0; let sent = 0; let failed = 0; let ambiguous = 0; let skipped = 0;
+    for (const row of pending) {
+      if (this.controlMode() !== 'RUNNING') break;
+      const job = this.ctx.storage.sql.exec(
+        'SELECT payload_json,result_json,last_error,status,provider,target_agent,reply_target FROM jobs WHERE idempotency_key=?',
+        row.job_key,
+      ).toArray()[0];
+      const replyTarget = row.reply_target || job?.reply_target || null;
+      if (!job || !replyTarget) { skipped += 1; continue; }
+      const claimed = this.claimDeliveryIntent(row.id, now);
+      if (!claimed) continue;
+      const payload = safeJsonParse(job.payload_json, {});
+      const rawTask = payload?.task ?? row.job_key;
+      const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), this.sensitiveValues ?? []).slice(0, 180);
+      const parsedRes = safeJsonParse(job.result_json, job.result_json);
+      const rawOutput = typeof parsedRes === 'string'
+        ? parsedRes
+        : (parsedRes != null ? JSON.stringify(parsedRes) : (job.last_error || ''));
+      const resultSummary = redactSensitiveText(String(rawOutput), this.sensitiveValues ?? [], 16000);
+      let replyStatus;
+      try {
+        replyStatus = await deliverReplyTarget({
+          env: this.env,
+          replyTarget,
+          idempotencyKey: row.job_key,
+          taskSummary,
+          resultSummary,
+          ok: job.status === 'succeeded',
+          provider: job.provider ?? job.target_agent ?? 'bridge',
+          jobStatus: job.status,
+          body: {},
+          secrets: this.sensitiveValues ?? [],
+          state: this,
+        });
+      } catch (err) {
+        replyStatus = { delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) };
+      }
+      const mark = replyStatus?.delivered ? 'sent' : replyStatus?.ambiguous ? 'ambiguous' : 'failed';
+      this.markDeliveryIntent(row.id, mark, replyStatus?.error ?? null, Date.now());
+      if (mark === 'sent') sent += 1;
+      else if (mark === 'ambiguous') ambiguous += 1;
+      else failed += 1;
+      drained += 1;
+    }
+    return { drained, sent, failed, ambiguous, skipped };
+  }
   recordExecutorIdentity(jobKey, identity = {}, now = Date.now()) {
     const intended = identity.intended_agent ? String(identity.intended_agent).slice(0, 80) : null;
     const actual = identity.actual_provider ? String(identity.actual_provider).slice(0, 80) : null;
@@ -3253,7 +3357,7 @@ export class BridgeState extends OAuthState {
       if (row.consumed !== 0 || row.status !== 'APPROVED') return { ok: false, reason: 'approval_not_approved_or_consumed' };
       if (row.expires_at != null && row.expires_at <= now) return { ok: false, reason: 'approval_expired' };
       if (row.job_key !== jobKey || row.action !== action) return { ok: false, reason: 'approval_scope_mismatch' };
-      if (row.task_hash && (!taskHash || !timingSafeEqual(row.task_hash, taskHash))) return { ok: false, reason: 'approval_task_mismatch' };
+      if (!row.task_hash || !taskHash || !timingSafeEqual(row.task_hash, taskHash)) return { ok: false, reason: 'approval_task_mismatch' };
       const upd = this.ctx.storage.sql.exec('UPDATE hitl_approvals SET consumed=1, consumed_at=? WHERE approval_id=? AND consumed=0', now, approvalId);
       if (upd.rowsWritten !== 1) return { ok: false, reason: 'approval_race_lost' };
       this.recordHopTelemetry(jobKey, 'hitl_consumed', { agent: action, status: 'consumed', source: 'bridge-hitl' }, now);
@@ -3662,6 +3766,7 @@ export class BridgeState extends OAuthState {
       });
       await runIsolated('expireOfflineTelegramJobs', () => this.expireOfflineTelegramJobs(now));
       await runIsolated('sweepStaleDeliveries', () => this.sweepStaleDeliveries(now));
+      await runIsolated('drainPendingDeliveries', () => this.drainPendingDeliveries(now));
       if (this.controlMode() === 'RUNNING') {
         await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));
       }
@@ -3828,6 +3933,7 @@ export class BridgeState extends OAuthState {
       this.ctx.storage.sql.exec('UPDATE client_profiles SET digest_failures=?,digest_next_attempt_at=?,updated_at=? WHERE user_id=? AND chat_id=?', failures, now + delay, now, profile.user_id, profile.chat_id);
     };
     for (const profile of profiles) {
+      if (this.controlMode() !== 'RUNNING') break;
       const interests = this.ctx.storage.sql.exec('SELECT topic,category,score FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC,last_seen_at DESC LIMIT 5', profile.user_id, profile.chat_id).toArray();
       if (!interests.length) { digestBackoff(profile); continue; }
       const digest = buildDigest({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
@@ -3837,6 +3943,7 @@ export class BridgeState extends OAuthState {
       let sentOk = true;
       try {
         for (const chunk of splitTelegramReply(text)) {
+          if (this.controlMode() !== 'RUNNING') { sentOk = false; break; }
           const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -3847,6 +3954,7 @@ export class BridgeState extends OAuthState {
           if (!response.ok || result?.ok !== true) { sentOk = false; break; }
         }
       } catch { sentOk = false; }
+      if (this.controlMode() !== 'RUNNING') break;
       if (sentOk) {
         this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);
         this.ctx.storage.sql.exec('UPDATE client_profiles SET last_digest_at=?,digest_failures=0,digest_next_attempt_at=NULL,updated_at=? WHERE user_id=? AND chat_id=?', now, now, profile.user_id, profile.chat_id);

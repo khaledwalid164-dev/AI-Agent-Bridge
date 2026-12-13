@@ -133,12 +133,15 @@ export function parseStructuredVerdict(output) {
   let m;
   while ((m = fence.exec(text)) !== null) candidates.push(m[1]);
   candidates.push(text.trim());
-  // Embedded object: every balanced {...} span containing the marker.
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] !== '{') continue;
-    let depth = 0; let inStr = false; let esc = false;
-    for (let j = i; j < text.length; j += 1) {
-      const ch = text[j];
+  // Embedded object: O(n) single-pass stack-based balanced {...} extractor.
+  const markerMatch = MARKER_RE.exec(text);
+  const firstMarkerIdx = markerMatch ? markerMatch.index : -1;
+  if (firstMarkerIdx >= 0 && text.includes('{') && text.includes('}')) {
+    const openStack = [];
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < text.length && candidates.length < 64; i += 1) {
+      const ch = text[i];
       if (inStr) {
         if (esc) esc = false;
         else if (ch === '\\') esc = true;
@@ -146,14 +149,12 @@ export function parseStructuredVerdict(output) {
         continue;
       }
       if (ch === '"') inStr = true;
-      else if (ch === '{') depth += 1;
-      else if (ch === '}') {
-        depth -= 1;
-        if (depth === 0) {
-          const span = text.slice(i, j + 1);
-          if (MARKER_RE.test(span)) candidates.push(span);
-          break;
-        }
+      else if (ch === '{') openStack.push(i);
+      else if (ch === '}' && openStack.length > 0) {
+        const start = openStack.pop();
+        if (i < firstMarkerIdx) continue;
+        const span = text.slice(start, i + 1);
+        if (MARKER_RE.test(span)) candidates.push(span);
       }
     }
   }

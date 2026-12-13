@@ -467,6 +467,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   maxTokens = 2048,
   messages: suppliedMessages = null,
   signal = null,
+  maxModels = null,
 } = {}) {
   if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
     throw createMeshError(`Provider ${providerId} is excluded by $0 zero-card policy`, {
@@ -507,7 +508,10 @@ export async function invokeOpenAiMeshProvider(providerId, {
   if (resolvedTimeout <= 0) {
     throw createMeshError(`${providerId} deadline exhausted`, { provider: providerId, isProviderFault: true });
   }
-  const candidateModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl, timeoutMs: resolvedTimeout });
+  const resolvedModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl, timeoutMs: resolvedTimeout });
+  const candidateModels = Number.isInteger(maxModels) && maxModels > 0
+    ? resolvedModels.slice(0, maxModels)
+    : resolvedModels;
   if (candidateModels.length === 0) {
     throw createMeshError(`${providerId} has no candidate models`, { provider: providerId, isProviderFault: true });
   }
@@ -670,8 +674,29 @@ export async function executeLlmMeshCascade({
   // ejected (cooling down), admit exactly one half-open probe (the
   // earliest-expiring ejection) instead of failing with a misleading
   // "no keys configured" while keyed providers sit in cooldown.
+  // Phase0: eligibility ($0 blocked / unknown-cost) is decided BEFORE
+  // half-open selection, so an ineligible cooled provider can never
+  // consume the single probe slot while an eligible one waits.
+  const eligibleOrder = [];
+  for (const providerId of order) {
+    if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
+      failures.push(`${providerId}: blocked by $0 budget policy`);
+      continue;
+    }
+    if (!isMeshProviderCostAllowed(providerId, env)) {
+      // Only keyed/keyless providers are reported (old in-loop order:
+      // key check preceded cost check), so a no-keys cascade still
+      // reports 'no configured keys', not a wall of cost exclusions.
+      const cfg = MESH_PROVIDER_CONFIGS[providerId];
+      const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
+      const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
+      if (hasKey || hasKeyless) failures.push(`${providerId}: unknown cost tier, excluded by $0 policy`);
+      continue;
+    }
+    eligibleOrder.push(providerId);
+  }
   const { order: healthyOrder, cooled: cooledProviders, half_open_probe: halfOpenProbe } =
-    orderProvidersWithHalfOpen(order, healthMap, Date.now());
+    orderProvidersWithHalfOpen(eligibleOrder, healthMap, Date.now());
   // Probe lease: concurrent cascades must not stampede the single
   // half-open probe; released in finally on every exit path.
   let probeLease = null;
@@ -685,18 +710,11 @@ export async function executeLlmMeshCascade({
   const healthFor = id => (healthMap instanceof Map ? healthMap.get(id) : healthMap?.[id]);
   for (const providerId of healthyOrder) {
     if (Date.now() >= deadline) break;
-    if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
-      failures.push(`${providerId}: blocked by $0 budget policy`);
-      continue;
-    }
+    const isHalfOpenProbe = halfOpenProbe !== null && providerId === halfOpenProbe;
     const cfg = MESH_PROVIDER_CONFIGS[providerId];
     const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
     const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
     if (!cfg || (!hasKey && !hasKeyless)) {
-      continue;
-    }
-    if (!isMeshProviderCostAllowed(providerId, env)) {
-      failures.push(`${providerId}: unknown cost tier, excluded by $0 policy`);
       continue;
     }
     const attemptStartedAt = Date.now();
@@ -711,7 +729,8 @@ export async function executeLlmMeshCascade({
         fetchImpl,
         timeoutMs: cascadeProviderTimeoutMs({ timeoutMs, providerTimeoutMs: MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs, remainingMs: deadline - Date.now() - 50 }),
         deadline,
-        max429Retries,
+        max429Retries: isHalfOpenProbe ? 0 : max429Retries,
+        maxModels: isHalfOpenProbe ? 1 : null,
         signal,
         sleep,
         random,

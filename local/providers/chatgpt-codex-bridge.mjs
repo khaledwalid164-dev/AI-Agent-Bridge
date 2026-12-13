@@ -63,13 +63,23 @@ export async function executeBuilderCommand(command, args, cwd, timeoutMs = 120_
   return runCommandWithTimeout(command, args, { cwd, timeoutMs, collectStdout: false, label: command });
 }
 
-async function collectDiff(worktree, timeoutMs = 120_000) {
-  return runCommandWithTimeout('git', ['diff', 'HEAD'], { cwd: worktree, timeoutMs, collectStdout: true, label: 'git diff' });
+export const REVIEW_DIFF_MAX_CHARS = 12_000;
+
+export async function collectDiff(worktree, timeoutMs = 120_000) {
+  await runCommandWithTimeout('git', ['add', '-A'], { cwd: worktree, timeoutMs, collectStdout: false, label: 'git add' });
+  return runCommandWithTimeout('git', ['diff', '--cached', 'HEAD'], { cwd: worktree, timeoutMs, collectStdout: true, label: 'git diff' });
 }
 
-async function reviewDiff(diff) {
+export async function reviewDiff(diff) {
+  const rawDiff = String(diff ?? '');
+  if (rawDiff.length > REVIEW_DIFF_MAX_CHARS) {
+    return {
+      approved: false,
+      feedback: `diff_truncated: ${rawDiff.length} chars exceeds review cap ${REVIEW_DIFF_MAX_CHARS}; split the change`,
+    };
+  }
   const reviewerProviders = PROVIDERS.filter(provider => provider.name !== 'codex');
-  const prompt = `Review this Git diff only. Reply with strict JSON: {"approved":boolean,"feedback":"..."}. Reject unresolved defects.\n\n${diff.slice(0, 12_000)}`;
+  const prompt = `Review this Git diff only. Reply with strict JSON: {"approved":boolean,"feedback":"..."}. Reject unresolved defects.\n\n${rawDiff}`;
   const verdict = await routeTask(prompt, {
     providers: reviewerProviders,
     readOnly: true,

@@ -84,8 +84,12 @@ function hasPassingAuthResults(message) {
     var head = raw.split(/\r?\n\r?\n/)[0] || '';
     var unfolded = head.replace(/\r?\n[ \t]+/g, ' ');
     var m = unfolded.match(/^Authentication-Results:[^\r\n]*/gim) || [];
-    var joined = m.join(' ').toLowerCase();
-    return /\bspf=pass\b/.test(joined) || /\bdkim=pass\b/.test(joined);
+    if (m.length === 0) return false;
+    // Only the topmost header, only if issued by mx.google.com: forged
+    // lower Authentication-Results headers must never be trusted.
+    var topmost = String(m[0] || '').toLowerCase();
+    if (!/^authentication-results:\s*mx\.google\.com\b/.test(topmost)) return false;
+    return /\bspf=pass\b/.test(topmost) || /\bdkim=pass\b/.test(topmost);
   } catch (e) { return false; }
 }
 
@@ -257,17 +261,33 @@ function doPost(e) {
     return jsonResponse({ ok: false, error: 'missing_body' });
   }
 
-  var headers = (e && e.headers) ? e.headers : {};
-  // Header-only: query-param signatures leak into logs/history.
-  var ts = getHeaderCaseInsensitive(headers, 'x-bridge-timestamp');
-  var sig = getHeaderCaseInsensitive(headers, 'x-bridge-signature');
-  if (!verifyInboundBridgeHmac(webhookSecret, ts, rawBody, sig, 300)) {
+  // Apps Script doPost does not expose arbitrary HTTP headers, so the
+  // signed JSON envelope {timestamp, signature, payload} is the durable
+  // form; header form is kept for the current Worker sender during
+  // migration. Query-param signatures are never accepted (log leakage).
+  var envelope = null;
+  try { envelope = JSON.parse(rawBody); } catch (err) { envelope = null; }
+  var signedBody = rawBody;
+  var ts = '';
+  var sig = '';
+  if (envelope && typeof envelope === 'object' && !Array.isArray(envelope)
+      && typeof envelope.payload === 'string' && envelope.payload
+      && (envelope.signature || envelope.sig)) {
+    signedBody = envelope.payload;
+    ts = String(envelope.timestamp || envelope.ts || '').trim();
+    sig = String(envelope.signature || envelope.sig || '').trim();
+  } else {
+    var headers = (e && e.headers) ? e.headers : {};
+    ts = getHeaderCaseInsensitive(headers, 'x-bridge-timestamp');
+    sig = getHeaderCaseInsensitive(headers, 'x-bridge-signature');
+  }
+  if (!ts || !sig || !verifyInboundBridgeHmac(webhookSecret, ts, signedBody, sig, 300)) {
     return jsonResponse({ ok: false, error: 'unauthorized' });
   }
 
   var payload;
   try {
-    payload = JSON.parse(rawBody);
+    payload = JSON.parse(signedBody);
   } catch (err) {
     return jsonResponse({ ok: false, error: 'invalid_json' });
   }

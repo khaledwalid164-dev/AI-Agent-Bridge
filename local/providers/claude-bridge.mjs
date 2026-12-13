@@ -48,7 +48,7 @@ export function resolveClaudeInvocation(env = process.env, exists = existsSync) 
 export function buildClaudeArgs({ readOnly = true, model = 'claude-haiku-4-5', mcpConfigPath = '' } = {}) {
   const args = ['-p', '--output-format', 'text', '--permission-mode', readOnly ? 'plan' : 'acceptEdits', '--model', model];
   if (readOnly) {
-    args.push('--disallowedTools', 'Edit,Write,NotebookEdit,Bash');
+    args.push('--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit,Bash,WebFetch,WebSearch,Agent,Task,TodoWrite');
   }
   if (mcpConfigPath) {
     args.push('--mcp-config', mcpConfigPath);
@@ -87,6 +87,17 @@ export function buildClaudeChildEnv({ baseEnv = process.env, extraEnv = {}, read
   return childEnv;
 }
 
+/** Confine Claude Code working directory to E:\AI-Workspace\ on win32. */
+export function resolveConfinedClaudeCwd(cwd, platform = process.platform) {
+  if (platform !== 'win32') return cwd || REPO_ROOT;
+  const winPaths = path.win32;
+  const workspaceRoot = winPaths.resolve('E:\\AI-Workspace');
+  const candidate = winPaths.resolve(String(cwd || workspaceRoot));
+  const rel = winPaths.relative(workspaceRoot, candidate);
+  const insideWorkspace = rel === '' || (!rel.startsWith(`..${winPaths.sep}`) && rel !== '..' && !winPaths.isAbsolute(rel));
+  return insideWorkspace ? candidate : workspaceRoot;
+}
+
 /** Execute Claude Code non-interactively via the $0 FreeLLMAPI router; fails closed without a key. */
 export async function runClaudeCode(task, {
   mode = 'ask',
@@ -123,7 +134,8 @@ export async function runClaudeCode(task, {
   const chosenModel = String(model || mergedExtra.CLAUDE_MODEL || baseEnv.CLAUDE_MODEL || (readOnly ? 'claude-haiku-4-5' : 'claude-sonnet-4-5')).trim();
   const mcpCandidate = path.join(childEnv.CLAUDE_CONFIG_DIR, 'mcp.json');
   const mcpConfigPath = exists(mcpCandidate) ? mcpCandidate : '';
-  const syncRepo = cwd && exists(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
+  const safeCwd = resolveConfinedClaudeCwd(cwd, platform);
+  const syncRepo = safeCwd && exists(path.join(safeCwd, '.git')) ? safeCwd : (platform === 'win32' ? safeCwd : REPO_ROOT);
   if (syncLive) syncClaudeWorkspace('session-start', syncRepo, { ...baseEnv, ...mergedExtra });
 
   const providerSpec = {
@@ -135,7 +147,7 @@ export async function runClaudeCode(task, {
 
   try {
     const output = await runner(providerSpec, task, {
-      cwd,
+      cwd: safeCwd,
       mode,
       readOnly,
       timeoutMs,
@@ -150,7 +162,18 @@ export async function runClaudeCode(task, {
     }
     return { status: 'succeeded', provider: 'claude-code', output: String(output) };
   } catch (error) {
-    const secrets = [baseEnv.BRIDGE_SECRET, baseEnv.BRIDGE_MASTER_TOKEN, childEnv.FREELLMAPI_UNIFIED_KEY, childEnv.ANTHROPIC_AUTH_TOKEN];
+    const secrets = [
+      baseEnv.BRIDGE_SECRET,
+      baseEnv.BRIDGE_MASTER_TOKEN,
+      baseEnv.BRIDGE_DAEMON_TOKEN,
+      baseEnv.BRIDGE_JOB_CALLBACK_TOKEN,
+      baseEnv.CF_WEBHOOK_SHARED_SECRET,
+      mergedExtra.BRIDGE_DAEMON_TOKEN,
+      mergedExtra.BRIDGE_JOB_CALLBACK_TOKEN,
+      mergedExtra.CF_WEBHOOK_SHARED_SECRET,
+      childEnv.FREELLMAPI_UNIFIED_KEY,
+      childEnv.ANTHROPIC_AUTH_TOKEN,
+    ];
     const rawMsg = error?.message ?? error;
     return {
       status: 'failed',

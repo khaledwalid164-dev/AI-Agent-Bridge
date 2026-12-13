@@ -246,7 +246,12 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     }
     if (mode === 'autonomous-pipeline' && !options.runProvider && !runner) {
       const ap = await runAutonomousPipeline(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...(options.env ?? {}) } });
-      return { status: 'succeeded', provider: canonical, output: JSON.stringify(ap) };
+      return {
+        status: ap.ok ? 'succeeded' : 'blocked',
+        provider: canonical,
+        output: JSON.stringify(ap),
+        ...(ap.ok ? {} : { reason: ap.error ?? `autonomous-pipeline verification ${ap.verdict ?? 'UNVERIFIED'}` }),
+      };
     }
     try {
       const result = await routeTask(task, {

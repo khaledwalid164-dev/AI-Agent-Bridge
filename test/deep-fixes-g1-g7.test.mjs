@@ -292,7 +292,8 @@ test('G6: metadata sheds first, control never shed, fairness, quota pressure', (
   assert.ok(shed.retry_after_sec >= 1);
   now += 60_000;
   assert.equal(ctl.admit({ agent: 'a', channel: 'c', priorityClass: 'metadata' }).admitted, true);
-  assert.equal(normalizePriorityClass(null, { mode: 'builder-reviewer' }), 'control');
+  assert.equal(normalizePriorityClass(null, { mode: 'builder-reviewer' }), 'task', 'Phase0: mode alone never grants control');
+  assert.equal(normalizePriorityClass(null, { approvalConsumed: true, mode: 'builder-reviewer' }), 'control');
   assert.equal(normalizePriorityClass(null, { mode: 'gossip' }), 'metadata');
   assert.equal(normalizePriorityClass('bogus', {}), 'task');
 });
@@ -336,7 +337,7 @@ test('P0: caller cannot claim control priority to escape load-shedding', async (
   assert.equal(normalizePriorityClass('control', { mode: 'control' }), 'task');
   assert.equal(normalizePriorityClass('control', { mode: 'approval' }), 'task');
   assert.equal(normalizePriorityClass('metadata', { mode: 'router' }), 'metadata', 'downgrade still honoured');
-  assert.equal(normalizePriorityClass('metadata', { mode: 'builder-reviewer' }), 'control', 'approval-gated privileged mode is control');
+  assert.equal(normalizePriorityClass('metadata', { approvalConsumed: true, mode: 'builder-reviewer' }), 'control', 'approval-consumed privileged mode is control');
   // Integration: admission on, bucket drained, spoofed claim still sheds.
   const rig = createRig({ ADMISSION_CONTROL_ENABLED: '1' });
   try {

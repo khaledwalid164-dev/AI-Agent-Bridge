@@ -19,8 +19,8 @@ const PRIORITY_RANK = { control: 0, task: 1, metadata: 2 };
 // those modes reach admission only after a valid HITL approval has been
 // consumed (approval_required/invalid returns earlier), so control here
 // means approval-backed work, never a self-declared claim.
-export function normalizePriorityClass(value, { mode = null, source = null } = {}) {
-  if (mode === 'builder-reviewer' || mode === 'autonomous-pipeline') return 'control';
+export function normalizePriorityClass(value, { approvalConsumed = false, mode = null, source = null } = {}) {
+  if (approvalConsumed === true) return 'control';
   if (mode === 'gossip' || mode === 'metadata' || source === 'gossip' || source === 'mesh-gossip') return 'metadata';
   if (value === 'metadata') return 'metadata';
   return 'task';

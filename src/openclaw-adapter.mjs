@@ -19,7 +19,7 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   try { raw = await readBoundedTextBody(request, 65536); } catch (err) { if (err?.code === 'PAYLOAD_TOO_LARGE') return json({ error: { message: 'Payload too large', type: 'invalid_request_error' } }, 413); raw = ''; }
   let body;
   try { body = JSON.parse(raw || '{}'); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
-  if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.length > 50 || body.messages.some(m => !m || !['user','assistant'].includes(m.role) || typeof m.content !== 'string' || m.content.length > 8000)) return json({ error: { message: 'messages must be <=50 user/assistant role/content objects (<=8000 chars each)', type: 'invalid_request_error' } }, 400);
+  if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.length > 50 || body.messages.some(m => !m || !['system', 'developer', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || m.content.length > 8000)) return json({ error: { message: 'messages must be <=50 system/developer/user/assistant role/content objects (<=8000 chars each)', type: 'invalid_request_error' } }, 400);
   if (body.mode !== undefined && !['solo','router','council','builder-reviewer','parallel-research','autonomous-pipeline'].includes(body.mode)) return json({ error: { message: 'invalid mode', type: 'invalid_request_error' } }, 400);
   const task = body.messages.map(m => `${m.role}: ${m.content}`).join('\n');
   const route = classifyTaskRoute(task);
@@ -33,7 +33,19 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
       result = { output: String(ai?.response || ai?.result?.response || ''), provider: 'workers-ai' };
     } catch (fallbackError) { return json({ error: { message: redactSensitiveText(fallbackError?.message || 'Workers AI failed', envSecrets(env), 300), type: 'server_error' } }, 503); }
   }
-  const completion = { id: `chatcmpl-${crypto.randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: body.model || result.model || result.provider || 'mesh', choices: [{ index: 0, message: { role: 'assistant', content: String(result.output || '') }, finish_reason: 'stop' }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } };
+  const hasRealUsage = result?.usage && typeof result.usage === 'object'
+    && Number.isFinite(Number(result.usage.prompt_tokens))
+    && Number.isFinite(Number(result.usage.completion_tokens));
+  const usage = hasRealUsage
+    ? {
+        prompt_tokens: Number(result.usage.prompt_tokens),
+        completion_tokens: Number(result.usage.completion_tokens),
+        total_tokens: Number.isFinite(Number(result.usage.total_tokens))
+          ? Number(result.usage.total_tokens)
+          : Number(result.usage.prompt_tokens) + Number(result.usage.completion_tokens),
+      }
+    : undefined;
+  const completion = { id: `chatcmpl-${crypto.randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: body.model || result.model || result.provider || 'mesh', choices: [{ index: 0, message: { role: 'assistant', content: String(result.output || '') }, finish_reason: 'stop' }], ...(usage ? { usage } : {}) };
   return json(completion);
 }
 

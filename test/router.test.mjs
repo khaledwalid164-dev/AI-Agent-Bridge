@@ -42,7 +42,7 @@ test('builder-reviewer has a deterministic maximum of two fix iterations', async
   });
   assert.equal(result.iterations, 2);
   assert.equal(reviewCount, 3);
-  assert.equal(calls.filter(call => call[0] === 'codex').length, 5);
+  assert.equal(calls.filter(call => call[0] === 'codex').length, 3); // Phase0: one codex exec per iteration (task, then fix prompts), no duplicate
   assert.equal(calls.at(-1)[1][1], 'remove');
 });
 
