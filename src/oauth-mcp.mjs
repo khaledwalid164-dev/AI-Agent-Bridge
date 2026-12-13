@@ -41,11 +41,14 @@ export function hasRequiredScope(grantedScope, requiredScope) {
   return granted.has(requiredScope);
 }
 
-function getClientRateBucket(request) {
+export function getClientRateBucket(request) {
+  // SEC01 residual: only cf-connecting-ip is set by the edge and is
+  // trustworthy. x-forwarded-for is caller-controlled when the edge
+  // header is absent, so honouring it let a caller rotate spoofed
+  // values to reset PIN/authorize lockouts. Absent edge IP shares
+  // one bucket (fail-closed; NAT-shared lockout is the lesser risk).
   const cfIp = request.headers.get('cf-connecting-ip')?.trim();
   if (cfIp) return `ip:${cfIp}`;
-  const fwd = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  if (fwd) return `ip:${fwd}`;
   return 'ip:unknown';
 }
 
@@ -280,36 +283,58 @@ async function resolveOAuthClientUncached(clientId, redirectUri, state, env, { s
   };
 }
 
+
+// SEC03 residual: JWKS fetches were uncached (one upstream fetch per
+// client_assertion). Bounded TTL + single-flight cache scoped per env
+// object, mirroring the CIMD cache: positive 5 min, negative 30 s,
+// 128-entry cap. Returns [] on any failure (fail-closed upstream).
+const jwksCaches = new WeakMap();
+export async function fetchJwksKeysCached(jwksUrl, env) {
+  const MAX_JWKS_KEYS = 8;
+  const fetchOnce = async () => {
+    try {
+      const safeUrl = assertPublicUrl(jwksUrl);
+      const fetchFn = env?.CIMD_FETCH ?? fetch;
+      const r = await fetchFn(safeUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
+      if (!r.ok || (r.status >= 300 && r.status < 400)) return [];
+      const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
+      return Array.isArray(j?.keys) ? j.keys.slice(0, MAX_JWKS_KEYS) : [];
+    } catch { return []; }
+  };
+  if (!env || (typeof env !== 'object' && typeof env !== 'function')) return fetchOnce();
+  let cache = jwksCaches.get(env);
+  if (!cache) { cache = new Map(); jwksCaches.set(env, cache); }
+  const key = String(jwksUrl);
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt > now) return hit.promise;
+  if (hit) cache.delete(key);
+  const promise = fetchOnce().then(keys => {
+    const entry = cache.get(key);
+    if (entry && entry.promise === promise) entry.expiresAt = Date.now() + (keys.length ? 300_000 : 30_000);
+    return keys;
+  });
+  cache.set(key, { promise, expiresAt: now + 30_000 });
+  while (cache.size > 128) cache.delete(cache.keys().next().value);
+  return promise;
+}
+
 async function resolveClientJwks(clientId, state, env) {
   const MAX_JWKS_KEYS = 8;
   const stored = typeof state?.getOAuthClient === 'function' ? await state.getOAuthClient(clientId) : null;
   if (stored?.jwks?.keys && Array.isArray(stored.jwks.keys)) return { keys: stored.jwks.keys.slice(0, MAX_JWKS_KEYS), client: stored };
   const jwksSourceUrl = stored?.jwks_uri;
   if (jwksSourceUrl) {
-    try {
-      const safeJwksUrl = assertPublicUrl(jwksSourceUrl);
-      const fetchFn = env?.CIMD_FETCH ?? fetch;
-      const r = await fetchFn(safeJwksUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
-      if (r.ok && !(r.status >= 300 && r.status < 400)) {
-        const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
-        if (Array.isArray(j?.keys)) return { keys: j.keys.slice(0, MAX_JWKS_KEYS), client: stored };
-      }
-    } catch {}
+    const keys = await fetchJwksKeysCached(jwksSourceUrl, env);
+    if (keys.length) return { keys, client: stored };
   }
   if (/^https:\/\//i.test(clientId)) {
     const resolved = await resolveOAuthClient(clientId, null, state, env, { skipRedirectCheck: true }).catch(() => null);
     const c = resolved?.client;
     if (c?.jwks?.keys && Array.isArray(c.jwks.keys)) return { keys: c.jwks.keys.slice(0, MAX_JWKS_KEYS), client: c };
     if (typeof c?.jwks_uri === 'string') {
-      try {
-        const jwksUrl = assertPublicUrl(c.jwks_uri);
-        const fetchFn = env?.CIMD_FETCH ?? fetch;
-        const r = await fetchFn(jwksUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
-        if (r.ok && !(r.status >= 300 && r.status < 400)) {
-          const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
-          if (Array.isArray(j?.keys)) return { keys: j.keys.slice(0, MAX_JWKS_KEYS), client: c };
-        }
-      } catch {}
+      const keys = await fetchJwksKeysCached(c.jwks_uri, env);
+      if (keys.length) return { keys, client: c };
     }
     return { keys: [], client: c };
   }
