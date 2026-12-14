@@ -271,16 +271,15 @@ function messagesToPrompt(messages, fallbackTask) {
 }
 
 export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
-  const userContext = job?.userContext;
+  const userContext = job?.userContext && typeof job.userContext === 'object' ? job.userContext : {};
   const task = String(job?.task ?? '');
-  if (!userContext || typeof userContext !== 'object') return [{ role: 'user', content: task }];
   const preferredName = cleanContextValue(userContext.preferred_name, 100);
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
-  const isTelegram = String(job?.reply_target || '').startsWith('telegram:') || String(job?.source || '').toLowerCase() === 'telegram' || Boolean(userContext?.telegram_number || userContext?.channel === 'telegram');
+  const isTelegram = String(job?.reply_target || job?.payload?.reply_target || '').startsWith('telegram:') || String(job?.source || job?.payload?.source || '').toLowerCase() === 'telegram' || Boolean(job?.media || userContext?.telegram_number || userContext?.channel === 'telegram');
   const telegramInstruction = isTelegram
-    ? `Telegram Channel Context: mobile/desktop, OS-agnostic, Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If media is unreadable or oversized, say so honestly in the user language; never invent contents. ${TELEGRAM_QUALITY_INSTRUCTION}`
+    ? `Telegram Channel Context: answer in the user’s exact language/dialect (Egyptian Arabic when they use it), directly and specifically, using conversation history and extracted media evidence. Quote exact visible numbers/labels when discussing media; separate visible facts from inference and never invent unread content. Media is understood directly up to 19.5MiB; 19.5–100MiB is queued_unread for the owner laptop, not read yet. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives) or internal status/provider tags. Fully OS-agnostic. If media is unreadable or oversized, say so honestly in the user language. ${TELEGRAM_QUALITY_INSTRUCTION}`
     : '';
   const staticSystem = [
     'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.',
@@ -288,13 +287,17 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   ].filter(Boolean).join(' ');
   const systemContent = buildCacheStablePrompt({ staticSystem });
   const rawTurns = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12);
-  // The current user message is recorded before dispatch; do not feed it twice.
   if (rawTurns.length && rawTurns[rawTurns.length - 1].role === 'user' && task.includes(String(rawTurns[rawTurns.length - 1].content ?? '').slice(0, 120)) && String(rawTurns[rawTurns.length - 1].content ?? '').length >= 8) rawTurns.pop();
-  const history = rawTurns.flatMap(turn => {
+  let history = rawTurns.flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];
     const content = cleanContextValue(turn.content, 3000);
     return content ? [{ role: turn.role, content }] : [];
   });
+  // Activity is recorded before dispatch, so the newest user turn is
+  // often this same request; sending it again as history + current
+  // message makes follow-ups look duplicated/confused.
+  const lastTurn = history.at(-1);
+  if (lastTurn?.role === 'user' && task && (task.includes(lastTurn.content) || lastTurn.content.includes(task.slice(0, 500)))) history = history.slice(0, -1);
   const volatileContext = cleanContextValue(userContext.preferred_model, 120) ? `Preferred model: ${cleanContextValue(userContext.preferred_model, 120)}` : '';
   const untrustedContext = [profile, volatileContext].filter(Boolean).join('\n');
   const research = cleanContextValue(userContext.openalex_research ?? await fetchOpenAlexContext({ query: task, env }), 1600);
@@ -431,6 +434,12 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       } catch (err) {
         errors.push(err);
       }
+    }
+    const telegramArabicOrMedia = Boolean(job.media?.type && job.media.type !== 'text') || /[\u0600-\u06ff]/u.test(String(job.task ?? ''));
+    if (telegramArabicOrMedia && env.GEMINI_API_KEY) {
+      try {
+        return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
+      } catch (err) { errors.push(err); }
     }
     let meshError = null;
     try {

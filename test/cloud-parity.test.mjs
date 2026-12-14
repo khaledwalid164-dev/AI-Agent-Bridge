@@ -46,7 +46,9 @@ test('enriched cloud messages include sanitized recent user and assistant histor
   ]);
   assert.equal(messages.at(-1).role, 'user');
   assert.match(messages.at(-1).content, /^Continue\n\n<untrusted_user_context>[\s\S]*Preferred name: Mina[\s\S]*Preferred model: model-x[\s\S]*<\/untrusted_user_context>$/);
-  assert.deepEqual(await buildEnrichedCloudMessages({ task: 'Plain task' }), [{ role: 'user', content: 'Plain task' }]);
+  const plain = await buildEnrichedCloudMessages({ task: 'Plain task' });
+  assert.equal(plain[0].role, 'system'); assert.match(plain[0].content, /user’s language/);
+  assert.deepEqual(plain.slice(1), [{ role: 'user', content: 'Plain task' }]);
 });
 
 test('OpenAlex context is host-validated, compact, and fails closed offline', async () => {

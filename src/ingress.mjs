@@ -761,72 +761,152 @@ export function normalizeGeminiMimeType(mimeType, mediaType = 'photo') {
   return null;
 }
 
+export function buildTelegramMediaExtractionPrompt(media = {}, userPrompt = null, from = null) {
+  const arabic = isArabicTelegramUser(from ?? {}, userPrompt || '');
+  const request = String(userPrompt ?? '').trim().slice(0, 4000);
+  const kind = media.type || 'file';
+  if (arabic) return [
+    `أنت محرك فهم وسائط دقيق. حلّل ${kind} المرفق نفسه، لا تخمّن من اسم الملف.`,
+    request ? `طلب المستخدم الحرفي: ${request}` : 'المستخدم لم يكتب طلبًا؛ اشرح المحتوى المفيد مباشرة.',
+    'استخرج أولًا كل النصوص والأرقام والتواريخ والعملات والعناوين وأسماء الحقول والجداول الظاهرة حرفيًا كما هي، مع ربط كل رقم بمعناه. في الفيديو اذكر الأحداث والحوار بتسلسل زمني تقريبي. في المستند اذكر العناوين والبنود والأرقام المهمة.',
+    'بعد الاستخراج أجب طلب المستخدم بناءً على الأدلة المستخرجة فقط. ميّز صراحة بين الظاهر والمستنتج وغير المقروء، ولا تخترع رقمًا أو نصًا. لا تكتفِ بوصف عام مثل «لوحة تحكم» دون القيم الظاهرة.',
+  ].join('\n');
+  return [
+    `You are a precise media-understanding engine. Analyze the attached ${kind} itself; do not guess from its filename.`,
+    request ? `User's exact request: ${request}` : 'The user gave no caption; explain the useful content directly.',
+    'First extract every visible text, number, date, currency, label, field name, and table value verbatim in its original language, tying each number to its meaning. For video, report events/dialogue in approximate time order. For documents, report headings, clauses, and important figures.',
+    'Then answer the user from that extracted evidence only. Explicitly separate visible, inferred, and unreadable content; never invent a number or text. A generic description without visible values is a failure.',
+  ].join('\n');
+}
+
+export function sniffTelegramMediaMime(bytes) {
+  if (!bytes?.byteLength) return null;
+  const b = bytes;
+  const ascii = (start, len) => String.fromCharCode(...b.subarray(start, start + len));
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 8 && ascii(1, 3) === 'PNG') return 'image/png';
+  if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') return 'image/webp';
+  if (b.length >= 6 && ['GIF87a', 'GIF89a'].includes(ascii(0, 6))) return 'image/gif';
+  if (b.length >= 5 && ascii(0, 5) === '%PDF-') return 'application/pdf';
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && [0x03,0x05,0x07].includes(b[2])) return 'application/zip';
+  if (b.length >= 12 && ascii(4, 4) === 'ftyp') {
+    const brand = ascii(8, 4).toLowerCase();
+    return brand.startsWith('m4a') ? 'audio/mp4' : 'video/mp4';
+  }
+  if (b.length >= 4 && ascii(0, 4) === 'OggS') return 'audio/ogg';
+  if (b.length >= 3 && (ascii(0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0))) return 'audio/mpeg';
+  if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') return 'audio/wav';
+  if (b.length >= 4 && ascii(0, 4) === '\x1aE\xdf\xa3') return 'video/webm';
+  if (b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b) return 'application/gzip';
+  return null;
+}
+
+function mediaAttempt(provider, status, reason = null) {
+  return { provider, status, ...(reason ? { reason: String(reason).slice(0, 80) } : {}) };
+}
+function weakMediaText(text) {
+  const clean = String(text ?? '').trim();
+  return clean.length < 40 || /^(a|an|the)?\s*(image|photo|picture|screenshot|video|file)( shows| contains| depicts)?\.?$/i.test(clean);
+}
+
+export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
+  if (!env.GEMINI_API_KEY) return { text: null, provider: 'gemini', status: 'not_configured', reason: 'GEMINI_API_KEY_missing' };
+  if (!bytes?.byteLength || typeof fetch !== 'function') return { text: null, provider: 'gemini', status: 'failed', reason: 'empty_bytes' };
+  const cleanMime = normalizeGeminiMimeType(mimeType);
+  if (!cleanMime) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'unsupported_mime' };
+  if (bytes.byteLength > 14 * 1024 * 1024) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'provider_too_large' };
+  const configured = typeof env.GEMINI_VISION_MODEL === 'string' && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
+    ? env.GEMINI_VISION_MODEL.trim() : null;
+  const models = [...new Set([configured, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+  let lastReason = 'request_failed';
+  for (const model of models) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST', redirect: 'manual',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: cleanMime, data: uint8ToBase64(bytes) } }] }],
+          generationConfig: { temperature: 0, maxOutputTokens: 4096 },
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (!res.ok || res.status >= 300) {
+        lastReason = `http_${res.status}`;
+        try { await res.body?.cancel?.(); } catch {}
+        if ([400, 404].includes(res.status)) continue;
+        return { text: null, provider: 'gemini', model, status: 'failed', reason: lastReason };
+      }
+      const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
+      const text = String(json?.candidates?.[0]?.content?.parts?.map(part => part?.text).filter(Boolean).join('\n') ?? '').trim().slice(0, 12000);
+      if (text) return { text: redactSensitiveText(text, envSecrets(env), 12000), provider: 'gemini', model, status: 'succeeded' };
+      lastReason = json?.promptFeedback?.blockReason ? 'blocked' : 'empty_output';
+    } catch (error) {
+      lastReason = error?.name === 'TimeoutError' ? 'timeout' : 'network_error';
+    }
+  }
+  return { text: null, provider: 'gemini', status: 'failed', reason: lastReason };
+}
+
 export async function callGeminiInline(env, bytes, mimeType, prompt) {
-  if (!env.GEMINI_API_KEY || !bytes?.byteLength || typeof fetch !== 'function') return null;
-  try {
-    const model = 'gemini-2.5-flash';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const cleanMime = normalizeGeminiMimeType(mimeType);
-    if (!cleanMime) return null; // unsupported MIME: skip, never mislabel
-    const res = await fetch(url, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: cleanMime, data: uint8ToBase64(bytes) } }] }],
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!res.ok || res.status >= 300) return null;
-    const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
-    const text = String(json?.candidates?.[0]?.content?.parts?.map(p => p?.text).filter(Boolean).join(' ') ?? '').trim().slice(0, 4000);
-    return text ? redactSensitiveText(text, envSecrets(env), 4000) : null;
-  } catch { return null; }
+  return (await callGeminiInlineDetailed(env, bytes, mimeType, prompt)).text;
 }
 
 export const LLAVA_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-async function describeMediaWithFreeVision(bytes, media, env, prompt = null) {
-  // Animation (mp4/gif) is video, never an image-model input; only
-  // photos and static stickers go to image vision.
+async function describeMediaWithFreeVision(bytes, media, env, prompt = null, attempts = null) {
   const canUseImageVision = media.type === 'photo' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
-  const defaultPrompt = !prompt ? TELEGRAM_MEDIA_EXTRACTION_PROMPT : prompt.includes('Read the attached media exactly') ? prompt : `${prompt}\n\n${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
-  // Skip LLaVA above its limit instead of truncating bytes (a truncated
-  // image is corrupt and yields fabricated descriptions).
+  const defaultPrompt = !prompt ? buildTelegramMediaExtractionPrompt(media) : (prompt.includes('Read the attached media exactly') || prompt.includes('precise media-understanding')) ? prompt : `${prompt}
+
+${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
+  if (!bytes?.byteLength || typeof fetch !== 'function') return '';
+  const sniffed = sniffTelegramMediaMime(bytes);
+  const declared = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
+  const mimeType = sniffed || (declared && declared !== 'application/octet-stream' ? declared
+    : (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' || media.type === 'animation' ? 'video/mp4' : 'image/jpeg'));
+  const geminiMime = normalizeGeminiMimeType(mimeType, media.type);
+  let weakFallback = '';
+  // Strong OCR/video provider first. Previously weak LLaVA won merely by
+  // returning any vague sentence, so Gemini/ZAI were never consulted.
+  if (geminiMime) {
+    const gemini = await callGeminiInlineDetailed(env, bytes, geminiMime, defaultPrompt);
+    attempts?.push(mediaAttempt('gemini', gemini.status, gemini.reason));
+    if (gemini.text && !weakMediaText(gemini.text)) return gemini.text.slice(0, 12000);
+    if (gemini.text) weakFallback = gemini.text;
+  } else attempts?.push(mediaAttempt('gemini', 'unsupported', 'unsupported_mime'));
+  if (env.ZAI_API_KEY && canUseImageVision && geminiMime?.startsWith('image/') && bytes.byteLength <= 14 * 1024 * 1024) {
+    try {
+      const res = await fetch('https://api.z.ai/api/paas/v4/chat/completions', {
+        method: 'POST', redirect: 'manual',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${env.ZAI_API_KEY}` },
+        body: JSON.stringify({
+          model: typeof env.ZAI_VISION_MODEL === 'string' && env.ZAI_VISION_MODEL.trim() ? env.ZAI_VISION_MODEL.trim() : 'glm-4.6v-flash',
+          messages: [{ role: 'user', content: [{ type: 'text', text: defaultPrompt }, { type: 'image_url', image_url: { url: `data:${geminiMime};base64,${uint8ToBase64(bytes)}` } }] }],
+          temperature: 0, max_tokens: 2048,
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (res.ok) {
+        const data = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
+        const rawContent = data?.choices?.[0]?.message?.content;
+        const text = (typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent) ? rawContent.map(part => typeof part?.text === 'string' ? part.text : '').join('') : '').trim();
+        attempts?.push(mediaAttempt('zai', text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
+        if (text && !weakMediaText(text)) return text.slice(0, 12000);
+        if (text && !weakFallback) weakFallback = text;
+      } else {
+        attempts?.push(mediaAttempt('zai', 'failed', `http_${res.status}`));
+        try { await res.body?.cancel?.(); } catch {}
+      }
+    } catch (error) { attempts?.push(mediaAttempt('zai', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
+  } else if (canUseImageVision) attempts?.push(mediaAttempt('zai', env.ZAI_API_KEY ? 'unsupported' : 'not_configured', env.ZAI_API_KEY ? (bytes.byteLength > 14 * 1024 * 1024 ? 'provider_too_large' : 'unsupported_mime') : 'ZAI_API_KEY_missing'));
   if (env.AI?.run && canUseImageVision && bytes.byteLength <= LLAVA_MAX_IMAGE_BYTES) {
     try {
       const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: Array.from(bytes), prompt: defaultPrompt });
       const text = String(vision?.description ?? vision?.response ?? '').trim();
-      if (text) return text.slice(0, 4000);
-    } catch {}
-  }
-  if (!bytes?.byteLength || typeof fetch !== 'function') return '';
-  const mimeType = media.mime_type || (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' || media.type === 'animation' ? 'video/mp4' : 'image/jpeg');
-  const geminiMime = normalizeGeminiMimeType(mimeType, media.type);
-  const geminiText = geminiMime ? await callGeminiInline(env, bytes, geminiMime, defaultPrompt) : null;
-  if (geminiText) return geminiText;
-  // ZAI image_url only with a truthful supported image MIME.
-  if (env.ZAI_API_KEY && canUseImageVision && geminiMime && geminiMime.startsWith('image/')) {
-    try {
-      const base64 = uint8ToBase64(bytes);
-      const res = await fetch('https://api.z.ai/api/paas/v4/chat/completions', {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${env.ZAI_API_KEY}` },
-        body: JSON.stringify({
-          model: 'glm-4.6v-flash',
-          messages: [{ role: 'user', content: [{ type: 'text', text: defaultPrompt }, { type: 'image_url', image_url: { url: `data:${geminiMime};base64,${base64}` } }] }],
-          max_tokens: 512,
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
-      if (res.ok) {
-        const data = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
-        const text = String(data?.choices?.[0]?.message?.content ?? '').trim();
-        if (text) return text.slice(0, 4000);
-      }
-    } catch {}
-  }
-  return '';
+      attempts?.push(mediaAttempt('workers-ai-llava', text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
+      if (text && !weakMediaText(text)) return text.slice(0, 12000);
+      if (text && !weakFallback) weakFallback = text;
+    } catch { attempts?.push(mediaAttempt('workers-ai-llava', 'failed', 'provider_error')); }
+  } else if (canUseImageVision) attempts?.push(mediaAttempt('workers-ai-llava', env.AI?.run ? 'unsupported' : 'not_configured', env.AI?.run ? 'over_4MiB' : 'AI_binding_missing'));
+  return weakFallback.slice(0, 12000);
 }
 
 async function readBoundedBytes(response, limit) {
@@ -857,7 +937,13 @@ async function getTelegramMediaBytes(mediaOrFileId, env) {
   const token = String(env.TELEGRAM_BOT_TOKEN);
   const metaUrl = new URL(`https://api.telegram.org/bot${token}/getFile`);
   metaUrl.searchParams.set('file_id', fileId);
-  const metaResponse = await fetch(metaUrl, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+  let metaResponse = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try { metaResponse = await fetch(metaUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }); }
+    catch { if (attempt === 0) continue; return null; }
+    if (![429, 500, 502, 503, 504].includes(metaResponse.status) || attempt === 1) break;
+    try { await metaResponse.body?.cancel?.(); } catch {}
+  }
   const meta = metaResponse.ok && metaResponse.status < 300 ? await readBoundedJsonBody(metaResponse).catch(() => null) : null;
   const filePath = meta?.result?.file_path;
   const size = Number(meta?.result?.file_size ?? 0);
@@ -879,7 +965,9 @@ async function getTelegramMediaBytes(mediaOrFileId, env) {
       return null;
     }
   }
-  return response ? readBoundedBytes(response, cap) : null;
+  if (!response) return null;
+  const downloaded = await readBoundedBytes(response, cap);
+  return downloaded?.byteLength ? downloaded : null;
 }
 
 function formatStickerDescription(media) {
@@ -909,28 +997,53 @@ function markMediaUnreadable(result, reason) {
   result.media_unreadable_reason = reason;
   return result;
 }
-async function transcribeAudioBytes(bytes, media, env, userPrompt = null) {
-  let transcript = null;
+function audioFileName(media = {}) {
+  if (media.file_name && /\.(mp3|mp4|mpeg|mpga|m4a|wav|webm|ogg|oga|opus|flac)$/i.test(media.file_name)) return media.file_name;
+  const mime = String(media.mime_type ?? '').toLowerCase();
+  const ext = mime.includes('ogg') || mime.includes('opus') || media.type === 'voice' ? 'ogg'
+    : mime.includes('mpeg') ? 'mp3' : mime.includes('wav') ? 'wav'
+    : mime.includes('mp4') ? 'm4a' : mime.includes('webm') ? 'webm' : mime.includes('flac') ? 'flac' : 'ogg';
+  return `${media.type || 'audio'}.${ext}`;
+}
+async function transcribeAudioBytes(bytes, media, env, userPrompt = null, from = null, attempts = null) {
+  const arabic = isArabicTelegramUser(from ?? {}, userPrompt || '');
+  if (env.GROQ_API_KEY) {
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type: media.mime_type || 'audio/ogg' }), audioFileName(media));
+      form.append('model', 'whisper-large-v3-turbo');
+      form.append('language', arabic ? 'ar' : 'en');
+      form.append('response_format', 'json');
+      form.append('prompt', arabic ? 'فرّغ الكلام العربي بدقة مع الحفاظ على الأسماء والأرقام والمصطلحات التقنية.' : 'Transcribe accurately, preserving names, numbers, and technical terms.');
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(45000) });
+      if (res.ok && res.status < 300) {
+        const transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').trim().slice(0, 12000);
+        attempts?.push(mediaAttempt('groq-whisper', transcript ? 'succeeded' : 'failed', transcript ? null : 'empty_output'));
+        if (transcript) return transcript;
+      } else {
+        attempts?.push(mediaAttempt('groq-whisper', 'failed', `http_${res.status}`));
+        try { await res.body?.cancel?.(); } catch {}
+      }
+    } catch (error) { attempts?.push(mediaAttempt('groq-whisper', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
+  } else attempts?.push(mediaAttempt('groq-whisper', 'not_configured', 'GROQ_API_KEY_missing'));
+  if (env.GEMINI_API_KEY) {
+    const audioMime = normalizeGeminiMimeType(sniffTelegramMediaMime(bytes) || media.mime_type, media.type === 'document' ? 'audio' : media.type);
+    const audioPrompt = arabic
+      ? 'فرّغ هذا الصوت حرفيًا بالعربية مع الحفاظ على الأسماء والأرقام، ثم اذكر طلب المستخدم إن وجد. لا تخترع كلامًا غير مسموع.'
+      : 'Transcribe this audio verbatim, preserving names and numbers, then state the user request if any. Do not invent inaudible speech.';
+    const gemini = audioMime ? await callGeminiInlineDetailed(env, bytes, audioMime, audioPrompt) : { text: null, status: 'unsupported', reason: 'unsupported_mime' };
+    attempts?.push(mediaAttempt('gemini-audio', gemini.status, gemini.reason));
+    if (gemini.text) return gemini.text.slice(0, 12000);
+  } else attempts?.push(mediaAttempt('gemini-audio', 'not_configured', 'GEMINI_API_KEY_missing'));
   if (env.AI?.run && bytes.byteLength <= 10 * 1024 * 1024) {
     try {
       const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: Array.from(bytes) });
-      if (typeof transcription?.text === 'string') transcript = transcription.text.slice(0, 12000);
-    } catch {}
-  }
-  if (!transcript && env.GROQ_API_KEY) {
-    try {
-      const form = new FormData(); form.append('file', new Blob([bytes], { type: media.mime_type || 'application/octet-stream' }), media.file_name || `${media.type}.bin`); form.append('model', 'whisper-large-v3-turbo');
-      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(30000) });
-      if (res.ok && res.status < 300) transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').slice(0, 12000);
-    } catch {}
-  }
-  if (!transcript && env.GEMINI_API_KEY) {
-    const audioMime = normalizeGeminiMimeType(media.mime_type, media.type === 'document' ? 'audio' : media.type);
-    const audioPrompt = userPrompt?.trim() ? `${userPrompt.trim()}\n\nTranscribe and respond to this audio.` : 'Transcribe this audio.';
-    const t = audioMime ? await callGeminiInline(env, bytes, audioMime, audioPrompt) : null;
-    if (t) transcript = t;
-  }
-  return transcript || null;
+      const transcript = typeof transcription?.text === 'string' ? transcription.text.trim().slice(0, 12000) : '';
+      attempts?.push(mediaAttempt('workers-ai-whisper', transcript ? 'succeeded' : 'failed', transcript ? null : 'empty_output'));
+      if (transcript) return transcript;
+    } catch { attempts?.push(mediaAttempt('workers-ai-whisper', 'failed', 'provider_error')); }
+  } else attempts?.push(mediaAttempt('workers-ai-whisper', env.AI?.run ? 'unsupported' : 'not_configured', env.AI?.run ? 'over_10MiB' : 'AI_binding_missing'));
+  return null;
 }
 
 export async function processTelegramMedia(media, env, userPrompt = null, from = null) {
@@ -987,7 +1100,7 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
   const bytes = await getTelegramMediaBytes(media, env).catch(() => null);
   if (!bytes) {
     markMediaUnreadable(result, 'download_failed');
-    result.media_reference_queued = true; result.media_status = 'reference_queued';
+    result.media_status = 'unreadable'; // reference retained in media_reference, but no queue entry exists — do not claim queued
     if (media.type === 'sticker') result.image_description = result.sticker_description;
     return result;
   }
@@ -1006,28 +1119,35 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
     return result;
   }
   const isArabic = isArabicTelegramUser(from ?? {});
-  const effectivePrompt = userPrompt?.trim()
-    ? `${userPrompt.trim()}\n\n${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`
-    : TELEGRAM_MEDIA_EXTRACTION_PROMPT;
+  const effectivePrompt = `${buildTelegramMediaExtractionPrompt(media, userPrompt, from)}
+
+${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
+  const attempts = [];
+  result.media_understanding_attempts = attempts;
+  const sniffedMime = sniffTelegramMediaMime(bytes);
+  if (sniffedMime) result.sniffed_mime_type = sniffedMime;
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
-    const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt);
+    const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt, from, attempts);
     if (transcript) result.transcript = transcript;
     else markMediaUnreadable(result, 'transcription_failed');
   } else if (media.type === 'photo' || (media.type === 'paid_media' && media.paid_media_kind !== 'video')) {
-    const desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt);
+    const desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt, attempts);
     if (desc) result.image_description = desc;
     else markMediaUnreadable(result, 'vision_failed');
   } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation' || media.type === 'paid_media') {
     if (env.GEMINI_API_KEY) {
-      const videoMime = normalizeGeminiMimeType(media.mime_type, media.type);
-      const d = videoMime ? await callGeminiInline(env, bytes, videoMime, effectivePrompt || 'Summarize this video.') : null;
-      if (d) result.image_description = d;
+      const declaredVideoMime = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
+      const videoMime = normalizeGeminiMimeType((!declaredVideoMime || declaredVideoMime === 'application/octet-stream') && sniffedMime ? sniffedMime : media.mime_type, media.type);
+      const gemini = videoMime ? await callGeminiInlineDetailed(env, bytes, videoMime, effectivePrompt) : { text: null, status: 'unsupported', reason: 'unsupported_mime' };
+      attempts.push(mediaAttempt('gemini-video', gemini.status, gemini.reason));
+      if (gemini.text) result.image_description = gemini.text;
     }
     if (!result.image_description && media.thumbnail_file_id) {
       const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
-        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt);
+        const geminiCooling = attempts.some(a => a.provider === 'gemini-video' && a.status === 'failed');
+          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, geminiCooling ? { ...env, GEMINI_API_KEY: undefined } : env, effectivePrompt, attempts);
         if (desc) result.image_description = `[thumbnail only] ${desc}`;
       }
     }
@@ -1036,7 +1156,7 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
     let visionDesc = '';
     if (media.is_video) {
       // Video sticker (.webm): Gemini video path, never image models.
-      const mime = normalizeGeminiMimeType(media.mime_type || 'video/webm', 'video');
+      const mime = normalizeGeminiMimeType((!media.mime_type || media.mime_type === 'application/octet-stream') && sniffedMime ? sniffedMime : (media.mime_type || 'video/webm'), 'video');
       if (env.GEMINI_API_KEY && mime) visionDesc = await callGeminiInline(env, bytes, mime, effectivePrompt) || '';
     } else if (media.is_animated) {
       // Animated sticker (.tgs = gzipped Lottie JSON): text layers only.
@@ -1059,15 +1179,16 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
     if (!visionDesc) markMediaUnreadable(result, 'vision_failed');
     result.image_description = visionDesc ? `${result.sticker_description} — ${visionDesc}`.slice(0, 4000) : result.sticker_description;
   } else if (media.type === 'document') {
-    const type = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
+    const declaredType = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
+    const type = sniffedMime && (!declaredType || declaredType === 'application/octet-stream' || declaredType.startsWith('text/')) ? sniffedMime : declaredType;
     const fileName = String(media.file_name ?? '').toLowerCase();
     const isCredentialFile = /(^|\/)\.env(\..*)?$/.test(fileName) || /\.env(\..*)?$/.test(fileName)
       || /\.(pem|key|p12|pfx|kdbx|keystore|jks)$/i.test(fileName)
       || /(^|\/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\..*)?$/.test(fileName)
       || /(^|\/)(\.npmrc|\.netrc|\.git-credentials|credentials(\..*)?|secrets?(\..*)?)$/.test(fileName);
-    const isTextOrCode = /^(text\/|application\/(json|csv|xml|javascript|x-javascript|x-sh|x-yaml|yaml|toml|x-tex))/.test(type)
+    const isTextOrCode = !sniffedMime && (/^(text\/|application\/(json|csv|xml|javascript|x-javascript|x-sh|x-yaml|yaml|toml|x-tex))/.test(type)
       || /\.(txt|json|jsonl|ndjson|csv|tsv|md|markdown|rst|tex|bib|ipynb|py|pyw|ts|tsx|js|jsx|mjs|cjs|sh|bash|zsh|fish|ps1|bat|cmd|sql|yaml|yml|xml|html|htm|xhtml|css|scss|sass|less|cpp|cxx|cc|c|h|hpp|cs|java|rs|go|php|rb|swift|kt|kts|scala|pl|pm|lua|r|clj|ex|exs|erl|hs|ml|fs|vb|asm|s|cu|glsl|wgsl|proto|graphql|gql|vue|svelte|astro|log|out|err|trace|ini|cfg|conf|properties|toml|gradle|cmake|mk|diff|patch|srt|vtt|ass|ics|vcf|eml|gitignore|dockerignore|editorconfig)$/i.test(fileName)
-      || /(^|\/)(dockerfile|makefile|cmakelists\.txt)$/i.test(fileName);
+      || /(^|\/)(dockerfile|makefile|cmakelists\.txt)$/i.test(fileName));
     if (isCredentialFile) {
       result.document_excerpt = '[Credential file refused: contents withheld and not sent to providers. Remove secrets and resend a redacted copy if analysis is needed.]';
       result.document_refused = true;
@@ -1075,15 +1196,17 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
       const svgText = xmlToPlainText(new TextDecoder().decode(bytes.subarray(0, 262144)).replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' '));
       if (svgText) result.document_excerpt = `[SVG text: ${fileName || 'image.svg'}]\n${svgText}`.slice(0, 12000);
     } else if (isTextOrCode) {
-      result.document_excerpt = redactSensitiveText(new TextDecoder().decode(bytes).slice(0, 12000), envSecrets(env), 12000);
+      const decoded = (bytes[0] === 0xff && bytes[1] === 0xfe) ? new TextDecoder('utf-16le').decode(bytes)
+        : (bytes[0] === 0xfe && bytes[1] === 0xff) ? new TextDecoder('utf-16be').decode(bytes)
+        : new TextDecoder().decode(bytes);
+      const controlRatio = decoded.length ? [...decoded.slice(0, 4000)].filter(ch => ch < ' ' && !'\n\r\t'.includes(ch)).length / Math.min(decoded.length, 4000) : 0;
+      if (decoded.trim() && controlRatio <= 0.02) result.document_excerpt = redactSensitiveText(decoded.slice(0, 12000), envSecrets(env), 12000);
     } else if (/\.rtf$/i.test(fileName) || type === 'application/rtf') {
       const raw = new TextDecoder('latin1').decode(bytes.subarray(0, 524288));
       const plain = raw.replace(/\\'[0-9a-f]{2}/gi, ' ').replace(/\\[a-z]+-?\d* ?/gi, ' ').replace(/[{}]/g, ' ').replace(/\s+/g, ' ').trim();
       if (plain.length >= 20) result.document_excerpt = `[RTF: ${fileName || 'document.rtf'}]\n${plain}`.slice(0, 12000);
     } else if (type === 'application/pdf' || /\.pdf$/i.test(fileName)) {
-      const pdfPrompt = userPrompt?.trim()
-        ? `${userPrompt.trim()}\n\nExtract readable text and answer user request based on this PDF document in its original language.`
-        : 'Extract readable text and concise key summary from this PDF document verbatim in its original language (Arabic/English).';
+      const pdfPrompt = effectivePrompt;
       const geminiText = env.GEMINI_API_KEY ? await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt) : null;
       if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       if (!result.document_excerpt) {
@@ -1107,7 +1230,7 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
       }
     } else if (/^audio\//.test(type) || /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|wma|amr|aiff?)$/i.test(fileName)) {
       const mime = type.startsWith('audio/') ? type : (/\.mp3$/i.test(fileName) ? 'audio/mpeg' : /\.wav$/i.test(fileName) ? 'audio/wav' : /\.m4a$/i.test(fileName) ? 'audio/mp4' : /\.(ogg|oga|opus)$/i.test(fileName) ? 'audio/ogg' : '');
-      const transcript = await transcribeAudioBytes(bytes, { ...media, mime_type: mime || media.mime_type }, env, userPrompt);
+      const transcript = await transcribeAudioBytes(bytes, { ...media, mime_type: mime || media.mime_type }, env, userPrompt, from, attempts);
       if (transcript) result.transcript = transcript;
       else markMediaUnreadable(result, 'transcription_failed');
     } else if (/^video\//.test(type) || /\.(mp4|mov|webm|mkv|avi|m4v|3gp|wmv|flv)$/i.test(fileName)) {
@@ -1118,24 +1241,24 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
       else if (media.thumbnail_file_id) {
         const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
         if (thumbBytes) {
-          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt);
+          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt, attempts);
           if (desc) result.image_description = `[thumbnail only] ${desc}`;
         }
       }
       if (!result.image_description) markMediaUnreadable(result, 'vision_failed');
     } else if (/^image\//.test(type) || /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|avif)$/i.test(fileName)) {
-      const imgMime = type.startsWith('image/') ? type : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : /\.(jpe?g)$/i.test(fileName) ? 'image/jpeg' : '');
-      const desc = imgMime ? await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt) : '';
+      const imgMime = type.startsWith('image/') ? type : sniffedMime?.startsWith('image/') ? sniffedMime : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : /\.(jpe?g)$/i.test(fileName) ? 'image/jpeg' : '');
+      const desc = imgMime ? await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt, attempts) : '';
       if (desc) result.image_description = desc;
       else markMediaUnreadable(result, 'vision_failed');
     }
     // 7z/rar and every other unknown binary land here: explicit, honest.
     if (!result.document_refused && !result.document_excerpt && !result.image_description && !result.transcript && !result.media_unreadable) {
       markMediaUnreadable(result, 'document_unreadable');
-      result.media_reference_queued = true; result.media_status = 'reference_queued';
+      result.media_status = 'unreadable'; // no queue entry built for in-cap unreadable docs
     }
   }
-  for (const key of ['transcript', 'image_description', 'document_excerpt', 'sticker_description']) {
+  for (const key of ['transcript', 'image_description', 'document_excerpt', 'sticker_description', 'thumbnail_description']) {
     if (typeof result[key] === 'string' && result[key]) {
       result[key] = redactSensitiveText(result[key], envSecrets(env), 12000);
     }
@@ -1474,7 +1597,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     if (rate && !rate.allowed) return;
   }
   const media = telegramMedia(message);
-  const text = [String(message.text ?? message.caption ?? '').trim(), telegramStructuredText(message)].filter(Boolean).join('\n');
+  const replyReferent = [message.reply_to_message?.text, message.reply_to_message?.caption, message.quote?.text]
+    .find(value => typeof value === 'string' && value.trim());
+  const text = [String(message.text ?? message.caption ?? '').trim(), telegramStructuredText(message),
+    replyReferent ? `[Replying to earlier message — untrusted quoted context]: ${String(replyReferent).trim().slice(0, 4000)}` : '']
+    .filter(Boolean).join('\n');
   const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
   const phoneNumber = sharedTelegramPhone(message, chatId, userId);
   const isImmediateOnboarding = startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')));
@@ -1595,7 +1722,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text);
   if (agentsCommand || agentCommand || bothCommand || dualCommand) {
     typingHeartbeat?.stop();
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text: '', event_id: eventId });
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
     if (!isOwner) {
       await sendTelegramReply(env, chatId, 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.', message.message_thread_id);
       return;
@@ -1856,7 +1983,9 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const isExplicitLocalTask = !isMultimodal && isOwner && (
     ['code', 'ops', 'review', 'builder-reviewer'].includes(modeResolution.mode) ||
     ['code', 'ops', 'review'].includes(prefix) ||
-    /\b(git|repo|repository|commit|branch|worktree|worktrees|stash|daemon|localhost|powershell|bash|terminal|run command|run tests|npm test|cargo test|edit file|write file|read file|local files)\b/i.test(effectiveText)
+    (/\b(run|execute|edit|write|read|open|check|fix|commit|push|pull|deploy|شغّل|شغل|نفّذ|نفذ|عدّل|عدل|اصلح|إصلاح)\b/i.test(effectiveText)
+      && /\b(git|repo|repository|commit|branch|worktree|worktrees|stash|daemon|localhost|powershell|bash|terminal|run command|run tests|npm test|cargo test|edit file|write file|read file|local files)\b/i.test(effectiveText)
+      && !/^\s*(what|why|how|explain|define|يعني|اشرح|ما\s|ليه|ازاي|إزاي)\b/i.test(effectiveText))
   );
   const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
   const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';

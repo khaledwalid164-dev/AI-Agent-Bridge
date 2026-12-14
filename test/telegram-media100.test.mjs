@@ -110,7 +110,7 @@ test('process: animated sticker TGS text, video sticker, unsupported doc referen
   const exe = await withFetch(impl(new Uint8Array([77, 90])), () => processTelegramMedia(
     { type: 'document', file_id: 'e1', file_name: 'setup.exe', mime_type: 'application/octet-stream', file_size: 2 }, env({}), null, {}));
   assert.deepEqual([exe.media_unreadable, exe.media_unreadable_reason, exe.media_reference_queued],
-    [true, 'document_unreadable', true]);
+    [true, 'document_unreadable', undefined]); // honest: no queue entry, no queued claim
   const rtf = await withFetch(impl(new TextEncoder().encode('{\\rtf1 Hello brave new World of documents\\par Second line here}')), () => processTelegramMedia(
     { type: 'document', file_id: 'r1', file_name: 'a.rtf', file_size: 20 }, env({}), null, {}));
   assert.match(rtf.document_excerpt, /Hello/);

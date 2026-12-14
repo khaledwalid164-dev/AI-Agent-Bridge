@@ -314,7 +314,8 @@ test('1-shot multimodal passes effectiveText and natural Arabic prompt directly 
     }), env, null);
 
     assert.equal(prompts.length, 2);
-    assert.ok(prompts[0].startsWith('Explain this architecture diagram in detail')); assert.match(prompts[0], /every visible number/);
+    assert.match(prompts[0], /Explain this architecture diagram in detail/); assert.match(prompts[0], /every visible number/);
+    assert.match(prompts[0], /verbatim in its original language/);
     assert.match(prompts[1], /every visible number/);
   } finally { globalThis.fetch = originalFetch; }
 });

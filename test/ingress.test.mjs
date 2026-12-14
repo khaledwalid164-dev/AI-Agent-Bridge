@@ -150,11 +150,11 @@ test('Telegram media downloads stay on Telegram, reject redirects, and attach tr
     assert.equal((await send({ message_id: 1, chat: { id: 1 }, from: { id: 1 }, voice: { file_id: 'voice' } }, 1)).status, 200);
     assert.equal((await send({ message_id: 2, chat: { id: 2 }, from: { id: 2 }, photo: [{ file_id: 'photo' }] }, 2)).status, 200);
     assert.equal((await send({ message_id: 3, chat: { id: 3 }, from: { id: 3 }, document: { file_id: 'doc', file_name: 'readme.md', mime_type: 'text/markdown' } }, 3)).status, 200);
-    assert.equal(dispatched[0].transcript, 'workers transcript');
-    assert.match(dispatched[0].task, /workers transcript/);
+    assert.equal(dispatched[0].transcript, 'spoken task'); // Groq Whisper first, Workers fallback
+    assert.match(dispatched[0].task, /spoken task/);
     assert.equal(dispatched[1].image_description, 'a small chart');
     assert.equal(dispatched[2].document_excerpt, 'ABCD');
-    assert.ok(downloaded.every(url => url.startsWith('https://api.telegram.org/')));
+    assert.ok(downloaded.every(url => url.startsWith('https://api.telegram.org/') || url.startsWith('https://api.groq.com/')));
     assert.ok(downloaded.every(url => !url.includes('fixture-token')));
   } finally { globalThis.fetch = originalFetch; }
 });

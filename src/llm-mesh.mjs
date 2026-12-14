@@ -209,32 +209,41 @@ export function assertMeshProviderUrl(rawUrl, expectedHost) {
 export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = false } = {}) {
   if (hasImages) return 'vision';
   const normalizedMode = String(mode || '').toLowerCase();
-  const sample = String(task || '');
-  if (normalizedMode === 'council' || /\b(?:prove|theorem|math|architecture|compare tradeoffs|deep analysis|design doc|reason)\b/i.test(sample)) {
+  const sample = String(task || '').replace(/ة/g, 'ه').replace(/[\u064b-\u0652]/g, '');
+  if (normalizedMode === 'council' || /\b(?:prove|theorem|math|architecture|compare tradeoffs|deep analysis|design doc|reason)\b/i.test(sample)
+    || /(برهن|نظريه|معادله|احسب\s+احتمال|احتمالات|رياضيات|تفاضل|تكامل|اشتقاق|حل\s+المساله|استنتج)/.test(sample)) {
     return 'reasoning';
   }
   if (normalizedMode === 'builder-reviewer' || /\b(?:code|refactor|bug|patch|typescript|javascript|python|sql|test|regex|function|class|stack trace)\b/i.test(sample)
-    || /(كود|برمج|دالة|خطأ\s*برمجي|صلّح|سكربت)/.test(sample)) {
+    || /(كود|برمج|داله|بايثون|خطأ\s*برمجي|صلّح|اصلاح|إصلاح|سكربت|بوت|مشكلة|خطأ|عطل|لا يعمل|مش شغال)/.test(sample)
+    || /\b(?:eshra7|sal7|code)\b/i.test(sample)) {
     return 'coding';
   }
   return 'high-volume';
 }
 
 export function classifyTaskRoute(task, media = null) {
-  const text = typeof task === 'object' && task !== null ? JSON.stringify(task) : String(task ?? '');
-  const hasMedia = Boolean(media) || /\b(image|photo|picture|audio|voice|video|screenshot|diagram)\b/i.test(text)
-    || /(صورة|صور|فيديو|صوت|تسجيل\s*صوتي|لقطة\s*شاشة)/.test(text);
+  const rawText = typeof task === 'object' && task !== null ? String(task.task ?? '') : String(task ?? '');
+  const text = rawText.replace(/ة/g, 'ه');
+  // Root fix: a text payload object is NOT media. Previously every
+  // Telegram text carried media:{type:'text'} and Boolean(media) forced
+  // multimodal/zai-first for all general chat, killing coding/research
+  // routing and the council. Mentioning a photo in text is not media.
+  const hasMedia = Boolean(media && ((media.type && !['text', 'attachment'].includes(String(media.type).toLowerCase())) || media.file_id));
   const mode = typeof task === 'object' && task ? task.mode : '';
+  const meshClass = classifyMeshTaskClass({ task: text, mode, hasImages: false });
+  const explicitResearch = /\b(research|investigate|sources|survey|literature|deep analysis)\b/i.test(text)
+    || /(ابحث|مصادر|مراجع|دراسات|أدبيات|دوّر\s+على|بحث\s+معمق)/.test(text);
   const taskClass = hasMedia ? 'multimodal'
     : /\b(council|debate|multiple agents|multi-agent)\b/i.test(`${mode} ${text}`)
       || /(مجلس\s+الوكلاء|مناظرة|وكيلين|يصوتوا)/.test(text) ? 'council'
-      : /\b(research|investigate|sources|compare|survey|multi[- ]step|deep analysis)\b/i.test(text)
-        || /(قارن|مصادر|ابحث|دوّر|أدبيات|منشور|دراسات|مراجع)/.test(text) ? 'research'
-        : classifyMeshTaskClass({ task: text, mode, hasImages: false }) === 'coding' ? 'coding' : 'fast';
-  const providers = taskClass === 'coding' ? ['zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'workers-ai']
-    : taskClass === 'research' || taskClass === 'council' ? ['cohere', 'zai', 'groq', 'ovhcloud', 'kilo', 'gemini', 'workers-ai']
-      : taskClass === 'multimodal' ? ['zai', 'gemini', 'workers-ai']
-        : ['groq', 'gemini', 'zai', 'ovhcloud', 'kilo', 'workers-ai'];
+      : meshClass === 'coding' ? 'coding'
+        : explicitResearch ? 'research'
+          : meshClass === 'reasoning' ? 'reasoning' : 'fast';
+  const providers = taskClass === 'coding' || taskClass === 'reasoning' ? ['gemini', 'zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'workers-ai']
+    : taskClass === 'research' || taskClass === 'council' ? ['gemini', 'cohere', 'zai', 'groq', 'ovhcloud', 'kilo', 'workers-ai']
+      : taskClass === 'multimodal' ? ['gemini', 'zai', 'workers-ai']
+        : /[\u0600-\u06ff]/u.test(text) ? ['gemini', 'zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'workers-ai'] : ['groq', 'gemini', 'zai', 'ovhcloud', 'kilo', 'workers-ai'];
   return { taskClass, preferMultiAgent: taskClass === 'council' || taskClass === 'research', maxTimeoutMs: taskClass === 'fast' ? 9000 : 22000, providers };
 }
 
@@ -255,8 +264,8 @@ export function buildCacheStablePrompt({ staticSystem = '', coreMemory = '', ret
 export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFetch } = {}) {
   if (typeof env.OPENALEX_API_KEY !== 'string' || !env.OPENALEX_API_KEY.trim()) return '';
   const search = typeof query === 'string' ? query.trim() : '';
-  if (!search || !(/\b(research|academic|study|studies|paper|papers|scientific|evidence|source|sources|citation|citations|factual|fact-check|literature|scholar|journal|theory|history|statistics|what|who|when|where|which|define|explain|how many|how much)\b/i.test(search)
-    || /(ابحث|بحث|مصادر|دراسات|أدبيات|منشور|مراجع|قارن|اشرح|ما\s+معنى)/.test(search))) return '';
+  if (!search || !(/\b(research|academic|study|studies|paper|papers|scientific|evidence|source|sources|citation|citations|factual|fact-check|literature|scholar|journal|theory|history|statistics|citation|doi)\b/i.test(search)
+    || /(ابحث|مصادر|دراسات|أدبيات|منشور|مراجع)/.test(search))) return '';
   try {
     const url = new URL(assertMeshProviderUrl('https://api.openalex.org/works', 'api.openalex.org'));
     url.searchParams.set('search', search.slice(0, 500));

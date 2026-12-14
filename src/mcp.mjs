@@ -272,6 +272,8 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           idempotency_key: key,
           mode: decision?.mode || 'router',
           target_agent: targetAgent,
+          source: claimed.source ?? claimedPayload?.source ?? decision?.source ?? null,
+          reply_target: replyTargetForContext || null,
           fallback,
           untrusted_source: Boolean(decision?.untrusted_source), // N148 propagate
           task,

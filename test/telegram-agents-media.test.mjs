@@ -327,9 +327,9 @@ test('media: MIME passthrough truthful — png stays png, heic skipped not misla
   const bytes = new Uint8Array([1, 2]);
   const geminiCalls = []; const zaiCalls = [];
   const env = mediaEnv({ GEMINI_API_KEY: 'fixture', ZAI_API_KEY: 'fixture' });
-  const png = await withFetch(mediaFetch(bytes, { geminiText: 'png desc', geminiCalls, zaiCalls }),
+  const png = await withFetch(mediaFetch(bytes, { geminiText: 'PNG diagram: total 42.50 USD, label Billing, date 2026-12-20.', geminiCalls, zaiCalls }),
     () => processTelegramMedia({ type: 'document', file_id: 'd1', file_size: 2, mime_type: 'image/png', file_name: 'x.png' }, env, null, {}));
-  assert.equal(png.image_description, 'png desc');
+  assert.match(png.image_description, /42\.50/);
   assert.equal(geminiCalls[0].contents[0].parts[1].inlineData.mimeType, 'image/png');
   const heic = await withFetch(mediaFetch(bytes, { geminiText: 'lie', geminiCalls, zaiCalls }),
     () => processTelegramMedia({ type: 'document', file_id: 'd2', file_size: 2, mime_type: 'image/heic', file_name: 'x.heic' }, env, null, {}));
