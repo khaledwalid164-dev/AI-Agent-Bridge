@@ -613,7 +613,7 @@ function signatureMismatch(text, expectedAgent) {
 
 // ---- Main entry ----------------------------------------------------------
 
-export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = null, expectedAgent = null } = {}) {
+export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = null, expectedAgent = null, requireStructured = false } = {}) {
   // Cloud fallbacks wrap provider output for provenance. Classification must
   // see the provider payload too; a prefix must never turn a rejected
   // review into success.
@@ -625,7 +625,7 @@ export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = 
   // the output a structured claim — malformed/failed/unknown verdicts
   // fail closed here. A valid succeeded verdict falls through
   // to the full scan below (gate only adds rejections, never approval).
-  const structuredGate = structuredVerdictGate(text, { mode, expectedJobId, expectedAgent });
+  const structuredGate = structuredVerdictGate(text, { mode, expectedJobId, expectedAgent, requireStructured });
   if (structuredGate && structuredGate !== 'structured_ok') {
     return { invalid: true, reason: structuredGate };
   }

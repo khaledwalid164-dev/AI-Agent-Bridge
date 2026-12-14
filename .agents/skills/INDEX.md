@@ -16,3 +16,25 @@ Precedence: task-specific skill > general skill > AGENTS.md defaults. Conflictin
 - security-audit-skill — .agents/skills/security-audit-skill/SKILL.md
 - workers-best-practices — .agents/skills/workers-best-practices/SKILL.md
 - wrangler — .agents/skills/wrangler/SKILL.md
+
+## Size budget (measured 2026-12-14, enforced by test/skills-budget.test.mjs)
+
+| Skill | Files | Bytes |
+|---|---:|---:|
+| ai-agent-bridge-live | 1 | 6268 |
+| cantera | 5 | 23081 |
+| caveman | 2 | 7708 |
+| coolprop-db | 5 | 50937 |
+| database-lookup | 87 | 399890 |
+| design-doc-mermaid | 26 | 321593 |
+| differential-review | 8 | 35307 |
+| literature-review | 14 | 128941 |
+| mcp-server-review | 2 | 2355 |
+| pycalphad | 6 | 30546 |
+| scientific-visualization | 20 | 201574 |
+| security-audit-skill | 21 | 314717 |
+| workers-best-practices | 5 | 33745 |
+| wrangler | 2 | 14594 |
+| **Total** | **204** | **1571256** |
+
+Budget ceilings: total <= 1750000 bytes and <= 220 files; per-skill <= 450000 bytes. Growth beyond a ceiling fails CI; pruning remains an owner decision (no automatic deletion).

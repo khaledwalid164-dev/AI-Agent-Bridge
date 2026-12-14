@@ -18,9 +18,9 @@
 11. **Continuous Bidirectional Live Sync:** Keep `agent-live-sync.mjs` (`session-start` + `pre-tool` `[LIVE-CHAT-DELTA]` + Edge `/chat/sync`), `cross-session-sync.mjs`, `Muse`, and `Instinct` (Outlook; Gmail checks suspended by Khaled 2026-12-12 until he re-enables them, and the Gmail reply leg is not live-proven) synchronized in real time across Codex, Antigravity, DSH, Claude Code, and Goose.
 12. **Auto-Document, Broadcast & Encrypted Backup:** On every shipped milestone, subject to owner approval for external sends (Slack/Notion/Linear/GitHub posts follow the owner's standing coordination orders; anything beyond them needs his explicit approval), run `node scripts/broadcast-milestone.mjs` (updating `.agents/PROJECT_MEMORY.md`, `docs/SYSTEM_AUDIT_HISTORY.md`, `LIVE_CHAT.md`, Edge `/chat/sync`, GitHub, Slack, Notion, Linear) and `scripts/backup-bridge-state.ps1` (`E:\AI-Workspace\backups\AI-Agent-Bridge\`).
 
-## Current state (2026-12-12 evening — verify in docs/CLAIMS.md + docs/khaled-actions.md)
+## Current state (2026-12-14 — verify in docs/CLAIMS.md + docs/khaled-actions.md)
 - Deployed pin `014b835` (Version `49095077-704a-4e60-8e25-b386f163c9ae`); `main` ahead, main-only until re-pinned second deploy. DO quota reset 2026-12-13 02:00 EET; DOT-3/live verification + Notion Resume (PAUSED) only after reset + endpoint proof.
-- Branch protection NOT enabled; aggregate `ci` patch on Issue #162 comment 7655918619; required `ci`+`evals`+`guardian`, 0 approvals, only after green. B4 open (ceiling 99); `MUSE_ENABLED` default-off; OpenClaw needs `OPENCLAW_API_TOKEN` post-deploy; Gmail checks suspended until Khaled re-enables.
+- PR #165 merged `0a99960` 2026-12-14 (documented owner admin-merge); aggregate `ci` + `merge_group` on main, CI green incl. aggregate `ci` at `a27fad8` (49209896832/…893/…741); protection read-back owed, not claimed. Required `ci`+`evals`+`guardian`, 0 approvals. B4 open (ceiling 99); `MUSE_ENABLED` and `REQUIRE_STRUCTURED_VERDICT` default-off; OpenClaw needs `OPENCLAW_API_TOKEN` post-deploy; Gmail checks suspended until Khaled re-enables; DOT-3 UNVERIFIED, Notion Resume HOLD.
 
 ## Exact Verification Commands (Run Before Any Completion Claim)
 - Unit & integration tests: `node --test`

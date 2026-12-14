@@ -92,6 +92,11 @@ test('CLAIMS sweep: current wave counts pinned, stale 811/800 gone', () => {
     assert.doesNotMatch(doc, /PR #165 still open/, p);
     assert.doesNotMatch(doc, /aggregate `ci` PR-only\)/, p);
     assert.doesNotMatch(doc, /Current `main` is `31f4f3a`/, p);
+    // Wave a27fad8 honesty: exact SHA + suite + aggregate-ci run IDs.
+    assert.match(doc, /a27fad8/, p);
+    assert.match(doc, /1027\/1016\/0\/11/, p);
+    assert.match(doc, /49209896832/, p);
+    assert.doesNotMatch(doc, /Current `main` is `0a99960`/, p);
   }
   // Production honesty must survive every docs refresh.
   assert.match(claims, /014b835/);

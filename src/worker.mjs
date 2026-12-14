@@ -27,7 +27,7 @@ import { resolveDispatchTrace } from './trace-context.mjs';
 import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass } from './admission.mjs';
 import { computeSloBudget } from './slo-budget.mjs';
 import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubject, isValidSubjectPattern, subjectMatches, DEFAULT_MAX_DELIVER } from './subject-router.mjs';
-import { AUDIT_CHAIN_GENESIS, auditEntryHash, deriveBridgeHealth, verifyAuditChain } from './resilience.mjs';
+import { AUDIT_CHAIN_GENESIS, AUDIT_CHECKPOINTS_DDL, auditEntryHash, checkpointAuditPrune, deriveBridgeHealth, latestAuditCheckpoint, listAuditCheckpoints, verifyAuditChain, verifyAuditCheckpoints } from './resilience.mjs';
 import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
 import { FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_SQL } from './false-success-trigger.mjs';
@@ -57,7 +57,8 @@ const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSe
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Bump when constructor DDL below changes; warm reconstructions then
 // skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
-const CTOR_SCHEMA_STAMP = 'ctor-schema-v1-20261214';
+const CTOR_SCHEMA_STAMP = 'ctor-schema-v2-20261214';
+const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
 const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
@@ -200,13 +201,13 @@ function classifyJobFailure({ error = '', error_details = null, output = '', ter
 // Pre-commit false-success gate. The shared structured classifier
 // (src/output-classifier.mjs, N131/N132) is the single authority for every
 // layer; no worker-only shape list to drift from cloud/daemon/router.
-export function verifyPreCommitJobOutcome(output, { mode = null, expectedAgent = null, expectedJobId = null } = {}) {
+export function verifyPreCommitJobOutcome(output, { mode = null, expectedAgent = null, expectedJobId = null, requireStructured = false, env = null } = {}) {
   // Unified verdict gate lives in src/verdict.mjs via the classifier:
   // verdict_version:1 marker gate + privileged unmarked-shape gate.
   // The SQL trigger stays a backstop for the classifier table; it
   // cannot parse verdict envelopes, so this JS gate is the authority
   // for that class (no SQL parity surface for envelopes).
-  return detectFalseSuccessOutput(output, { mode, expectedAgent, expectedJobId });
+  return detectFalseSuccessOutput(output, { mode, expectedAgent, expectedJobId, requireStructured: requireStructured === true || env?.REQUIRE_STRUCTURED_VERDICT === '1' });
 }
 
 // Audit detail bound: redact like the OAuth path (the bridge path
@@ -780,6 +781,7 @@ export class BridgeState extends OAuthState {
     const auditCols = this.ctx.storage.sql.exec('PRAGMA table_info(audit_events)').toArray();
     if (!auditCols.some(c => c.name === 'prev_hash')) this.ctx.storage.sql.exec('ALTER TABLE audit_events ADD COLUMN prev_hash TEXT');
     if (!auditCols.some(c => c.name === 'entry_hash')) this.ctx.storage.sql.exec('ALTER TABLE audit_events ADD COLUMN entry_hash TEXT');
+    this.ctx.storage.sql.exec(AUDIT_CHECKPOINTS_DDL);
     // Circuit-breaker streak for provider_health (escalating mesh
     // cooldown); cumulative success/error counts cannot express it.
     const providerHealthCols = this.ctx.storage.sql.exec('PRAGMA table_info(provider_health)').toArray();
@@ -1731,6 +1733,9 @@ export class BridgeState extends OAuthState {
     return delivered;
   }
 
+  checkpointAuditPrune(rows, now) { return checkpointAuditPrune(this.ctx.storage.sql, rows, now, MAX_AUDIT_CHECKPOINTS); }
+  latestAuditCheckpoint() { return latestAuditCheckpoint(this.ctx.storage.sql); }
+
   recordHopTelemetry(jobId, event, { agent = 'auto', status = 'ok', latencyMs = null, source = 'bridge', extra = null } = {}, now = Date.now()) {
     const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }, this.sensitiveValues ?? []);
     if (this._auditRowCount == null) {
@@ -1774,6 +1779,7 @@ export class BridgeState extends OAuthState {
     }
     const excess = this._auditRowCount - MAX_AUDIT_ROWS;
     if (excess > 0) {
+      this.checkpointAuditPrune(this.ctx.storage.sql.exec('SELECT seq, entry_hash FROM audit_events ORDER BY seq ASC LIMIT ?', excess).toArray(), now);
       // Indexed PK B-tree head-trim keeps the rolling window exact without per-insert OFFSET scans.
       const deleted = this.ctx.storage.sql.exec(
         'DELETE FROM audit_events WHERE seq IN (SELECT seq FROM audit_events ORDER BY seq ASC LIMIT ?)',
@@ -2670,6 +2676,7 @@ export class BridgeState extends OAuthState {
       chain: {
         head_hash: this._auditChainHead ?? audits[0]?.entry_hash ?? null,
         genesis: AUDIT_CHAIN_GENESIS,
+        checkpoint: this.latestAuditCheckpoint(),
       },
     };
   }
@@ -2683,7 +2690,11 @@ export class BridgeState extends OAuthState {
       'SELECT seq, event_type, source, detail, recorded_at, prev_hash, entry_hash FROM audit_events ORDER BY seq ASC LIMIT ?',
       MAX_AUDIT_ROWS,
     ).toArray();
-    return { ...verifyAuditChain(rows), retained: rows.length, retained_limit: MAX_AUDIT_ROWS };
+    const checkpoints = listAuditCheckpoints(this.ctx.storage.sql, MAX_AUDIT_CHECKPOINTS);
+    const checkpointResult = verifyAuditCheckpoints(checkpoints);
+    const latest = checkpoints[checkpoints.length - 1] ?? null;
+    if (!checkpointResult.ok) return { ok: false, checked: 0, legacy_prefix: 0, anchored: Boolean(latest), first_bad_seq: checkpointResult.first_bad_seq, reason: checkpointResult.reason, retained: rows.length, retained_limit: MAX_AUDIT_ROWS, checkpoint: latest, checkpoints_checked: checkpointResult.checked };
+    return { ...verifyAuditChain(rows, { checkpoint: latest }), retained: rows.length, retained_limit: MAX_AUDIT_ROWS, checkpoint: latest, checkpoints_checked: checkpointResult.checked };
   }
 
   claimNextJob(options = {}) {
@@ -2812,7 +2823,7 @@ export class BridgeState extends OAuthState {
           }, now);
           return { updated: false, invalid_success: true, reason: 'non_zero_exit_code' };
         }
-        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider, expectedJobId: key });
+        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider, expectedJobId: key, env: this.env });
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {
@@ -3137,7 +3148,7 @@ export class BridgeState extends OAuthState {
       const storedDecision = safeJsonParse(row.decision_json, {});
       const storedTask = typeof storedPayload?.task === 'string' ? storedPayload.task : (typeof storedPayload?.text === 'string' ? storedPayload.text : null);
       if (ok) {
-        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider, expectedJobId: key });
+        const falseSuccess = verifyPreCommitJobOutcome(output, { mode: storedDecision?.mode, expectedAgent: provider, expectedJobId: key, env: this.env });
         if (error || !provider || falseSuccess.invalid) {
           const reason = falseSuccess.reason || (error ? 'error_present' : !provider ? 'provider_missing' : 'invalid_success');
           this.recordHopTelemetry(key, 'invalid_success', {
@@ -3716,6 +3727,8 @@ export class BridgeState extends OAuthState {
       // bounded reverse-PK walk of at most MAX_AUDIT_ROWS entries.
       // Equivalent: seq is unique, newest MAX_AUDIT_ROWS survive;
       // with fewer rows the subquery is NULL and nothing deletes.
+      const auditFloor = this.ctx.storage.sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', MAX_AUDIT_ROWS - 1).toArray()[0]?.seq;
+      if (auditFloor != null) this.checkpointAuditPrune(this.ctx.storage.sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC', auditFloor).toArray(), now);
       const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq < (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?)', MAX_AUDIT_ROWS - 1).rowsWritten;
       // N146 retention for previously unbounded tables.
       for (const [table, col] of [['telegram_user_events','created_at'],['sent_digests','sent_at'],['proactive_recommendations','created_at'],['conversation_turns','created_at']]) {

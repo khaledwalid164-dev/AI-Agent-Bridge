@@ -94,7 +94,39 @@ export function auditEntryHash({ prevHash, eventType, source, detail, recordedAt
 // (its predecessor was pruned): its own entry_hash is still recomputed,
 // and every later row must link exactly, so edits, deletions, and
 // reordering inside the retained window are detected.
-export function verifyAuditChain(rows) {
+export function auditCheckpointHash({ prevCheckpointHash, lastPrunedSeq, lastPrunedEntryHash, prunedCount, recordedAt }) {
+  return sha256HexSync([
+    String(prevCheckpointHash || AUDIT_CHAIN_GENESIS),
+    String(lastPrunedSeq ?? ''),
+    String(lastPrunedEntryHash || ''),
+    String(prunedCount ?? ''),
+    String(recordedAt ?? ''),
+  ].join('\n'));
+}
+
+export function verifyAuditCheckpoints(checkpoints) {
+  const list = Array.isArray(checkpoints) ? checkpoints : [];
+  let prev = null;
+  for (const cp of list) {
+    if (prev && cp.prev_checkpoint_hash !== prev.checkpoint_hash) {
+      return { ok: false, checked: list.indexOf(cp), reason: 'checkpoint_chain_mismatch', first_bad_seq: cp.last_pruned_seq ?? null };
+    }
+    const recomputed = auditCheckpointHash({
+      prevCheckpointHash: cp.prev_checkpoint_hash,
+      lastPrunedSeq: cp.last_pruned_seq,
+      lastPrunedEntryHash: cp.last_pruned_entry_hash,
+      prunedCount: cp.pruned_count,
+      recordedAt: cp.recorded_at,
+    });
+    if (recomputed !== cp.checkpoint_hash) {
+      return { ok: false, checked: list.indexOf(cp), reason: 'checkpoint_hash_mismatch', first_bad_seq: cp.last_pruned_seq ?? null };
+    }
+    prev = cp;
+  }
+  return { ok: true, checked: list.length, reason: null, latest: prev };
+}
+
+export function verifyAuditChain(rows, { checkpoint = null } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   let legacyPrefix = 0;
   let checked = 0;
@@ -116,6 +148,16 @@ export function verifyAuditChain(rows) {
     }
     if (prevEntryHash === null) {
       anchored = row.prev_hash !== AUDIT_CHAIN_GENESIS;
+      // Archive-before-prune anchor: when a checkpoint exists and the
+      // retained window starts after it, the first retained row must
+      // link to the last pruned entry. If the window still contains
+      // the checkpointed row (crash between checkpoint and delete),
+      // the checkpoint is pending, not tamper evidence.
+      if (checkpoint?.last_pruned_entry_hash
+        && Number(checkpoint.last_pruned_seq) < seq
+        && row.prev_hash !== checkpoint.last_pruned_entry_hash) {
+        return { ok: false, checked, legacy_prefix: legacyPrefix, anchored, first_bad_seq: seq, reason: 'checkpoint_anchor_mismatch' };
+      }
     } else if (row.prev_hash !== prevEntryHash) {
       return { ok: false, checked, legacy_prefix: legacyPrefix, anchored, first_bad_seq: seq, reason: 'prev_hash_mismatch' };
     }
@@ -204,4 +246,67 @@ export function deriveBridgeHealth({ controlMode = null, daemonsConnected = 0, j
       : reasons.length > 0 ? 'degraded'
         : 'ok';
   return { state, degraded: reasons.length > 0, reasons };
+}
+
+// ---- Audit archive-before-prune checkpoints ---------------------------
+// Written synchronously BEFORE each audit DELETE (same execution unit /
+// caller's transactionSync; pruneExpired always runs in one).
+// UNIQUE(last_pruned_seq) makes a crash between checkpoint and delete
+// idempotent; verifyAuditChain treats a checkpoint whose row is still
+// retained as pending. Detects pruned-prefix tampering and retained-
+// head deletion; pruned rows are NOT recoverable ($0, no archive).
+export const AUDIT_CHECKPOINTS_DDL = `CREATE TABLE IF NOT EXISTS audit_checkpoints (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  last_pruned_seq INTEGER NOT NULL UNIQUE,
+  last_pruned_entry_hash TEXT,
+  pruned_count INTEGER NOT NULL,
+  prev_checkpoint_hash TEXT,
+  checkpoint_hash TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+)`;
+
+export function ensureAuditCheckpoints(sql) {
+  sql.exec(AUDIT_CHECKPOINTS_DDL);
+}
+
+export function checkpointAuditPrune(sql, prunedRows, now = Date.now(), maxCheckpoints = 100) {
+  const rows = (Array.isArray(prunedRows) ? prunedRows : [])
+    .filter(r => r && Number.isFinite(Number(r.seq)));
+  if (!rows.length) return null;
+  ensureAuditCheckpoints(sql);
+  const last = rows[rows.length - 1];
+  const prev = sql.exec(
+    'SELECT checkpoint_hash FROM audit_checkpoints ORDER BY id DESC LIMIT 1',
+  ).toArray()[0]?.checkpoint_hash ?? AUDIT_CHAIN_GENESIS;
+  const checkpointHash = auditCheckpointHash({
+    prevCheckpointHash: prev,
+    lastPrunedSeq: Number(last.seq),
+    lastPrunedEntryHash: last.entry_hash ?? null,
+    prunedCount: rows.length,
+    recordedAt: now,
+  });
+  sql.exec(
+    'INSERT OR IGNORE INTO audit_checkpoints (last_pruned_seq, last_pruned_entry_hash, pruned_count, prev_checkpoint_hash, checkpoint_hash, recorded_at) VALUES (?, ?, ?, ?, ?, ?)',
+    Number(last.seq), last.entry_hash ?? null, rows.length, prev, checkpointHash, now,
+  );
+  sql.exec(
+    'DELETE FROM audit_checkpoints WHERE id IN (SELECT id FROM audit_checkpoints ORDER BY id ASC LIMIT MAX(0, (SELECT COUNT(*) FROM audit_checkpoints) - ?))',
+    maxCheckpoints,
+  );
+  return checkpointHash;
+}
+
+export function latestAuditCheckpoint(sql) {
+  ensureAuditCheckpoints(sql);
+  return sql.exec(
+    'SELECT id, last_pruned_seq, last_pruned_entry_hash, pruned_count, prev_checkpoint_hash, checkpoint_hash, recorded_at FROM audit_checkpoints ORDER BY id DESC LIMIT 1',
+  ).toArray()[0] ?? null;
+}
+
+export function listAuditCheckpoints(sql, limit = 100) {
+  ensureAuditCheckpoints(sql);
+  return sql.exec(
+    'SELECT id, last_pruned_seq, last_pruned_entry_hash, pruned_count, prev_checkpoint_hash, checkpoint_hash, recorded_at FROM audit_checkpoints ORDER BY id ASC LIMIT ?',
+    limit,
+  ).toArray();
 }

@@ -236,8 +236,14 @@ function privilegedUnmarkedVerdictGate(output, mode) {
 // decides); otherwise a failure reason string, or 'structured_ok' when
 // a valid succeeded verdict is present (legacy scan still runs
 // on top — this gate only ever adds rejections, never approvals).
-export function structuredVerdictGate(output, { mode = null, expectedJobId = null, expectedAgent = null } = {}) {
+export const REQUIRE_STRUCTURED_VERDICT_ENV = 'REQUIRE_STRUCTURED_VERDICT';
+export function isStructuredVerdictRequired(env) {
+  return Boolean(env) && typeof env === 'object' && env[REQUIRE_STRUCTURED_VERDICT_ENV] === '1';
+}
+
+export function structuredVerdictGate(output, { mode = null, expectedJobId = null, expectedAgent = null, requireStructured = false } = {}) {
   const parsed = parseStructuredVerdict(output);
+  if (parsed.kind === 'absent' && requireStructured === true) return 'structured_verdict_required';
   if (parsed.kind === 'malformed') return 'structured_verdict_invalid';
   if (parsed.kind === 'structured') {
     // SPEC-1 I7: a verdict replayed for another job/agent is never a

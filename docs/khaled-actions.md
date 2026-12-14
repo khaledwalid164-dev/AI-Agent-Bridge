@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `0a99960` (PR #165 merged 2026-12-14, documented owner admin-merge; aggregate `ci` + `merge_group` on main; suite 1023/1012/0/11 historical at `31f4f3a`, CI runs 49180001146/49180001083/49180001104) and is NOT deployed; production remains pin `014b835`, DOT-3 UNVERIFIED, Notion Resume HOLD. Branch protection read-back still owed; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
+> Current `main` wave base is `a27fad8` (PR #165 merged `0a99960` 2026-12-14, documented owner admin-merge; aggregate `ci` + `merge_group` on main; suite 1027/1016/0/11 at `a27fad8`, CI incl. aggregate `ci` runs 49209896832/49209896893/49209896741; historical suite 1023/1012/0/11 at `31f4f3a`, CI runs 49180001146/49180001083/49180001104) and is NOT deployed; production remains pin `014b835`, DOT-3 UNVERIFIED, Notion Resume HOLD. Branch protection read-back still owed; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
 
 Quota reset 2026-12-13 02:00 EET has passed and production on pin `014b835` recovered (RUNNING; numeric DOT-3 still UNVERIFIED, Notion Resume still HOLD until endpoint proof). Poll as little as possible — every poll can burn rows-read.
 
@@ -333,7 +333,7 @@ DOT-3 counters T+0/T+5/T+20/T+60 (rows read, rows written): … / … / … / �
 ### Sources used for this draft
 
 - Repo clone `quota-investigation/repo` @ `e548730` (read-only):
-  `docs/ci-aggregate-gate.md` (historical, deleted after PR #165 merged `0a99960`),
+  `docs/ci-aggregate-gate.md` (historical DONE stub after PR #165 merged `0a99960`),
   `DEPLOYMENT.md`, `wrangler.jsonc` (Worker name `ai-agent-bridge`),
   `package.json` (Node ≥24, wrangler devDependency).
 - `docs/roadmap-to-100.md` was **not in this clone** (clone predates it;
