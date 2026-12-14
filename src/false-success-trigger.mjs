@@ -7,8 +7,8 @@
 //
 // Source shrink (root0919-b): the SQL below is GENERATED from compact
 // pattern tables, but the generated string is byte-identical to the
-// previous hand-written literal (sha256 00b968d66e79ec1efbcbd6a790fb3ada50599c64f9f5b9c3f493ac779e2f364a,
-// length 140310 (expand-2203 parity clauses added); pinned by test/root0919-b-trigger-helpers.test.mjs).
+// previous hand-written literal (sha256 ff88d8a1cdba00593f0b87ac66e41fba0ed2ba9060f931cc34555714013dc189,
+// length 143120 (expand-2225 parity clauses added); pinned by test/root0919-b-trigger-helpers.test.mjs).
 // Runtime SQL, trigger semantics and recreation marker are unchanged:
 // no clause was added, removed, reordered or rewritten, so classifier
 // parity cannot drift from this change. To change a clause, edit the
@@ -22,7 +22,7 @@ const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
 const rLike = pat(R, 'LIKE');
 const rGlob = pat(R, 'GLOB');
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'something went wrong'; // expand-2203 rotated: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'compilation failed'; // expand-2225 rotated: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -447,6 +447,18 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        OR (${U} LIKE '%status,message%' AND ${U} LIKE '%failed,%')`,
   ...rGlob(["*const * = {success: false*", "*let * = {success: false*",
     "*var * = {success: false*"]),
+  `        -- Expand-2225 parity (compilation failed marker): whole-`,
+  `        -- output failure statements + named error_code / HTTP code`,
+  `        -- envelopes. Anchored to trimmed unwrapped text where the`,
+  `        -- classifier is whole-output-only.`,
+  `        OR TRIM(${U}) IN ('compilation failed','compilation failed.','authentication failed','authentication failed.','authorization failed','authorization failed.','login failed','login failed.','connection failed','connection failed.','validation failed','validation failed.','permission denied','permission denied.','access denied','access denied.','unauthorized','unauthorized.','connection refused','connection refused.','request timed out','request timed out.','timed out','timed out.','timeout expired','timeout expired.')`,
+  `        OR (TRIM(${U}) LIKE 'unhandled exception%' AND LENGTH(TRIM(${U})) <= 100)`,
+  `        OR (TRIM(${U}) GLOB 'http [45][0-9][0-9]*' AND LENGTH(TRIM(${U})) <= 80)`,
+  `        OR (TRIM(${U}) GLOB '[45][0-9][0-9] *' AND LENGTH(TRIM(${U})) <= 60)`,
+  `        OR (TRIM(${U}) GLOB 'fail */*' AND LENGTH(TRIM(${U})) <= 120)`,
+  `        OR (TRIM(${U}) LIKE 'fail: %' AND LENGTH(TRIM(${U})) <= 120)`,
+  `        OR ${T}LOWER(key) IN ('error_code','errorcode') AND type = 'text' AND TRIM(value) <> '' AND LOWER(TRIM(value)) NOT IN ('none','null','nil','n/a','0','ok','success','passed'))`,
+  `        OR ${T}key = 'code' AND ((type IN ('integer','real') AND value >= 400 AND value <= 599) OR (type = 'text' AND TRIM(value) GLOB '[45][0-9][0-9]')))`, 
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,

@@ -117,6 +117,11 @@ export function xmlToPlainText(xml) {
   const cleaned = xml
     .replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/gi, ' ')
     .replace(/<w:(?:delText|instrText)\b[^>]*>[\s\S]*?<\/w:(?:delText|instrText)>/gi, ' ')
+    // Expand-2225: mc:Fallback duplicates the mc:Choice content
+    // (text boxes/shapes read twice); hidden runs (w:vanish /
+    // w:webHidden) are not visible document text.
+    .replace(/<mc:Fallback\b[^>]*>[\s\S]*?<\/mc:Fallback>/gi, ' ')
+    .replace(/<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?<w:(?:vanish|webHidden)\b[^>]*\/>[\s\S]*?<\/w:r>/gi, ' ')
     .replace(/<w:tab\b[^>]*\/>/gi, '\t')
     .replace(/<w:br\b[^>]*\/>/gi, '\n')
     .replace(/<a:br\b[^>]*\/>/gi, '\n');
@@ -208,7 +213,9 @@ async function extractXlsxText(entries, fileName) {
       }
     }
     for (const m of wbXml.matchAll(/<sheet\b[^>]*>/gi)) {
-      const name = xmlAttr(m[0], 'name') ?? `Sheet${sheets.length + 1}`;
+      const rawName = xmlAttr(m[0], 'name') ?? `Sheet${sheets.length + 1}`;
+      const sheetState = xmlAttr(m[0], 'state');
+      const name = sheetState && sheetState !== 'visible' ? `${rawName} (hidden)` : rawName; // expand-2225 honesty
       const rid = xmlAttr(m[0], 'r:id');
       const target = rid ? rels.get(rid) : null;
       const entry = (target && byName.get(`xl/${target}`)) || sheetEntries[sheets.length];
@@ -226,16 +233,37 @@ async function extractXlsxText(entries, fileName) {
   for (const { name, entry } of sheets) {
     const { text: xml, truncated } = await readZipEntryText(entry);
     truncatedAny ||= truncated;
-    for (const rowM of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gi)) {
+    const sharedFormulas = new Map(); // expand-2225 si -> master formula text
+    let rowIndex = 0;
+    for (const rowM of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>/gi)) {
+      rowIndex += 1;
+      const rowNum = Number(xmlAttr(rowM[1], 'r')) || rowIndex;
       const cells = [];
-      for (const cM of rowM[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/gi)) {
+      let colIndex = 0;
+      for (const cM of rowM[2].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/gi)) {
+        colIndex += 1;
         if (cellCount >= MAX_CELLS) break;
         const attrs = cM[1] ?? cM[3] ?? '';
         const inner = cM[2] ?? '';
-        const ref = xmlAttr(attrs, 'r') ?? '';
+        // Expand-2225: cells without r= get a synthesized A1 ref
+        // from row/column position instead of "Sheet!=value".
+        let ref = xmlAttr(attrs, 'r') ?? '';
+        if (!ref) {
+          let col = colIndex; let letters = '';
+          while (col > 0) { const rem = (col - 1) % 26; letters = String.fromCharCode(65 + rem) + letters; col = Math.floor((col - 1) / 26); }
+          ref = `${letters}${rowNum}`;
+        }
         const type = xmlAttr(attrs, 't');
         const v = inner.match(/<v>([\s\S]*?)<\/v>/i)?.[1];
-        const formula = inner.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/i)?.[1];
+        const fTag = inner.match(/<f\b([^>]*)>([\s\S]*?)<\/f>|<f\b([^>]*)\/>/i);
+        let formula = fTag ? (fTag[2] ?? '') : null;
+        if (fTag) {
+          const fAttrs = fTag[1] ?? fTag[3] ?? '';
+          const si = xmlAttr(fAttrs, 'si');
+          if (formula && si != null) sharedFormulas.set(si, formula);
+          else if (!formula && si != null && sharedFormulas.has(si)) formula = sharedFormulas.get(si);
+          else if (!formula && si != null) formula = 'shared-formula';
+        }
         let value = null;
         if (type === 's' && v != null) value = shared[Number(v)] ?? '';
         else if (type === 'inlineStr') value = xmlRunText(inner);

@@ -55,8 +55,13 @@ export const INGRESS_LANES = Object.freeze([
 ]);
 
 export function laneFor(entity) {
-  return ECOSYSTEM_LANES.find((l) => l.entity === entity)
-    ?? MESH_PROVIDER_LANES.find((l) => l.entity === entity) ?? null;
+  // Expand-2225: casing/underscore/space variants resolve to the
+  // canonical lane instead of unknown-entity (attribution stays
+  // canonical, never the caller's spelling).
+  const key = String(entity ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (!key) return null;
+  return ECOSYSTEM_LANES.find((l) => l.entity === key)
+    ?? MESH_PROVIDER_LANES.find((l) => l.entity === key) ?? null;
 }
 
 // Activation is fail-closed: gate must be exact '1' AND proof must not
@@ -126,7 +131,7 @@ export function allToAllSummary(env = {}) {
 // each with a reached recruiter and the exact proof still required.
 // Proposals only: nothing here marks an entity reached or live.
 export function expandingCircle(reached = [], env = {}) {
-  const reachedSet = new Set(reached);
+  const reachedSet = new Set([...reached].map((e) => laneFor(e)?.entity ?? e)); // expand-2225 canonical
   const live = new Map(activationPlan(env).map((r) => [r.entity, r.live]));
   const rank = { [PROOF.PROVEN]: 0, [PROOF.CODE]: 1, [PROOF.UNPROVEN]: 2 };
   return Object.freeze(ECOSYSTEM_LANES
@@ -134,7 +139,9 @@ export function expandingCircle(reached = [], env = {}) {
     .sort((a, b) => rank[a.proof] - rank[b.proof] || a.entity.localeCompare(b.entity))
     .map((l) => Object.freeze({
       entity: l.entity, proof: l.proof, gate_env: l.gate_env,
-      recruit_via: [...reachedSet].find((e) => laneFor(e)?.dispatch_target) ?? null,
+      // Expand-2225: recruiter must be a canonical dispatch lane
+      // with proof (UNPROVEN/external reached claims cannot recruit).
+      recruit_via: [...reachedSet].map((e) => laneFor(e)).find((l) => l?.dispatch_target && l.proof !== PROOF.UNPROVEN)?.entity ?? null,
       live_now: live.get(l.entity) === true,
       proof_required: l.proof === PROOF.PROVEN
         ? `exact-1 ${l.gate_env} + signed round-trip as itself`
@@ -163,13 +170,13 @@ export function claimLane(claims, taskId, entity, env = null) {
   if (!lane.dispatch_target) return Object.freeze({ ok: false, reason: 'external-lane-cannot-claim' });
   if (lane.proof === PROOF.UNPROVEN) return Object.freeze({ ok: false, reason: 'unproven-lane-cannot-claim' });
   if (env !== null) {
-    const row = activationPlan(env).find((r) => r.entity === entity);
+    const row = activationPlan(env).find((r) => r.entity === lane.entity); // expand-2225 canonical
     if (!row?.live) return Object.freeze({ ok: false, reason: 'lane-not-live' });
   } else if (lane.proof !== PROOF.PROVEN) {
     return Object.freeze({ ok: false, reason: 'code-lane-requires-live-env-check' });
   }
   const existing = claims.get(taskId);
   if (existing) return Object.freeze({ ok: false, reason: 'already-claimed', claimed_by: existing });
-  claims.set(taskId, entity);
-  return Object.freeze({ ok: true, task_id: taskId, claimed_by: entity, attribution: entity, proof: lane.proof });
+  claims.set(taskId, lane.entity); // expand-2225 canonical attribution
+  return Object.freeze({ ok: true, task_id: taskId, claimed_by: lane.entity, attribution: lane.entity, proof: lane.proof });
 }

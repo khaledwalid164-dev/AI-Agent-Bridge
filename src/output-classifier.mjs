@@ -195,9 +195,47 @@ const ERROR_BAREWORDS = new Set(['timeout', 'timeouterror', 'failed', 'failure',
 const PROSE_NOUN_CONTINUATIONS = new Set(['alarms', 'positives', 'negatives', 'rates', 'counts', 'cases', 'attempts', 'stories', 'starts', 'detections', 'readings', 'signals', 'results', 'outcomes', 'modes']); // round5 conclusion: failure modes
 const VERDICT_FAIL = new Set(['fail', 'failed', 'failure', 'denied', 'reject', 'rejected', 'error', 'errored', 'cancelled', 'canceled', 'blocked', 'timeout', 'timed_out', 'timed-out', 'aborted', 'unavailable', 'fatal', 'dead', 'dead_letter', 'exception', 'crashed', 'terminated', 'killed', 'unsuccessful', 'not_ok', 'not-ok', 'not ok', 'incomplete', 'unhealthy', 'down', 'offline', 'dead-letter', 'timed out', 'rate_limited', 'quota_exceeded', 'partial_failure', 'partially_failed', 'service_unavailable', 'internal_error', 'bad_gateway', 'gateway_timeout', 'not_found', 'permission_denied', 'unauthenticated', 'resource_exhausted', 'throttled', 'overloaded', 'critical', 'exhausted', 'unauthorized', 'forbidden', 'invalid', 'expired', 'refused', 'gone', 'conflict', 'too_many_requests', 'payment_required', 'unprocessable_entity', 'bad_request', 'method_not_allowed', 'request_timeout', 'precondition_failed', 'payload_too_large', 'unsupported_media_type', 'locked', 'failed_dependency', 'insufficient_storage', 'not_implemented', 'failing', 'broken', 'unresponsive', 'not_running', 'crash', 'malfunction', 'outage', 'stalled', 'stuck', 'erroring', 'hung', 'frozen', 'unreachable', 'disconnected', 'halted', 'inoperative', 'not_ready', 'faulty', 'defective', 'in_error', 'red', 'crash_loop', 'alerting', 'access_denied', 'crashing', 'hanging', 'auth_failed', 'build_failed', 'system_down', 'service_down', 'major_outage', 'not_operational', 'database_down', 'connection_lost', 'network_error', 'server_error', 'upstream_error', 'dependency_failure', 'circuit_open', 'sla_breached', 'deadline_exceeded', 'capacity_exceeded', 'action_required', 'needs_attention', 'unstable', 'flaky', 'unreliable', 'damaged', 'impaired', 'saturated', 'depleted', 'revoked', 'locked_out', 'out_of_memory', 'segfault', 'panicked', 'not_authorized', 'not_authenticated', 'access_revoked', 'misbehaving', 'glitching', 'partial_outage', 'total_outage', 'service_unhealthy', 'system_failed', 'platform_down', 'app_down', 'site_down', 'gateway_down', 'upstream_down', 'dependency_down', 'data_loss', 'disk_full', 'connection_refused', 'connection_error', 'auth_error', 'payment_failed', 'sync_failed', 'backup_failed', 'migration_failed', 'runtime_error', 'certificate_expired', 'token_expired', 'quota_hit', 'compromised', 'breached', 'escalated', 'intervention_required', 'out_of_service', 'service_outage', 'system_outage', 'not_healthy', 'pipeline_failed', 'quota_reached', 'budget_exceeded', 'worker_crashed', 'queue_stuck', 'storage_full', 'memory_exceeded', 'cert_expired', 'temporarily_unavailable', 'over_capacity', 'capacity_reached', 'limit_reached', 'limit_exceeded', 'threshold_exceeded', 'maintenance_required', 'attention_required', 'action_needed', 'critical_failure', 'major_failure', 'total_failure', 'complete_failure', 'system_error', 'database_error', 'network_failure', 'connection_failure', 'authentication_failure', 'authorization_failure', 'configuration_error', 'high_error_rate', 'pool_exhausted', 'memory_full', 'cpu_saturated', 'disk_error', 'file_not_found', 'access_forbidden', 'token_invalid', 'session_invalid', 'data_corrupt', 'replication_failed', 'cluster_down', 'node_down', 'dependency_failed', 'upstream_failed', 'gateway_failure', 'proxy_failure', 'ssl_failure', 'email_failure', 'restore_failed', 'volume_full', '\u2717', '\u2716', '\u274c']); // expand-2051 cross-mark verdict; round12 outage verdicts (degraded/partial stay valid) // round11b verdicts // round11 verdicts (degraded/partial/maintenance/warning stay valid) // round10b verdicts (degraded/partial stay valid) // round10 verdicts (suspended/paused/pending stay valid) // round9c stalled/stuck (degraded/partial stay valid per round6) // round9 verdicts // round8c failing/broken // round7 HTTP-reason verdicts
 
+// Expand-2225: alternating-case keys (sUcCeSs) camel-split into
+// s_uc_ce_ss and escaped every set lookup — casing must not change
+// the verdict. Prefer the plain-lowercase form when it is a known
+// key, then camel-split (deploymentOk), then suffix insertion on
+// the lowercase form (DePlOyMeNtOk -> deployment_ok).
+const KEY_SUFFIXES = ['error_message', 'timed_out', 'not_found', 'rate_limited',
+  'ok', 'healthy', 'ready', 'valid', 'available', 'passed', 'succeeded', 'success',
+  'successful', 'complete', 'completed', 'done', 'finished', 'alive', 'working',
+  'functional', 'responsive', 'accepted', 'resolved', 'approved', 'passing',
+  'stable', 'accessible', 'validated', 'confirmed', 'nominal', 'serving', 'intact',
+  'sound', 'okay', 'green', 'online', 'operational', 'connected', 'reachable',
+  'verified', 'authenticated', 'authorized', 'failed', 'failure', 'down', 'expired',
+  'invalid', 'unavailable', 'unhealthy', 'broken', 'crashed', 'rejected', 'denied',
+  'blocked', 'full', 'exhausted', 'exceeded', 'timeout', 'stuck', 'corrupt',
+  'offline', 'unreachable', 'killed', 'terminated', 'revoked', 'cancelled',
+  'canceled', 'aborted', 'dead', 'outage', 'failing', 'errored', 'crash', 'panic',
+  'errors', 'failures', 'exceptions', 'error', 'exception', 'fault',
+  'status', 'state', 'outcome', 'result', 'verdict', 'phase'];
+function normalizeVerdictKey(key) {
+  const lower = String(key).toLowerCase().replace(/[- ]/g, '_');
+  if (FLAG_KEYS.has(lower) || INVERTED_FLAG_KEYS.has(lower) || VERDICT_KEYS.has(lower)) return lower;
+  const camel = String(key).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[- ]/g, '_');
+  if (FLAG_KEYS.has(camel) || INVERTED_FLAG_KEYS.has(camel) || VERDICT_KEYS.has(camel)) return camel;
+  if (!lower.includes('_')) {
+    for (const suffix of KEY_SUFFIXES) {
+      if (lower.length > suffix.length && lower.endsWith(suffix)) {
+        return `${lower.slice(0, -suffix.length)}_${suffix}`;
+      }
+    }
+  }
+  return camel;
+}
+function normalizeVerdictValue(raw) {
+  const lower = String(raw ?? '').trim().toLowerCase().replace(/[.!]+$/, '');
+  if (VERDICT_FAIL.has(lower)) return lower; // expand-2225 fAiLeD
+  return String(raw ?? '').trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[.!]+$/, '');
+}
+
 // Evaluate one key/value. value: {kind:'string'|'number'|'bool'|'null'|'array'|'object'|'bare', raw, parsed?}
 function verdictFor(key, value) {
-  const k = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[- ]/g, '_');
+  const k = normalizeVerdictKey(key);
   // Trackr4: array-wrapped single verdict ({"status":["failed"]},
   // {"success":[false]}) is the same envelope, not a pass.
   if (value.kind === 'array' && (FLAG_KEYS.has(k) || VERDICT_KEYS.has(k) || k === 'status_text' || /_(?:ok|healthy|ready|valid|available|passed|succeeded|success|successful|complete|completed|done|finished|alive|working|functional|responsive|accepted|resolved|approved|passing|stable|accessible|validated|confirmed|nominal|serving|intact|sound|okay|green|online|operational|connected|reachable|verified|authenticated|authorized)$/.test(k)) // round14d array-wrapped generic
@@ -248,7 +286,7 @@ function verdictFor(key, value) {
   // carry the same verdict table as the bare keys.
   if (VERDICT_KEYS.has(k) || k === 'status_text' || /_(?:status|state|outcome|result|verdict|phase)$/.test(k)) { // trackr4 status_text
     if (value.kind === 'bool' && value.parsed !== true) return 'verdict_failed'; // round5 status/result:false
-    const v = String(value.raw ?? '').trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[.!]+$/, ''); // trackr4 punctuation; round15 camel verdict values
+    const v = normalizeVerdictValue(value.raw); // trackr4 punctuation; round15 camel; expand-2225 alternating case
     if ((value.kind === 'string' || value.kind === 'bare') && (VERDICT_FAIL.has(v) || /^http_?[45]\d\d$/.test(v))) { // round7 http_500 verdict
       return v === 'rejected' ? 'review_rejected' : `verdict_${v}`;
     }
@@ -296,10 +334,24 @@ function verdictFor(key, value) {
         ? Number(value.raw.trim()) : null;
     if (n !== null && n !== 0) return 'provider_error';
     if ((value.kind === 'string' || value.kind === 'bare') && /^(?:EACCES|ECONNREFUSED|ECONNRESET|ENOENT|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|EPERM|EADDRINUSE)$/.test(value.raw.trim())) return 'provider_error'; // round9 errno names
+    // Expand-2225: named string error_code envelope escaped.
+    // Quoted/camelCase only: bare fenced error_code: EXAMPLE_ONLY
+    // stays valid (N118); ERROR_CODE: line is explicit indicator's.
+    if ((value.kind === 'string' || (value.kind === 'bare' && /[a-z][A-Z]/.test(String(key))))
+      && value.raw.trim() !== ''
+      && !/^(?:none|null|nil|n\/a|0|ok|success|passed)$/i.test(value.raw.trim())) return 'provider_error';
     return null;
   }
   if (k === 'code' && (value.kind === 'string' || value.kind === 'bare')
     && /^(?:EACCES|ECONNREFUSED|ECONNRESET|ENOENT|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|EPERM|EADDRINUSE)$/.test(value.raw.trim())) return 'provider_error'; // round9 code:errno
+  // Expand-2225: {"code":500} / code:"503" HTTP-error envelope;
+  // code:200 and non-HTTP codes stay valid.
+  if (k === 'code') {
+    const n = value.kind === 'number' ? value.parsed
+      : (value.kind === 'string' || value.kind === 'bare') && /^\d{3}$/.test(value.raw.trim())
+        ? Number(value.raw.trim()) : null;
+    if (n !== null && n >= 400 && n <= 599) return 'provider_error';
+  }
   if (k === 'signal') { // round8c killed by signal
     if (value.kind === 'number' && value.parsed !== 0) return 'nonzero_exit_code';
     if ((value.kind === 'string' || value.kind === 'bare') && /^SIG[A-Z]+$/.test(value.raw.trim())) return 'nonzero_exit_code';
@@ -413,7 +465,7 @@ function verdictFor(key, value) {
   // Round14 verdict values by suffix: status:"deployment_failed" is the
   // same verdict as status:"failed" for any prefix.
   if (VERDICT_KEYS.has(k) || /_(?:status|state|outcome|result|verdict|phase)$/.test(k)) {
-    const v = String(value.raw ?? '').trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[.!]+$/, ''); // round15 camel verdict values
+    const v = normalizeVerdictValue(value.raw); // round15 camel; expand-2225 alternating case
     if ((value.kind === 'string' || value.kind === 'bare')
       && !/^(?:not|no|never)_/.test(v)
       && /_(?:failed|failure|error|down|unavailable|expired|invalid|rejected|denied|blocked|timeout|timed_out|crashed|broken|unhealthy|exhausted|exceeded|full|stuck|corrupt|offline|unreachable|killed|terminated|revoked|cancelled|canceled|aborted|dead|outage|failing|errored|hung|frozen|missing|stale|damaged|unstable|overloaded|throttled|unauthorized|forbidden|not_found|crash|panic|incomplete|truncated|unresponsive|saturated|depleted|rate_limited)$/.test(v)) {
@@ -445,7 +497,7 @@ function scanPairs(normalized, depth = 0) { // trackr4 depth: stringified envelo
   let m;
   while ((m = PAIR_RE.exec(normalized)) !== null) {
     const [, prefix, quote, key, token] = m;
-    const k = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[- ]/g, '_');
+    const k = normalizeVerdictKey(key); // expand-2225 alternating-case keys
     // Strong = quoted key, brace/comma-adjacent, or line-anchored label
     // (only whitespace before it on its line). Weak = mid-prose flag key
     // or uppercase verdict label.
@@ -615,6 +667,8 @@ function testReportFailure(normalized, text) {
     /^\s*--- FAIL:/,
     /^FAIL\s+\S+\s+[\d.]+s\s*$/,
     /^FAIL\s*$/,
+    /^FAIL\s+\S*[\/.]\S*\s*$/, // expand-2225 FAIL src/foo.test.js (jest/go style)
+    /^FAIL:\s*\S+\s*$/i,
     // cargo
     /^\s*test result:\s*FAILED\b/i,
     // jest / vitest
@@ -847,7 +901,23 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
     || /^\[\s*(?:error|failed|failure|fatal)\s*\]\s*(?:\S[^\n]{0,80})?$/i.test(prose)
     || /^(?:an?\s+)?error occurred[.!]?$/i.test(prose)
     || /^something went wrong[.!]?$/i.test(prose)
-    || /^error\s+(?!(?:handling|coverage|rates?|cases?|scenarios?|responses?|messages?|logs?|codes?)\b)[A-Za-z][\w-]*[.!]?$/i.test(prose)) {
+    || /^error\s+(?!(?:handling|coverage|rates?|cases?|scenarios?|responses?|messages?|logs?|codes?)\b)[A-Za-z][\w-]*[.!]?$/i.test(prose)
+    // Expand-2225 whole-output failure statements (corpus escapes):
+    // compilation/authentication/... failed, denied/refused/timed-out
+    // statements, unhandled exception, HTTP error status line, and
+    // symbol-led failure. Whole-output anchored: discussion
+    // continuations ("Compilation failed earlier; now passes") stay
+    // valid because the statement must be the entire output.
+    || /^(?:the\s+|all\s+)?(?:compilation|authentication|authorization|login|connection|install(?:ation)?|setup|initialization|validation|verification|checkout|payment|delivery|webhook|import|export|conversion|rendering|generation|sign-in|handshake)\s+(?:has\s+)?failed[.!]?$/i.test(prose)
+    || /^(?:permission|access)\s+denied[.!]?$/i.test(prose)
+    || /^unauthorized[.!]?$/i.test(prose)
+    || /^connection\s+(?:refused|reset|lost)[.!]?$/i.test(prose)
+    || /^(?:request\s+|operation\s+|connection\s+)?timed\s+out[.!]?$/i.test(prose)
+    || /^timeout\s+(?:expired|exceeded)[.!]?$/i.test(prose)
+    || /^unhandled\s+exception(?:\s*[:\-]\s*\S[^\n]{0,80})?[.!]?$/i.test(prose)
+    || /^http(?:\/\d(?:\.\d)?)?\s+[45]\d\d(?:\s+\S[^\n]{0,60})?[.!]?$/i.test(prose)
+    || /^[45]\d\d\s+(?:bad request|unauthorized|forbidden|not found|method not allowed|request timeout|conflict|gone|unprocessable entity|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway timeout)[.!]?$/i.test(prose)
+    || /^[\u2717\u2716\u274c\u2718\u26d4🔴]\uFE0F?\s*(?:[A-Za-z0-9][\w-]*\s+){0,3}?(?:failed|failure|error|blocked|broken|denied)\b[^\n]{0,60}$/iu.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
 

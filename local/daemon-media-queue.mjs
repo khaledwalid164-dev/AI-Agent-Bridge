@@ -21,7 +21,7 @@
 // assertPublicUrl (SSRF) before the consumer fetches — the consumer
 // alone only checked https/443, which would let a queued
 // https://localhost/... link reach laptop services once automated.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -132,8 +132,9 @@ export async function consumeQueuedMediaEntry({
       ...(textExcerpt ? { text_excerpt: textExcerpt } : {}),
     };
   }
-  const partPath = `${finalPath}.part`;
-  await rm(partPath, { force: true }).catch(() => {});
+  // Expand-2225: unique .part per attempt — concurrent retries of
+  // the same job raced on one .part path (rm + wx EEXIST).
+  const partPath = `${finalPath}.${process.pid}-${randomUUID().slice(0, 8)}.part`;
   const out = createWriteStream(partPath, { flags: 'wx' });
   const sink = bytes => new Promise((resolve, reject) => {
     out.write(bytes, error => (error ? reject(error) : resolve()));
@@ -149,6 +150,14 @@ export async function consumeQueuedMediaEntry({
         entry, sink, ...(fetchImpl ? { fetchImpl } : {}),
       });
     await new Promise((resolve, reject) => out.end(e => (e ? reject(e) : resolve())));
+    // Expand-2225: verify the bytes on disk match the downloader
+    // proof before the atomic rename makes them "complete by
+    // construction" for idempotent reuse.
+    const partStat = await stat(partPath);
+    if (partStat.size !== proof.bytes) throw new Error('queue_proof_mismatch');
+    const partHash = createHash('sha256');
+    for await (const chunk of createReadStream(partPath)) partHash.update(chunk);
+    if (partHash.digest('hex') !== proof.sha256) throw new Error('queue_proof_mismatch');
     await rename(partPath, finalPath);
     const textExcerpt = await deriveLocalTextExcerpt(finalPath);
     return {

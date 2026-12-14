@@ -41,7 +41,7 @@ function stripYamlQuotes(value) {
  * Parse YAML frontmatter fields (`name`, `description`) and markdown body from a SKILL.md document.
  */
 export function parseSkillFrontmatter(raw) {
-  const normalized = String(raw ?? '').replace(/\r\n/g, '\n');
+  const normalized = String(raw ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'); // expand-2225 BOM frontmatter
   const match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/);
   if (!match) {
     return { hasFrontmatter: false, name: '', description: '', body: normalized };
@@ -169,6 +169,7 @@ export async function lintSkillsDirectory(
         const size = (await stat(path.join(skillsDir, entry.name))).size;
         topLevelFiles.push({ name: entry.name, bytes: size });
         if (entry.name !== 'INDEX.md') topLevelErrors.push(`top_level_skill_file_not_allowed (${entry.name})`);
+        else if (size > maxSkillFileBytes) topLevelErrors.push(`top_level_index_bytes_exceeds_cap (${size} > ${maxSkillFileBytes})`); // expand-2225 INDEX bloat
       }
       continue;
     }
@@ -245,6 +246,15 @@ export async function lintSkillsDirectory(
     });
   }
 
+  // Expand-2225: case-insensitive duplicate skill dirs collide on
+  // Windows/macOS filesystems and in host resolution.
+  const seenLower = new Map();
+  for (const item of items) {
+    const lower = item.skill.toLowerCase();
+    if (seenLower.has(lower)) item.errors.push(`duplicate_skill_dir_case_insensitive (${item.skill} vs ${seenLower.get(lower)})`);
+    else seenLower.set(lower, item.skill);
+    if (item.errors.length && item.status !== 'error') item.status = 'error';
+  }
   const totalBytes = items.reduce((sum, item) => sum + item.bytes, 0)
     + topLevelFiles.reduce((sum, f) => sum + f.bytes, 0);
   const totalFiles = items.reduce((sum, item) => sum + item.files, 0) + topLevelFiles.length;

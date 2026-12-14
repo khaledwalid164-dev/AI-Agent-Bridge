@@ -30,7 +30,10 @@ export function sqlLabel(sql) {
   // Expand-2203: leading comments and CTEs mislabelled every query
   // (verb = 'with' / comment text); semicolons inside string literals
   // falsely flagged multi-statement SQL.
-  const noComments = String(sql ?? '')
+  // Expand-2225: string literals first — '--'/'/*' inside a literal
+  // is data, not a comment (it ate the FROM clause and mislabelled).
+  const noStringsFirst = String(sql ?? '').replace(/'(?:[^']|'')*'/g, "''");
+  const noComments = noStringsFirst
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .replace(/--[^\n]*/g, ' ');
   const text = noComments.replace(/\s+/g, ' ').trim();
@@ -39,8 +42,10 @@ export function sqlLabel(sql) {
     const main = [...text.matchAll(/\)\s*(SELECT|INSERT|UPDATE|DELETE)\b/gi)].at(-1);
     if (main) verb = main[1].toLowerCase();
   }
-  const table = text.match(/\b(?:FROM|INTO|UPDATE|TABLE(?:\s+IF\s+NOT\s+EXISTS)?|INDEX(?:\s+IF\s+NOT\s+EXISTS)?|TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?|JOIN|PRAGMA(?:\s+table_info)?)\s*\(?\s*["'`]?([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]?.toLowerCase();
-  const noStrings = text.replace(/'(?:[^']|'')*'/g, "''");
+  // Expand-2225: schema-qualified (main.jobs), DROP TABLE IF EXISTS,
+  // and UPDATE OR IGNORE/REPLACE/... resolve to the real table.
+  const table = text.match(/\b(?:FROM|INTO|UPDATE(?:\s+OR\s+(?:IGNORE|REPLACE|ABORT|FAIL|ROLLBACK))?|TABLE(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX(?:\s+IF\s+NOT\s+EXISTS)?|TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?|JOIN|PRAGMA(?:\s+table_info)?)\s*\(?\s*(?:["'`]?[A-Za-z_][A-Za-z0-9_]*["'`]?\s*\.\s*)?["'`]?([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]?.toLowerCase();
+  const noStrings = text;
   const multi = (noStrings.match(/;/g) || []).length > 1;
   const base = table ? `${verb}:${table}` : verb;
   return multi ? `multi:${base}` : base;
@@ -170,6 +175,26 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
               returnedRows = count;
               finalize();
             }
+          };
+        }
+        // Expand-2225: raw() rows and async iteration are consumption
+        // paths too — finalize on exhaustion/break like iteration.
+        if (prop === 'raw' && typeof target.raw === 'function') {
+          return (...args) => {
+            const iterable = target.raw(...args);
+            if (!iterable || typeof iterable[Symbol.iterator] !== 'function') { finalize(); return iterable; }
+            return (function* rawRows() {
+              let count = 0;
+              try { for (const row of iterable) { count += 1; yield row; } }
+              finally { returnedRows = count; finalize(); }
+            })();
+          };
+        }
+        if (prop === Symbol.asyncIterator && typeof target[Symbol.asyncIterator] === 'function') {
+          return async function* asyncRows() {
+            let count = 0;
+            try { for await (const row of target) { count += 1; yield row; } }
+            finally { returnedRows = count; finalize(); }
           };
         }
         const value = target[prop];
