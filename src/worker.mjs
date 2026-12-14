@@ -32,7 +32,9 @@ import { AUDIT_CHAIN_GENESIS, AUDIT_CHECKPOINTS_DDL, auditEntryHash, checkpointA
 import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
 import { FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_SQL } from './false-success-trigger.mjs';
+import { CROSS_CHANNELS, ONBOARDING_STAGES, PREFERENCE_FIELDS, PROTOTYPE_POISON_KEYS, appendAttemptSummary, clampInt, contentFingerprint, maskPhone, randomLeaseToken, safeJsonParse, sha256Hex } from './worker-helpers.mjs';
 import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEnabled, meshAttributionLabel, meshConsensusStatus, meshContentHash, meshDedupKey, meshDigest, meshParticipants, planMeshRouting, verifyMeshEnvelope } from './mesh-consensus.mjs';
+export { contentFingerprint };
 
 // Migration files in strict numeric order. A test asserts this list
 // matches migrations/ on disk, so adding a file without listing it
@@ -88,66 +90,6 @@ const WS_STALE_MS = 120_000;
 const MAX_DAEMON_WS = 16;
 const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 
-// F2: lease fencing token must be unguessable. 47 bits of CSPRNG
-// entropy with the top bit set (value in [2^47, 2^48)): fits the
-// existing INTEGER column, stays a JS safe integer for runner
-// validation, and cannot be derived from attempts/lease_generation.
-// Synchronous content fingerprint for outbox dedup keys (not a
-// security hash): cyrb53 over the result text.
-export function contentFingerprint(text) {
-  const s = String(text ?? '');
-  let h1 = 0xdeadbeef; let h2 = 0x41c6ce57;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${s.length}:${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`;
-}
-function randomLeaseToken() {
-  const words = new Uint32Array(2);
-  crypto.getRandomValues(words);
-  return 2 ** 47 + (words[0] & 0x7fff) * 2 ** 32 + words[1];
-}
-
-function maskPhone(value) {
-  if (!value) return null;
-  const phone = String(value);
-  return phone.replace(/\d/g, (digit, index) => {
-    const laterDigits = phone.slice(index + 1).replace(/\D/g, '').length;
-    return laterDigits <= 2 ? digit : '*';
-  });
-}
-
-const CROSS_CHANNELS = new Set(['slack','notion','linear','github','gmail','outlook','muse','instinct','dot','telegram']);
-const PREFERENCE_FIELDS = ['language','preferred_channel','preferred_format','proactive_opt_in','quiet_hours_utc','muted_topics_json'];
-
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function safeJsonParse(raw, fallback = null) {
-  if (raw == null) return fallback;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-
-const PROTOTYPE_POISON_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
-const ONBOARDING_STAGES = new Set(['new', 'awaiting_name', 'named', 'active']);
-
-function clampInt(value, fallback, min, max) {
-  if (value === null || value === undefined || value === '') return fallback;
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(n)));
-}
-
 function sanitizeConversationContent(value, sensitiveValues = [], maxLength = 4000) {
   let text = String(value ?? '')
     .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
@@ -159,15 +101,6 @@ function sanitizeConversationContent(value, sensitiveValues = [], maxLength = 40
     text = text.slice(0, maxLength).trim();
   }
   return text;
-}
-
-function appendAttemptSummary(existingRaw, entry) {
-  const parsed = safeJsonParse(existingRaw, []);
-  const prev = Array.isArray(parsed) ? parsed : [];
-  const next = prev.length > 0 && prev[prev.length - 1]?.attempt === entry.attempt
-    ? [...prev.slice(0, -1), entry]
-    : [...prev, entry];
-  return JSON.stringify(next.slice(-6)).slice(0, 2000);
 }
 
 function classifyJobFailure({ error = '', error_details = null, output = '', terminal = false, reason = '' } = {}) {
