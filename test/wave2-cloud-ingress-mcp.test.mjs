@@ -299,14 +299,14 @@ test('P1 #5: enriched userContext is preserved and forwarded into all laptop-off
   assertContextInMessages(secondaryMessages, 'mesh-secondary-fallback');
 });
 
-test('P1 #6: isCloudEligible and executeOnCloud handle chatgpt consistently with offline local agents even when fallback=false', async () => {
+test('P0 interconnect: fallback=false named agents (chatgpt/codex) never cloud-substituted', async () => {
   assert.equal(
     isCloudEligible({ targetAgent: 'chatgpt', daemonsConnected: 0, env: { GEMINI_API_KEY: 'k' }, fallback: false }),
-    true,
+    false,
   );
   assert.equal(
     isCloudEligible({ targetAgent: 'codex', daemonsConnected: 0, env: { GEMINI_API_KEY: 'k' }, fallback: false }),
-    true,
+    false,
   );
   assert.equal(
     isCloudEligible({ targetAgent: 'chatgpt', daemonsConnected: 1, env: { GEMINI_API_KEY: 'k' }, fallback: true }),
@@ -325,14 +325,15 @@ test('P1 #6: isCloudEligible and executeOnCloud handle chatgpt consistently with
   });
   assert.equal(onlineResult, null);
 
-  const offlineResult = await executeOnCloud({
-    env: { GEMINI_API_KEY: 'test-gemini-key' },
-    job: { idempotency_key: 'cg-offline', target_agent: 'chatgpt', fallback: false, task: 'Answer offline' },
-    daemonsConnected: 0,
-    fetchImpl: async () => Response.json({ candidates: [{ content: { parts: [{ text: 'CHATGPT_OFFLINE_OK' }] } }] }),
-  });
-  assert.equal(offlineResult.provider, 'antigravity-cloud');
-  assert.match(offlineResult.output, /CHATGPT_OFFLINE_OK/);
+  await assert.rejects(
+    executeOnCloud({
+      env: { GEMINI_API_KEY: 'test-gemini-key' },
+      job: { idempotency_key: 'cg-offline', target_agent: 'chatgpt', fallback: false, task: 'Answer offline' },
+      daemonsConnected: 0,
+      fetchImpl: async () => assert.fail('fallback:false chatgpt must not be substituted'),
+    }),
+    /unsupported target_agent: chatgpt/,
+  );
 });
 
 test('P1 #13: auto with daemonsConnected=0, GitHub dispatch config, and leaseToken>=1 reaches dispatchGitHubCloudRunner when Gemini and mesh fail', async () => {

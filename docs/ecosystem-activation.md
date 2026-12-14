@@ -26,7 +26,7 @@ unknown-cost providers stay excluded until Khaled opts in by name.
 Production remains `014b835`; nothing here is deployed by this wave.
 
 All-to-all (2026-12-14): `reachabilityMatrix(env)` enumerates every
-ordered entity pair honestly — `direct-live` only when both lanes are
+ordered entity pair honestly — `both-lanes-proven-not-pair-proven` only when both lanes are
 gate-on+PROVEN, `direct-code-pending-proof` for CODE pairs,
 `blocked-unproven` for UNPROVEN, `external-research-only` for
 non-targets; intermediaries remain fallback-only-when-direct-exhausted,

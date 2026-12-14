@@ -100,8 +100,11 @@ test('signed attribution: verify ok, tamper/wrong-agent/missing-secret/expired r
   assert.equal((await mesh.verifyMeshEnvelope(env1, { ...ENV, MESH_MUSE_SIGNING_SECRET: '' })).reason, 'signing_secret_not_configured');
   assert.equal((await mesh.verifyMeshEnvelope(env1, ENV, { nowMs: env1.expires_at + 1 })).reason, 'expired');
   await assert.rejects(mesh.buildMeshEnvelope({ correlationId: 'c', kind: 'vote', from: 'muse', env: {} }), /MESH_MUSE_SIGNING_SECRET is not configured/);
-  // Relay keeps origin signature valid; hop budget stops flood.
-  const relayed = mesh.relayMeshEnvelope(env1, 'dot');
+  // Relay hop must be attested by the relayer; unsigned copy rejected.
+  const unsigned = mesh.relayMeshEnvelope(env1, 'dot');
+  assert.equal(unsigned.hop, 1);
+  assert.equal((await mesh.verifyMeshEnvelope(unsigned, ENV)).reason, 'unsigned_hops');
+  const relayed = await mesh.attestMeshRelay(env1, 'dot', ENV);
   assert.equal(relayed.hop, 1);
   assert.equal((await mesh.verifyMeshEnvelope(relayed, ENV)).ok, true);
   assert.equal(mesh.relayMeshEnvelope({ ...env1, hop: 3 }, 'dot'), null);

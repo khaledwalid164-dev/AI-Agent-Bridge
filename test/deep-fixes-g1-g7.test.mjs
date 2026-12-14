@@ -184,7 +184,7 @@ test('G3 pure: subject matching, offset contiguity, delivery decisions', () => {
   assert.equal(sr.advanceOffset(0, [1, 2, 4]), 2, 'gap holds offset');
   assert.equal(sr.advanceOffset(2, [3, 4]), 4);
   assert.equal(sr.deliveryDecision({ deliveries: 5, action: 'nak' }).dead_letter, true);
-  assert.equal(sr.deliveryDecision({ action: 'term' }).reason, 'consumer_term');
+  assert.equal(sr.deliveryDecision({ deliveries: 1, action: 'term' }).reason, 'consumer_term');
   assert.equal(sr.clampPullBatch(9999), 100);
 });
 

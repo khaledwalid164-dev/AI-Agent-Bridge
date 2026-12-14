@@ -48,18 +48,18 @@ test('all-to-all matrix: complete, honest, no fallback, external never target', 
   const rows = reachabilityMatrix({});
   assert.equal(rows.length, ECOSYSTEM_LANES.length * (ECOSYSTEM_LANES.length - 1));
   assert.ok(rows.every((r) => r.fallback === false && r.from !== r.to));
-  // gates off: nothing claimed direct-live
-  assert.equal(rows.filter((r) => r.status === 'direct-live').length, 0);
+  // gates off: nothing claimed both-lanes-proven
+  assert.equal(rows.filter((r) => r.status === 'both-lanes-proven-not-pair-proven').length, 0);
   assert.ok(rows.filter((r) => r.to === 'copilot').every((r) => r.status === 'external-research-only'));
   assert.ok(rows.filter((r) => r.to === 'dsh' && laneFor(r.from).dispatch_target).every((r) => r.status === 'blocked-unproven'));
   const s = allToAllSummary({});
   assert.equal(s.ordered_pairs, rows.length);
   assert.equal(s.fully_live, false);
-  // both proven+gate-on => direct-live; CODE side never live by env
+  // both proven+gate-on => both-lanes-proven-not-pair-proven (never pair-live); CODE side never live by env
   const env = { GEMINI_ENABLED: '1', WORKERS_AI_ENABLED: '1', INSTINCT_ENABLED: '1' };
   const m = reachabilityMatrix(env);
-  assert.equal(m.find((r) => r.from === 'gemini' && r.to === 'workers-ai').status, 'direct-live');
-  assert.notEqual(m.find((r) => r.from === 'gemini' && r.to === 'instinct').status, 'direct-live');
+  assert.equal(m.find((r) => r.from === 'gemini' && r.to === 'workers-ai').status, 'both-lanes-proven-not-pair-proven');
+  assert.notEqual(m.find((r) => r.from === 'gemini' && r.to === 'instinct').status, 'both-lanes-proven-not-pair-proven');
 });
 
 test('expanding circle: proven first, recruiter named, proposals never live-claim', () => {

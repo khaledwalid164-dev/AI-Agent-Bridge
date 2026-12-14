@@ -1456,6 +1456,7 @@ export class BridgeState extends OAuthState {
   }
 
   claimMeshDuty({ correlation_id, agent, duty = 'relay' } = {}) {
+    if (!isMeshConsensusEnabled(this.env) || !meshParticipants(this.env).includes(agent)) return { action: 'reject', reason: isMeshConsensusEnabled(this.env) ? 'agent_not_participant' : 'mesh_consensus_disabled' };
     const now = Date.now();
     return this.tx(() => {
       const claims = this.ctx.storage.sql.exec(
@@ -1484,7 +1485,6 @@ export class BridgeState extends OAuthState {
     });
     return { correlation_id: correlationId, round, participants, decided, evaluation, duplicates };
   }
-
 
   postLiveChat({ id, client_seq = null, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
     // Stable client id: retries of the same outbox payload dedup on
@@ -3481,8 +3481,9 @@ export class BridgeState extends OAuthState {
       const row = this.ctx.storage.sql.exec('SELECT seq,subject FROM event_log WHERE seq=?', seqNum).toArray()[0];
       if (!row || !subjectMatches(pattern, row.subject)) return { ok: false, reason: 'unknown_seq' };
       const delivery = this.ctx.storage.sql.exec('SELECT deliveries,state FROM event_deliveries WHERE consumer=? AND seq=?', name, seqNum).toArray()[0];
-      const deliveries = delivery?.deliveries ?? 0;
-      const decision = deliveryDecision({ deliveries, action });
+      if (!delivery || !(delivery.deliveries >= 1)) return { ok: false, reason: 'not_delivered' }; // ack w/o delivery
+      if (['acked', 'terminated', 'dead_letter'].includes(delivery.state)) return { ok: true, consumer: name, pattern, seq: seqNum, state: delivery.state, dead_letter: delivery.state !== 'acked', offset_seq: this._subjectOffset(name, pattern), already_resolved: true };
+      const deliveries = delivery.deliveries, decision = deliveryDecision({ deliveries, action });
       if (decision.dead_letter) {
         this._deadLetterSubject(name, row, decision.reason, deliveries, now);
       } else {

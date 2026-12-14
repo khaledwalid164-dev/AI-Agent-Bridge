@@ -1029,6 +1029,7 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
   const oauthDo = new OAuthState(oauthRig.doInstance.ctx, oauthRig.env);
   const isolatedEnv = {
     ...bridgeRig.env,
+    CHATGPT_ENABLED: '1', // plain chatgpt dispatch requires its exact-1 gate
     OAUTH_STATE: { getByName: () => oauthDo },
   };
   const callIsolated = (path, init = {}) => handleIngress(new Request(`${ORIGIN}${path}`, init), isolatedEnv);

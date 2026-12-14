@@ -192,16 +192,28 @@ export function hasAnyMeshKey(env = {}) {
   return Object.values(MESH_PROVIDER_CONFIGS).some(cfg => isMeshProviderEnabled(cfg, env));
 }
 
-export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = false, forceCloudFallback = false, consensus = false } = {}) {
+// Named agents with a real identity outside the cloud cascade: with
+// fallback:false they must NEVER be answered by a cloud substitute,
+// whoever asks (incl. forced failover). 'auto'/generic modes and
+// cloud-self providers (gemini/workers-ai/mesh/runners) have no
+// separate identity to impersonate and keep their semantics.
+export const NO_SUBSTITUTE_TARGETS = Object.freeze([
+  'muse', 'instinct', 'dot', 'chatgpt', 'codex', 'claude',
+  'claude-code', 'dsh', 'goose', 'antigravity',
+]);
+
+// fallback: explicit false = never substitute a named agent; omitted
+// (null) keeps legacy offline-eligibility semantics for callers that
+// never opted out.
+export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, env = {}, fallback = null, forceCloudFallback = false, consensus = false } = {}) {
   // Instinct/dot are never answered by the mesh, checked before the
   // forceCloudFallback early-true so no failover path can impersonate.
-  // A ChatGPT consensus-participant job is likewise never
-  // mesh-answered; ordinary chatgpt routing (incl. P1 #6 offline
-  // fallback semantics) is unchanged.
-  // Muse keeps its existing semantics (N109: fallback:false blocks the
-  // mesh branch below; executeOnCloud also throws on fallback:false).
+  // fallback:false for ANY named agent (chatgpt/codex/claude/dsh/
+  // goose included — the old P1 #6 offline substitution is retired)
+  // blocks cloud substitution entirely, forced or not.
   if (targetAgent === 'instinct' || targetAgent === 'dot') return false;
   if (targetAgent === 'chatgpt' && consensus === true) return false;
+  if (fallback === false && NO_SUBSTITUTE_TARGETS.includes(String(targetAgent).toLowerCase())) return false;
   if (forceCloudFallback === true) return true;
   const target = targetAgent || 'auto';
   if (target === 'workers-ai') return Boolean(env.AI);
@@ -216,22 +228,23 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   if (String(target).toLowerCase() === 'muse') return Boolean(forceCloudFallback || (daemonsConnected === 0 && fallback !== false && hasOfflineFallback)); // N109 fallback gate
   if (['chat', 'research', 'ask', 'router'].includes(String(target).toLowerCase())) return Boolean(daemonsConnected === 0 && (fallback !== false) && hasOfflineFallback);
   if (target === 'goose') {
-    return daemonsConnected === 0 && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
+    return daemonsConnected === 0 && fallback !== false && Boolean(hasOfflineFallback || (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
   if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
     return Boolean(env.GEMINI_API_KEY || env.AI);
   }
   if (target === 'antigravity') {
-    return daemonsConnected === 0 && Boolean(env.GEMINI_API_KEY || env.AI);
+    return daemonsConnected === 0 && fallback !== false && Boolean(env.GEMINI_API_KEY || env.AI);
   }
   if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
     return Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO);
   }
   if (target === 'auto' || target === 'codex' || target === 'dsh' || target === 'claude' || target === 'claude-code') {
+    if (target !== 'auto' && fallback === false) return false;
     return daemonsConnected === 0 && Boolean(hasOfflineFallback || (target === 'auto' && env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO));
   }
   if (target === 'chatgpt') {
-    return daemonsConnected === 0 && hasOfflineFallback;
+    return daemonsConnected === 0 && fallback !== false && hasOfflineFallback;
   }
   return false;
 }
@@ -370,7 +383,8 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   // No mesh impersonation of external-handoff agents (terminal class).
   const isChatgptConsensusJob = target === 'chatgpt'
     && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');
-  if (target === 'instinct' || target === 'dot' || (target === 'muse' && job.fallback === false) || isChatgptConsensusJob) {
+  if (target === 'instinct' || target === 'dot' || isChatgptConsensusJob
+    || (job.fallback === false && NO_SUBSTITUTE_TARGETS.includes(String(target).toLowerCase()))) {
     throw new Error(`unsupported target_agent: ${target} (external handoff only)`);
   }
   const startedAt = Date.now();
@@ -641,7 +655,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       return { ...agyRes, provider: target === 'gemini' || target === 'gemini-api' ? 'gemini' : 'antigravity-cloud' };
     } catch (geminiErr) {
       errors.push(geminiErr);
-      if (env.AI) {
+      if (env.AI && job.fallback !== false) {
         try {
           return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
         } catch (aiErr) {

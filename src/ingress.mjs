@@ -158,6 +158,12 @@ function validateTargetAgent(targetAgent, env = null) {
   if (isExternalHandoffAgent(normalized) && env !== null && !isTelegramAgentEnabled(normalized, env)) {
     throw new Error(`Invalid target_agent: ${normalized}`);
   }
+  // ChatGPT is trio/consensus-only with its own exact-'1' gate; a
+  // plain dispatch must not bypass CHATGPT_ENABLED (it previously
+  // queued/cloud-substituted with the gate off).
+  if (normalized === 'chatgpt' && env !== null && env.CHATGPT_ENABLED !== '1') {
+    throw new Error('Invalid target_agent: chatgpt');
+  }
   return normalized;
 }
 
@@ -2018,11 +2024,24 @@ export async function handleIngress(request, env, ctx = null) {
     const envelope = parsed.data?.envelope;
     const check = validateMeshEnvelope(envelope);
     if (!check.ok) return Response.json({ error: 'invalid_mesh_envelope', issues: check.issues }, { status: 400 });
-    const authorEnvName = MESH_AUTHOR_TOKEN_ENV[envelope.author];
-    const authorToken = typeof env[authorEnvName] === 'string' ? env[authorEnvName].trim() : '';
+    const authorTokenFor = (agent) => {
+      const name = MESH_AUTHOR_TOKEN_ENV[agent];
+      return name && typeof env[name] === 'string' ? env[name].trim() : '';
+    };
+    const authorToken = authorTokenFor(envelope.author);
     const relayToken = resolvePurposeToken(env, 'mesh-relay').token;
-    if (authorToken && timingSafeEqual(authorToken, relayToken)) return authMisconfiguredResponse();
-    const verified = await verifyMeshEnvelope(envelope, () => authorToken || relayToken);
+    // Author forgery via relay token: the relay purpose token proves
+    // surface access only. No per-author token = fail closed; an
+    // author token equal to the relay token or to another author's
+    // token is a misconfiguration, never a shared-secret fallback.
+    if (!authorToken) return authMisconfiguredResponse();
+    if (timingSafeEqual(authorToken, relayToken)) return authMisconfiguredResponse();
+    for (const [agent] of Object.entries(MESH_AUTHOR_TOKEN_ENV)) {
+      if (agent === envelope.author) continue;
+      const other = authorTokenFor(agent);
+      if (other && timingSafeEqual(authorToken, other)) return authMisconfiguredResponse();
+    }
+    const verified = await verifyMeshEnvelope(envelope, authorTokenFor, authorTokenFor);
     if (!verified.ok) return Response.json({ error: 'mesh_signature_invalid', issues: verified.issues }, { status: 401 });
     const seenIds = Array.isArray(parsed.data?.seen_ids)
       ? parsed.data.seen_ids.filter(v => typeof v === 'string' && v.length <= 400).slice(0, 1000) : [];
@@ -2041,9 +2060,9 @@ export async function handleIngress(request, env, ctx = null) {
       ...(decision.claimed_by ? { claimed_by: decision.claimed_by } : {}),
       ...(decision.takeover_from ? { takeover_from: decision.takeover_from } : {}),
       dedup_key: decision.dedup_key,
-      author_attribution: authorToken ? 'per-author-token' : 'mesh-membership-only',
+      author_attribution: 'per-author-token',
       ...(decision.action === 'deliver_and_relay'
-        ? { relay_to: selectRelayPeers({ envelope }), relay_envelope: decision.relay_envelope, claim: decision.claim }
+        ? { relay_to: selectRelayPeers({ envelope }), relay_envelope: decision.relay_envelope, relay_envelope_requires_attestation: true, claim: decision.claim }
         : {}),
       digest: { count: digest.count, hash: digest.hash },
     });

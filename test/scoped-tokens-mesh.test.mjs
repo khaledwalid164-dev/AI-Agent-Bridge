@@ -153,12 +153,12 @@ test('mesh: envelope validation is strict and refuses credential-shaped bodies',
   assert.equal(validateMeshEnvelope(envelope({ body: 'token name BRIDGE_MESH_RELAY_TOKEN only' })).ok, true);
 });
 
-test('mesh: signing binds authored fields, relay hop increment keeps signature valid', async () => {
+test('mesh: signing binds authored fields; unsigned hop increment rejected', async () => {
   const signed = await signMeshEnvelope(envelope(), 'author-fixture');
   assert.equal((await verifyMeshEnvelope(signed, () => 'author-fixture')).ok, true);
   assert.equal((await verifyMeshEnvelope({ ...signed, body: 'tampered' }, () => 'author-fixture')).ok, false);
   assert.equal((await verifyMeshEnvelope({ ...signed, author: 'instinct' }, () => 'author-fixture')).ok, false);
-  assert.equal((await verifyMeshEnvelope({ ...signed, hops: 2 }, () => 'author-fixture')).ok, true, 'hops is relay metadata');
+  assert.equal((await verifyMeshEnvelope({ ...signed, hops: 2 }, () => 'author-fixture')).ok, false, 'unsigned hops rejected');
   assert.equal((await verifyMeshEnvelope(signed, () => '')).issues[0], 'author_secret_unconfigured');
   await assert.rejects(() => signMeshEnvelope(envelope({ author: 'cohere' }), 'x'));
 });

@@ -76,8 +76,11 @@ export function activationPlan(env = {}) {
 
 // All-to-all reachability (Khaled 2026-12-14: decentralized, every
 // entity reaches every entity and helps it). Pure planner, honest by
-// construction: a pair is 'direct-live' only when BOTH lanes are live
-// under activationPlan (exact-'1' gate + PROVEN); CODE pairs are
+// construction: a pair is 'both-lanes-proven-not-pair-proven' only
+// when BOTH lanes are live under activationPlan (exact-'1' gate +
+// PROVEN) — that proves each lane separately, NOT that this ordered
+// pair has ever completed a direct round-trip, so it is never
+// labelled live. CODE pairs are
 // 'direct-code-pending-proof' (never claimed live); any UNPROVEN side
 // is 'blocked-unproven'; external lanes are research-only, never
 // dispatch targets. No pair ever falls back to a substitute agent.
@@ -89,12 +92,13 @@ export function reachabilityMatrix(env = {}) {
       if (from.entity === to.entity) continue;
       let status;
       if (!from.dispatch_target || !to.dispatch_target) status = 'external-research-only';
-      else if (live.get(from.entity) && live.get(to.entity)) status = 'direct-live';
+      else if (live.get(from.entity) && live.get(to.entity)) status = 'both-lanes-proven-not-pair-proven';
       else if (from.proof === PROOF.UNPROVEN || to.proof === PROOF.UNPROVEN) status = 'blocked-unproven';
       else status = 'direct-code-pending-proof';
       rows.push(Object.freeze({
         from: from.entity, to: to.entity, status, fallback: false,
-        channel: status === 'direct-live' ? 'bridge-handoff' : to.channel,
+        pair_proven: false,
+        channel: status === 'both-lanes-proven-not-pair-proven' ? 'bridge-handoff' : to.channel,
         intermediary_policy: 'fallback-only-when-direct-unavailable-and-exhausted',
       }));
     }
@@ -110,7 +114,10 @@ export function allToAllSummary(env = {}) {
     entities: ECOSYSTEM_LANES.length,
     ordered_pairs: rows.length,
     counts: Object.freeze(counts),
-    fully_live: rows.every((r) => r.status === 'direct-live' || r.status === 'external-research-only'),
+    // No ordered pair is pair-proven by lane proof alone, so this is
+    // never true until per-pair round-trip proof exists in code.
+    fully_live: false,
+    both_lanes_proven_pairs: counts['both-lanes-proven-not-pair-proven'] ?? 0,
   });
 }
 
@@ -140,11 +147,29 @@ export function expandingCircle(reached = [], env = {}) {
 
 // Claim/conflict: first claim wins, same task never double-claimed,
 // attribution is the claiming lane — body text cannot re-attribute.
-export function claimLane(claims, taskId, entity) {
-  if (!laneFor(entity)) return Object.freeze({ ok: false, reason: 'unknown-entity' });
-  if (!taskId) return Object.freeze({ ok: false, reason: 'task-id-required' });
+// External/research-only lanes and UNPROVEN lanes can never lock a
+// task. When env is supplied the lane must also be live under
+// activationPlan (exact-'1' gate + PROVEN); without env only PROVEN
+// dispatch lanes may claim (CODE lanes need the live check).
+export function claimLane(claims, taskId, entity, env = null) {
+  const lane = laneFor(entity);
+  if (!lane) return Object.freeze({ ok: false, reason: 'unknown-entity' });
+  if (!claims || typeof claims.get !== 'function' || typeof claims.set !== 'function') {
+    return Object.freeze({ ok: false, reason: 'claims-store-required' });
+  }
+  if (typeof taskId !== 'string' || !taskId.trim() || taskId.length > 256) {
+    return Object.freeze({ ok: false, reason: 'task-id-required' });
+  }
+  if (!lane.dispatch_target) return Object.freeze({ ok: false, reason: 'external-lane-cannot-claim' });
+  if (lane.proof === PROOF.UNPROVEN) return Object.freeze({ ok: false, reason: 'unproven-lane-cannot-claim' });
+  if (env !== null) {
+    const row = activationPlan(env).find((r) => r.entity === entity);
+    if (!row?.live) return Object.freeze({ ok: false, reason: 'lane-not-live' });
+  } else if (lane.proof !== PROOF.PROVEN) {
+    return Object.freeze({ ok: false, reason: 'code-lane-requires-live-env-check' });
+  }
   const existing = claims.get(taskId);
   if (existing) return Object.freeze({ ok: false, reason: 'already-claimed', claimed_by: existing });
   claims.set(taskId, entity);
-  return Object.freeze({ ok: true, task_id: taskId, claimed_by: entity, attribution: entity });
+  return Object.freeze({ ok: true, task_id: taskId, claimed_by: entity, attribution: entity, proof: lane.proof });
 }

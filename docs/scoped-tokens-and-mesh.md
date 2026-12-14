@@ -71,13 +71,14 @@ gate-off until Khaled enables it:
    antigravity-cloud are peers; provider-mesh names can never author
    envelopes. Relay duty is claim-based, never one permanent relayer.
 2. **Signed immutable envelope** — HMAC-SHA256 over the canonical
-   envelope (`hops` excluded: it is relay metadata). Per-author token
-   env names (`BRIDGE_MESH_MUSE_TOKEN`, `BRIDGE_MESH_INSTINCT_TOKEN`,
-   `BRIDGE_MESH_DOT_TOKEN`, `BRIDGE_MESH_CHATGPT_TOKEN`,
-   `BRIDGE_MESH_CODEX_TOKEN`, `BRIDGE_MESH_ANTIGRAVITY_TOKEN`); when
-   configured, only that key signs as that author. Otherwise the
-   mesh-relay token proves mesh membership only and attribution still
-   comes from channel/job row (`author_attribution` says which).
+   envelope including origin `hops`; each relay hop needs an
+   attestation signed with the relayer's own token (unsigned hops
+   rejected). Per-author token env names (`BRIDGE_MESH_MUSE_TOKEN`,
+   `BRIDGE_MESH_INSTINCT_TOKEN`, `BRIDGE_MESH_DOT_TOKEN`,
+   `BRIDGE_MESH_CHATGPT_TOKEN`, `BRIDGE_MESH_CODEX_TOKEN`,
+   `BRIDGE_MESH_ANTIGRAVITY_TOKEN`); only that key signs as that
+   author. No per-author token = fail closed: the mesh-relay token
+   proves surface access only and can never sign as an author.
 3. **Gossip + dedup** — dedup key `correlation_id+author+id`, max
    hops 3, deterministic fanout selection every peer computes
    identically (no coordinator assigns relay targets).

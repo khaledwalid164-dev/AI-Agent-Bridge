@@ -8,11 +8,11 @@
 //  1. Peer nodes, no master: every named agent is a peer; relay duty
 //     is claim-based, never a single permanent relayer.
 //  2. Signed immutable envelope: HMAC-SHA256 over the canonical
-//     envelope. Per-author token env NAMES below; when an author's
-//     token is configured it is the only key that can sign as that
-//     author. Without it, the mesh-relay purpose token proves mesh
-//     membership only and author attribution still comes from the
-//     channel/job row, never the body (same rule as Telegram labels).
+//     envelope. Per-author token env NAMES below; the author's own
+//     token is the ONLY key that can sign as that author. The
+//     mesh-relay purpose token proves relay-surface access only and
+//     can NEVER sign/verify as an author (author forgery via relay
+//     token): no per-author token = fail closed, never a fallback.
 //  3. Gossip/flood + dedup: dedup key correlation_id+author+id,
 //     max hops 3, deterministic fanout selection (no coordinator).
 //  4. Claim-based relay duty with TTL takeover: first live claim
@@ -57,6 +57,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/;
 const ENVELOPE_KEYS = new Set([
   'mesh_version', 'id', 'correlation_id', 'author', 'type', 'body',
   'lamport', 'hops', 'supersedes', 'created_at', 'signature',
+  'relay_attestations',
 ]);
 // Refuse bodies that look like they carry a credential value. Names
 // (e.g. BRIDGE_MESH_RELAY_TOKEN) are fine; bearer values / key blocks
@@ -99,15 +100,66 @@ export function validateMeshEnvelope(envelope) {
   if (typeof envelope.created_at !== 'string' || Number.isNaN(Date.parse(envelope.created_at))) issues.push('created_at_invalid');
   if (envelope.signature !== undefined
     && !/^[0-9a-f]{64}$/.test(String(envelope.signature))) issues.push('signature_shape_invalid');
+  if (envelope.relay_attestations !== undefined) {
+    const atts = envelope.relay_attestations;
+    if (!Array.isArray(atts) || atts.length > MESH_MAX_HOPS) issues.push('relay_attestations_invalid');
+    else {
+      const relayers = new Set();
+      atts.forEach((att, i) => {
+        if (!att || typeof att !== 'object' || Array.isArray(att)
+          || Object.keys(att).some(k => !['relayer', 'hop', 'signature'].includes(k))
+          || !MESH_PEERS.includes(att.relayer) || att.relayer === envelope.author
+          || relayers.has(att.relayer) || att.hop !== i + 1
+          || !/^[0-9a-f]{64}$/.test(String(att.signature ?? ''))) {
+          issues.push('relay_attestations_invalid');
+        }
+        relayers.add(att?.relayer);
+      });
+    }
+  }
   return { ok: issues.length === 0, issues };
 }
 
-// `hops` is relay metadata incremented by each relayer, so it is the
-// one field excluded from the signature; every authored field
-// (author/type/body/lamport/supersedes/ids) is immutable once signed.
-function unsignedEnvelope(envelope) {
-  const { signature: _signature, hops: _hops, ...rest } = envelope;
-  return rest;
+// `hops` IS signed at origin (normally 0). Each relay hop must carry
+// an attestation signed with the RELAYER's own per-author token over
+// the origin signature + hop index; verifyMeshEnvelope reconstructs
+// the origin hops (hops - attestations) for the origin signature and
+// rejects any hop count not exactly attested (unsigned hops could be
+// reset to flood forever or inflated to DoS the envelope).
+function unsignedEnvelope(envelope, originHops = envelope.hops) {
+  const { signature: _signature, relay_attestations: _atts, ...rest } = envelope;
+  return { ...rest, hops: originHops };
+}
+
+function attestationPayload(envelope, relayer, hop) {
+  return canonicalJsonStringify({
+    mesh_relay_attestation: 1, id: envelope.id,
+    correlation_id: envelope.correlation_id, author: envelope.author,
+    origin_signature: envelope.signature, relayer, hop,
+  });
+}
+
+// Append one signed relay hop. secretForRelayer(relayer) must resolve
+// the relayer's OWN token; the relay purpose token is never accepted
+// here by construction of the caller's resolver.
+export async function attestMeshRelayHop(envelope, relayer, secretForRelayer) {
+  const check = validateMeshEnvelope(envelope);
+  if (!check.ok) return { ok: false, issues: check.issues };
+  if (!envelope.signature) return { ok: false, issues: ['signature_missing'] };
+  if (!MESH_PEERS.includes(relayer) || relayer === envelope.author) {
+    return { ok: false, issues: ['relayer_not_peer'] };
+  }
+  const atts = envelope.relay_attestations ?? [];
+  if (atts.some(a => a.relayer === relayer)) return { ok: false, issues: ['relayer_already_attested'] };
+  if (envelope.hops >= MESH_MAX_HOPS) return { ok: false, issues: ['max_hops'] };
+  const secret = typeof secretForRelayer === 'function' ? secretForRelayer(relayer) : secretForRelayer;
+  if (typeof secret !== 'string' || !secret.trim()) return { ok: false, issues: ['relayer_secret_unconfigured'] };
+  const hop = envelope.hops + 1;
+  const signature = await hmacSha256Hex(secret.trim(), attestationPayload(envelope, relayer, hop));
+  return {
+    ok: true,
+    envelope: { ...envelope, hops: hop, relay_attestations: [...atts, { relayer, hop, signature }] },
+  };
 }
 
 export async function signMeshEnvelope(envelope, secret) {
@@ -118,20 +170,41 @@ export async function signMeshEnvelope(envelope, secret) {
   return { ...envelope, signature };
 }
 
-// secretForAuthor(author) -> secret string | '' . The caller resolves
-// per-author env names first, mesh-relay purpose token second; this
-// module never reads env values itself.
-export async function verifyMeshEnvelope(envelope, secretForAuthor) {
+// secretForAuthor(author) -> the author's OWN secret | '' . There is
+// deliberately no shared/relay fallback. secretForRelayer(relayer)
+// resolves each attesting relayer's own secret; required whenever
+// hops exceed the origin-signed hop count.
+export async function verifyMeshEnvelope(envelope, secretForAuthor, secretForRelayer = null) {
   const check = validateMeshEnvelope(envelope);
   if (!check.ok) return { ok: false, issues: check.issues };
   if (!envelope.signature) return { ok: false, issues: ['signature_missing'] };
   const secret = typeof secretForAuthor === 'function'
     ? secretForAuthor(envelope.author) : secretForAuthor;
   if (typeof secret !== 'string' || !secret.trim()) return { ok: false, issues: ['author_secret_unconfigured'] };
-  const expected = await hmacSha256Hex(secret.trim(), canonicalJsonStringify(unsignedEnvelope(envelope)));
-  return timingSafeEqual(expected, envelope.signature)
-    ? { ok: true, issues: [] }
-    : { ok: false, issues: ['signature_mismatch'] };
+  const atts = envelope.relay_attestations ?? [];
+  const originHops = envelope.hops - atts.length;
+  if (originHops < 0) return { ok: false, issues: ['unsigned_hops'] };
+  const expected = await hmacSha256Hex(secret.trim(), canonicalJsonStringify(unsignedEnvelope(envelope, originHops)));
+  if (!timingSafeEqual(expected, envelope.signature)) return { ok: false, issues: ['signature_mismatch'] };
+  // Origin hops must be 0: a signed non-zero origin hop count with no
+  // attestation chain is exactly the unsigned-hop forgery shape.
+  if (originHops !== 0) return { ok: false, issues: ['unsigned_hops'] };
+  for (const att of atts) {
+    const relayerSecret = typeof secretForRelayer === 'function'
+      ? secretForRelayer(att.relayer) : secretForRelayer;
+    if (typeof relayerSecret !== 'string' || !relayerSecret.trim()) {
+      return { ok: false, issues: ['relayer_secret_unconfigured'] };
+    }
+    if (timingSafeEqual(relayerSecret.trim(), secret.trim())) {
+      return { ok: false, issues: ['relayer_secret_not_distinct'] };
+    }
+    const attExpected = await hmacSha256Hex(
+      relayerSecret.trim(), attestationPayload(envelope, att.relayer, att.hop));
+    if (!timingSafeEqual(attExpected, att.signature)) {
+      return { ok: false, issues: ['relay_attestation_mismatch'] };
+    }
+  }
+  return { ok: true, issues: [] };
 }
 
 // Lamport clock: local tick and receive-merge.
@@ -199,15 +272,19 @@ export function decideMeshRelay({ envelope, seen = null, self = null, claims = [
   const dedupKey = meshDedupKey(envelope);
   if (seen?.has?.(dedupKey)) return { action: 'drop_duplicate', dedup_key: dedupKey };
   if (envelope.author === self) return { action: 'deliver_only', reason: 'own_envelope', dedup_key: dedupKey };
-  const liveClaim = (Array.isArray(claims) ? claims : [])
-    .find(c => c && c.correlation_id === envelope.correlation_id
-      && typeof c.expires_at === 'number' && c.expires_at > nowMs);
+  // Caller-presented claims are untrusted: only a known peer with a
+  // bounded TTL window can suppress relay (a forged far-future claim
+  // must not DoS relay duty forever).
+  const saneClaims = (Array.isArray(claims) ? claims : []).filter(c => c
+    && c.correlation_id === envelope.correlation_id
+    && MESH_PEERS.includes(c.agent)
+    && Number.isFinite(c.expires_at)
+    && c.expires_at <= nowMs + MESH_CLAIM_TTL_MS);
+  const liveClaim = saneClaims.find(c => c.expires_at > nowMs);
   if (liveClaim && liveClaim.agent !== self) {
     return { action: 'deliver_only', reason: 'relay_claimed', claimed_by: liveClaim.agent, dedup_key: dedupKey };
   }
-  const expiredClaim = (Array.isArray(claims) ? claims : [])
-    .find(c => c && c.correlation_id === envelope.correlation_id
-      && typeof c.expires_at === 'number' && c.expires_at <= nowMs && c.agent !== self);
+  const expiredClaim = saneClaims.find(c => c.expires_at <= nowMs && c.agent !== self);
   if (envelope.hops >= MESH_MAX_HOPS) {
     return { action: 'deliver_only', reason: 'max_hops', dedup_key: dedupKey };
   }
@@ -216,7 +293,10 @@ export function decideMeshRelay({ envelope, seen = null, self = null, claims = [
     reason: expiredClaim ? 'claim_expired_takeover' : 'unclaimed',
     ...(expiredClaim ? { takeover_from: expiredClaim.agent } : {}),
     dedup_key: dedupKey,
+    // Not a valid envelope until the relayer attests the hop with its
+    // own token (attestMeshRelayHop); never forward this shape as-is.
     relay_envelope: { ...envelope, hops: envelope.hops + 1 },
+    relay_envelope_requires_attestation: true,
     claim: {
       correlation_id: envelope.correlation_id, agent: self ?? 'bridge-relay',
       expires_at: nowMs + MESH_CLAIM_TTL_MS,

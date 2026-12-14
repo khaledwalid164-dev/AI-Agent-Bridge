@@ -105,11 +105,12 @@ export function compareEnvelopes(a, b) {
 }
 
 // ---- Envelope construction / signing -------------------------------
-// The signed body excludes `signature` and `hop`/`relayed_by`: relays
-// may increment hop and append themselves without invalidating the
-// origin signature (attribution stays with the originator).
+// The signed body excludes `signature` and `hop`/`relayed_by`/
+// `relay_attestations`: relays increment hop only with an attestation
+// signed by their own secret (attestMeshRelay), verified below — an
+// unsigned hop reset/inflation is rejected, attribution stays origin.
 export function meshSigningPayload(envelope) {
-  const { signature, hop, relayed_by, ...body } = envelope ?? {};
+  const { signature, hop, relayed_by, relay_attestations, ...body } = envelope ?? {};
   return `mesh-v${MESH_ENVELOPE_VERSION}.${canonicalJsonStringify(body)}`;
 }
 
@@ -121,7 +122,17 @@ export async function meshContentHash(envelope) {
 function signingSecretFor(agent, env) {
   const name = MESH_PEERS[agent]?.signingSecretEnv;
   const value = name && typeof env?.[name] === 'string' ? env[name].trim() : '';
-  return value || null;
+  if (!value) return null;
+  // Shared-secret impersonation: if any other peer is configured with
+  // the SAME value, this secret proves membership only, not authorship
+  // — fail closed for signing and verification alike.
+  for (const peer of Object.keys(MESH_PEERS)) {
+    if (peer === agent) continue;
+    const otherName = MESH_PEERS[peer].signingSecretEnv;
+    const other = typeof env?.[otherName] === 'string' ? env[otherName].trim() : '';
+    if (other && timingSafeEqual(other, value)) return null;
+  }
+  return value;
 }
 
 export async function buildMeshEnvelope({
@@ -150,6 +161,7 @@ export async function buildMeshEnvelope({
     hop: 0,
     max_hops: MESH_MAX_HOPS,
     relayed_by: [],
+    relay_attestations: [],
     supersedes: supersedes ?? null,
     round: round == null ? null : Math.trunc(Number(round)),
     payload: payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {},
@@ -161,13 +173,36 @@ export async function buildMeshEnvelope({
 }
 
 // Relay copy: hop+1, relayer appended, origin signature untouched.
-// Returns null when the hop budget is exhausted (flood stop).
+// Returns null when the hop budget is exhausted (flood stop). NOTE:
+// this sync copy carries an UNSIGNED hop and will fail verification;
+// use attestMeshRelay (relayer's own secret) for a forwardable copy.
 export function relayMeshEnvelope(envelope, relayer) {
   if (!envelope || !MESH_PEERS[relayer]) return null;
   if (relayer === envelope.from || (envelope.relayed_by ?? []).includes(relayer)) return null;
   const hop = Math.trunc(Number(envelope.hop) || 0) + 1;
   if (hop > Math.min(MESH_MAX_HOPS, Math.trunc(Number(envelope.max_hops) || MESH_MAX_HOPS))) return null;
   return { ...envelope, hop, relayed_by: [...(envelope.relayed_by ?? []), relayer] };
+}
+
+function relayAttestationPayload(envelope, relayer, hop) {
+  return `mesh-relay-attestation-v1.${canonicalJsonStringify({
+    id: envelope.id, correlation_id: envelope.correlation_id,
+    from: envelope.from, origin_signature: envelope.signature, relayer, hop,
+  })}`;
+}
+
+// Forwardable relay copy: hop attested with the RELAYER's own secret.
+export async function attestMeshRelay(envelope, relayer, env = {}) {
+  const relayed = relayMeshEnvelope(envelope, relayer);
+  if (!relayed) return null;
+  const secret = signingSecretFor(relayer, env);
+  if (!secret) return null;
+  const signature = `sha256=${await hmacSha256Hex(secret, relayAttestationPayload(envelope, relayer, relayed.hop))}`;
+  return {
+    ...relayed,
+    relay_attestations: [...(envelope.relay_attestations ?? []),
+      { relayer, hop: relayed.hop, signature }],
+  };
 }
 
 // Fail-closed verification. Returns { ok, reason } — reason is a code,
@@ -194,6 +229,29 @@ export async function verifyMeshEnvelope(envelope, env = {}, { nowMs = Date.now(
   if (!secret) return { ok: false, reason: 'signing_secret_not_configured' };
   const expected = `sha256=${await hmacSha256Hex(secret, meshSigningPayload(envelope))}`;
   if (!timingSafeEqual(expected, String(envelope.signature ?? ''))) return { ok: false, reason: 'bad_signature' };
+  // Unsigned hops: hop must be exactly the attested chain length,
+  // relayed_by must match it in order, each attestation signed by
+  // that relayer's own distinct secret.
+  const atts = envelope.relay_attestations ?? [];
+  const relayedBy = envelope.relayed_by ?? [];
+  if (!Array.isArray(atts) || !Array.isArray(relayedBy)
+    || atts.length !== hop || relayedBy.length !== hop) {
+    return { ok: false, reason: 'unsigned_hops' };
+  }
+  const seenRelayers = new Set();
+  for (let i = 0; i < atts.length; i += 1) {
+    const att = atts[i];
+    if (!att || att.hop !== i + 1 || att.relayer !== relayedBy[i]
+      || !MESH_PEERS[att.relayer] || att.relayer === envelope.from
+      || seenRelayers.has(att.relayer)) return { ok: false, reason: 'unsigned_hops' };
+    seenRelayers.add(att.relayer);
+    const relayerSecret = signingSecretFor(att.relayer, env);
+    if (!relayerSecret) return { ok: false, reason: 'relayer_secret_not_configured' };
+    const attExpected = `sha256=${await hmacSha256Hex(relayerSecret, relayAttestationPayload(envelope, att.relayer, att.hop))}`;
+    if (!timingSafeEqual(attExpected, String(att.signature ?? ''))) {
+      return { ok: false, reason: 'relay_attestation_mismatch' };
+    }
+  }
   return { ok: true, reason: 'verified' };
 }
 
@@ -221,15 +279,19 @@ export function planMeshRouting(envelope, { participants = [], availability = {}
     const seen = new Set(peer.seen ?? []);
     if (agent === envelope.from) { plan.push({ agent, action: 'skip', reason: 'origin' }); continue; }
     if (seen.has(envelope.id)) { plan.push({ agent, action: 'skip', reason: 'already_seen' }); continue; }
-    if (peer.direct !== false) {
-      plan.push({ agent, action: 'direct', channels: [...(MESH_PEERS[agent]?.directChannels ?? [])] });
+    if (!MESH_PEERS[agent]) { plan.push({ agent, action: 'skip', reason: 'unknown_agent_unreachable' }); continue; }
+    // Unknown availability is NOT direct: only an explicit direct:true
+    // may plan a direct leg (planners must not ok unreachable targets).
+    if (peer.direct === true) {
+      plan.push({ agent, action: 'direct', channels: [...MESH_PEERS[agent].directChannels] });
       continue;
     }
     const via = participants.find(a => a !== agent && a !== envelope.from
-      && availability[a]?.direct !== false);
+      && MESH_PEERS[a] && availability[a]?.direct === true
+      && !(availability[a]?.seen ?? []).includes(envelope.id));
     const relay = via ? relayMeshEnvelope(envelope, via) : null;
     if (relay) plan.push({ agent, action: 'gossip', via: relay.relayed_by[relay.relayed_by.length - 1], hop: relay.hop });
-    else plan.push({ agent, action: 'skip', reason: 'hop_budget_exhausted' });
+    else plan.push({ agent, action: 'skip', reason: via ? 'hop_budget_exhausted' : 'unreachable_no_direct_or_relay' });
   }
   return plan;
 }
@@ -237,11 +299,22 @@ export function planMeshRouting(envelope, { participants = [], availability = {}
 // ---- Claim / dedup ---------------------------------------------------
 // Pure decision over existing claims for one correlation_id.
 // claims: [{ agent, duty, claimed_at, expires_at }] in arrival order.
+export const MESH_CLAIM_DUTIES = Object.freeze(['relay', 'answer']);
+
 export function decideMeshClaim({ correlationId, agent, duty = 'relay', claims = [], nowMs = Date.now(), ttlMs = MESH_CLAIM_TTL_MS } = {}) {
-  if (!MESH_PEERS[agent] || !SAFE_ID.test(String(correlationId ?? ''))) {
+  if (!MESH_PEERS[agent] || !SAFE_ID.test(String(correlationId ?? ''))
+    || !MESH_CLAIM_DUTIES.includes(duty)
+    || !Number.isFinite(nowMs) || !Number.isFinite(ttlMs) || ttlMs < 1 || ttlMs > MESH_CLAIM_TTL_MS) {
     return { action: 'reject', reason: 'unknown_agent_or_correlation' };
   }
-  const live = claims.filter(c => c && c.duty === duty && Number(c.expires_at) > nowMs);
+  // First claim wins by claimed_at, never by caller array order; a
+  // claim with an unbounded/far-future expiry is not a live claim.
+  const live = claims
+    .filter(c => c && c.duty === duty && MESH_PEERS[c.agent]
+      && Number.isFinite(Number(c.expires_at)) && Number(c.expires_at) > nowMs
+      && Number(c.expires_at) <= nowMs + MESH_CLAIM_TTL_MS)
+    .sort((a, b) => (Number(a.claimed_at) || 0) - (Number(b.claimed_at) || 0)
+      || String(a.agent).localeCompare(String(b.agent)));
   const own = live.find(c => c.agent === agent);
   if (own) return { action: 'duplicate', reason: 'own_live_claim', holder: agent, expires_at: own.expires_at };
   const holder = live[0];

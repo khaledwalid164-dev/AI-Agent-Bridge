@@ -29,11 +29,30 @@ export function isMeshEnabled(env) {
   return Boolean(env) && typeof env === 'object' && env[MESH_GATE_ENV] === '1';
 }
 
-// Per-agent signing-secret env NAME (never a value). Falls back to the
-// shared mesh secret name when a per-agent name is not configured.
+// Per-agent signing-secret env NAME (never a value). There is NO
+// shared-secret fallback for authorship: MESH_SIGNING_SECRET proves
+// mesh membership only and must never sign as a named agent.
 export function meshSecretEnvName(agentName) {
   if (typeof agentName !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(agentName)) return null;
   return `MESH_SECRET_${agentName.toUpperCase().replace(/-/g, '_')}`;
+}
+
+// Resolve an agent's OWN signing secret from env, or null. Null when
+// unconfigured, equal to the shared mesh secret, or equal to any
+// other configured MESH_SECRET_* value (shared = impersonable).
+export function resolveMeshSecret(env, agentName) {
+  const name = meshSecretEnvName(agentName);
+  if (!name || !env || typeof env !== 'object') return null;
+  const value = typeof env[name] === 'string' ? env[name].trim() : '';
+  if (!value) return null;
+  const shared = typeof env[MESH_SIGNING_SECRET_ENV] === 'string'
+    ? env[MESH_SIGNING_SECRET_ENV].trim() : '';
+  if (shared && timingSafeEqual(shared, value)) return null;
+  for (const [key, other] of Object.entries(env)) {
+    if (key === name || !key.startsWith('MESH_SECRET_')) continue;
+    if (typeof other === 'string' && other.trim() && timingSafeEqual(other.trim(), value)) return null;
+  }
+  return value;
 }
 
 // ---------------------------------------------------------------- HLC
@@ -98,6 +117,7 @@ export function planRoute({ registry, from, to, env = {}, health = {} } = {}) {
   if (!target) return { ok: false, reason: `unknown_target:${to}`, attempts: [] };
   if (from === to) return { ok: false, reason: 'self_route', attempts: [] };
   if (!agentGateOpen(target, env)) return { ok: false, reason: `target_gate_closed:${to}`, attempts: [] };
+  if (!agentGateOpen(source, env)) return { ok: false, reason: `source_gate_closed:${from}`, attempts: [] };
   const now = Date.now();
   const attempts = [...(target.channels ?? [])]
     .map(channel => ({
@@ -107,6 +127,10 @@ export function planRoute({ registry, from, to, env = {}, health = {} } = {}) {
     }))
     .sort((a, b) => a.tier - b.tier || a.channel.localeCompare(b.channel));
   if (attempts.length === 0) return { ok: false, reason: `no_channels:${to}`, attempts: [] };
+  // Planners must not ok unreachable targets: unknown-tier channels
+  // only, or every channel cooling, is not a route.
+  if (attempts.every(a => a.tier >= 3)) return { ok: false, reason: `no_known_channel:${to}`, attempts };
+  if (attempts.every(a => a.cooling)) return { ok: false, reason: `all_channels_cooling:${to}`, attempts };
   const plan = { ok: true, from, to, attempts, direct_first: attempts[0].direct };
   if (target.fallback === true && target.plane !== 'trio') {
     const substitutes = (registry.agents ?? [])
@@ -150,10 +174,14 @@ export async function sha256Hex(text) {
 let envelopeCounter = 0;
 export async function createEnvelope({
   from, to, kind, payload, correlationId = null, hlc, ttlHops = MESH_MAX_TTL_HOPS,
-  nowMs = Date.now(), lifetimeMs = 600_000, secret, id = null,
+  nowMs = Date.now(), lifetimeMs = 600_000, secret, secretForAgent = null, id = null,
 } = {}) {
   if (!from || !to || !kind) throw new TypeError('envelope requires from, to, kind');
-  if (!secret) throw new TypeError('envelope requires a signing secret value at runtime (name: MESH_SIGNING_SECRET)');
+  // Prefer secretForAgent(from): the sender's OWN secret. A bare
+  // shared `secret` is membership-only legacy and cannot prove
+  // authorship; resolveMeshSecret() is the env resolver for callers.
+  const signingSecret = typeof secretForAgent === 'function' ? secretForAgent(from) : secret;
+  if (!signingSecret) throw new TypeError('envelope requires the sender per-agent signing secret at runtime (name: MESH_SECRET_<AGENT>)');
   const payloadJson = canonicalJcs(payload ?? null);
   if (enc.encode(payloadJson).length > MESH_MAX_PAYLOAD_BYTES) throw new TypeError('payload_too_large');
   envelopeCounter += 1;
@@ -169,16 +197,18 @@ export async function createEnvelope({
     payload: payload ?? null,
     payload_hash: await sha256Hex(payloadJson),
   };
-  envelope.signature = await hmacSha256Hex(secret, canonicalJcs(envelope));
+  envelope.signature = await hmacSha256Hex(signingSecret, canonicalJcs(envelope));
   return envelope;
 }
 
 // Verify signature, shape, expiry and clock skew. Fail-closed: any
 // doubt returns {ok:false, reason}; a relay may decrement ttl_hops only
 // by re-signing as itself (see relayEnvelope), never by editing in place.
-export async function verifyEnvelope(envelope, { secret, nowMs = Date.now(), skewMs = MESH_DEFAULT_SKEW_MS, knownAgents = null } = {}) {
+export async function verifyEnvelope(envelope, { secret, secretForAgent = null, nowMs = Date.now(), skewMs = MESH_DEFAULT_SKEW_MS, knownAgents = null } = {}) {
   if (!envelope || typeof envelope !== 'object') return { ok: false, reason: 'not_an_object' };
-  if (!secret) return { ok: false, reason: 'no_secret_configured' };
+  const signingSecret = typeof secretForAgent === 'function'
+    ? secretForAgent(envelope.from) : secret;
+  if (!signingSecret) return { ok: false, reason: 'no_secret_configured' };
   const { signature, ...unsigned } = envelope;
   if (typeof signature !== 'string' || !signature) return { ok: false, reason: 'missing_signature' };
   if (envelope.v !== MESH_ENVELOPE_VERSION) return { ok: false, reason: 'bad_version' };
@@ -197,7 +227,7 @@ export async function verifyEnvelope(envelope, { secret, nowMs = Date.now(), ske
   }
   const payloadHash = await sha256Hex(canonicalJcs(envelope.payload ?? null));
   if (!timingSafeEqual(payloadHash, String(envelope.payload_hash ?? ''))) return { ok: false, reason: 'payload_hash_mismatch' };
-  const expected = await hmacSha256Hex(secret, canonicalJcs(unsigned));
+  const expected = await hmacSha256Hex(signingSecret, canonicalJcs(unsigned));
   if (!timingSafeEqual(expected, signature)) return { ok: false, reason: 'bad_signature' };
   return { ok: true };
 }
@@ -205,13 +235,14 @@ export async function verifyEnvelope(envelope, { secret, nowMs = Date.now(), ske
 // Intermediary relay: wraps the original envelope untouched inside a new
 // signed envelope from the relay, with ttl-1. The original author stays
 // attributable; the relay can never impersonate the sender. ttl 0 = drop.
-export async function relayEnvelope(envelope, { relay, secret, nowMs = Date.now() } = {}) {
+export async function relayEnvelope(envelope, { relay, secret, secretForAgent = null, nowMs = Date.now() } = {}) {
   if (!envelope || envelope.ttl_hops <= 0) return { ok: false, reason: 'ttl_exhausted' };
+  if (relay === envelope.from) return { ok: false, reason: 'origin_cannot_relay_own' };
   const wrapped = await createEnvelope({
     from: relay, to: envelope.to, kind: 'mesh.relay',
     payload: { original: envelope, relayed_by: relay },
     correlationId: envelope.correlation_id ?? envelope.id,
-    ttlHops: envelope.ttl_hops - 1, nowMs, secret,
+    ttlHops: envelope.ttl_hops - 1, nowMs, secret, secretForAgent,
     lifetimeMs: Math.max(0, (envelope.expires_at_ms ?? nowMs) - nowMs),
   });
   return { ok: true, envelope: wrapped };

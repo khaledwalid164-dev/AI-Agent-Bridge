@@ -54,6 +54,9 @@ export function advanceOffset(currentOffset, ackedSeqs) {
 }
 
 export function deliveryDecision({ deliveries = 0, maxDeliver = DEFAULT_MAX_DELIVER, action } = {}) {
+  // No delivery, no resolution: ack/term/nak on a never-delivered
+  // message would silently drop it.
+  if (!(Number(deliveries) >= 1)) return { state: 'pending', dead_letter: false, reason: 'not_delivered' };
   if (action === 'ack') return { state: 'acked', dead_letter: false };
   if (action === 'term') return { state: 'terminated', dead_letter: true, reason: 'consumer_term' };
   if (action === 'nak') {

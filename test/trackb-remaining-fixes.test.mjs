@@ -70,7 +70,7 @@ test('P3: every llm-mesh provider secret NAME is in the registry', () => {
 test('P5/P6: chatgpt fallback semantics + codex planes are documented, additive', () => {
   const byName = new Map(registry.agents.map(a => [a.name, a]));
   assert.equal(byName.get('chatgpt').fallback, false);
-  assert.match(byName.get('chatgpt').fallback_semantics, /P1 #6/);
+  assert.match(byName.get('chatgpt').fallback_semantics, /never substituted/);
   assert.deepEqual(byName.get('codex').subchannels, ['codex-cloud', 'codex-computer']);
   assert.deepEqual(byName.get('codex').planes, ['cloud', 'local']);
 });
