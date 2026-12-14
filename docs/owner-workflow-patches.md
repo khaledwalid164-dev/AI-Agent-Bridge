@@ -36,3 +36,14 @@ set var `GITHUB_DISPATCH_MODE=workflow_dispatch`, deploy, verify one
 cloud job end-to-end, then revoke the broader token. Default stays
 `repository_dispatch` until that verification — flipping blind would
 break cloud dispatch if the current token lacks Actions scope.
+
+## 4. ChemEng CI environment — false-green guard (document only)
+
+`test.yml` runs ChemEng unittests with no setup-python/pip install and
+`zero-cost-evals.yml` installs nothing, so live-backend tests skip and
+CI green does NOT prove Cantera/CoolProp/chemicals/fastmcp (local:
+18 OK / 4 skipped). Owner/dot workflow edit: add setup-python 3.12 +
+`pip install -r plugins/chemeng-core-mcp/requirements.txt` (pinned,
+Cantera `<4`) before the ChemEng step in both workflows, and fail the
+step if the unittest summary reports skips. Proof: CI ChemEng summary
+0 skipped. Until applied, claim ChemEng CI as skip-tolerant only.

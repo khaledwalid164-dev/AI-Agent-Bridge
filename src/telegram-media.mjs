@@ -66,9 +66,12 @@ function cleanStr(v, max = 512) {
   return typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
 }
 function cleanNum(v) {
-  if (v == null || v === '') return null;
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  // Strict: Bot API sizes/dimensions are JSON numbers. Coercion turned
+  // true->1, []->0, '0x10'->16 (Gemini P5Hn verify) — reject non-numbers.
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+function cleanSignedNum(v, min, max) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : null;
 }
 
 // Parse every media/attachment field a Bot API Message can carry.
@@ -126,8 +129,8 @@ export function parseTelegramMedia(message = {}) {
         premium_animation_file_size: cleanNum(item.premium_animation?.file_size),
         ...(item.mask_position ? { mask_position: {
           point: cleanStr(item.mask_position.point, 32),
-          x_shift: cleanNum(item.mask_position.x_shift),
-          y_shift: cleanNum(item.mask_position.y_shift),
+          x_shift: cleanSignedNum(item.mask_position.x_shift, -1000, 1000),
+          y_shift: cleanSignedNum(item.mask_position.y_shift, -1000, 1000),
           scale: cleanNum(item.mask_position.scale),
         } } : {}),
       } : {}),
@@ -154,7 +157,7 @@ function sanitizeAttachment(kind, v) {
     case 'contact': return pick('first_name', 'last_name', 'user_id'); // phone_number withheld
     case 'location': return pick('latitude', 'longitude', 'live_period', 'heading');
     case 'venue': return { ...pick('title', 'address', 'foursquare_id', 'google_place_id'),
-      ...(v.location ? { latitude: cleanNum(v.location.latitude), longitude: cleanNum(v.location.longitude) } : {}) };
+      ...(v.location ? { latitude: cleanSignedNum(v.location.latitude, -90, 90), longitude: cleanSignedNum(v.location.longitude, -180, 180) } : {}) };
     case 'poll': return { ...pick('id', 'question', 'type', 'is_anonymous', 'is_closed', 'total_voter_count'),
       options: Array.isArray(v.options) ? v.options.slice(0, 12).map(o => ({ text: cleanStr(o?.text, 256), voter_count: cleanNum(o?.voter_count) })) : [] };
     case 'dice': return pick('emoji', 'value');

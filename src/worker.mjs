@@ -3869,11 +3869,15 @@ export class BridgeState extends OAuthState {
   }
 
   generateDueRecommendations(now = Date.now()) {
-    const users = this.ctx.storage.sql.exec('SELECT channel,user_id FROM cross_channel_interests GROUP BY channel,user_id').toArray();
+    // Bounded + opt-in in SQL (was unbounded GROUP BY + per-user
+    // preferences query = N+1 over every user incl. non-opted-in).
+    const users = this.ctx.storage.sql.exec(`SELECT i.channel AS channel, i.user_id AS user_id, p.* FROM cross_channel_interests i
+      JOIN user_preferences p ON p.channel=i.channel AND p.user_id=i.user_id AND p.proactive_opt_in=1
+      GROUP BY i.channel, i.user_id ORDER BY MAX(i.last_seen_at) DESC LIMIT 100`).toArray();
     let generated = 0;
-    for (const { channel, user_id: userId } of users) {
-      const preferences = this.ctx.storage.sql.exec('SELECT * FROM user_preferences WHERE channel=? AND user_id=?',channel,userId).toArray()[0] || { channel,user_id:userId };
-      if (Number(preferences.proactive_opt_in ?? 0) !== 1) continue; // N151 default off
+    for (const row of users) {
+      const { channel, user_id: userId } = row;
+      const preferences = row; // N151 opt-in enforced by JOIN
       const existing = this.ctx.storage.sql.exec("SELECT * FROM proactive_recommendations WHERE channel=? AND user_id=? AND status IN ('queued','sent') ORDER BY created_at DESC LIMIT 50",channel,userId).toArray();
       if (existing.some(rec => now - Date.parse(rec.created_at) < 12 * 3600000)) continue;
       const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT 100',channel,userId).toArray()

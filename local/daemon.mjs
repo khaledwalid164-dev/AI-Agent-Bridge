@@ -425,7 +425,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     const digest = createHash('sha256').update(key).digest('hex').slice(0, 16);
     const filename = `${label}-${digest}.md`;
     finalFile = path.join(outputDir, filename);
-    pendingFile = path.join(outputDir, `${filename}.${lease ?? 'none'}.pending`);
+    pendingFile = path.join(outputDir, `${filename}.${createHash('sha256').update(String(lease ?? 'none')).digest('hex').slice(0, 16)}.pending`); // never raw lease token in filename
     try {
       await mkdir(outputDir, { recursive: true });
       await writeFile(pendingFile, `# Bridge task result\n\n${result.output}\n`, 'utf8');
@@ -492,7 +492,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   }
   if (pendingFile) {
     try { await rename(pendingFile, finalFile); }
-    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret, credentials.daemon]) }; }
+    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret]) }; }
   }
   return {
     idempotency_key: key,
@@ -555,7 +555,7 @@ async function main() {
     try {
       const count = await drainConcurrentJobs({ secret, onResult: async result => {
         const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
-        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret, credentials.daemon]).replace(/[\r\n]+/g, ' ')}` : '';
+        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
         await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
       } });
       if (count === 0) lastPoll = Date.now();
@@ -567,7 +567,7 @@ async function main() {
       if (wakeRequested || now - lastPoll >= 60_000) {
         wakeRequested = false;
         lastPoll = now;
-        void runDrain().catch(error => appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret, credentials.daemon])}\n`));
+        void runDrain().catch(error => appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
       }
       await sleep(1000);
     } catch (error) {

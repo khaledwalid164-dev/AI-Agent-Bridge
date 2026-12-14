@@ -253,11 +253,12 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
 
     const chunks = splitTelegramReply(text);
     for (let index = 0; index < chunks.length; index += 1) {
-      let currentPayload = {
+      const currentPayload = {
         chat_id: chatId,
         text: chunks[index],
         disable_web_page_preview: true,
-        ...(markup ? { reply_markup: markup } : {}),
+        // Keyboard only on the final chunk (was repeated per chunk).
+        ...(markup && index === chunks.length - 1 ? { reply_markup: markup } : {}),
         ...(threadId ? { message_thread_id: Number(threadId) } : {}),
         ...(index === 0 && replyToMessageId != null ? {
           reply_to_message_id: Number(replyToMessageId),
@@ -265,49 +266,41 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
         } : {}),
         ...(mode ? { parse_mode: mode } : {}),
       };
-
-      let response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(currentPayload),
-        signal: AbortSignal.timeout(8000),
-      });
-      let data = await readBoundedJsonBody(response).catch(() => ({}));
-
-      // Fallback 1: parse_mode failure (e.g. invalid entities/formatting)
-      if ((!response.ok || data?.ok !== true) && currentPayload.parse_mode) {
-        delete currentPayload.parse_mode;
-        response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      // Specific-400 ladder only (parity with reply-delivery.mjs):
+      // never strip thread/reply/parse on 429/403/5xx — a forum reply
+      // must not leak into General on a transient failure.
+      let rateRetries = 0;
+      while (true) {
+        const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify(currentPayload),
           signal: AbortSignal.timeout(8000),
         });
-        data = await readBoundedJsonBody(response).catch(() => ({}));
+        const data = await readBoundedJsonBody(response).catch(() => ({}));
+        if (response.ok && data?.ok === true) break;
+        const desc = String(data?.description || '');
+        if (response.status === 429 && rateRetries < 1) {
+          const waitSec = Number(data?.parameters?.retry_after);
+          if (Number.isFinite(waitSec) && waitSec >= 0 && waitSec <= 5) {
+            rateRetries += 1;
+            await new Promise(r => setTimeout(r, waitSec * 1000));
+            continue;
+          }
+          return false;
+        }
+        if (response.status === 400 && currentPayload.parse_mode && !/message to be replied not found|replied message not found|message thread not found|thread not found|topic_deleted/i.test(desc)) {
+          delete currentPayload.parse_mode; continue;
+        }
+        if (response.status === 400 && currentPayload.reply_to_message_id != null && /message to be replied not found|replied message not found|reply_to_message_id/i.test(desc)) {
+          delete currentPayload.reply_to_message_id;
+          delete currentPayload.allow_sending_without_reply;
+          continue;
+        }
+        if (response.status === 400 && currentPayload.message_thread_id != null && /message thread not found|thread not found|topic_deleted/i.test(desc)) {
+          delete currentPayload.message_thread_id; continue;
+        }
+        return false;
       }
-
-      // Fallback 2: reply_to_message_id failure (e.g. message deleted/synthetic/not found)
-      if ((!response.ok || data?.ok !== true) && currentPayload.reply_to_message_id != null) {
-        delete currentPayload.reply_to_message_id;
-        delete currentPayload.allow_sending_without_reply;
-        response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(currentPayload),
-          signal: AbortSignal.timeout(8000),
-        });
-        data = await readBoundedJsonBody(response).catch(() => ({}));
-      }
-
-      // Fallback 3: message_thread_id failure (e.g. forum thread not found)
-      if ((!response.ok || data?.ok !== true) && currentPayload.message_thread_id != null) {
-        delete currentPayload.message_thread_id;
-        response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(currentPayload),
-          signal: AbortSignal.timeout(8000),
-        });
-        data = await readBoundedJsonBody(response).catch(() => ({}));
-      }
-
-      if (!response.ok || data?.ok !== true) return false;
     }
     return true;
   } catch { return false; }
@@ -1625,14 +1618,18 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
         return;
       }
       const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}) : { media };
+      const dualLinks = dualCommand.task ? await extractTelegramUrlExcerpts(dualCommand.task, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], dualCommand.task, message.from ?? {}) : [];
       const dualQuestion = [dualCommand.task || `Analyze the attached ${media.type}.`,
         dualUnderstood.transcript && `Transcript: ${dualUnderstood.transcript}`,
         dualUnderstood.image_description && `Image description: ${dualUnderstood.image_description}`,
         dualUnderstood.document_excerpt && `Document excerpt: ${dualUnderstood.document_excerpt}`,
+        dualUnderstood.thumbnail_description && `Thumbnail description (full file not read): ${dualUnderstood.thumbnail_description}`,
         dualUnderstood.media_unreadable && `[media_unreadable: ${dualUnderstood.media_unreadable_reason || 'unreadable'}] Do not invent its contents.`,
+        ...dualLinks.map(item => item.text),
       ].filter(Boolean).join('\n\n');
+      const dualMediaPayload = { ...dualUnderstood, type: media.type, ...(dualLinks.length ? { url_excerpts: dualLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) };
       const dualReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-      const admission = await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, participants });
+      const admission = await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, mediaPayload: dualMediaPayload, participants });
       await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants), message.message_thread_id);
       return;
     }

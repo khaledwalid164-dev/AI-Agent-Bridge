@@ -2,6 +2,8 @@
 
 Precedence: task-specific skill > general skill > AGENTS.md defaults. Conflicting always/never directives in the same scope must be resolved here before use.
 
+Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security audit; differential-review = diff-scoped review; mcp-server-review = MCP server surface only. workers-best-practices = Worker code patterns; wrangler = CLI/config/deploy commands (owner-only deploy). cantera/coolprop-db/pycalphad = respective thermo backend only; literature-review must not require new paid/API keys ($0 rule wins).
+
 - ai-agent-bridge-live — .agents/skills/ai-agent-bridge-live/SKILL.md
 - cantera — .agents/skills/cantera/SKILL.md
 - caveman — .agents/skills/caveman/SKILL.md
@@ -21,7 +23,7 @@ Precedence: task-specific skill > general skill > AGENTS.md defaults. Conflictin
 
 | Skill | Files | Bytes |
 |---|---:|---:|
-| ai-agent-bridge-live | 1 | 6268 |
+| ai-agent-bridge-live | 1 | 6271 |
 | cantera | 5 | 23081 |
 | caveman | 2 | 7708 |
 | coolprop-db | 5 | 50937 |
@@ -35,6 +37,6 @@ Precedence: task-specific skill > general skill > AGENTS.md defaults. Conflictin
 | security-audit-skill | 21 | 314717 |
 | workers-best-practices | 5 | 33745 |
 | wrangler | 2 | 14594 |
-| **Total** | **204** | **1571256** |
+| **Total** | **204** | **1571259** |
 
 Budget ceilings: total <= 1750000 bytes and <= 220 files; per-skill <= 450000 bytes. Growth beyond a ceiling fails CI; pruning remains an owner decision (no automatic deletion).
