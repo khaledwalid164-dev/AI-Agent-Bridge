@@ -554,7 +554,7 @@ export async function drainConcurrentJobs({ secret, request = bridgeRequest, pro
 // UNPROVEN (no Windows host in CI) — pid liveness via kill(pid,0).
 export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace, 'state', 'daemon.lock'), pid = process.pid, isAlive = p => { try { process.kill(p, 0); return true; } catch (e) { return e?.code === 'EPERM'; } } } = {}) {
   await mkdir(path.dirname(lockPath), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const handle = await open(lockPath, 'wx');
       await handle.writeFile(`${pid}\n`);
@@ -572,10 +572,22 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
       };
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
-      const holder = Number.parseInt(await readFile(lockPath, 'utf8').catch(() => ''), 10);
-      if (holder && holder !== pid && isAlive(holder)) {
+      const raw = await readFile(lockPath, 'utf8').catch(() => '');
+      const holder = Number.parseInt(raw, 10);
+      // wave-0040: empty/unparseable lock = creator mid-write, treat
+      // as held (retry once after a beat), never steal it. Same-pid
+      // re-acquire is also a double-daemon bug, refuse it.
+      if (!holder || !Number.isFinite(holder)) {
+        if (attempt === 0) { await new Promise(r => setTimeout(r, 50)); continue; }
+        throw new Error(`daemon_already_running: lock ${lockPath} is being created`);
+      }
+      if (holder === pid) throw new Error(`daemon_already_running: pid ${holder} already holds ${lockPath}`);
+      if (isAlive(holder)) {
         throw new Error(`daemon_already_running: pid ${holder} holds ${lockPath}`);
       }
+      // Stale reclaim: only remove if content unchanged since read.
+      const again = await readFile(lockPath, 'utf8').catch(() => '');
+      if (again !== raw) continue;
       await rmDefault(lockPath, { force: true });
     }
   }

@@ -19,7 +19,7 @@ export function uint8ToBase64(bytes) {
 }
 
 export async function extractZipEntries(bytes, maxEntries = 50) {
-  if (!bytes || bytes.byteLength < 30) return [];
+  if (!bytes || bytes.byteLength < 30) { const empty = []; empty.totalEntries = 0; empty.entriesTruncated = false; return empty; }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const entries = [];
   // N150: parse central directory (handles data-descriptor entries).
@@ -53,7 +53,7 @@ export async function extractZipEntries(bytes, maxEntries = 50) {
       }
       off += 46 + nameLen + extraLen + commentLen;
     }
-    if (entries.length) return entries;
+    if (entries.length) { entries.totalEntries = count; entries.entriesTruncated = count > entries.length; return entries; }
   }
   // Fallback: local-header scan (legacy zips without central directory).
   let offset = 0;
@@ -74,6 +74,8 @@ export async function extractZipEntries(bytes, maxEntries = 50) {
     entries.push({ fileName, method, compressedSize, uncompressedSize, data: bytes.subarray(dataStart, dataEnd) });
     offset = dataEnd;
   }
+  entries.totalEntries = entries.length;
+  entries.entriesTruncated = entries.length >= maxEntries && offset + 30 <= bytes.byteLength;
   return entries;
 }
 export async function decompressDeflateRaw(compressedBytes, limit = 65536, format = 'deflate-raw') {
@@ -289,8 +291,16 @@ async function extractXlsxText(entries, fileName) {
 }
 
 export async function extractOfficeDocumentText(bytes, fileName = '', mimeType = '', env = {}, prompt = null) {
+  const entries = await extractZipEntries(bytes, 60).catch(() => []);
+  const text = await extractOfficeDocumentTextInner(bytes, fileName, mimeType, env, prompt, entries);
+  // wave-0040: entry cap must never silently drop sheets/parts.
+  if (text && entries.entriesTruncated) {
+    return `${text}\n[truncated: archive has ${entries.totalEntries} entries; only first ${entries.length} read]`;
+  }
+  return text;
+}
+async function extractOfficeDocumentTextInner(bytes, fileName, mimeType, env, prompt, entries) {
   try {
-    const entries = await extractZipEntries(bytes, 60);
     if (entries.length > 0) {
       const docxEntry = entries.find(e => e.fileName === 'word/document.xml');
       if (docxEntry) {

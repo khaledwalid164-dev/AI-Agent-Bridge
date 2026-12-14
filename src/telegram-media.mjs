@@ -265,6 +265,14 @@ export function buildTelegramLinkQueueEntry({ url, targetAgent = null } = {}) {
   if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443')) return null;
   if (parsed.username || parsed.password) return null;
   if (/^api\.telegram\.org$/i.test(parsed.hostname)) return null;
+  // wave-0040: never queue private/local hosts for the laptop consumer.
+  { const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    if (!h.includes('.') && !h.includes(':')) return null;
+    if (h === 'localhost' || /\.(localhost|local|internal|arpa|svc|corp|home|lan|intranet)$/.test(h)) return null;
+    const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (m) { const [a,b] = [Number(m[1]), Number(m[2])];
+      if (a===0||a===10||a===127||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===169&&b===254)||(a===100&&b>=64&&b<=127)||a>=224) return null; }
+    if (h.includes(':') && /^(::1|::|fe[89ab]|f[cd])/.test(h)) return null; }
   const fileName = (() => { try { return decodeURIComponent(parsed.pathname.split('/').at(-1) || ''); } catch { return ''; } })();
   if (isCredentialFileName(fileName)) return null;
   return {

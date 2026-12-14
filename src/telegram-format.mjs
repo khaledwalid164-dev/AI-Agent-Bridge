@@ -27,6 +27,7 @@ function escapeHtml(s) {
 }
 
 function inlineHtml(line) {
+  line = line.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); // wave-0040 placeholder collision
   // Tokenize code/links first so their contents are never re-formatted.
   const tokens = [];
   let s = line.replace(/`([^`\n]+)`/g, (_, c) => { tokens.push(`<code>${escapeHtml(c)}</code>`); return `\u0001${tokens.length - 1}\u0002`; });
@@ -110,7 +111,21 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
   }
   if (cur && cur !== '<pre>') chunks.push(inPre && !cur.endsWith('</pre>') ? `${cur}</pre>` : cur);
   const bounded = chunks.slice(0, maxChunks);
-  if (chunks.length > maxChunks) { const last = bounded[maxChunks - 1]; const close = last.includes('<pre>') ? '</pre>' : ''; bounded[maxChunks - 1] = `${last.replace(/<\/pre>$/, '').slice(0, maxChars - 1 - close.length)}…${close}`; }
+  // wave-0040: the remainder path above can append ONE oversized final
+  // chunk (chunks.length === maxChunks, never >), which Telegram
+  // rejects (>4096) after earlier chunks already sent. Cap EVERY
+  // chunk, with an explicit truncation marker on the last one.
+  for (let i = 0; i < bounded.length; i += 1) {
+    if (bounded[i].length <= maxChars) continue;
+    const close = bounded[i].includes('<pre>') && !bounded[i].endsWith('</pre>') ? '</pre>' : '';
+    let cut = maxChars - 1 - close.length;
+    const lt = bounded[i].lastIndexOf('<', cut); const gt = bounded[i].lastIndexOf('>', cut);
+    if (lt > gt) cut = lt;
+    const amp = bounded[i].lastIndexOf('&', cut); const semi = bounded[i].lastIndexOf(';', cut);
+    if (amp > semi && cut - amp < 10) cut = amp;
+    if (cut > 1 && /[\uD800-\uDBFF]/.test(bounded[i][cut - 1])) cut -= 1;
+    bounded[i] = `${bounded[i].slice(0, cut)}…${close}`;
+  }
   return bounded.length ? bounded : [''];
 }
 
