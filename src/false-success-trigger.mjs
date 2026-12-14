@@ -1,19 +1,8 @@
-// False-success SQL trigger (extracted verbatim from worker.mjs,
-// Claude-review monolith finding): JS pre-commit classifier is the
-// authority; this trigger is the direct-write backstop. Marker
-// 'something went wrong' gates one-time recreation per DB
-// (expand-2203 rotation; CTOR_SCHEMA_STAMP bumped in worker.mjs
-// in the same wave because the trigger check sits inside its gate).
-//
-// Source shrink (root0919-b): the SQL below is GENERATED from compact
-// pattern tables, but the generated string is byte-identical to the
-// previous hand-written literal (sha256 19bbaef49d31ce0641c9f7d8cd485ab87bc62dff672717afee442151314705c3,
-// length 152719 (expand-2349 parity + two-trigger depth split); pinned by test/root0919-b-trigger-helpers.test.mjs).
-// Runtime SQL, trigger semantics and recreation marker are unchanged:
-// no clause was added, removed, reordered or rewritten, so classifier
-// parity cannot drift from this change. To change a clause, edit the
-// table/line in place and update the pinned hash in the same commit
-// only after re-proving parity against the classifier shapes.
+// False-success SQL trigger: JS classifier is authority; this is the
+// direct-write backstop. Marker gates one-time recreation per DB;
+// CTOR_SCHEMA_STAMP in worker.mjs bumps in the same wave. Generated
+// from compact tables; hash/length pinned in root0919-b test - update
+// only after re-proving classifier parity for the changed shapes.
 const U = "LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT))";
 const R = "LOWER(NEW.result_json)";
 const T = "EXISTS (SELECT 1 FROM json_tree((CASE WHEN json_valid(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) THEN CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT) ELSE '{}' END)) WHERE ";
@@ -22,7 +11,7 @@ const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
 const rLike = pat(R, 'LIKE');
 const rGlob = pat(R, 'GLOB');
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'did not succeed'; // expand-2349 rotated: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'tests did not pass'; // expand-0051 rotated: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -490,6 +479,13 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        -- not-yet statements, no-tests-passed, CI-red/broken-build.`,
   `        OR ${U} LIKE '%"success":"did not succeed"%' OR ${U} LIKE '%"success": "did not succeed"%' OR ${U} LIKE '%success: did not succeed%' OR ${U} LIKE '%<success>did not succeed</success>%'`,
   `        OR TRIM(${U}) IN ('did not succeed','did not succeed.','it did not succeed','it did not succeed.','the task did not complete','the task did not complete.','did not complete','did not complete.','never completed','never completed.','was not completed','was not completed.','has not completed','has not completed.','not yet completed','not yet completed.','no success','no success.','errors occurred','errors occurred.','oops, something went wrong','oops, something went wrong.','checks failed','checks failed.','render failed','render failed.','every test failed','every test failed.','all tests failed','all tests failed.','all checks failed','all checks failed.','no tests passed','no tests passed.','zero tests passed','zero tests passed.','0 tests passed','0 tests passed.','none passed','none passed.','nothing passed','nothing passed.','no checks passed','no checks passed.','build broken','build broken.','ci is red','ci is red.','ci red','ci red.','pipeline is red','pipeline is red.','tests are red','tests are red.','suite is red','suite is red.','red build','red build.','broken build','broken build.','failing build','failing build.','build is failing','build is failing.','tests are failing','tests are failing.','ci is failing','ci is failing.','still failing','still failing.','keeps failing','keeps failing.')`,
+  `        -- Expand-0051 parity (tests did not pass marker): terminal-predicate + multiword/count/XML shapes.`,
+  `        OR TRIM(${U}) IN ('tests did not pass','tests did not pass.','checks did not pass.','it didn''t work.','not working.','database down.','server crashed.','health check failed.','ci failed.','tool error.','disk full.','out of memory.','timeout.','segfault.','unhealthy.','not fixed.','merge conflict.','crash loop.','rollback required.','no response from server.','zero passed.','none of the tests passed.','500','status: not ok','result: did not succeed','passed_count: 0','tests_run: 0','all_skipped: true','<failed>true</failed>','<errors>3</errors>')`,
+  `        OR (LENGTH(TRIM(${U}))<=48 AND TRIM(${U}) NOT GLOB '0 *' AND TRIM(${U}) NOT LIKE 'no %' AND TRIM(${U}) NOT LIKE 'not %' AND TRIM(${U}) NOT LIKE 'never %' AND TRIM(${U}) NOT LIKE '% 0 failed%' AND (TRIM(${U}) GLOB '* failed' OR TRIM(${U}) GLOB '* failed.' OR TRIM(${U}) GLOB '* error' OR TRIM(${U}) GLOB '* error.' OR TRIM(${U}) GLOB '* down' OR TRIM(${U}) GLOB '* down.'))`,
+  `        OR ${T}key IN ('passed_count','pass_count','success_count','completed_count','tests_run','checks_run') AND value=0)`,
+  `        OR ${T}key IN ('failing_tests','broken_tests','errored_tests') AND value>0)`,
+  `        OR ${T}key IN ('all_skipped','no_tests_run') AND type='true')`,
+  `        OR ${T}key IN ('status','result','verdict','outcome','state','health') AND type='text' AND LOWER(value) IN ('not ok','did not succeed','not successful','not working'))`,
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,
