@@ -111,16 +111,20 @@ export async function decompressDeflateRaw(compressedBytes, limit = 65536, forma
 
 export function xmlToPlainText(xml) {
   if (!xml || typeof xml !== 'string') return '';
-  return xml
+  // Expand-2203 DOCX depth: tracked deletions (w:del/w:delText) and
+  // field instructions (w:instrText) are NOT document text — including
+  // them presented deleted/field-code content as if present.
+  const cleaned = xml
+    .replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/gi, ' ')
+    .replace(/<w:(?:delText|instrText)\b[^>]*>[\s\S]*?<\/w:(?:delText|instrText)>/gi, ' ')
+    .replace(/<w:tab\b[^>]*\/>/gi, '\t')
+    .replace(/<w:br\b[^>]*\/>/gi, '\n')
+    .replace(/<a:br\b[^>]*\/>/gi, '\n');
+  return decodeXmlEntities(cleaned
     .replace(/<w:p(?:\s+[^>]*)?>/gi, '\n')
     .replace(/<row(?:\s+[^>]*)?>/gi, '\n')
     .replace(/<a:p(?:\s+[^>]*)?>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
+    .replace(/<[^>]+>/g, ' '))
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -137,6 +141,9 @@ async function readZipEntryText(entry) {
   if (!entry) return { text: '', truncated: false };
   const truncated = Number(entry.uncompressedSize) > OFFICE_PART_MAX_BYTES
     || (entry.method !== 8 && entry.data.byteLength > OFFICE_PART_MAX_BYTES);
+  // Expand-2203: non-deflate compression (bzip2/lzma/...) decoded as
+  // stored produced garbled text presented as a read; honest empty.
+  if (entry.method !== 0 && entry.method !== 8) return { text: '', truncated: false, unsupportedMethod: entry.method };
   const text = entry.method === 8
     ? await decompressDeflateRaw(entry.data, OFFICE_PART_MAX_BYTES)
     : new TextDecoder().decode(entry.data.subarray(0, OFFICE_PART_MAX_BYTES));
@@ -148,17 +155,24 @@ function withTruncMark(plain, truncated) {
 function decodeXmlEntities(s) {
   return String(s ?? '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'").replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&apos;/g, "'")
+    // Expand-2203: one invalid numeric entity must not kill the whole
+    // extraction (fromCodePoint throws >0x10FFFF); keep it literal.
+    // &amp; decodes LAST so &amp;lt; stays the literal text &lt;.
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { const cp = parseInt(h, 16); return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m; })
+    .replace(/&#(\d+);/g, (m, d) => { const cp = Number(d); return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m; })
     .replace(/&amp;/g, '&');
 }
 function xmlAttr(tag, name) {
-  const m = String(tag).match(new RegExp(`\\b${name}="([^"]*)"`));
+  const m = String(tag).match(new RegExp(`\\b${name}="([^"]*)"`))
+    || String(tag).match(new RegExp(`\\b${name}='([^']*)'`)); // expand-2203 single-quoted attrs are valid XML
   return m ? decodeXmlEntities(m[1]) : null;
 }
 // All <t> run texts inside an XML fragment, joined (rich-text runs).
 function xmlRunText(fragment) {
-  return [...String(fragment).matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gi)]
+  // Expand-2203: phonetic guide runs (rPh) duplicate the base text.
+  const noPhonetic = String(fragment).replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/gi, '');
+  return [...noPhonetic.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gi)]
     .map(m => decodeXmlEntities(m[1])).join('');
 }
 
@@ -167,7 +181,7 @@ function xmlRunText(fragment) {
 // numbers/bools/errors/formulas/inlineStr — a numbers-only workbook
 // (no sharedStrings part) extracts its numbers instead of ''.
 async function extractXlsxText(entries, fileName) {
-  const byName = new Map(entries.map(e => [e.fileName, e]));
+  const byName = new Map(); for (const e of entries) if (!byName.has(e.fileName)) byName.set(e.fileName, e); // expand-2203 first-wins, matching docx find()
   const sheetEntries = entries.filter(e => /^xl\/worksheets\/sheet\d+\.xml$/i.test(e.fileName));
   const sharedEntry = byName.get('xl/sharedStrings.xml');
   if (!sheetEntries.length && !sharedEntry) return '';
@@ -328,7 +342,8 @@ export async function extractArchiveSummary(bytes, fileName = '') {
     const list = entries.length ? entries : extractTarEntries(bytes, 40);
     if (list.length > 0) {
       const fileList = list.map(e => `${e.fileName} (${e.uncompressedSize || e.compressedSize} bytes)`).join('\n');
-      return `[Archive: ${fileName || 'archive'} (${list.length} files listed; contents not extracted)]:\n${fileList}`;
+      const capNote = list.length >= 40 ? '\n[truncated: listing capped at 40 entries; more may exist]' : '';
+      return `[Archive: ${fileName || 'archive'} (${list.length} files listed; contents not extracted)]:\n${fileList}${capNote}`;
     }
   } catch {}
   return ''; // unreadable archive: caller marks media_unreadable, never a fake summary

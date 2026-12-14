@@ -149,6 +149,8 @@ export async function lintSkillsDirectory(
   }
 
   const items = [];
+  const topLevelFiles = [];
+  const topLevelErrors = [];
   for (const entry of entries) {
     if (entry.isSymbolicLink()) {
       items.push({
@@ -159,7 +161,17 @@ export async function lintSkillsDirectory(
       });
       continue;
     }
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory()) {
+      // Expand-2203: top-level files were invisible to every total —
+      // bloat could hide beside the skill dirs. INDEX.md is the one
+      // allowed top-level file and is counted; anything else errors.
+      if (entry.isFile()) {
+        const size = (await stat(path.join(skillsDir, entry.name))).size;
+        topLevelFiles.push({ name: entry.name, bytes: size });
+        if (entry.name !== 'INDEX.md') topLevelErrors.push(`top_level_skill_file_not_allowed (${entry.name})`);
+      }
+      continue;
+    }
     const skillDir = path.join(skillsDir, entry.name);
     const skillPath = path.join(skillDir, 'SKILL.md');
     const exists = await access(skillPath).then(() => true).catch(() => false);
@@ -233,15 +245,16 @@ export async function lintSkillsDirectory(
     });
   }
 
-  const totalBytes = items.reduce((sum, item) => sum + item.bytes, 0);
-  const totalFiles = items.reduce((sum, item) => sum + item.files, 0);
-  const budgetErrors = [];
+  const totalBytes = items.reduce((sum, item) => sum + item.bytes, 0)
+    + topLevelFiles.reduce((sum, f) => sum + f.bytes, 0);
+  const totalFiles = items.reduce((sum, item) => sum + item.files, 0) + topLevelFiles.length;
+  const budgetErrors = [...topLevelErrors];
   if (totalBytes > maxTotalBytes) budgetErrors.push(`skills_total_bytes_exceeds_cap (${totalBytes} > ${maxTotalBytes})`);
   if (totalFiles > maxTotalFiles) budgetErrors.push(`skills_total_files_exceeds_cap (${totalFiles} > ${maxTotalFiles})`);
   const errors = items.filter(item => item.errors.length > 0).length + budgetErrors.length;
   const warnings = items.filter(item => item.warnings.length > 0).length;
   const passed = items.length - items.filter(item => item.errors.length > 0).length;
-  return { dir: skillsDir, exists: true, total: items.length, passed, warnings, errors, ok: errors === 0, items, totalBytes, totalFiles, budgetErrors };
+  return { dir: skillsDir, exists: true, total: items.length, passed, warnings, errors, ok: errors === 0, items, totalBytes, totalFiles, budgetErrors, topLevelFiles };
 }
 
 async function http(pathname) {

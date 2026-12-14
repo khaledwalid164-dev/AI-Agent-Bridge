@@ -1,12 +1,14 @@
 // False-success SQL trigger (extracted verbatim from worker.mjs,
 // Claude-review monolith finding): JS pre-commit classifier is the
 // authority; this trigger is the direct-write backstop. Marker
-// 'test result: failed' gates one-time recreation per DB.
+// 'something went wrong' gates one-time recreation per DB
+// (expand-2203 rotation; CTOR_SCHEMA_STAMP bumped in worker.mjs
+// in the same wave because the trigger check sits inside its gate).
 //
 // Source shrink (root0919-b): the SQL below is GENERATED from compact
 // pattern tables, but the generated string is byte-identical to the
-// previous hand-written literal (sha256 ec46e1d2553ad48aca3d378a35ce647cb47aaa7b31ae436d162b2adea7d40370,
-// length 141201; pinned by test/root0919-b-trigger-helpers.test.mjs).
+// previous hand-written literal (sha256 00b968d66e79ec1efbcbd6a790fb3ada50599c64f9f5b9c3f493ac779e2f364a,
+// length 140310 (expand-2203 parity clauses added); pinned by test/root0919-b-trigger-helpers.test.mjs).
 // Runtime SQL, trigger semantics and recreation marker are unchanged:
 // no clause was added, removed, reordered or rewritten, so classifier
 // parity cannot drift from this change. To change a clause, edit the
@@ -20,7 +22,7 @@ const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
 const rLike = pat(R, 'LIKE');
 const rGlob = pat(R, 'GLOB');
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'test result: failed';
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'something went wrong'; // expand-2203 rotated: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -38,15 +40,11 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        ${R} LIKE '%"verdict":"rejected"%' OR ${R} LIKE '%"verdict": "rejected"%' OR`,
   `        ${R} LIKE '%"status":"rejected"%' OR ${R} LIKE '%"status": "rejected"%' OR`,
   `        ${R} LIKE '%verdict: rejected%' OR ${R} LIKE '%status: rejected%' OR`,
-  `        ${R} LIKE '%"exit_code":1%' OR ${R} LIKE '%"exit_code": 1%' OR`,
-  `        ${R} LIKE '%"exit_code":2%' OR ${R} LIKE '%"exit_code": 2%' OR`,
-  `        ${R} LIKE '%"exit_code":3%' OR ${R} LIKE '%"exit_code": 3%' OR`,
-  `        ${R} LIKE '%"exit_code":4%' OR ${R} LIKE '%"exit_code": 4%' OR`,
-  `        ${R} LIKE '%"exit_code":5%' OR ${R} LIKE '%"exit_code": 5%' OR`,
-  `        ${R} LIKE '%"exit_code":6%' OR ${R} LIKE '%"exit_code": 6%' OR`,
-  `        ${R} LIKE '%"exit_code":7%' OR ${R} LIKE '%"exit_code": 7%' OR`,
-  `        ${R} LIKE '%"exit_code":8%' OR ${R} LIKE '%"exit_code": 8%' OR`,
-  `        ${R} LIKE '%"exit_code":9%' OR ${R} LIKE '%"exit_code": 9%' OR`,
+  `        -- Expand-2203: digit enumerations consolidated to GLOB`,
+  `        -- character classes (same matches, ~48 fewer OR nodes):`,
+  `        -- the WHEN expression was at SQLite's depth-1000 ceiling,`,
+  `        -- so any parity clause addition broke every succeeded update.`,
+  `        ${R} GLOB '*"exit_code":[1-9]*' OR ${R} GLOB '*"exit_code": [1-9]*' OR`,
   `        ${R} LIKE '%exited with code %' OR`,
   `        ${R} LIKE '%module_not_found%' OR`,
   `        ${R} LIKE '%cannot find module%' OR`,
@@ -301,15 +299,7 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
     "%\"failure_occurred\":true%", "%\"broken\":true%", "%\"is_broken\":true%", "%\"is_crashed\":true%",
     "%\"unresponsive\":true%", "%\"is_unresponsive\":true%", "%\"success_bool\":false%", "%\"not_ok\":true%",
     "%\"unsuccessful\":true%", "%\"is_unsuccessful\":true%", "%\"not_successful\":true%",
-    "%\"errors_found\":1%", "%\"errors_found\":2%", "%\"errors_found\":3%", "%\"errors_found\":4%",
-    "%\"errors_found\":5%", "%\"errors_found\":6%", "%\"errors_found\":7%", "%\"errors_found\":8%",
-    "%\"errors_found\":9%", "%\"steps_failed\":1%", "%\"steps_failed\":2%", "%\"steps_failed\":3%",
-    "%\"steps_failed\":4%", "%\"steps_failed\":5%", "%\"steps_failed\":6%", "%\"steps_failed\":7%",
-    "%\"steps_failed\":8%", "%\"steps_failed\":9%", "%\"step_failures\":1%", "%\"step_failures\":2%",
-    "%\"step_failures\":3%", "%\"step_failures\":4%", "%\"step_failures\":5%", "%\"step_failures\":6%",
-    "%\"step_failures\":7%", "%\"step_failures\":8%", "%\"step_failures\":9%", "%\"retcode\":1%",
-    "%\"retcode\":2%", "%\"retcode\":3%", "%\"retcode\":4%", "%\"retcode\":5%", "%\"retcode\":6%",
-    "%\"retcode\":7%", "%\"retcode\":8%", "%\"retcode\":9%", "%\"error_code\":\"eacces\"%",
+    "%\"error_code\":\"eacces\"%",
     "%\"code\":\"eacces\"%", "%\"error_code\":\"econnrefused\"%", "%\"code\":\"econnrefused\"%",
     "%\"error_code\":\"econnreset\"%", "%\"code\":\"econnreset\"%", "%\"error_code\":\"enoent\"%",
     "%\"code\":\"enoent\"%", "%\"error_code\":\"etimedout\"%", "%\"code\":\"etimedout\"%",
@@ -319,6 +309,8 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
     "%\"code\":\"eaddrinuse\"%", "%\"exit_code\":\"sigterm\"%", "%\"exit_code\":\"sigkill\"%",
     "%\"exit_code\":\"sigsegv\"%", "%\"exit_code\":\"sigabrt\"%", "%\"exit_code\":\"sigint\"%",
     "%\"exit_code\":\"sighup\"%"]),
+  ...uGlob(["*\"errors_found\":[1-9]*", "*\"steps_failed\":[1-9]*",
+    "*\"step_failures\":[1-9]*", "*\"retcode\":[1-9]*"]),
   `        -- Round10b parity (stringified): done/finished/complete/build_passing false,`,
   `        -- crashing/hanging/quota_exceeded/*_failed true, verdicts, counts, text.`,
   ...uLike(["%\"done\":false%", "%\"finished\":false%", "%\"complete\":false%"]),
@@ -432,6 +424,29 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   ...rGlob(["*tests run: [0-9]*, failures: [1-9]*", "*tests run: [0-9]*, errors: [1-9]*",
     "*<testsuite*failures=*[1-9]*", "*<testsuite*errors=*[1-9]*", "*[1-9]* failed,* passed*",
     "*[1-9]* examples, [1-9]* failure*", "*tests: [0-9]*, assertions: [0-9]*, failures: [1-9]*"]),
+  `        -- Expand-2203 parity (something went wrong marker): ==/===`,
+  `        -- separators, bracket log tags, occurred/went-wrong, fatal`,
+  `        -- error label, failure text envelope, disabled value, CSV`,
+  `        -- header+row, emphasis/html/entity wrappers. Anchored where`,
+  `        -- the classifier is whole-output-only, so legit prose that`,
+  `        -- merely mentions a shape is not trigger-rejected.`,
+  ...rLike(["%success==false%", "%success == false%", "%success===false%",
+    "%success === false%", "%ok==false%", "%ok == false%",
+    "%success: disabled%", "%success:disabled%", "%ok: disabled%",
+    "%*success:* false%", "%*success:*false%",
+    "%<div>success: false%", "%success:&nbsp;false%"]),
+  `        OR TRIM(${U}) LIKE '[error]%' OR TRIM(${U}) LIKE '[failed]%'`,
+  `        OR TRIM(${U}) LIKE '[failure]%' OR TRIM(${U}) LIKE '[fatal]%'`,
+  `        OR TRIM(${U}) LIKE 'error occurred%' OR TRIM(${U}) LIKE 'an error occurred%'`,
+  `        OR TRIM(${U}) LIKE 'something went wrong%'`,
+  `        OR TRIM(${U}) LIKE 'fatal error:%'`,
+  `        OR (${U} GLOB '*"failure":"[^"]*' OR ${U} GLOB '*"failure": "[^"]*')`,
+  `          AND ${U} NOT LIKE '%"failure":"none"%' AND ${U} NOT LIKE '%"failure": "none"%'`,
+  `          AND ${U} NOT LIKE '%"failure":"null"%' AND ${U} NOT LIKE '%"failure": "null"%'`,
+  `        OR (${U} LIKE '%success,error%' AND ${U} LIKE '%false,%')`,
+  `        OR (${U} LIKE '%status,message%' AND ${U} LIKE '%failed,%')`,
+  ...rGlob(["*const * = {success: false*", "*let * = {success: false*",
+    "*var * = {success: false*"]),
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,

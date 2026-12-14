@@ -62,6 +62,8 @@ function decodeEscapes(text) {
     })
     .replace(/(?:%[0-9a-fA-F]{2})+/g, m => { try { return decodeURIComponent(m); } catch { return m; } }) // expand-2051 percent-encoded envelope
     .replace(/&colon;/gi, ':')
+    .replace(/&nbsp;/gi, ' ').replace(/&Tab;/g, '\t').replace(/&NewLine;/gi, '\n') // expand-2203 html-space entities cannot launder a pair
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))) // expand-2203 \x3a separator escape
     .replace(/&equals;/gi, '=')
     .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {
       const cp = parseInt(hex, 16);
@@ -89,6 +91,7 @@ function normalizeLines(text) {
     s = s.replace(/^\s*#{1,6}\s+/, ''); // heading
     s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''); // list marker
     s = s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1');
+    s = s.replace(/\*([A-Za-z_][\w-]*\s*[:=][^*]*)\*/g, '$1'); // expand-2203 *success:* false
     s = s.replace(/`([^`\n]+)`/g, '$1');
     return s;
   }).join('\n');
@@ -100,8 +103,32 @@ function normalizeLines(text) {
 // kin rule. Canonicalize pair syntax ONCE, generically, before the one
 // verdict table — a new wrapper/separator then cannot change the verdict.
 function canonicalizeShapes(text) {
-  return text.split(/\r?\n/).map(line => {
+  // Expand-2203 CSV header+row: "success,error\nfalse,boom" is the
+  // same verdict table transposed; emit key: value lines generically.
+  const rawLines = text.split(/\r?\n/);
+  const expanded = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const header = /^\s*"?([A-Za-z_][\w-]*)"?(?:\s*,\s*"?[A-Za-z_][\w-]*"?)+\s*$/.exec(rawLines[i]);
+    const next = rawLines[i + 1];
+    if (header && typeof next === 'string' && next.includes(',')) {
+      const keys = rawLines[i].split(',').map(k => k.trim().replace(/^"|"$/g, ''));
+      const vals = next.split(',').map(v => v.trim().replace(/^"|"$/g, ''));
+      if (keys.length === vals.length && vals.every(v => /^[A-Za-z0-9_.!-]+$/.test(v))) {
+        keys.forEach((k, j) => expanded.push(`${k}: ${vals[j]}`));
+        i += 1;
+        continue;
+      }
+    }
+    expanded.push(rawLines[i]);
+  }
+  return expanded.map(line => {
     let s = line;
+    // HTML presentation wrappers cannot launder a pair (<div>success:
+    // false</div>); verdict XML tags are NOT in this list, so the XML
+    // envelope rules below still see them.
+    s = s.replace(/<\/?(?:div|span|p|b|i|strong|em|code|pre|section|article|li|ul|ol|table|thead|tbody|tr|td|th|br|hr|blockquote|small|sub|sup)\b[^>]*>/gi, ' ');
+    // JS declaration assignment: const result = {success: false};
+    s = s.replace(/^\s*(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?=[{[])/, '').replace(/;\s*$/, '');
     // Markdown table row: | success | false | -> success: false
     const table = /^\s*\|\s*"?([A-Za-z_][\w-]*)"?\s*\|\s*"?([^|"]+?)"?\s*\|?\s*$/.exec(s);
     if (table && !/^-+$/.test(table[2].trim())) s = `${table[1]}: ${table[2].trim()}`;
@@ -116,7 +143,7 @@ function canonicalizeShapes(text) {
     s = s.replace(/(^|[\s?&])([A-Za-z_][\w-]*)=/g, '$1$2=');
     if (/^\s*[?&]/.test(s)) s = s.replace(/^\s*[?&]/, '');
     // Alternative separators: success:=false, success -> false, success is false
-    s = s.replace(/\b([A-Za-z_][\w-]*)\s*(?::=|->)\s*/g, '$1: ');
+    s = s.replace(/\b([A-Za-z_][\w-]*)\s*(?::=|->|===|==)\s*/g, '$1: '); // expand-2203 ==/=== comparison shape
     s = s.replace(/\b([A-Za-z_][\w-]*)\s+is\s+(false|true|failed|failure|error|denied|rejected|blocked|down|unavailable|ok|passed|succeeded)\b/gi, '$1: $2');
     // Slash/backslash pair + label-dash verdict, whole-line only.
     s = s.replace(/^\s*"?([A-Za-z_][\w-]*)"?\s*[/\\]\s*"?([A-Za-z0-9_.!-]+)"?\s*$/, '$1: $2');
@@ -124,7 +151,7 @@ function canonicalizeShapes(text) {
     // Multiword code keys: status code: 500 / http status: 500
     s = s.replace(/\b(status|http|response|exit|return|error)\s+(code|status)\s*[:=]\s*/gi, '$1_$2: ');
     // Cross-mark / negated-true values are false verdicts in any syntax.
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)[\u2717\u2716\u274c]/g, '$1false');
+    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)[\u2717\u2716\u274c\u2718\u2715\u00d7]/g, '$1false');
     s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)not\s+true\b/gi, '$1false');
     s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)~(?=\s*(?:$|[,}\]]))/g, '$1null');
     s = s.replace(/^\s*([A-Za-z_][\w-]*)\s*[:=]\s*[nf]\s*$/i, '$1: false');
@@ -159,7 +186,7 @@ const INVERTED_FLAG_KEYS = new Set(['release_failed', 'worker_crashed', 'queue_s
   // Track-B round3: same envelope class (timedOut/aborted/fatal/...).
   'timed_out', 'aborted', 'fatal', 'has_errors', 'failure', 'fail', 'denied', 'blocked', 'has_failed', 'is_failed', 'errored', 'did_fail', 'error_occurred', 'is_blocked', 'was_rejected', 'crashed', 'has_errored', 'is_denied', 'is_cancelled', 'is_dead', 'unhealthy', 'throttled', 'overloaded', 'quota_exhausted', 'rate_limited', 'unauthorized', 'forbidden', 'not_found', 'permission_denied', 'job_failed', 'task_failed', 'error_flag', 'has_failure', 'failure_flag', 'is_failure', 'was_failed', 'dead', 'down', 'offline', 'unavailable', 'is_down', 'is_offline', 'is_unavailable', 'service_down', 'has_crashed', 'was_cancelled', 'is_rejected', 'is_aborted', 'is_timed_out', 'has_timed_out', 'is_expired', 'expired', 'invalid', 'is_invalid', 'contains_error', 'error_present', 'failure_occurred', 'broken', 'is_broken', 'is_crashed', 'unresponsive', 'is_unresponsive', 'any_failed', 'some_failed', 'degraded', 'is_degraded', 'partial', 'is_partial', 'incomplete', 'is_incomplete', 'truncated', 'is_truncated', 'timeout', 'has_timeout', 'missing', 'is_missing', 'corrupt', 'corrupted', 'stale', 'is_stale', 'killed', 'is_killed', 'was_killed', 'oom_killed', 'has_issues', 'issues_found', 'has_problem', 'has_problems', 'outage', 'is_outage', 'malfunction', 'malfunctioning', 'went_down', 'not_working', 'nonfunctional', 'is_nonfunctional', 'failing', 'is_failing', 'tests_failing', 'erroring', 'is_erroring', 'has_crash', 'not_ok', 'unsuccessful', 'is_unsuccessful', 'not_successful', 'hung', 'is_hung', 'frozen', 'is_frozen', 'unreachable', 'is_unreachable', 'disconnected', 'is_disconnected', 'halted', 'is_halted', 'in_error', 'has_fault', 'faulty', 'defective', 'inoperative', 'not_ready', 'is_terminated', 'crash_loop', 'in_crash_loop', 'alerting', 'is_alerting', 'crashing', 'hanging', 'quota_exceeded', 'auth_failed', 'build_failed', 'test_failed', 'deploy_failed', 'login_failed', 'connection_failed', 'request_failed', 'operation_failed', 'execution_failed', 'run_failed', 'check_failed', 'verification_failed', 'validation_failed', 'is_crashing', 'is_hanging', 'has_disconnected', 'auth_failure', 'build_failure', 'access_denied', 'errors_present', 'exception_occurred', 'system_down', 'service_failed', 'api_failed', 'endpoint_down', 'has_outage', 'database_down', 'connection_lost', 'network_down', 'server_down', 'errors_detected', 'fault_detected', 'anomaly_detected', 'incident_open', 'alert_firing', 'alarm_active', 'capacity_exceeded', 'deadline_exceeded', 'sla_breached', 'circuit_open', 'damaged', 'is_damaged', 'impaired', 'glitching', 'flaky', 'is_flaky', 'unstable', 'is_unstable', 'unreliable', 'is_unreliable', 'saturated', 'exhausted', 'depleted', 'memory_leak', 'oom', 'out_of_memory', 'segfault', 'segfaulted', 'panicked', 'terminated', 'revoked', 'is_revoked', 'locked_out', 'misbehaving', 'ci_failed', 'system_failed', 'platform_down', 'app_down', 'site_down', 'gateway_down', 'cache_down', 'queue_down', 'dns_failure', 'cert_expired', 'certificate_expired', 'token_expired', 'session_expired', 'license_expired', 'quota_hit', 'rate_limit_hit', 'compromised', 'breached', 'data_loss', 'integrity_failed', 'checksum_mismatch', 'auth_error', 'payment_failed', 'transaction_failed', 'delivery_failed', 'webhook_failed', 'sync_failed', 'backup_failed', 'migration_failed', 'rollback_required', 'deploy_error', 'runtime_error', 'disk_full', 'connection_error', 'connection_refused', 'upstream_down', 'dependency_down', 'service_unhealthy', 'api_down', 'db_down', 'partial_outage', 'total_outage', 'active_incident', 'critical_alert', 'intervention_required', 'escalated', 'restart_required', 'credentials_expired', 'memory_full', 'cpu_saturated', 'disk_error', 'database_error', 'network_error', 'latency_exceeded', 'connection_timeout', 'pool_exhausted', 'thread_pool_exhausted', 'file_not_found', 'service_unavailable', 'temporarily_unavailable', 'over_capacity', 'capacity_reached', 'limit_reached', 'limit_exceeded', 'threshold_exceeded', 'error_rate_high', 'high_error_rate', 'request_rejected', 'requests_rejected', 'access_forbidden', 'authentication_error', 'authorization_error', 'session_invalid', 'token_invalid', 'signature_invalid', 'certificate_invalid', 'cert_invalid', 'license_invalid', 'config_error', 'configuration_error', 'environment_error', 'runtime_failure', 'build_error', 'deploy_failure', 'release_failure', 'canary_failed', 'smoke_failed', 'e2e_failed', 'integration_failed', 'coverage_failed', 'index_corrupt', 'data_corrupt', 'data_corrupted', 'checksum_failed', 'integrity_error', 'replication_failed', 'cluster_down', 'node_down', 'host_down', 'container_down', 'pod_down', 'process_down', 'dependency_failed', 'dependencies_failed', 'upstream_failed', 'gateway_error', 'proxy_error', 'ssl_error', 'tls_failure', 'dns_error', 'email_failed', 'payment_error', 'login_error', 'backup_error', 'restore_failed', 'snapshot_failed', 'volume_full', 'inode_full', 'fd_exhausted', 'file_descriptors_exhausted', 'connection_pool_exhausted', 'db_connection_failed', 'database_unavailable', 'cache_unavailable', 'queue_unavailable', 'storage_unavailable', 'network_unavailable', 'api_unavailable', 'endpoint_unavailable', 'host_unavailable', 'node_unavailable', 'cluster_unavailable', 'maintenance_required', 'manual_intervention_required', 'human_intervention_required', 'attention_required', 'action_needed', 'needs_fix', 'requires_fix', 'requires_attention', 'critical_failure', 'major_failure', 'total_failure', 'complete_failure', 'system_error', 'platform_error', 'application_error', 'server_failure', 'client_error', 'internal_failure', 'external_failure', 'unknown_error', 'unexpected_error', 'unhandled_error', 'uncaught_error']); // round12 system_failed kin // round11b damaged/unstable/oom // round11 union-restore f7a errors_present + system_down kin // round10b crashing/hanging/quota_exceeded/*_failed // round10 hung/frozen/unreachable // round9c failing/erroring // round9b went_down/not_working/nonfunctional // round9 issues/outage/malfunction // round8c killed // round8b any_failed/degraded/partial/incomplete/truncated/timeout // round7 inverted
 const VERDICT_KEYS = new Set(['status', 'verdict', 'result', 'outcome', 'state', 'phase', 'health', 'conclusion', 'decision', 'overall', 'disposition']); // round5 health/conclusion/decision
-const FLAG_FALSE = new Set(['false', '0', 'fail', 'failed', 'failure', 'denied', 'rejected', 'no', 'off', '~', 'undefined', 'nan', 'nope', 'negative', 'not_true', 'not true', '\u2717', '\u2716', '\u274c', 'x']); // round7 YAML off; expand-2051 null/cross synonyms
+const FLAG_FALSE = new Set(['false', '0', 'fail', 'failed', 'failure', 'denied', 'rejected', 'no', 'off', '~', 'undefined', 'nan', 'nope', 'negative', 'not_true', 'not true', '\u2717', '\u2716', '\u274c', '\u2718', '\u2715', '\u00d7', 'x', 'disabled']); // round7 YAML off; expand-2051 null/cross synonyms
 // F5: bareword error values that are verdicts, not code identifiers
 // (error: timeout / error: TimeoutError vs error: err.message).
 const ERROR_BAREWORDS = new Set(['timeout', 'timeouterror', 'failed', 'failure', 'error', 'denied', 'rejected', 'blocked', 'cancelled', 'canceled', 'unauthorized', 'forbidden', 'unavailable', 'exception', 'fatal', 'aborted', 'refused', 'expired', 'invalid', 'notfound', 'not_found', 'quota_exceeded', 'rate_limited', 'task-failed', 'timed-out', 'timed_out', 'resource_exhausted', 'permission_denied', 'unauthenticated', 'service_unavailable', 'internal_error', 'partial_failure']); // round6 barewords
@@ -189,6 +216,7 @@ function verdictFor(key, value) {
   if (INVERTED_FLAG_KEYS.has(k)) {
     if (value.kind === 'bool' && value.parsed === true) return 'verdict_failed';
     if ((value.kind === 'string' || value.kind === 'bare') && ['true', '1', 'yes', 'on'].includes(value.raw.trim().toLowerCase())) return 'verdict_failed'; // round7 YAML on
+    if (k === 'failure' && (value.kind === 'string' || value.kind === 'bare') && value.raw.trim() !== '' && !/^(?:none|null|nil|n\/a|false|no|ok|success|passed)$/i.test(value.raw.trim())) return 'verdict_failed'; // expand-2203 failure:"boom" text envelope
     if (k === 'failure' && value.kind === 'object' && value.raw.replace(/[{} \s]/g, '') !== '') return 'verdict_failed'; // round7 failure:{...} envelope
     // failed: 2 is a test/provider failure count, not a pass.
     if (k === 'failed' && value.kind === 'number' && value.parsed > 0) return 'verdict_failed';
@@ -812,21 +840,29 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
     || /^(?:[\u274c\u2716\u2717]\s*)?(?:failed|failure|error)[.!]?$/i.test(prose)
     || /^(?:the\s+|all\s+)?(?:tasks?|jobs?|requests?|operations?|execution|build|tests?|deployment|run|process|command|pipeline|sync|backup|migration|upload|download)\s+(?:has\s+|have\s+)?failed[.!]?$/i.test(prose)
     || /^unable to (?:complete|process|fulfill|execute|perform)(?: the| this)? (?:task|request|operation)[.!]?$/i.test(prose)
-    || /^the request could not be completed[.!]?$/i.test(prose)) {
+    || /^the request could not be completed[.!]?$/i.test(prose)
+    // Expand-2203 whole-output labels: bracket log tags, occurred /
+    // went-wrong statements, two-word ERROR <word>. Whole-output only,
+    // discussion continuations stay valid.
+    || /^\[\s*(?:error|failed|failure|fatal)\s*\]\s*(?:\S[^\n]{0,80})?$/i.test(prose)
+    || /^(?:an?\s+)?error occurred[.!]?$/i.test(prose)
+    || /^something went wrong[.!]?$/i.test(prose)
+    || /^error\s+(?!(?:handling|coverage|rates?|cases?|scenarios?|responses?|messages?|logs?|codes?)\b)[A-Za-z][\w-]*[.!]?$/i.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
 
   // Expand-2051 D: whole-output short error label is a provider envelope
   // in any wording (error: boom), not only known barewords; prose-start
   // continuations (error: handling ...) and none/null stay valid.
-  if (/^\s*(?:error|exception|fatal)\s*[:=]\s*(?!(?:none|null|nil|n\/a|ok|success|passed|handling|coverage|rates?|cases?|scenarios?|responses?)\b)(?:[A-Za-z][\w-]*\s*){1,4}[.!]?\s*$/i.test(prose)) {
+  if (/^\s*(?:error|exception|fatal(?:\s+error)?)\s*[:=]\s*(?!(?:none|null|nil|n\/a|ok|success|passed|handling|coverage|rates?|cases?|scenarios?|responses?)\b)(?:[A-Za-z][\w-]*\s*){1,4}[.!]?\s*$/i.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
   // Expand-2051 D: whole-output base64 envelope decodes to the same verdict.
   if (!__b64 && /^[A-Za-z0-9+/=_-]{16,}$/.test(prose.replace(/\s/g, ''))) {
     try {
       const decoded = Buffer.from(prose.replace(/\s/g, ''), 'base64').toString('utf8');
-      if (/^\s*[{[]/.test(decoded) && /[:=]/.test(decoded)) {
+      if (/^\s*[{[]/.test(decoded) && /[:=]/.test(decoded)
+        || /^[\x09\x0a\x0d\x20-\x7e]+$/.test(decoded) && /\b(?:success|ok|status|verdict|result|outcome|error|failed|failure|approved|passed|completed)\b\s*[:=]/i.test(decoded)) { // expand-2203 base64 of a plain pair, not only JSON
         const inner = detectFalseSuccessOutputInner(decoded, { mode, expectedJobId, expectedAgent, requireStructured, __b64: true });
         if (inner.invalid) return inner;
       }

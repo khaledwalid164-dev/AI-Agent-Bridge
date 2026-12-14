@@ -27,10 +27,21 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const MAX_LABELS = 128;
 
 export function sqlLabel(sql) {
-  const text = String(sql ?? '').replace(/\s+/g, ' ').trim();
-  const verb = (text.match(/^([A-Za-z]+)/)?.[1] ?? 'other').toLowerCase();
-  const table = text.match(/\b(?:FROM|INTO|UPDATE|TABLE(?:\s+IF\s+NOT\s+EXISTS)?|INDEX(?:\s+IF\s+NOT\s+EXISTS)?|TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?|JOIN)\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]?.toLowerCase();
-  const multi = (text.match(/;/g) || []).length > 1;
+  // Expand-2203: leading comments and CTEs mislabelled every query
+  // (verb = 'with' / comment text); semicolons inside string literals
+  // falsely flagged multi-statement SQL.
+  const noComments = String(sql ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ');
+  const text = noComments.replace(/\s+/g, ' ').trim();
+  let verb = (text.match(/^([A-Za-z]+)/)?.[1] ?? 'other').toLowerCase();
+  if (verb === 'with') {
+    const main = [...text.matchAll(/\)\s*(SELECT|INSERT|UPDATE|DELETE)\b/gi)].at(-1);
+    if (main) verb = main[1].toLowerCase();
+  }
+  const table = text.match(/\b(?:FROM|INTO|UPDATE|TABLE(?:\s+IF\s+NOT\s+EXISTS)?|INDEX(?:\s+IF\s+NOT\s+EXISTS)?|TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?|JOIN|PRAGMA(?:\s+table_info)?)\s*\(?\s*["'`]?([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]?.toLowerCase();
+  const noStrings = text.replace(/'(?:[^']|'')*'/g, "''");
+  const multi = (noStrings.match(/;/g) || []).length > 1;
   const base = table ? `${verb}:${table}` : verb;
   return multi ? `multi:${base}` : base;
 }
@@ -129,29 +140,36 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
         }
         if (prop === 'toArray' && typeof target.toArray === 'function') {
           return (...args) => {
-            const rows = target.toArray(...args);
-            returnedRows = Array.isArray(rows) ? rows.length : 0;
-            finalize();
-            return rows;
+            try {
+              const rows = target.toArray(...args);
+              returnedRows = Array.isArray(rows) ? rows.length : 0;
+              return rows;
+            } finally { finalize(); } // expand-2203 throw still finalizes
           };
         }
         if (prop === 'one' && typeof target.one === 'function') {
           return (...args) => {
-            const row = target.one(...args);
-            returnedRows = row == null ? 0 : 1;
-            finalize();
-            return row;
+            try {
+              const row = target.one(...args);
+              returnedRows = row == null ? 0 : 1;
+              return row;
+            } finally { finalize(); }
           };
         }
         if (prop === Symbol.iterator && typeof target[Symbol.iterator] === 'function') {
           return function* iterate() {
             let count = 0;
-            for (const row of target) {
-              count += 1;
-              yield row;
+            try {
+              for (const row of target) {
+                count += 1;
+                yield row;
+              }
+            } finally {
+              // Expand-2203: partial iteration (break/throw) previously
+              // never finalized, losing the delta after the microtask.
+              returnedRows = count;
+              finalize();
             }
-            returnedRows = count;
-            finalize();
           };
         }
         const value = target[prop];
@@ -160,7 +178,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
     });
   }
 
-  return {
+  const api = {
     get installed() { return installed; },
     markInstalled(value) { installed = Boolean(value); },
 
@@ -170,7 +188,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
     wrapExec(exec) {
       if (typeof exec !== 'function') return exec;
       if (exec.__quotaMeter) return exec;
-      const meter = this;
+      const meter = api; // expand-2203 destructured wrapExec must not depend on `this`
       const wrapped = function meteredExec(sql, ...params) {
         const scope = scopeContext.getStore() ?? 'unscoped';
         let cursor;
@@ -195,7 +213,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       for (const name of names) {
         const original = instance[name];
         if (typeof original !== 'function' || original.__quotaScoped) continue;
-        const meter = this;
+        const meter = api;
         const scoped = function quotaScoped(...args) {
           return meter.withScope(name, () => original.apply(this, args));
         };
@@ -232,6 +250,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       };
     },
   };
+  return api;
 }
 
 // Install metering on a Durable Object ctx. Assignment to

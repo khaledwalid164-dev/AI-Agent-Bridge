@@ -23,7 +23,8 @@
 // https://localhost/... link reach laptop services once automated.
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import {
   downloadQueuedTelegramLink, downloadQueuedTelegramMedia,
@@ -111,7 +112,29 @@ export async function consumeQueuedMediaEntry({
     .update(`${jobKey}:${entry.kind}:${entry.reference?.file_id ?? entry.reference?.url ?? ''}`)
     .digest('hex').slice(0, 16);
   const finalPath = path.join(dir, `${label}-${digest}${safeExtension(entry)}`);
-  const out = createWriteStream(finalPath, { flags: 'wx' });
+  // Expand-2203 idempotent retry: deterministic finalPath + wx meant a
+  // job retry after a successful download (route failed, lease lost)
+  // crashed/failed on EEXIST and could never complete. Download to a
+  // .part sibling and rename atomically, so an existing final file is
+  // complete by construction and is reused with a fresh sha256 proof;
+  // a stale .part from a crash is removed and re-downloaded.
+  const existing = await stat(finalPath).catch(() => null);
+  if (existing?.isFile() && existing.size > 0
+    && (entry.kind !== 'telegram_media_reference' || existing.size === entry.reference.file_size)) {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(finalPath)) hash.update(chunk);
+    const textExcerpt = await deriveLocalTextExcerpt(finalPath);
+    return {
+      kind: entry.kind, file_name: fileName ?? null, local_path: finalPath,
+      bytes: existing.size, sha256: hash.digest('hex'),
+      status: textExcerpt ? 'downloaded_text_excerpt' : 'downloaded_unread',
+      explicit_unread: !textExcerpt, reused_existing: true,
+      ...(textExcerpt ? { text_excerpt: textExcerpt } : {}),
+    };
+  }
+  const partPath = `${finalPath}.part`;
+  await rm(partPath, { force: true }).catch(() => {});
+  const out = createWriteStream(partPath, { flags: 'wx' });
   const sink = bytes => new Promise((resolve, reject) => {
     out.write(bytes, error => (error ? reject(error) : resolve()));
   });
@@ -126,6 +149,7 @@ export async function consumeQueuedMediaEntry({
         entry, sink, ...(fetchImpl ? { fetchImpl } : {}),
       });
     await new Promise((resolve, reject) => out.end(e => (e ? reject(e) : resolve())));
+    await rename(partPath, finalPath);
     const textExcerpt = await deriveLocalTextExcerpt(finalPath);
     return {
       kind: entry.kind,
@@ -139,7 +163,7 @@ export async function consumeQueuedMediaEntry({
     };
   } catch (error) {
     out.destroy();
-    await rm(finalPath, { force: true }).catch(() => {});
+    await rm(partPath, { force: true }).catch(() => {});
     throw error;
   }
 }

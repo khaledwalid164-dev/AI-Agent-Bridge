@@ -240,6 +240,9 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   // bouncing cloud->daemon->cloud unread. Unconfigured = old guard.
   const queueEntries = extractMediaQueueEntries(job);
   const queueEntry = queueEntries.find(entry => mediaQueueEntryConfigured(entry, env)) ?? null;
+  // Expand-2203: consume up to 3 configured entries per job (was first
+  // only, rest labelled queued_unread forever on multi-link jobs).
+  const queueToConsume = queueEntries.filter(entry => mediaQueueEntryConfigured(entry, env)).slice(0, 3);
   if (isTelegramJob && hasAttachedMedia && !hasMediaContent && !queueEntry) {
     if (job.lease_token != null) {
       await request('/jobs/complete', secret, {
@@ -316,10 +319,14 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       // consumer failure lands in the catch below as a failed job
       // (retry_wait/dead_letter, no cloud failover — cloud cannot
       // download >19.5MiB either, bouncing was the root bug).
-      const proof = await consumeMediaQueue({
-        entry: queueEntry, jobKey: key, outputDir, env, fetchImpl,
-      });
-      task = `${task}\n\n${formatQueuedMediaProof(proof, queueEntries.length - 1)}`;
+      const proofs = [];
+      for (const entry of queueToConsume) {
+        proofs.push(await consumeMediaQueue({
+          entry, jobKey: key, outputDir, env, fetchImpl,
+        }));
+      }
+      const remaining = queueEntries.length - proofs.length;
+      task = `${task}\n\n${proofs.map((proof, i) => formatQueuedMediaProof(proof, i === proofs.length - 1 ? remaining : 0)).join('\n\n')}`;
     }
     result = await route(task, {
       provider, mode, signal: abortController.signal,

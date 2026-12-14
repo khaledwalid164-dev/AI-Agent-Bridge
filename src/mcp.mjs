@@ -1,6 +1,7 @@
 import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { agentMeshRoutingStatus } from './agent-mesh-routing.mjs';
+import { allToAllSummary } from './ecosystem-lanes.mjs'; // expand-2203 interconnect runtime wiring (was dead code)
 import { completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
@@ -773,7 +774,11 @@ export async function handleMcpRequest({
         value.agent_mesh_routing = agentMeshRoutingStatus(env);
       }
       else if (name === 'bridge_capabilities') {
-        value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: args.media ?? [], links: args.links ?? [], tools: args.tools ?? [] }, env, namedAgent: args.named_agent ?? null }) };
+        value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: args.media ?? [], links: args.links ?? [], tools: args.tools ?? [] }, env, namedAgent: args.named_agent ?? null }),
+          // Expand-2203: ecosystem reachability was pure dead code with
+          // no runtime surface; expose the honest summary (fully_live
+          // stays false, no pair claimed proven) + mesh routing status.
+          ecosystem: allToAllSummary(env), agent_mesh_routing: agentMeshRoutingStatus(env) };
       }
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {

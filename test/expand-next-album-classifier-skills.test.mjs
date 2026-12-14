@@ -274,8 +274,11 @@ test('skills lint: repo tree within caps, totals match INDEX budget', async () =
   const report = await lintSkillsDirectory();
   assert.equal(report.ok, true, JSON.stringify(report.items.filter(i => i.errors.length)));
   assert.equal(report.total, 14);
-  assert.equal(report.totalBytes, 1_571_265);
-  assert.equal(report.totalFiles, 203); // INDEX rows sum to 203 (total row corrected from 204)
+  // Expand-2203: INDEX.md itself is counted (2655 B, 1 file) — top-level
+  // files are no longer invisible to the totals.
+  assert.equal(report.totalBytes, 1_571_265 + 2_655);
+  assert.equal(report.totalFiles, 204);
+  assert.deepEqual(report.topLevelFiles, [{ name: 'INDEX.md', bytes: 2_655 }]);
 });
 
 // ---- Ingress integration: reply media + album gate ------------------
