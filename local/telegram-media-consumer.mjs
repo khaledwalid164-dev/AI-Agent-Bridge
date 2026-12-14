@@ -16,6 +16,7 @@ import {
   TELEGRAM_QUEUE_CHUNK_BYTES, TELEGRAM_REFERENCE_MAX_BYTES,
   buildTelegramLinkQueueEntry, isCredentialFileName,
 } from '../src/telegram-media.mjs';
+import { assertPublicUrl } from '../src/security.mjs';
 
 export function chunkPlan(totalBytes, chunkBytes = TELEGRAM_QUEUE_CHUNK_BYTES) {
   const total = Number(totalBytes); const chunk = Number(chunkBytes);
@@ -38,6 +39,7 @@ export function validateQueueEntry(entry) {
   }
   if (entry.kind === 'telegram_link_reference') {
     if (!buildTelegramLinkQueueEntry({ url: entry.reference?.url })) throw new Error('queue_link_refused');
+    try { assertPublicUrl(entry.reference.url); } catch { throw new Error('queue_link_refused'); }
     return entry;
   }
   throw new Error('queue_kind_unknown');
@@ -102,6 +104,10 @@ export async function downloadQueuedTelegramLink({ entry, fetchImpl = fetch, sin
   let current = entry.reference.url;
   for (let hop = 0; hop <= 3; hop += 1) {
     if (!buildTelegramLinkQueueEntry({ url: current })) throw new Error('queue_link_refused');
+    // wave-0040: SSRF-check EVERY hop, not only the initial URL — a
+    // public URL redirecting to 127.0.0.1/localhost must be refused
+    // before fetch, or queued links read laptop-local services.
+    try { current = assertPublicUrl(current); } catch { throw new Error('queue_link_refused'); }
     const res = await fetchImpl(current, { redirect: 'manual' }).catch(() => null);
     if (res && [301, 302, 303, 307, 308].includes(res.status)) {
       const location = res.headers?.get?.('location');

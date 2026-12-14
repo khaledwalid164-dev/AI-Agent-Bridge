@@ -238,10 +238,14 @@ test('daemon-queue: link download proof + text excerpt; SSRF + credential refuse
     assert.match(proof.text_excerpt, /9876/);
     assert.ok(!JSON.stringify(proof).includes('fixture-token'));
 
-    const ssrf = buildTelegramLinkQueueEntry({ url: 'https://localhost/admin.txt' });
+    // wave-0040: builder itself now refuses private hosts (stronger
+    // than consumer-only SSRF check); a hand-crafted entry is still
+    // refused by the consumer before any fetch.
+    assert.equal(buildTelegramLinkQueueEntry({ url: 'https://localhost/admin.txt' }), null);
+    const ssrf = { ...entry, reference: { url: 'https://localhost/admin.txt', file_name: 'admin.txt' } };
     await assert.rejects(
       consumeQueuedMediaEntry({ entry: ssrf, jobKey: 'j', outputDir: dir, env: daemonEnv }),
-      /SSRF_BLOCKED/);
+      /SSRF_BLOCKED|queue_link_refused/);
     const cred = { ...entry, reference: { ...entry.reference, file_name: '.env' } };
     await assert.rejects(
       consumeQueuedMediaEntry({ entry: cred, jobKey: 'j', outputDir: dir, env: daemonEnv }),

@@ -66,7 +66,7 @@ test('2225 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"code":200}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v8-expand0051'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v9-expand0051union'/);
 });
 
 function makeZip(entries) {
