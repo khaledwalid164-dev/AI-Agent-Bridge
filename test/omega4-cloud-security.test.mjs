@@ -826,7 +826,7 @@ test('issue 29: authenticated privileged dispatch requires a matching, approved,
     const task = 'apply patch';
     const mode = 'builder-reviewer';
     const approvalId = 'approval-once';
-    rig.doInstance.createApproval({ approvalId, jobKey, action: mode, channel: 'C1', messageTs: '1.1', taskHash: await sha256Hex(`${jobKey}\n${mode}\n${task}\n\n\nfalse`) });
+    rig.doInstance.createApproval({ approvalId, jobKey, action: mode, channel: 'C1', messageTs: '1.1', taskHash: await sha256Hex(`${jobKey}\n${mode}\n${task}\n\n\nfalse\n0\n\n\n`) });
     rig.doInstance.resolveApproval(approvalId, { status: 'APPROVED', decidedBy: 'reviewer' });
     const approved = JSON.stringify({ idempotency_key: jobKey, mode, task, approval_id: approvalId });
     const accepted = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(approved) }, body: approved });

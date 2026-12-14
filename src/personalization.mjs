@@ -144,3 +144,33 @@ function safeParse(raw) {
 
 export const classifyCadencePersonalization = classifyUserActivityCadence;
 export const extractPersonalizationInterests = extractUserInterests;
+
+// C29: explicit memory/preference trigger, Arabic + English. Bare
+// first-person statements without a preference/remember marker do
+// not store (N140 parity for Arabic: أنا alone never stores).
+export function isExplicitMemoryPreference(text) {
+  const s = String(text ?? '');
+  if (/\b(?:i prefer|i like|i work|my name is|call me|remember|my goal)\b/i.test(s)) return true;
+  return /(?:أفضل|بفضّل|بحب|اسمي|ناديني|نادني|افتكر\s+إن|افتكر\s+ان|تذكّر\s+إن|تذكر\s+ان|هدفي|بشتغل|أعمل\s+في|صحّح|صحح\s+معلومة)/.test(s);
+}
+
+// C29: task-aware memory ranking. Relevance = token overlap with the
+// current task (Arabic + English tokens, >=3 chars); verified notes
+// and latest corrections break ties, so a newer correction outranks
+// the stale note it replaces at equal relevance.
+export function rankMemoryNotes(notes = [], task = '', limit = 6) {
+  const taskTokens = new Set(String(task ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3));
+  return [...notes]
+    .map(note => {
+      const tokens = new Set(String(note?.content ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3));
+      let overlap = 0;
+      for (const w of taskTokens) if (tokens.has(w)) overlap += 1;
+      return { note, overlap };
+    })
+    .sort((a, b) => b.overlap - a.overlap
+      || Number(b.note?.is_verified ?? 0) - Number(a.note?.is_verified ?? 0)
+      || Number(b.note?.created_at ?? 0) - Number(a.note?.created_at ?? 0)
+      || Number(b.note?.confidence_score ?? 0) - Number(a.note?.confidence_score ?? 0))
+    .slice(0, Math.max(0, limit))
+    .map(x => x.note);
+}

@@ -1,8 +1,10 @@
 """Zero-cost Chemical & Process Engineering MCP server (SI units, mass/energy closure < 1e-6)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import time
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -76,6 +78,23 @@ def _validate_composition_fractions(fractions: Any, field_name: str) -> dict[str
     return parsed
 
 
+def _reproducibility_record(kind: str, inputs: dict[str, Any], started: float,
+                            backend: str, library_version: Any = None) -> dict[str, Any]:
+    """C18: every result carries its reproducibility record — canonical
+    inputs + input hash, backend library version (honest 'unknown'
+    when the library exposes none), and wall duration."""
+    canonical = json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str)
+    return {
+        "kind": kind,
+        "inputs": inputs,
+        "input_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "backend": backend,
+        "library_version": str(library_version) if library_version else "unknown",
+        "duration_s": max(0.0, time.perf_counter() - started),
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def _write_run_artifact(kind: str, payload: dict[str, Any]) -> str:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -96,6 +115,7 @@ def verify_mass_energy_balance(
     work_power_w: float = 0.0,
 ) -> dict[str, Any]:
     """Check steady-state mass (kg/s), species, and enthalpy/energy (W) closure strictly within < 1e-6 relative error."""
+    _started = time.perf_counter()
     if not inlet_streams or not outlet_streams:
         raise ValueError("Both inlet_streams and outlet_streams must be non-empty")
     if len(inlet_streams) > 64 or len(outlet_streams) > 64:
@@ -197,6 +217,11 @@ def verify_mass_energy_balance(
         "species_max_relative_error": species_max_rel,
         "tolerance": CLOSURE_TOLERANCE,
         "closed": closed,
+        "reproducibility": _reproducibility_record(
+            "balance",
+            {"inlet_streams": inlet_streams, "outlet_streams": outlet_streams,
+             "heat_duty_w": heat_val, "work_power_w": work_val},
+            _started, "analytic"),
     }
     if not closed:
         raise ValueError(
@@ -208,6 +233,7 @@ def verify_mass_energy_balance(
 
 def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any]:
     """Compute SI thermodynamic state via CoolProp (requires CoolProp installed)."""
+    _started = time.perf_counter()
     if not isinstance(fluid, str) or not fluid.strip():
         raise ValueError("fluid must be a non-empty string")
     t_val = _finite_number(temp_k, "temp_k")
@@ -215,6 +241,7 @@ def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any
     if t_val <= 0 or p_val <= 0:
         raise ValueError("SI temperature (K) and pressure (Pa) must be strictly positive")
     try:
+        import CoolProp  # type: ignore
         from CoolProp.CoolProp import PropsSI  # type: ignore
 
         result = {
@@ -226,6 +253,9 @@ def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any
             "enthalpy_j_kg": _finite_number(PropsSI("H", "T", t_val, "P", p_val, fluid), "enthalpy_j_kg"),
             "entropy_j_kg_k": _finite_number(PropsSI("S", "T", t_val, "P", p_val, fluid), "entropy_j_kg_k"),
             "cp_j_kg_k": _finite_number(PropsSI("C", "T", t_val, "P", p_val, fluid), "cp_j_kg_k"),
+            "reproducibility": _reproducibility_record(
+                "flash", {"fluid": fluid, "temp_k": t_val, "pressure_pa": p_val},
+                _started, "CoolProp", getattr(CoolProp, "__version__", None)),
         }
     except ImportError as exc:
         raise RuntimeError("CoolProp is required for live thermo_flash calculations; install requirements.txt") from exc
@@ -243,6 +273,7 @@ def reactor_ignition_delay(
     end_time_s: float = 0.05,
 ) -> dict[str, Any]:
     """Simulate a 0D adiabatic ideal-gas constant-pressure reactor via Cantera."""
+    _started = time.perf_counter()
     clean_mechanism = _validate_mechanism_name(mechanism)
     if not isinstance(composition, str) or not composition.strip():
         raise ValueError("composition must be a non-empty string")
@@ -305,6 +336,13 @@ def reactor_ignition_delay(
         "ignition_delay_s": float(t_peak) if ignited else None,
         "ignited": ignited,
         "max_dtemp_dt_k_s": float(max_dtemp_dt),
+        "reproducibility": _reproducibility_record(
+            "reactor",
+            {"mechanism": clean_mechanism, "composition": composition,
+             "temp_k": t_val, "pressure_pa": p_val, "end_time_s": end_t,
+             "mechanism_name_sha256": hashlib.sha256(clean_mechanism.encode("utf-8")).hexdigest(),
+             "integration_steps": steps},
+            _started, "Cantera", getattr(ct, "__version__", None)),
     }
     result["artifact_path"] = _write_run_artifact("reactor", result)
     return result
@@ -312,9 +350,11 @@ def reactor_ignition_delay(
 
 def chemical_identifiers(query: str) -> dict[str, Any]:
     """Lookup CAS, MW (kg/mol), boiling point (K), and critical constants via chemicals/thermo."""
+    _started = time.perf_counter()
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a non-empty string")
     try:
+        import chemicals as _chemicals  # type: ignore
         from chemicals import CAS_from_any, MW, Tb, Tc, Pc  # type: ignore
     except ImportError as exc:
         raise RuntimeError("chemicals package is required; install requirements.txt") from exc
@@ -339,6 +379,9 @@ def chemical_identifiers(query: str) -> dict[str, Any]:
         "normal_boiling_point_k": _opt_finite(Tb(cas)),
         "critical_temp_k": _opt_finite(Tc(cas)),
         "critical_pressure_pa": _opt_finite(Pc(cas)),
+        "reproducibility": _reproducibility_record(
+            "chemical", {"query": clean_query, "cas": cas},
+            _started, "chemicals", getattr(_chemicals, "__version__", None)),
     }
     result["artifact_path"] = _write_run_artifact("chemical", result)
     return result

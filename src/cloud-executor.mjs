@@ -285,7 +285,7 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   const volatileContext = cleanContextValue(userContext.preferred_model, 120) ? `Preferred model: ${cleanContextValue(userContext.preferred_model, 120)}` : '';
   const untrustedContext = [profile, volatileContext].filter(Boolean).join('\n');
   const research = cleanContextValue(userContext.openalex_research ?? await fetchOpenAlexContext({ query: task, env }), 1600);
-  const userContent = [task, research ? `Verified research references:\n${research}` : '', untrustedContext ? `<untrusted_user_context>\n${untrustedContext}\n</untrusted_user_context>` : ''].filter(Boolean).join('\n\n');
+  const userContent = [task, research ? `Candidate research references (unverified: titles/DOIs only, not claim-checked; do not cite as verified support):\n${research}` : '', untrustedContext ? `<untrusted_user_context>\n${untrustedContext}\n</untrusted_user_context>` : ''].filter(Boolean).join('\n\n');
   return [{ role: 'system', content: systemContent }, ...history, { role: 'user', content: userContent }];
 }
 

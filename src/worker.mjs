@@ -15,13 +15,14 @@ import dropDeadTables from '../migrations/0013-drop-dead-tables.sql';
 import { handleIngress } from './ingress.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
-import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations } from './personalization.mjs';
+import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
 import { envSecrets, splitTelegramReply, deliverReplyTarget, deliverViaOutbox, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
+import { approvalFingerprintInput, approvalScopeRecord } from './approval-fingerprint.mjs';
 import { checkExpectedOutput, resolveExpectedOutputSchema } from './expected-output.mjs';
 import { resolveDispatchTrace } from './trace-context.mjs';
 import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass } from './admission.mjs';
@@ -916,7 +917,7 @@ export class BridgeState extends OAuthState {
         onboarding_stage=CASE WHEN client_profiles.onboarding_stage='new' THEN excluded.onboarding_stage ELSE client_profiles.onboarding_stage END,
         updated_at=excluded.updated_at`, userId, chatId, extractedName, recommendation.model, now, 'active', now);
       const memoryText = sanitizeExtractedMemory(text, 1000);
-      if (memoryText && text.length <= 1000 && /\b(?:i prefer|i like|i work|my name is|call me|remember|my goal)\b/i.test(memoryText)) { // N140: bare 'i am' no longer stores whole message
+      if (memoryText && text.length <= 1000 && isExplicitMemoryPreference(memoryText)) { // N140 + C29 Arabic triggers
         const note = createClientMemoryNote({ user_id: userId, chat_id: chatId, content: memoryText, memory_type: 'semantic', created_at: now });
         if (note.content) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO client_memory_notes(id,user_id,chat_id,memory_type,content,content_hash,confidence_score,trust_level,is_verified,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', note.id, note.user_id, note.chat_id, note.memory_type, note.content, note.content_hash, note.confidence_score, note.trust_level, note.is_verified, note.created_at, note.expires_at);
       }
@@ -1042,10 +1043,10 @@ export class BridgeState extends OAuthState {
       topic: scrubSensitiveUserContext(String(item.topic ?? '')),
     }));
     const rawNotes = this.ctx.storage.sql.exec(
-      'SELECT memory_type, content, confidence_score, is_verified, created_at FROM client_memory_notes WHERE user_id=? AND chat_id=? AND (expires_at IS NULL OR expires_at>?) ORDER BY is_verified DESC, created_at DESC, confidence_score DESC LIMIT 6',
+      'SELECT memory_type, content, confidence_score, is_verified, created_at FROM client_memory_notes WHERE user_id=? AND chat_id=? AND (expires_at IS NULL OR expires_at>?) ORDER BY is_verified DESC, created_at DESC, confidence_score DESC LIMIT 24',
       userId, chatId, now,
     ).toArray();
-    const memoryNotes = rawNotes
+    const memoryNotes = rankMemoryNotes(rawNotes, task, 6)
       .map(note => {
         const clean = scrubSensitiveUserContext(redactSensitiveText(sanitizeExtractedMemory(note.content, 400), this.sensitiveValues, 400).trim());
         return clean ? { ...note, content: clean } : null;
@@ -1066,7 +1067,6 @@ export class BridgeState extends OAuthState {
           ...(userPref?.preferred_format ? { preferred_format: userPref.preferred_format } : {}),
         }
       : null;
-    void task;
     return {
       profile,
       interests,
@@ -2308,9 +2308,13 @@ export class BridgeState extends OAuthState {
     // policy, not just task text: approving a local review must not
     // authorize silently rerouting it to an external provider.
     const expectedTaskHash = PRIVILEGED_MODES.has(mode) && approvalId
-      ? await sha256Hex([key, mode, decision?.task ?? payload?.task ?? '',
-          targetAgent ?? '', replyTarget ?? '',
-          String((decision?.fallback ?? payload?.fallback) === true)].join('\n'))
+      ? await sha256Hex(approvalFingerprintInput(approvalScopeRecord({ jobKey: key, action: mode,
+          task: decision?.task ?? payload?.task ?? '', targetAgent: targetAgent ?? '', replyTarget: replyTarget ?? '',
+          fallback: (decision?.fallback ?? payload?.fallback) === true,
+          maxCostUsd: decision?.max_cost_usd ?? payload?.max_cost_usd ?? null,
+          writeScope: decision?.write_scope ?? payload?.write_scope ?? null,
+          dataSources: decision?.data_sources ?? payload?.data_sources ?? null,
+          durationSeconds: decision?.duration_seconds ?? payload?.duration_seconds ?? null })))
       : null;
 
     const outcome = this.tx(() => {

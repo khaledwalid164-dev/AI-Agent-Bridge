@@ -5,7 +5,7 @@ The Worker in this repository is configured for a single owner's deployment. Its
 ## Prerequisites
 
 - A Cloudflare account with Workers and SQLite Durable Objects available on the plan you intend to use.
-- Node.js 22+ and the dependencies installed from the repository lockfile.
+- Node.js 24+ and the dependencies installed from the repository lockfile.
 - Wrangler authenticated to the account that will own the Worker.
 - Review the current Cloudflare pricing and free-tier quotas before deployment. `$0` is a target under eligible free allowances, not a guarantee: quota exhaustion, optional providers, Actions minutes, and future pricing can change availability or cost.
 

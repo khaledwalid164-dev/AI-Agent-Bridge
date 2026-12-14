@@ -170,7 +170,8 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
     // Named scope for DOT-3 attribution. Sync and async safe; nested
     // scopes attribute to the innermost name.
     withScope(name, fn) {
-      return scopeContext.run(String(name || 'unscoped'), fn);
+      const clean = String(name || 'unscoped').replace(/[^A-Za-z0-9:_-]/g, '_').slice(0, 64) || 'unscoped';
+      return scopeContext.run(clean, fn);
     },
 
     // Wrap instance methods so their SQL is attributed by name without
@@ -203,6 +204,14 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
         totals_utc_today: { ...today },
         by_scope: dump(byScope),
         by_label: dump(byLabel),
+        // G25 honesty: scope/label buckets are since-boot (never
+        // daily-reset); only totals_utc_today is the UTC-day window.
+        // Unscoped SQL is named, never silently merged into a scope.
+        by_scope_window: 'since_boot',
+        by_label_window: 'since_boot',
+        totals_utc_today_window: `utc_day:${day}`,
+        unscoped: { ...(byScope.get('unscoped') ?? { queries: 0, rows_read: 0, rows_written: 0 }) },
+        resets_on_eviction: true,
         persistence: 'in_memory_only_resets_on_eviction',
       };
     },

@@ -78,6 +78,6 @@ test('OpenAlex context changes stay in the user turn while system prefix remains
   const second = await makeMessages('Study B');
   assert.equal(first[0].role, 'system');
   assert.equal(first[0].content, second[0].content);
-  assert.match(first.at(-1).content, /Verified research references:\nStudy A\n\n<untrusted_user_context>/);
-  assert.match(second.at(-1).content, /Verified research references:\nStudy B\n\n<untrusted_user_context>/);
+  assert.match(first.at(-1).content, /Candidate research references \(unverified[^)]*\):\nStudy A\n\n<untrusted_user_context>/);
+  assert.match(second.at(-1).content, /Candidate research references \(unverified[^)]*\):\nStudy B\n\n<untrusted_user_context>/);
 });

@@ -265,6 +265,29 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.chemical_identifiers("   ")
 
+    def test_balance_result_carries_reproducibility_record(self):
+        # C18: composition/inputs, input hash, backend, duration recorded.
+        res = SERVER.verify_mass_energy_balance(
+            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
+                            "mass_fractions": {"H2": 0.5, "O2": 0.5}}],
+            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
+                             "mass_fractions": {"H2": 0.5, "O2": 0.5}}],
+        )
+        rec = res["reproducibility"]
+        self.assertEqual(rec["kind"], "balance")
+        self.assertEqual(rec["backend"], "analytic")
+        self.assertEqual(len(rec["input_sha256"]), 64)
+        self.assertGreaterEqual(rec["duration_s"], 0.0)
+        self.assertEqual(rec["inputs"]["inlet_streams"][0]["mass_fractions"], {"H2": 0.5, "O2": 0.5})
+        # Different composition -> different input hash.
+        res2 = SERVER.verify_mass_energy_balance(
+            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
+                            "mass_fractions": {"H2": 0.25, "O2": 0.75}}],
+            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
+                             "mass_fractions": {"H2": 0.25, "O2": 0.75}}],
+        )
+        self.assertNotEqual(rec["input_sha256"], res2["reproducibility"]["input_sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()

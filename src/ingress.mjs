@@ -1,6 +1,7 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
+import { approvalFingerprintInput, approvalScopeCardLines, approvalScopeIsValid, approvalScopeRecord } from './approval-fingerprint.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
@@ -2704,16 +2705,25 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json({ error: 'Expected JSON object' }, { status: 400 });
     }
     const { job_key, action, summary = '', expected_actor = null, ttl_seconds = 900, task = null,
-      target_agent = null, reply_target = null, fallback = null } = parsed.data;
+      target_agent = null, reply_target = null, fallback = null,
+      max_cost_usd = null, write_scope = null, data_sources = null, duration_seconds = null } = parsed.data;
     if (typeof job_key !== 'string' || !job_key || typeof action !== 'string' || !/^[a-z][a-z0-9_-]{1,63}$/.test(action)) { // N145 action allowlist shape
       return Response.json({ error: 'job_key and action are required' }, { status: 400 });
     }
     const doState = state();
     const jobInfo = typeof doState.jobStatus === 'function' ? await doState.jobStatus(job_key) : null;
     const taskText = typeof task === 'string' && task ? task : ''; // N145 hash binds canonical task, not summary
-    const taskHash = await sha256Hex([job_key, action, taskText || jobInfo?.status || '',
-      target_agent ?? jobInfo?.target_agent ?? '', reply_target ?? jobInfo?.reply_target ?? '',
-      String(fallback === true)].join('\n'));
+    const scopeRecord = approvalScopeRecord({
+      jobKey: job_key, action, task: taskText || jobInfo?.status || '',
+      targetAgent: target_agent ?? jobInfo?.target_agent ?? '',
+      replyTarget: reply_target ?? jobInfo?.reply_target ?? '',
+      fallback: fallback === true, maxCostUsd: max_cost_usd,
+      writeScope: write_scope, dataSources: data_sources, durationSeconds: duration_seconds,
+    });
+    if (!approvalScopeIsValid(scopeRecord)) {
+      return Response.json({ error: 'invalid approval scope (max_cost_usd/duration_seconds)' }, { status: 400 });
+    }
+    const taskHash = await sha256Hex(approvalFingerprintInput(scopeRecord));
     const ttlMs = Math.min(3600_000, Math.max(60_000, (Number(ttl_seconds) || 900) * 1000));
     const expiresAt = Date.now() + ttlMs;
     const approvalId = crypto.randomUUID();
@@ -2729,7 +2739,7 @@ export async function handleIngress(request, env, ctx = null) {
         channel,
         text: `Approval requested for job ${job_key}: ${action}`,
         blocks: [
-          { type: 'section', text: { type: 'mrkdwn', text: `*HITL Approval Needed* (\`${safeJobKey}\`)\nAction: *${safeAction}*\n${safeSummary}` } },
+          { type: 'section', text: { type: 'mrkdwn', text: `*HITL Approval Needed* (\`${safeJobKey}\`)\nAction: *${safeAction}*\n${safeSummary}\n${approvalScopeCardLines(scopeRecord).map(x => escapeSlackMrkdwn(x)).join('\n')}` } },
           {
             type: 'actions',
             elements: [

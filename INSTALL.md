@@ -5,7 +5,7 @@ This guide is for a personal, single-owner installation. The repository's live W
 ## Before you start
 
 - Windows 10/11 and PowerShell.
-- Node.js 22 or newer and Git.
+- Node.js 24 or newer and Git.
 - A workspace folder with free space for logs and temporary files. A second drive is recommended; this guide uses `E:\AI-Workspace` as an example.
 - Optional: Goose, Codex CLI, Gemini CLI, Python 3.11+ (for the Chemical Engineering example), and a Cloudflare account. You can run the credentialless test/eval checks with only Node.js.
 

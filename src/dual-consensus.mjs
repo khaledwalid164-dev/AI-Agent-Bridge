@@ -30,6 +30,17 @@ import { labelAgentReply } from './telegram-agents.mjs';
 
 export const DUAL_CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct']);
 export const CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
+// C15: independence groups mirror registry/agents.json — dot and
+// ChatGPT share the OpenAI upstream family and are NOT two
+// independent minds. Reporting counts groups alongside names so a
+// quad is never presented as four independent votes. (Quorum
+// decision math unchanged this wave; see remainder report.)
+export const CONSENSUS_INDEPENDENCE_GROUPS = Object.freeze({
+  muse: 'muse', instinct: 'instinct', dot: 'openai-family', chatgpt: 'openai-family',
+});
+export function independenceGroupCount(agents = []) {
+  return new Set(agents.map(a => CONSENSUS_INDEPENDENCE_GROUPS[a] ?? String(a))).size;
+}
 export const CONSENSUS_DISPLAY_NAMES = Object.freeze({
   muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT',
 });
@@ -87,6 +98,7 @@ export function dualConsensusStatus(env) {
     enabled: isDualConsensusEnabled(env),
     gate_env: DUAL_CONSENSUS_GATE_ENV,
     participants: consensusParticipants(env),
+    participant_independence_groups: independenceGroupCount(consensusParticipants(env)),
     modes: Object.fromEntries(Object.keys(CONSENSUS_MODES).map(mode => [mode, isConsensusModeEnabled(mode, env)])),
     agents: CONSENSUS_AGENTS.map(agent => ({ agent, enabled: isConsensusParticipantEnabled(agent, env) })),
   };
@@ -419,6 +431,8 @@ export function evaluateMultiConsensus(votes = {}, participants = DUAL_CONSENSUS
     pending,
     ok_agents: okAgents,
     majority_needed: majorityNeeded,
+    independence_groups: independenceGroupCount(expected),
+    majority_independence_groups: independenceGroupCount(best),
     similarity: best.similarity ?? null,
   };
 }

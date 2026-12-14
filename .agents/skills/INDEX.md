@@ -34,9 +34,9 @@ Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security
 | mcp-server-review | 2 | 2355 |
 | pycalphad | 6 | 30546 |
 | scientific-visualization | 20 | 201574 |
-| security-audit-skill | 21 | 314717 |
+| security-audit-skill | 21 | 314723 |
 | workers-best-practices | 5 | 33745 |
 | wrangler | 2 | 14594 |
-| **Total** | **204** | **1571259** |
+| **Total** | **204** | **1571265** |
 
 Budget ceilings: total <= 1750000 bytes and <= 220 files; per-skill <= 450000 bytes. Growth beyond a ceiling fails CI; pruning remains an owner decision (no automatic deletion).

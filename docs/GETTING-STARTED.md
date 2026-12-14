@@ -14,7 +14,7 @@ Queueing is not completion. Look for a terminal `succeeded`, `blocked`, or `dead
 
 ## Start without connecting accounts
 
-Install Git and Node.js 22+, clone the repository, and follow [INSTALL.md](../INSTALL.md). Then try a local read-only task:
+Install Git and Node.js 24+, clone the repository, and follow [INSTALL.md](../INSTALL.md). Then try a local read-only task:
 
 ```powershell
 node scripts/bridge-router.mjs --mode router --task "Explain what this project does in five plain-language bullets. Do not change any files."
