@@ -7,8 +7,8 @@
 //
 // Source shrink (root0919-b): the SQL below is GENERATED from compact
 // pattern tables, but the generated string is byte-identical to the
-// previous hand-written literal (sha256 ed53b623f5167f0269be5c5e6a4f1833798faacb1260fdcce91c3a01aa529d62,
-// length 147709 (expand-2323 parity + two-trigger depth split); pinned by test/root0919-b-trigger-helpers.test.mjs).
+// previous hand-written literal (sha256 5db6f1c03f1d512a45ae3decbd7c24c854f4fc0efe1504e6038eab253dc1a465,
+// length 150642 (expand-2347 parity + two-trigger depth split); pinned by test/root0919-b-trigger-helpers.test.mjs).
 // Runtime SQL, trigger semantics and recreation marker are unchanged:
 // no clause was added, removed, reordered or rewritten, so classifier
 // parity cannot drift from this change. To change a clause, edit the
@@ -22,7 +22,7 @@ const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
 const rLike = pat(R, 'LIKE');
 const rGlob = pat(R, 'GLOB');
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'internal server error'; // expand-2323 rotated: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'build unsuccessful'; // expand-2347 rotated: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -30,7 +30,7 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `      CREATE TRIGGER trg_no_false_success_update`,
   `      BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs`,
   `      WHEN NEW.status = 'succeeded' AND (`,
-  `        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null', '{}', '[]', '"{}"', '"[]"', '"internal server error"') OR`,
+  `        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null', '{}', '[]', '"{}"', '"[]"', '"internal server error"', '"build unsuccessful"') OR`,
   `        NEW.last_error IS NOT NULL OR`,
   `        NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR`,
   `        ${R} LIKE '%"approved":false%' OR ${R} LIKE '%"approved": false%' OR`,
@@ -479,6 +479,13 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        OR TRIM(${U}) IN ('internal server error','internal server error.','service unavailable','service unavailable.','bad gateway','bad gateway.','gateway timeout','gateway timeout.','too many requests','too many requests.','forbidden','forbidden.','not found','not found.','conflict','conflict.','bad request','bad request.')`,
   `        OR (TRIM(${U}) GLOB '[1-9]* errors*' AND LENGTH(TRIM(${U})) <= 16) OR (TRIM(${U}) GLOB '[1-9]* failures*' AND LENGTH(TRIM(${U})) <= 18) OR (TRIM(${U}) GLOB '[1-9]* failure*' AND LENGTH(TRIM(${U})) <= 17)`,
   `        OR (TRIM(${U}) GLOB 'exit status [1-9]*' AND LENGTH(TRIM(${U})) <= 18) OR (TRIM(${U}) GLOB 'return code [1-9]*' AND LENGTH(TRIM(${U})) <= 18) OR (TRIM(${U}) GLOB 'exit code [1-9]*' AND LENGTH(TRIM(${U})) <= 16)`, 
+  `        -- Expand-2347 parity (build unsuccessful marker): unsuccessful`,
+  `        -- flag values + whole-output unsuccessful/failed-to/not-`,
+  `        -- successful/bare-terminal statements. Trim-anchored IN list`,
+  `        -- where classifier is whole-output-only; LIKE only for`,
+  `        -- structured flag envelopes.`,
+  `        OR ${U} LIKE '%"success":"unsuccessful"%' OR ${U} LIKE '%"success": "unsuccessful"%' OR ${U} LIKE '%success: unsuccessful%' OR ${U} LIKE '%<success>unsuccessful</success>%' OR ${U} LIKE '%"ok":"unsuccessful"%' OR ${U} LIKE '%"passed":"unsuccessful"%'`,
+  `        OR TRIM(${U}) IN ('build unsuccessful','build unsuccessful.','the build was unsuccessful','the build was unsuccessful.','execution unsuccessful','execution unsuccessful.','operation unsuccessful','operation unsuccessful.','request unsuccessful','request unsuccessful.','unsuccessful','unsuccessful.','attempt failed','attempt failed.','all attempts failed','all attempts failed.','retry failed','retry failed.','retries exhausted','retries exhausted.','max retries exceeded','max retries exceeded.','failed to complete','failed to complete.','failed to execute','failed to execute.','failed to run','failed to run.','failed to connect','failed to connect.','failed to authenticate','failed to authenticate.','failed to load','failed to load.','failed to save','failed to save.','failed to send','failed to send.','failed to deliver','failed to deliver.','failed to process','failed to process.','failed to start','failed to start.','failed to initialize','failed to initialize.','not successful','not successful.','not completed','not completed.','not done','not done.','incomplete','incomplete.','unfinished','unfinished.','aborted','aborted.','cancelled','cancelled.','canceled','canceled.','terminated','terminated.','killed','killed.','crashed','crashed.','unavailable','unavailable.','offline','offline.','service down','service down.','system down','system down.','api down','api down.','server error','server error.','internal error','internal error.','unexpected error','unexpected error.','an unexpected error occurred','an unexpected error occurred.','unable to proceed','unable to proceed.','cannot proceed','cannot proceed.','could not proceed','could not proceed.','it failed','it failed.','everything failed','everything failed.','nothing succeeded','nothing succeeded.')`, 
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,

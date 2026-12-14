@@ -40,7 +40,7 @@ test('2203 classifier: shape escapes invalid, controls valid', () => {
 });
 
 test('2203 trigger parity: new shapes rejected in SQLite, prose accepted', () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'internal server error'); // expand-2225 rotation
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'build unsuccessful'); // expand-2225 rotation
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT,
@@ -68,7 +68,7 @@ test('2203 trigger parity: new shapes rejected in SQLite, prose accepted', () =>
   // Marker/stamp coupling: trigger check lives inside the ctor stamp
   // gate, so a marker rotation without a stamp bump never applies.
   return readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8').then((worker) => {
-    assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v5-expand2323'/);
+    assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v6-expand2347'/);
   });
 });
 
