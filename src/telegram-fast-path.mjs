@@ -13,7 +13,7 @@
 // secret names or values. Named-agent gates (/muse|/instinct|/dot,
 // exact-'1', default-off, fallback:false) and media/link rules
 // (19.5MiB direct, 19.5-100MiB queue, >100MiB refuse) are untouched.
-import { telegramAgentStatus } from './telegram-agents.mjs';
+import { commandSuffixAllowed, telegramAgentStatus } from './telegram-agents.mjs';
 import { isConsensusModeEnabled, isDualConsensusEnabled } from './dual-consensus.mjs';
 
 export const TELEGRAM_FAST_PATH_INTENTS = Object.freeze(['greeting', 'help', 'agents', 'status', 'time']);
@@ -56,11 +56,14 @@ export function normalizeFastPathText(text) {
 // Returns { intent } for an exact Tier-0 whole-message match, else null
 // (escalate). Slash commands may carry an @BotName suffix but no args:
 // '/help me deploy' is a task, not Tier-0.
-export function classifyTelegramFastPath(text) {
+export function classifyTelegramFastPath(text, expectedBotUsername) {
   let normalized = normalizeFastPathText(text);
   if (!normalized || normalized.length > 64) return null;
-  const slash = normalized.match(/^\/(help|agents|status|time)(?:@[a-z0-9_]+)?$/);
-  if (slash) normalized = `/${slash[1]}`;
+  const slash = normalized.match(/^\/(help|agents|status|time)(?:@([a-z0-9_]+))?$/);
+  if (slash) {
+    if (!commandSuffixAllowed(slash[2], expectedBotUsername)) return null;
+    normalized = `/${slash[1]}`;
+  }
   for (const intent of TELEGRAM_FAST_PATH_INTENTS) {
     if (FAST_PATH_PHRASES[intent].has(normalized)) return { intent };
   }

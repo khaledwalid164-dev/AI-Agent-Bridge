@@ -105,23 +105,48 @@ export function generateTailoredRecommendations({ user, preferences, interests, 
   const muted = new Set((prefs.muted_topics_json ? safeParse(prefs.muted_topics_json) : (prefs.muted_topics || [])).map(x => String(x).toLowerCase()));
   const lang = prefs.language || user?.language || 'en';
   const format = prefs.preferred_format || 'concise';
-  const now = nowIso ? Date.parse(nowIso) : Date.now();
+  // Track A: invalid nowIso must not mint NaN ids / disable cooldown.
+  const parsedNow = nowIso ? Date.parse(nowIso) : NaN;
+  const now = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  const utcDay = new Date(now).toISOString().slice(0, 10);
+  const channel = prefs.preferred_channel || prefs.channel || user?.channel || 'telegram';
+  const userId = prefs.user_id || user?.user_id || '';
   const cooldownMs = 12 * 3600 * 1000;
-  const recentTopics = new Set((existingRecs || []).filter(r => {
-    const created = r.created_at ? Date.parse(r.created_at) : 0;
-    return Number.isFinite(created) && (now - created) < cooldownMs;
+  const existing = Array.isArray(existingRecs) ? existingRecs : [];
+  // Cooldown only for a past rec inside the window: a future-dated
+  // created_at (clock skew / bad row) must not suppress forever.
+  const recentTopics = new Set(existing.filter(r => {
+    const created = r?.created_at ? Date.parse(r.created_at) : NaN;
+    const age = now - created;
+    return Number.isFinite(created) && age >= 0 && age < cooldownMs;
   }).map(r => String(r.topic).toLowerCase()));
+  // Idempotent batching: deterministic per-day id, and the daily cap
+  // subtracts recs already queued/sent today for this channel+user,
+  // so repeated/racing calls cannot batch unboundedly.
+  const existingIds = new Set(existing.map(r => String(r?.id ?? '')).filter(Boolean));
+  const queuedToday = existing.filter(r => {
+    if (!['queued', 'sent'].includes(String(r?.status ?? '').toLowerCase())) return false;
+    if (String(r?.channel ?? channel) !== String(channel)) return false;
+    if (String(r?.user_id ?? userId) !== String(userId)) return false;
+    const created = r?.created_at ? Date.parse(r.created_at) : NaN;
+    return Number.isFinite(created) && new Date(created).toISOString().slice(0, 10) === utcDay;
+  }).length;
+  const batchCap = Math.max(0, 3 - queuedToday);
+  if (batchCap === 0) return [];
   const sorted = [...(interests || [])].sort((a,b) => Number(b.score||0) - Number(a.score||0));
   const recs = [];
   for (const it of sorted) {
     const topic = String(it.topic || '').toLowerCase();
     if (!topic || muted.has(topic)) continue;
     if (recentTopics.has(topic)) continue;
+    const id = `rec-${String(channel).replace(/[^a-z0-9_-]/gi,'_')}-${String(userId || 'anon').replace(/[^a-z0-9_-]/gi,'_')}-${topic.replace(/[^\p{L}\p{N}_-]/gu,'_')}-${utcDay}`;
+    if (existingIds.has(id)) continue;
+    existingIds.add(id);
     recentTopics.add(topic);
     recs.push({
-      id: `rec-${String(prefs.channel || user?.channel || 'telegram').replace(/[^a-z0-9_-]/gi,'_')}-${String(prefs.user_id || user?.user_id || 'anon').replace(/[^a-z0-9_-]/gi,'_')}-${topic.replace(/[^\p{L}\p{N}_-]/gu,'_')}-${now}`,
-      channel: prefs.preferred_channel || prefs.channel || user?.channel || 'telegram',
-      user_id: prefs.user_id || user?.user_id || '',
+      id,
+      channel,
+      user_id: userId,
       topic: it.topic,
       category: it.category || 'general',
       title: lang === 'ar' ? `اقتراح: ${it.topic}` : `Recommendation: ${it.topic}`,
@@ -130,10 +155,10 @@ export function generateTailoredRecommendations({ user, preferences, interests, 
         : (lang === 'ar' ? `توصية مفصلة حول ${it.topic}` : `Detailed recommendation about ${it.topic}`),
       reason: `Top interest score ${it.score}`,
       status: 'queued',
-      created_at: nowIso || new Date(now).toISOString(),
+      created_at: new Date(now).toISOString(),
       sent_at: null,
     });
-    if (recs.length >= 3) break;
+    if (recs.length >= batchCap) break;
   }
   return recs;
 }

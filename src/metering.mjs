@@ -63,14 +63,27 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
     return entry;
   }
 
-  function record(scope, label, rowsRead, rowsWritten, countQuery = true) {
-    const at = now();
-    const atDay = new Date(at).toISOString().slice(0, 10);
+  // Track A: day rollover is shared by record() and snapshot() — an
+  // idle-after-midnight snapshot must not report yesterday's window.
+  function rollDay(atMs = now()) {
+    const atDay = new Date(atMs).toISOString().slice(0, 10);
     if (atDay !== day) {
       day = atDay;
       Object.assign(today, emptyBucket());
     }
-    for (const target of [totals, today, bucket(byScope, scope), bucket(byLabel, label)]) {
+    return day;
+  }
+
+  function record(scope, label, rowsRead, rowsWritten, countQuery = true, atDay = null) {
+    // Cursor finalize passes its wrap-time day for every record (first + delta, union IBE+AC):
+    // a pre-midnight cursor consumed after midnight attributes its
+    // rows to the day the query ran, not the consumption day. If
+    // that day is already past, rows land in totals/scope/label only
+    // (today bucket belongs to the new day and is never rewound).
+    const currentDay = rollDay();
+    const targets = [totals, bucket(byScope, scope), bucket(byLabel, label)];
+    if (!atDay || atDay === currentDay) targets.splice(1, 0, today);
+    for (const target of targets) {
       if (countQuery) target.queries += 1;
       target.rows_read += rowsRead;
       target.rows_written += rowsWritten;
@@ -78,8 +91,9 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
   }
 
   function wrapCursor(cursor, scope, label) {
+    const cursorDay = rollDay();
     if (!cursor || typeof cursor !== 'object') {
-      record(scope, label, 0, 0);
+      record(scope, label, 0, 0, true, cursorDay);
       return cursor;
     }
     let recorded = null;
@@ -98,9 +112,10 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       const rowsWritten = Number.isFinite(rawWritten) ? Math.max(0, rawWritten) : 0;
       if (!recorded) {
         recorded = { rowsRead, rowsWritten };
-        record(scope, label, rowsRead, rowsWritten, true);
+        record(scope, label, rowsRead, rowsWritten, true, cursorDay);
       } else if (rowsRead > recorded.rowsRead || rowsWritten > recorded.rowsWritten) {
-        record(scope, label, Math.max(0, rowsRead - recorded.rowsRead), Math.max(0, rowsWritten - recorded.rowsWritten), false);
+        // Union (IBE): delta also attributes to wrap/open day, not consumption day.
+        record(scope, label, Math.max(0, rowsRead - recorded.rowsRead), Math.max(0, rowsWritten - recorded.rowsWritten), false, cursorDay);
         recorded = { rowsRead: Math.max(recorded.rowsRead, rowsRead), rowsWritten: Math.max(recorded.rowsWritten, rowsWritten) };
       }
     };
@@ -191,6 +206,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
 
     // DOT-3 named reader. Pure memory read: zero SQL, zero quota.
     snapshot() {
+      rollDay();
       const dump = map => Object.fromEntries(
         [...map.entries()].sort((a, b) => b[1].rows_read - a[1].rows_read).map(([k, v]) => [k, { ...v }]),
       );

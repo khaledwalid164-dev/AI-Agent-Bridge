@@ -39,6 +39,15 @@ if (-not (Test-Path -LiteralPath $vaultDir)) {
   New-Item -ItemType Directory -Path $vaultDir -Force | Out-Null
 }
 
+# DPAPI vault mutex (root0919 Track C): serialize whole-vault
+# read-modify-write across add/split/freellmapi writers. Released
+# before the final output; a throw abandons it and the next
+# WaitOne recovers via AbandonedMutexException (handled below).
+$vaultMutex = New-Object System.Threading.Mutex($false, 'Local\AI-Agent-Bridge-DpapiVault')
+$vaultMutexAcquired = $false
+try { $vaultMutexAcquired = $vaultMutex.WaitOne(30000) } catch [System.Threading.AbandonedMutexException] { $vaultMutexAcquired = $true }
+if (-not $vaultMutexAcquired) { throw 'Timed out waiting for DPAPI vault mutex' }
+
 $vaultObj = [ordered]@{}
 $existed = Test-Path -LiteralPath $resolvedVault
 if ($existed) {
@@ -110,6 +119,9 @@ if ($updatedKeys.Count -gt 0 -or -not $existed) {
     }
   }
 }
+
+if ($vaultMutexAcquired) { $vaultMutex.ReleaseMutex(); $vaultMutexAcquired = $false }
+$vaultMutex.Dispose()
 
 Write-Output ([pscustomobject]@{
   ok           = $true

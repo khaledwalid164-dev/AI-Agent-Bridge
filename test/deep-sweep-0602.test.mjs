@@ -26,8 +26,13 @@ test('deep-sweep: authorize rate peek-then-bump, global deny does not burn IP qu
 
 test('deep-sweep: vault spawn timeout + daemon child env/output caps', () => {
   assert.match(read('scripts/lib/vault-secret.mjs'), /timeout: 15_000/);
+  // root0919 Track C: scripts/local-daemon.mjs is a shim over the
+  // canonical local/daemon.mjs; the child-output cap lives in the
+  // canonical provider spawn (scripts/bridge-router.mjs runProvider).
   const daemon = read('scripts/local-daemon.mjs');
-  assert.match(daemon, /MAX_CHILD_OUTPUT = 1024 \* 1024/);
-  assert.match(daemon, /outputOverflow/);
+  assert.match(daemon, /processClaimedJob/);
   assert.doesNotMatch(daemon, /env: \{\s*\n\s*\.\.\.process\.env,/);
+  const router = read('scripts/bridge-router.mjs');
+  assert.match(router, /MAX_CHILD_OUTPUT = 1024 \* 1024/);
+  assert.match(router, /outputOverflow/);
 });

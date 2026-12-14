@@ -84,7 +84,7 @@ test('daemon preserves the selected provider in the completion record', async ()
   const request = async (route, _secret, body) => {
     if (route === '/jobs/claim-next') return { job: { idempotency_key: 'provider-proof', payload: { task: 'test' }, decision: { mode: 'router' }, attempts: 1 } };
     completion = body;
-    return { updated: true };
+    return { updated: true, status: 'succeeded' }; // real Worker ack always carries status
   };
   await processOne('unused-test-secret', {
     request,
@@ -104,7 +104,7 @@ test('daemon does not mark empty router output as success', async () => {
   const request = async (route, _secret, body) => {
     if (route === '/jobs/claim-next') return { job: { idempotency_key: 'empty-output', payload: { task: 'test' }, decision: { mode: 'router' }, attempts: 1 } };
     completion = body;
-    return { updated: true };
+    return { updated: true, status: 'retry_wait' }; // real Worker ack always carries status
   };
   await processOne('unused-test-secret', {
     request, routeTask: async () => ({ provider: 'codex', output: '  ' }),

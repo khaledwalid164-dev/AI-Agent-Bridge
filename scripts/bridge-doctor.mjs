@@ -122,6 +122,19 @@ export async function lintSkillsDirectory(
       itemErrors.push('missing_frontmatter');
     } else {
       if (!parsed.name) itemErrors.push('missing_name');
+      // Skill name must match its directory or hosts cannot resolve
+      // it by the INDEX name (root0919: security-audit vs -skill dir).
+      else if (parsed.name !== entry.name) itemErrors.push(`name_dir_mismatch (${parsed.name} != ${entry.name})`);
+      // Stale relative refs in the SKILL.md entrypoint (vendored
+      // reference docs are out of scope). Repo-root-relative refs
+      // (e.g. scripts/...) resolve against the repo root too.
+      for (const match of parsed.body.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)) {
+        const ref = match[1];
+        if (/^(?:https?:|mailto:|#|\/)/.test(ref) || /[{<>*]/.test(ref)) continue;
+        const inSkill = await access(path.join(skillsDir, entry.name, ref)).then(() => true).catch(() => false);
+        const inRepo = inSkill || await access(path.join(repoRoot, ref)).then(() => true).catch(() => false);
+        if (!inRepo) itemErrors.push(`stale_ref (${ref})`);
+      }
       if (!parsed.description) itemErrors.push('missing_description');
       else if (parsed.description.length > maxDescriptionChars) {
         itemErrors.push(`description_too_long (${parsed.description.length} > ${maxDescriptionChars})`);

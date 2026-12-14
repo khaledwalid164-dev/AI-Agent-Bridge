@@ -53,6 +53,18 @@ function attachTelegramDeliveryMeta(result, meta) {
   return result;
 }
 
+// The ONE sendMessage fetch site (Track C union): completion
+// delivery, ingress replies and worker digests all route through
+// here; do not re-implement a sendMessage ladder elsewhere.
+async function fetchTelegramSendMessage(env, payload, timeoutMs = 8000) {
+  return fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
 async function sendTelegramChunkWithFallback(env, basePayload, budget) {
   const currentPayload = { ...basePayload };
   let transientRetries = 0;
@@ -60,12 +72,7 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget) {
   while (true) {
     let telegramRes;
     try {
-      telegramRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(currentPayload),
-        signal: AbortSignal.timeout(8000),
-      });
+      telegramRes = await fetchTelegramSendMessage(env, currentPayload);
     } catch (error) {
       return {
         ok: false,
@@ -136,6 +143,107 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget) {
       threadRemoved: false,
     };
   }
+}
+
+// Shared Telegram text sender (Track C union): current ingress
+// sendTelegramReply logic moved VERBATIM — default HTML parse mode
+// with formatTelegramChunks (RTL/markdown->HTML), explicit-mode path
+// via splitTelegramReply, keyboard only on final chunk, reply_to
+// only on first chunk, 429 retry_after<=5s once, specific-400 ladder
+// (strip parse->plain, strip reply, strip thread; never on
+// 429/403/5xx), 8s timeout, bounded JSON body. Ingress keeps a thin
+// boolean wrapper; worker digests use this directly.
+export async function sendTelegramText(env, { chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null, shouldContinue = null } = {}) {
+  if (!env?.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return { ok: false, chunks_sent: 0, total_chunks: 0, sent_message_ids: [] };
+  try {
+    let markup = replyMarkup;
+    let mode = parseMode;
+    if (replyMarkup && typeof replyMarkup === 'object' && !Array.isArray(replyMarkup) && !('inline_keyboard' in replyMarkup) && !('keyboard' in replyMarkup)) {
+      markup = replyMarkup.reply_markup ?? null;
+      mode = replyMarkup.parse_mode ?? parseMode;
+    }
+    const chunks = mode ? splitTelegramReply(text) : formatTelegramChunks(text);
+    if (!mode) mode = 'HTML';
+    const sent_message_ids = [];
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (shouldContinue && !shouldContinue()) {
+        return { ok: false, error: 'stopped', chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
+      }
+      const currentPayload = {
+        chat_id: chatId,
+        text: chunks[index],
+        disable_web_page_preview: true,
+        // Keyboard only on the final chunk (was repeated per chunk).
+        ...(markup && index === chunks.length - 1 ? { reply_markup: markup } : {}),
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+        ...(index === 0 && replyToMessageId != null ? {
+          reply_to_message_id: Number(replyToMessageId),
+          allow_sending_without_reply: true,
+        } : {}),
+        ...(mode ? { parse_mode: mode } : {}),
+      };
+      // Specific-400 ladder only: never strip thread/reply/parse on
+      // 429/403/5xx — a forum reply must not leak into General on a
+      // transient failure.
+      let rateRetries = 0;
+      while (true) {
+        const response = await fetchTelegramSendMessage(env, currentPayload);
+        const data = await readBoundedJsonBody(response).catch(() => ({}));
+        if (response.ok && data?.ok === true) {
+          if (data?.result?.message_id != null) sent_message_ids.push(data.result.message_id);
+          break;
+        }
+        const desc = String(data?.description || '');
+        if (response.status === 429 && rateRetries < 1) {
+          const waitSec = Number(data?.parameters?.retry_after);
+          if (Number.isFinite(waitSec) && waitSec >= 0 && waitSec <= 5) {
+            rateRetries += 1;
+            await new Promise(r => setTimeout(r, waitSec * 1000));
+            continue;
+          }
+          return { ok: false, error: 'rate_limited', chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
+        }
+        if (response.status === 400 && currentPayload.parse_mode && !/message to be replied not found|replied message not found|message thread not found|thread not found|topic_deleted/i.test(desc)) {
+          delete currentPayload.parse_mode; currentPayload.text = telegramHtmlToPlain(currentPayload.text); continue;
+        }
+        if (response.status === 400 && currentPayload.reply_to_message_id != null && /message to be replied not found|replied message not found|reply_to_message_id/i.test(desc)) {
+          delete currentPayload.reply_to_message_id;
+          delete currentPayload.allow_sending_without_reply;
+          continue;
+        }
+        if (response.status === 400 && currentPayload.message_thread_id != null && /message thread not found|thread not found|topic_deleted/i.test(desc)) {
+          delete currentPayload.message_thread_id; continue;
+        }
+        return { ok: false, error: desc || `http_${response.status}`, chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
+      }
+    }
+    return { ok: true, chunks_sent: chunks.length, total_chunks: chunks.length, sent_message_ids };
+  } catch { return { ok: false, chunks_sent: 0, total_chunks: 0, sent_message_ids: [] }; }
+}
+
+// Shared JSON Bot API call for non-message methods. Method allowlist
+// only; validation lives in the wrappers below (ingress verbatim).
+export async function sendTelegramApi(env, method, payload, { timeoutMs = 2500 } = {}) {
+  if (!env?.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return false;
+  if (!['sendChatAction', 'answerCallbackQuery'].includes(method)) return false;
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return Boolean(response.ok && (await readBoundedJsonBody(response).catch(() => ({}))).ok === true);
+  } catch { return false; }
+}
+
+export async function sendTelegramChatAction(env, chatId, action = 'typing', threadId = null) {
+  if (!env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId)) || !['typing', 'upload_voice', 'upload_photo'].includes(action) || typeof fetch !== 'function') return false;
+  return sendTelegramApi(env, 'sendChatAction', { chat_id: String(chatId), action, ...(threadId ? { message_thread_id: Number(threadId) } : {}) });
+}
+
+export async function answerTelegramCallback(env, callbackId, text = '') {
+  if (!env?.TELEGRAM_BOT_TOKEN || !callbackId || typeof fetch !== 'function') return false;
+  return sendTelegramApi(env, 'answerCallbackQuery', { callback_query_id: String(callbackId).slice(0, 200), ...(text ? { text: String(text).slice(0, 180) } : {}) });
 }
 
 export function envSecrets(env) {
@@ -361,12 +469,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
               disable_web_page_preview: true,
               ...(effectiveThreadId ? { message_thread_id: Number(effectiveThreadId) } : {}),
             };
-            const noticeRes = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(noticePayload),
-              signal: AbortSignal.timeout(5000),
-            });
+            const noticeRes = await fetchTelegramSendMessage(env, noticePayload, 5000);
             const noticeJson = await readBoundedJsonBody(noticeRes).catch(() => ({}));
             recovery_notice_sent = Boolean(noticeRes.ok && noticeJson?.ok === true);
           } catch {

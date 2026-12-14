@@ -105,7 +105,7 @@ test('Telegram /start stores identity and instantly welcomes without dispatching
   globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); };
   const state = { recordTelegramUserActivity: async value => stored.push(value), dispatchEvent: async (...args) => dispatched.push(args) };
   try {
-    const request = new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'start-secret' }, body: JSON.stringify({ update_id: 501, message: { message_id: 7, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, text: '/start@bridge_bot welcome' } }) });
+    const request = new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'start-secret' }, body: JSON.stringify({ update_id: 501, message: { message_id: 7, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, text: '/start@khaled_bridge_2026_bot welcome' } }) });
     const response = await handleIngress(request, { TELEGRAM_WEBHOOK_SECRET: 'start-secret', TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_BOT_TOKEN: 'fixture', BRIDGE_STATE: { getByName: () => state } });
     assert.equal(response.status, 200); assert.equal(dispatched.length, 0);
     assert.equal(stored[0].display_name, 'ليلى علي'); assert.equal(stored[0].telegram_number, '44');

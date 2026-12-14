@@ -98,7 +98,7 @@ test('gates: participants exact-1 pairs, default-off, no silent reduction', () =
 
 test('parser + job ids: /trio /quad exact names only', () => {
   assert.deepEqual(dc.parseConsensusCommand('/trio what?'), { mode: 'trio', word: 'trio', task: 'what?' });
-  assert.deepEqual(dc.parseConsensusCommand('/quad@BridgeBot what?'), { mode: 'quad', word: 'quad', task: 'what?' });
+  assert.deepEqual(dc.parseConsensusCommand('/quad@BridgeBot what?', 'BridgeBot'), { mode: 'quad', word: 'quad', task: 'what?' });
   assert.equal(dc.parseConsensusCommand('/triox what?'), null);
   assert.equal(dc.parseConsensusCommand('say /quad what?'), null);
   assert.deepEqual(dc.parseConsensusJobId('tg-9:dual:chatgpt:r2'), { sessionId: 'tg-9', agent: 'chatgpt', round: 2 });

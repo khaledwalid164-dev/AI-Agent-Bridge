@@ -251,9 +251,19 @@ export function isStructuredVerdictRequired(env) {
   return Boolean(env) && typeof env === 'object' && env[REQUIRE_STRUCTURED_VERDICT_ENV] === '1';
 }
 
+// Track A prose gate: with REQUIRE_STRUCTURED_VERDICT=1 the structured
+// requirement binds execution modes only. Discussion modes (solo /
+// council / parallel-research) keep legacy prose — requiring a verdict
+// envelope there would break ordinary conversation. An explicit
+// requireStructured with no mode supplied keeps the old strict
+// behaviour (caller opted in without naming a mode).
+export const STRUCTURED_VERDICT_EXECUTION_MODES = Object.freeze(['ops', 'code', 'router', 'builder-reviewer', 'autonomous-pipeline']);
 export function structuredVerdictGate(output, { mode = null, expectedJobId = null, expectedAgent = null, requireStructured = false } = {}) {
   const parsed = parseStructuredVerdict(output);
-  if (parsed.kind === 'absent' && requireStructured === true) return 'structured_verdict_required';
+  if (parsed.kind === 'absent' && requireStructured === true
+    && (mode == null || STRUCTURED_VERDICT_EXECUTION_MODES.includes(String(mode).toLowerCase()))) {
+    return 'structured_verdict_required';
+  }
   if (parsed.kind === 'malformed') return 'structured_verdict_invalid';
   if (parsed.kind === 'structured') {
     // SPEC-1 I7: a verdict replayed for another job/agent is never a

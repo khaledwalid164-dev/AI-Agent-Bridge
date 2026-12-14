@@ -354,6 +354,19 @@ export async function runProvider(provider, task, options = {}) {
       let stderr = '';
       let timedOut = false;
       let aborted = false;
+      // Child output cap (root0919 Track C): the deleted scripts
+      // daemon capped its router child at 1MiB; the canonical
+      // in-process path accumulated provider stdout unbounded.
+      const MAX_CHILD_OUTPUT = 1024 * 1024;
+      let outputOverflow = false;
+      const appendCapped = (current, chunk) => {
+        const next = current + chunk;
+        if (next.length > MAX_CHILD_OUTPUT && !outputOverflow) {
+          outputOverflow = true;
+          terminateChildTree(child, platform);
+        }
+        return next.slice(0, MAX_CHILD_OUTPUT);
+      };
       const onAbort = () => {
         aborted = true;
         terminateChildTree(child, platform);
@@ -366,12 +379,13 @@ export async function runProvider(provider, task, options = {}) {
         timedOut = true;
         terminateChildTree(child, platform);
       }, timeoutMs);
-      child.stdout?.on('data', chunk => { stdout += chunk; });
-      child.stderr?.on('data', chunk => { stderr += chunk; });
+      child.stdout?.on('data', chunk => { stdout = appendCapped(stdout, chunk); });
+      child.stderr?.on('data', chunk => { stderr = appendCapped(stderr, chunk); });
       child.on('error', err => { clearTimeout(timer); options.signal?.removeEventListener?.('abort', onAbort); reject(err); });
       child.on('close', code => {
         clearTimeout(timer);
         options.signal?.removeEventListener?.('abort', onAbort);
+        if (outputOverflow) return reject(new Error(`${provider.name} output exceeded 1MiB cap`));
         if (aborted) return reject(new Error(`${provider.name} aborted due to lost lease or cancellation`));
         if (timedOut) return reject(new Error(`${provider.name} timed out after ${timeoutMs}ms`));
         if (code !== 0) {

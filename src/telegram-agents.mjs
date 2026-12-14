@@ -20,6 +20,20 @@ export const TELEGRAM_AGENTS = Object.freeze({
   }),
 });
 
+// Own bot username (docs/CLAIMS.md, docs/telegram-agents.md). A slash
+// command explicitly addressed to a DIFFERENT bot (/muse@other_bot in a
+// group) must never dispatch here. Bare commands always work; a suffix
+// is accepted only when it matches the expected username (case-insens.).
+// Callers pass env.TELEGRAM_BOT_USERNAME to override; explicitly passing
+// ''/null fails closed (suffix rejected). Undefined = documented default.
+export const DEFAULT_TELEGRAM_BOT_USERNAME = 'khaled_bridge_2026_bot';
+export function commandSuffixAllowed(suffix, expectedBotUsername = DEFAULT_TELEGRAM_BOT_USERNAME) {
+  if (!suffix) return true;
+  const expected = String(expectedBotUsername ?? '').replace(/^@/, '').trim().toLowerCase();
+  if (!expected) return false;
+  return String(suffix).toLowerCase() === expected;
+}
+
 export const EXTERNAL_HANDOFF_AGENTS = Object.freeze(['muse', 'instinct', 'dot']);
 
 export function isExternalHandoffAgent(agent) {
@@ -47,24 +61,28 @@ export function telegramAgentStatus(env) {
 // and mid-text mentions never match. Zero-width/bidi controls are stripped
 // the same way extractCommandPrefix does, so they cannot hide or fake a
 // command. Returns { agent, task } (task may be '' for usage) or null.
-export function parseTelegramAgentCommand(text) {
+export function parseTelegramAgentCommand(text, expectedBotUsername) {
   const normalized = String(text ?? '')
     .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
     .trimStart()
     .replace(/^\uFF0F/, '/');
-  const slash = normalized.match(/^\/(muse|instinct|dot)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
-  if (slash) return { agent: slash[1].toLowerCase(), task: String(slash[2] ?? '').trim() };
+  const slash = normalized.match(/^\/(muse|instinct|dot)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (slash) {
+    if (!commandSuffixAllowed(slash[2], expectedBotUsername)) return null;
+    return { agent: slash[1].toLowerCase(), task: String(slash[3] ?? '').trim() };
+  }
   const mention = normalized.match(/^@(muse|instinct|dot)(?:[\s,:-]+([\s\S]*))?$/i);
   if (mention) return { agent: mention[1].toLowerCase(), task: String(mention[2] ?? '').trim() };
   return null;
 }
 
-export function parseTelegramAgentsCommand(text) {
+export function parseTelegramAgentsCommand(text, expectedBotUsername) {
   const normalized = String(text ?? '')
     .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
     .trimStart()
     .replace(/^\uFF0F/, '/');
-  return /^\/agents(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(normalized);
+  const m = normalized.match(/^\/agents(?:@([A-Za-z0-9_]+))?(?:\s|$)/i);
+  return Boolean(m) && commandSuffixAllowed(m[1], expectedBotUsername);
 }
 
 // ---- /both dual reply (Muse + Instinct) ----
@@ -84,10 +102,11 @@ function normalizeCommandText(text) {
 }
 
 // Slash-only, exact name: `/both2`, `@both`, mid-text never match.
-export function parseTelegramBothCommand(text) {
+export function parseTelegramBothCommand(text, expectedBotUsername) {
   const normalized = normalizeCommandText(text);
-  const m = normalized.match(/^\/both(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
-  return m ? { agents: [...BOTH_AGENTS], task: String(m[1] ?? '').trim() } : null;
+  const m = normalized.match(/^\/both(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (!m || !commandSuffixAllowed(m[1], expectedBotUsername)) return null;
+  return { agents: [...BOTH_AGENTS], task: String(m[2] ?? '').trim() };
 }
 
 // ChatGPT is consensus-only (no Telegram command/gate here) but its

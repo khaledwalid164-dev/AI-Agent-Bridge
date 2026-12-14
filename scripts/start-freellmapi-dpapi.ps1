@@ -42,6 +42,14 @@ if (-not (Test-Path -LiteralPath $vaultPath)) {
   throw "DPAPI vault not found at $vaultPath"
 }
 
+# DPAPI vault mutex (root0919 Track C): this script may rewrite the
+# whole vault (FREEAPI_* provisioning); serialize against the other
+# writers. Released in the finally below, before any child spawn.
+$vaultMutex = New-Object System.Threading.Mutex($false, 'Local\AI-Agent-Bridge-DpapiVault')
+$vaultMutexAcquired = $false
+try { $vaultMutexAcquired = $vaultMutex.WaitOne(30000) } catch [System.Threading.AbandonedMutexException] { $vaultMutexAcquired = $true }
+if (-not $vaultMutexAcquired) { throw 'Timed out waiting for DPAPI vault mutex' }
+
 $protectedBytes = [System.IO.File]::ReadAllBytes($vaultPath)
 $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
   $protectedBytes,
@@ -152,6 +160,8 @@ try {
   $env:FREEAPI_CONFIG_JSON = ($cfgObj | ConvertTo-Json -Depth 6 -Compress)
 } finally {
   [Array]::Clear($plainBytes, 0, $plainBytes.Length)
+  if ($vaultMutexAcquired) { $vaultMutex.ReleaseMutex(); $vaultMutexAcquired = $false }
+  if ($vaultMutex) { $vaultMutex.Dispose() }
 }
 
 try {

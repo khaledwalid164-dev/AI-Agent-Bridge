@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readDaemonSecret, resolveDaemonCredentials } from '../scripts/lib/vault-secret.mjs';
@@ -206,7 +207,11 @@ export async function bridgeRequest(route, secret, body = {}, request = fetch) {
   return data;
 }
 
-export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000 } = {}) {
+export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000, io = {}, timers = {} } = {}) {
+  const writeFile = io.writeFile ?? writeFileDefault;
+  const rename = io.rename ?? renameDefault;
+  const rm = io.rm ?? rmDefault;
+  const mkdirIo = io.mkdir ?? mkdir;
   if (!secret) throw new Error('Bridge secret is required');
   const job = suppliedJob ?? (await request('/jobs/claim-next', secret)).job;
   if (!job) return null;
@@ -283,6 +288,9 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     try {
       const renewed = await request('/jobs/heartbeat', secret, { job_id: key, lease_token: lease, extend_seconds: 180, ...(leaseGeneration != null ? { lease_generation: leaseGeneration } : {}) });
       if (renewed?.ok !== true) {
+        // Explicit ok:false is authoritative (stale/fenced lease);
+        // only transport/5xx throws get the 2-strike tolerance below.
+        if (renewed?.ok === false) { leaseLost = true; abortController.abort(); }
         const msg = String(renewed?.error || renewed?.reason || '');
         if (msg.includes('stale_lease_generation') || renewed?.fenced === true || renewed?.updated === false) {
           leaseLost = true;
@@ -301,7 +309,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     }
     finally { heartbeatInFlight = false; }
   };
-  const timer = setInterval(() => { void heartbeat(); }, heartbeatMs);
+  const timer = (timers.setInterval ?? setInterval)(() => { void heartbeat(); }, heartbeatMs);
   const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY, process.env.OPENROUTER_API_KEY, process.env.COHERE_API_KEY, process.env.CLOUDFLARE_AI_API_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.ANTHROPIC_AUTH_TOKEN, process.env.ANTHROPIC_API_KEY, process.env.OPENAI_API_KEY];
   const source = job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null);
   const replyTarget = job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null;
@@ -418,7 +426,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       error: sanitizeProviderError(rawMsg, secrets),
       error_details: details,
     };
-  } finally { clearInterval(timer); }
+  } finally { (timers.clearInterval ?? clearInterval)(timer); }
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return { idempotency_key: key, status: 'stale_lease' };
   let pendingFile = null;
@@ -430,7 +438,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     finalFile = path.join(outputDir, filename);
     pendingFile = path.join(outputDir, `${filename}.${createHash('sha256').update(String(lease ?? 'none')).digest('hex').slice(0, 16)}.pending`); // never raw lease token in filename
     try {
-      await mkdir(outputDir, { recursive: true });
+      await mkdirIo(outputDir, { recursive: true });
       await writeFile(pendingFile, `# Bridge task result\n\n${result.output}\n`, 'utf8');
     } catch (error) {
       await rm(pendingFile, { force: true }).catch(() => {});
@@ -463,6 +471,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
       error_details: succeeded ? null : (result.error_details ?? null),
       provider: result.provider ?? provider,
+      execution_plane: 'local-daemon',
       latency_ms: Date.now() - started,
       executor: {
         intended_agent: job.target_agent ?? null,
@@ -533,8 +542,68 @@ export async function drainConcurrentJobs({ secret, request = bridgeRequest, pro
   return claimed;
 }
 
-async function main() {
+// Single-instance guard (root0919 Track C): two daemons on one
+// workspace double-claim jobs and race output promotion. Lock file
+// is created exclusively ('wx'); a lock whose pid is dead is stale
+// and reclaimed once, a live pid refuses startup. Windows proof
+// UNPROVEN (no Windows host in CI) — pid liveness via kill(pid,0).
+export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace, 'state', 'daemon.lock'), pid = process.pid, isAlive = p => { try { process.kill(p, 0); return true; } catch (e) { return e?.code === 'EPERM'; } } } = {}) {
+  await mkdir(path.dirname(lockPath), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(lockPath, 'wx');
+      await handle.writeFile(`${pid}\n`);
+      await handle.close();
+      let released = false;
+      return {
+        lockPath, pid,
+        async release() {
+          if (released) return;
+          released = true;
+          // Only remove our own lock (a reclaimer may own it now).
+          const current = await readFile(lockPath, 'utf8').catch(() => '');
+          if (Number.parseInt(current, 10) === pid) await rmDefault(lockPath, { force: true }).catch(() => {});
+        },
+      };
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      const holder = Number.parseInt(await readFile(lockPath, 'utf8').catch(() => ''), 10);
+      if (holder && holder !== pid && isAlive(holder)) {
+        throw new Error(`daemon_already_running: pid ${holder} holds ${lockPath}`);
+      }
+      await rmDefault(lockPath, { force: true });
+    }
+  }
+  throw new Error(`daemon_already_running: could not acquire ${lockPath}`);
+}
+
+// Log rotation ported from the retired scripts daemon (Track C shim
+// must not silently drop it): 5MiB cap, 3 backups, best-effort.
+export const DAEMON_LOG_MAX_BYTES = 5 * 1024 * 1024;
+export const DAEMON_LOG_MAX_BACKUPS = 3;
+export async function rotateDaemonLogIfNeeded(logPath, { maxBytes = DAEMON_LOG_MAX_BYTES, maxBackups = DAEMON_LOG_MAX_BACKUPS } = {}) {
+  try {
+    const info = await stat(logPath);
+    if (info.size < maxBytes) return false;
+    for (let i = maxBackups - 1; i >= 1; i -= 1) {
+      const src = `${logPath}.${i}`;
+      if (existsSync(src)) await renameDefault(src, `${logPath}.${i + 1}`).catch(() => {});
+    }
+    await renameDefault(logPath, `${logPath}.1`).catch(() => {});
+    return true;
+  } catch { return false; }
+}
+export async function appendDaemonLog(logPath, line) {
+  await rotateDaemonLogIfNeeded(logPath);
+  await appendFile(logPath, line);
+}
+
+export async function runDaemonMain() {
   prepareRuntimeEnvironment();
+  const instanceLock = process.env.BRIDGE_DAEMON_ALLOW_MULTIPLE === '1'
+    ? null
+    : await acquireDaemonInstanceLock();
+  process.once('exit', () => { void instanceLock?.release(); });
   await mkdir(process.env.CODEX_HOME, { recursive: true });
   await Promise.all(['tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
   const credentials = readBridgeCredentials();
@@ -549,6 +618,7 @@ async function main() {
   const shutdown = () => {
     stopped = true;
     wsClient.close();
+    void instanceLock?.release();
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
@@ -559,7 +629,7 @@ async function main() {
       const count = await drainConcurrentJobs({ secret, onResult: async result => {
         const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
         const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
-        await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
+        await appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
       } });
       if (count === 0) lastPoll = Date.now();
     } finally { draining = false; }
@@ -570,16 +640,16 @@ async function main() {
       if (wakeRequested || now - lastPoll >= 60_000) {
         wakeRequested = false;
         lastPoll = now;
-        void runDrain().catch(error => appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
+        void runDrain().catch(error => appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
       }
       await sleep(1000);
     } catch (error) {
-      await appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
+      await appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
       await sleep(5000);
     }
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().catch(error => { process.stderr.write(`${sanitizeProviderError(error?.message ?? error)}\n`); process.exitCode = 1; });
+  runDaemonMain().catch(error => { process.stderr.write(`${sanitizeProviderError(error?.message ?? error)}\n`); process.exitCode = 1; });
 }

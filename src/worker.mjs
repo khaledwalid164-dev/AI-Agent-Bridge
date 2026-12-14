@@ -19,7 +19,7 @@ import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePer
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
-import { envSecrets, splitTelegramReply, deliverReplyTarget, deliverViaOutbox, recordTelegramReplyDelivery } from './reply-delivery.mjs';
+import { envSecrets, deliverReplyTarget, deliverViaOutbox, recordTelegramReplyDelivery, sendTelegramText } from './reply-delivery.mjs';
 import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent } from './telegram-agents.mjs';
 import { installQuotaMeter } from './metering.mjs';
 import { approvalFingerprintInput, approvalScopeRecord } from './approval-fingerprint.mjs';
@@ -1263,7 +1263,7 @@ export class BridgeState extends OAuthState {
         if (request.method === 'GET' || body.generate !== true) return Response.json(existingRecs);
         const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT 100', channel,userId).toArray();
         const recs = generateTailoredRecommendations({ user:{user_id:userId,channel}, preferences, interests, existingRecs });
-        for (const rec of recs) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO proactive_recommendations(id,channel,user_id,topic,category,title,suggestion_text,reason,status,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', rec.id,channel,userId,rec.topic,rec.category,rec.title,rec.suggestion_text,rec.reason,rec.status,rec.created_at,null);
+        for (const rec of recs) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO proactive_recommendations(id,channel,user_id,topic,category,title,suggestion_text,reason,status,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', rec.id,rec.channel,userId,rec.topic,rec.category,rec.title,rec.suggestion_text,rec.reason,rec.status,rec.created_at,null);
         return Response.json(recs);
       }
       if (url.pathname === '/analytics/cross-channel' && request.method === 'POST') {
@@ -3819,12 +3819,12 @@ export class BridgeState extends OAuthState {
       const { channel, user_id: userId } = row;
       const preferences = row; // N151 opt-in enforced by JOIN
       const existing = this.ctx.storage.sql.exec("SELECT * FROM proactive_recommendations WHERE channel=? AND user_id=? AND status IN ('queued','sent') ORDER BY created_at DESC LIMIT 50",channel,userId).toArray();
-      if (existing.some(rec => now - Date.parse(rec.created_at) < 12 * 3600000)) continue;
+      if (existing.some(rec => { const age = now - Date.parse(rec.created_at); return age >= 0 && age < 12 * 3600000; })) continue; // future-dated row must not suppress forever
       const interests = this.ctx.storage.sql.exec('SELECT topic,category,score,hit_count,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT 100',channel,userId).toArray()
         .map(item => ({ ...item, topic: scrubSensitiveUserContext(String(item.topic ?? '')) }));
       const recs = generateTailoredRecommendations({ user:{user_id:userId,channel},preferences,interests,existingRecs:existing,nowIso:new Date(now).toISOString() });
       for (const rec of recs) {
-        generated += this.ctx.storage.sql.exec('INSERT OR IGNORE INTO proactive_recommendations(id,channel,user_id,topic,category,title,suggestion_text,reason,status,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',rec.id,channel,userId,rec.topic,rec.category,rec.title,rec.suggestion_text,rec.reason,rec.status,rec.created_at,null).rowsWritten || 0;
+        generated += this.ctx.storage.sql.exec('INSERT OR IGNORE INTO proactive_recommendations(id,channel,user_id,topic,category,title,suggestion_text,reason,status,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',rec.id,rec.channel,userId,rec.topic,rec.category,rec.title,rec.suggestion_text,rec.reason,rec.status,rec.created_at,null).rowsWritten || 0;
       }
     }
     return generated;
@@ -3903,20 +3903,14 @@ export class BridgeState extends OAuthState {
       const text = typeof digest === 'string' ? digest : String(digest?.text ?? '');
       const id = `digest-${profile.user_id}-${profile.chat_id}-${now}`;
       if (!this.env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') { digestBackoff(profile); continue; }
-      let sentOk = true;
-      try {
-        for (const chunk of splitTelegramReply(text)) {
-          if (this.controlMode() !== 'RUNNING') { sentOk = false; break; }
-          const response = await fetch(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ chat_id: profile.chat_id, text: chunk, disable_web_page_preview: true }),
-            signal: AbortSignal.timeout(8000),
-          });
-          const result = await readBoundedJsonBody(response).catch(() => ({}));
-          if (!response.ok || result?.ok !== true) { sentOk = false; break; }
-        }
-      } catch { sentOk = false; }
+      // Shared Telegram sender (Track C): digest gets the same HTML
+      // formatting + 429/specific-400 ladder as ingress replies;
+      // pause check runs before every chunk.
+      const digestOutcome = await sendTelegramText(this.env, {
+        chatId: profile.chat_id, text,
+        shouldContinue: () => this.controlMode() === 'RUNNING',
+      }).catch(() => ({ ok: false }));
+      let sentOk = digestOutcome.ok === true;
       if (this.controlMode() !== 'RUNNING') break;
       if (sentOk) {
         this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);

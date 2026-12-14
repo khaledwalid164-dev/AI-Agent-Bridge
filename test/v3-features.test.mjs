@@ -113,7 +113,7 @@ test('daemon rejects CreateProcessWithLogonW sandbox failure and computes bounde
     request: async (route, _sec, body) => {
       if (route === '/jobs/claim-next') return { job: { idempotency_key: 'win-sandbox-fail', lease_token: 4, payload: { task: 'test' }, decision: { mode: 'router' }, attempts: 1 } };
       completion = body;
-      return { updated: true };
+      return { updated: true, status: 'retry_wait' }; // real Worker ack always carries status
     },
     routeTask: async () => ({ provider: 'codex', output: 'CreateProcessWithLogonW failed: setup refresh had errors' }),
     log: async () => {},

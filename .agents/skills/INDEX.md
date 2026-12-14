@@ -28,7 +28,7 @@ Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security
 | caveman | 2 | 7708 |
 | coolprop-db | 5 | 50937 |
 | database-lookup | 87 | 399890 |
-| design-doc-mermaid | 26 | 321593 |
+| design-doc-mermaid | 25 | 321593 |
 | differential-review | 8 | 35307 |
 | literature-review | 14 | 128941 |
 | mcp-server-review | 2 | 2355 |

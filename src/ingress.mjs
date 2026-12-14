@@ -3,16 +3,16 @@ import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveTex
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { approvalFingerprintInput, approvalScopeCardLines, approvalScopeIsValid, approvalScopeRecord } from './approval-fingerprint.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
-import { completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
+import { answerTelegramCallback, completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, sendTelegramChatAction, sendTelegramText, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
-import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
+import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
-import { formatTelegramChunks, telegramHtmlToPlain, TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
+import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
 import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
@@ -249,70 +249,12 @@ function sharedTelegramPhone(message, chatId, userId) {
   return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
 }
 
+// Thin wrapper over the shared sender in reply-delivery.mjs
+// (Track C union: ingress logic moved verbatim there). Exported
+// signature and boolean return preserved for all callers/tests.
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
-  if (!env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return false;
-  try {
-    let markup = replyMarkup;
-    let mode = parseMode;
-    if (replyMarkup && typeof replyMarkup === 'object' && !Array.isArray(replyMarkup) && !('inline_keyboard' in replyMarkup) && !('keyboard' in replyMarkup)) {
-      markup = replyMarkup.reply_markup ?? null;
-      mode = replyMarkup.parse_mode ?? parseMode;
-    }
-
-    const chunks = mode ? splitTelegramReply(text) : formatTelegramChunks(text);
-    if (!mode) mode = 'HTML';
-    for (let index = 0; index < chunks.length; index += 1) {
-      const currentPayload = {
-        chat_id: chatId,
-        text: chunks[index],
-        disable_web_page_preview: true,
-        // Keyboard only on the final chunk (was repeated per chunk).
-        ...(markup && index === chunks.length - 1 ? { reply_markup: markup } : {}),
-        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
-        ...(index === 0 && replyToMessageId != null ? {
-          reply_to_message_id: Number(replyToMessageId),
-          allow_sending_without_reply: true,
-        } : {}),
-        ...(mode ? { parse_mode: mode } : {}),
-      };
-      // Specific-400 ladder only (parity with reply-delivery.mjs):
-      // never strip thread/reply/parse on 429/403/5xx — a forum reply
-      // must not leak into General on a transient failure.
-      let rateRetries = 0;
-      while (true) {
-        const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(currentPayload),
-          signal: AbortSignal.timeout(8000),
-        });
-        const data = await readBoundedJsonBody(response).catch(() => ({}));
-        if (response.ok && data?.ok === true) break;
-        const desc = String(data?.description || '');
-        if (response.status === 429 && rateRetries < 1) {
-          const waitSec = Number(data?.parameters?.retry_after);
-          if (Number.isFinite(waitSec) && waitSec >= 0 && waitSec <= 5) {
-            rateRetries += 1;
-            await new Promise(r => setTimeout(r, waitSec * 1000));
-            continue;
-          }
-          return false;
-        }
-        if (response.status === 400 && currentPayload.parse_mode && !/message to be replied not found|replied message not found|message thread not found|thread not found|topic_deleted/i.test(desc)) {
-          delete currentPayload.parse_mode; currentPayload.text = telegramHtmlToPlain(currentPayload.text); continue;
-        }
-        if (response.status === 400 && currentPayload.reply_to_message_id != null && /message to be replied not found|replied message not found|reply_to_message_id/i.test(desc)) {
-          delete currentPayload.reply_to_message_id;
-          delete currentPayload.allow_sending_without_reply;
-          continue;
-        }
-        if (response.status === 400 && currentPayload.message_thread_id != null && /message thread not found|thread not found|topic_deleted/i.test(desc)) {
-          delete currentPayload.message_thread_id; continue;
-        }
-        return false;
-      }
-    }
-    return true;
-  } catch { return false; }
+  const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
+  return outcome.ok === true;
 }
 
 export const TELEGRAM_MAX_MEDIA_BYTES = Math.floor(19.5 * 1024 * 1024); // 20,447,232 bytes (~19.5MB, safely under Telegram Bot API 20MB limit)
@@ -364,29 +306,7 @@ export function isTelegramOwner(userId, chatId, allowlist) {
   return Boolean(cid && !cid.startsWith('-') && allowlist.includes(cid));
 }
 
-export async function sendTelegramChatAction(env, chatId, action = 'typing', threadId = null) {
-  if (!env?.TELEGRAM_BOT_TOKEN || !/^-?\d+$/.test(String(chatId)) || !['typing', 'upload_voice', 'upload_photo'].includes(action) || typeof fetch !== 'function') return false;
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendChatAction`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: String(chatId), action, ...(threadId ? { message_thread_id: Number(threadId) } : {}) }),
-      signal: AbortSignal.timeout(2500),
-    });
-    return Boolean(response.ok && (await readBoundedJsonBody(response).catch(() => ({}))).ok === true);
-  } catch { return false; }
-}
-
-async function answerTelegramCallback(env, callbackId, text = '') {
-  if (!env?.TELEGRAM_BOT_TOKEN || !callbackId || typeof fetch !== 'function') return false;
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ callback_query_id: String(callbackId).slice(0, 200), ...(text ? { text: String(text).slice(0, 180) } : {}) }),
-      signal: AbortSignal.timeout(2500),
-    });
-    return Boolean(response.ok && (await readBoundedJsonBody(response).catch(() => ({}))).ok === true);
-  } catch { return false; }
-}
+export { sendTelegramChatAction };
 
 function telegramWelcomeKeyboard() {
   return { inline_keyboard: [
@@ -610,50 +530,175 @@ export function xmlToPlainText(xml) {
     .trim();
 }
 
+// Office part cap: parity across deflated/stored and docx/xlsx/pptx/odf/
+// epub (was silent 65536 for deflated office parts). Truncation is ALWAYS
+// marked explicitly — never a silent cut presented as a full read.
+export const OFFICE_PART_MAX_BYTES = 262144;
+const TRUNC_MARK = `\n[truncated: part exceeded ${OFFICE_PART_MAX_BYTES} bytes]`;
+
+async function readZipEntryText(entry) {
+  if (!entry) return { text: '', truncated: false };
+  const truncated = Number(entry.uncompressedSize) > OFFICE_PART_MAX_BYTES
+    || (entry.method !== 8 && entry.data.byteLength > OFFICE_PART_MAX_BYTES);
+  const text = entry.method === 8
+    ? await decompressDeflateRaw(entry.data, OFFICE_PART_MAX_BYTES)
+    : new TextDecoder().decode(entry.data.subarray(0, OFFICE_PART_MAX_BYTES));
+  return { text: text ?? '', truncated };
+}
+function withTruncMark(plain, truncated) {
+  return truncated && plain ? `${plain}${TRUNC_MARK}` : plain;
+}
+function decodeXmlEntities(s) {
+  return String(s ?? '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'").replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, '&');
+}
+function xmlAttr(tag, name) {
+  const m = String(tag).match(new RegExp(`\\b${name}="([^"]*)"`));
+  return m ? decodeXmlEntities(m[1]) : null;
+}
+// All <t> run texts inside an XML fragment, joined (rich-text runs).
+function xmlRunText(fragment) {
+  return [...String(fragment).matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gi)]
+    .map(m => decodeXmlEntities(m[1])).join('');
+}
+
+// XLSX narrow-honest: sheet names/order from workbook.xml (+rels),
+// sharedStrings indexed, worksheet cells as Sheet!A1=value incl.
+// numbers/bools/errors/formulas/inlineStr — a numbers-only workbook
+// (no sharedStrings part) extracts its numbers instead of ''.
+async function extractXlsxText(entries, fileName) {
+  const byName = new Map(entries.map(e => [e.fileName, e]));
+  const sheetEntries = entries.filter(e => /^xl\/worksheets\/sheet\d+\.xml$/i.test(e.fileName));
+  const sharedEntry = byName.get('xl/sharedStrings.xml');
+  if (!sheetEntries.length && !sharedEntry) return '';
+  let shared = [];
+  let truncatedAny = false;
+  if (sharedEntry) {
+    const { text, truncated } = await readZipEntryText(sharedEntry);
+    truncatedAny ||= truncated;
+    shared = [...text.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/gi)].map(m => xmlRunText(m[1]));
+  }
+  // Sheet name -> worksheet part via workbook.xml + rels; fallback sheetN order.
+  const sheets = [];
+  const wb = byName.get('xl/workbook.xml');
+  if (wb && sheetEntries.length) {
+    const { text: wbXml, truncated } = await readZipEntryText(wb);
+    truncatedAny ||= truncated;
+    const relsEntry = byName.get('xl/_rels/workbook.xml.rels');
+    const rels = new Map();
+    if (relsEntry) {
+      const { text: relsXml } = await readZipEntryText(relsEntry);
+      for (const m of relsXml.matchAll(/<Relationship\b[^>]*>/gi)) {
+        const id = xmlAttr(m[0], 'Id'); const target = xmlAttr(m[0], 'Target');
+        if (id && target) rels.set(id, target.replace(/^\//, '').replace(/^xl\//, ''));
+      }
+    }
+    for (const m of wbXml.matchAll(/<sheet\b[^>]*>/gi)) {
+      const name = xmlAttr(m[0], 'name') ?? `Sheet${sheets.length + 1}`;
+      const rid = xmlAttr(m[0], 'r:id');
+      const target = rid ? rels.get(rid) : null;
+      const entry = (target && byName.get(`xl/${target}`)) || sheetEntries[sheets.length];
+      if (entry) sheets.push({ name, entry });
+    }
+  }
+  if (!sheets.length) {
+    sheetEntries
+      .sort((a, b) => a.fileName.localeCompare(b.fileName, undefined, { numeric: true }))
+      .forEach((entry, i) => sheets.push({ name: `Sheet${i + 1}`, entry }));
+  }
+  const lines = [];
+  const MAX_CELLS = 2000;
+  let cellCount = 0;
+  for (const { name, entry } of sheets) {
+    const { text: xml, truncated } = await readZipEntryText(entry);
+    truncatedAny ||= truncated;
+    for (const rowM of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gi)) {
+      const cells = [];
+      for (const cM of rowM[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/gi)) {
+        if (cellCount >= MAX_CELLS) break;
+        const attrs = cM[1] ?? cM[3] ?? '';
+        const inner = cM[2] ?? '';
+        const ref = xmlAttr(attrs, 'r') ?? '';
+        const type = xmlAttr(attrs, 't');
+        const v = inner.match(/<v>([\s\S]*?)<\/v>/i)?.[1];
+        const formula = inner.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/i)?.[1];
+        let value = null;
+        if (type === 's' && v != null) value = shared[Number(v)] ?? '';
+        else if (type === 'inlineStr') value = xmlRunText(inner);
+        else if (type === 'b') value = v === '1' ? 'TRUE' : 'FALSE';
+        else if (v != null) value = decodeXmlEntities(v); // number / str / e (error)
+        if (formula != null) {
+          const f = `=${decodeXmlEntities(formula)}`;
+          value = value != null && value !== '' ? `${f} (${value})` : f;
+        }
+        if (value == null || value === '') continue;
+        cells.push(`${name}!${ref}=${value}`);
+        cellCount += 1;
+      }
+      if (cells.length) lines.push(cells.join(' | '));
+      if (cellCount >= MAX_CELLS) { lines.push(`[truncated: cell cap ${MAX_CELLS} reached]`); break; }
+    }
+    if (cellCount >= MAX_CELLS) break;
+  }
+  // Shared-strings-only workbook (no worksheet parts): keep legacy read.
+  if (!lines.length && shared.length) lines.push(...shared.filter(Boolean));
+  if (!lines.length) return '';
+  return `[XLSX: ${fileName || 'spreadsheet.xlsx'}]\n${withTruncMark(lines.join('\n'), truncatedAny)}`;
+}
+
 export async function extractOfficeDocumentText(bytes, fileName = '', mimeType = '', env = {}, prompt = null) {
   try {
     const entries = await extractZipEntries(bytes, 60);
     if (entries.length > 0) {
       const docxEntry = entries.find(e => e.fileName === 'word/document.xml');
       if (docxEntry) {
-        const xml = docxEntry.method === 8 ? await decompressDeflateRaw(docxEntry.data) : new TextDecoder().decode(docxEntry.data.subarray(0, 262144));
+        const { text: xml, truncated } = await readZipEntryText(docxEntry);
+        const sections = [];
         if (xml) {
           const plain = xmlToPlainText(xml);
-          if (plain) return `[DOCX: ${fileName || 'document.docx'}]\n${plain}`;
+          if (plain) sections.push(withTruncMark(plain, truncated));
         }
-      }
-      const sharedEntry = entries.find(e => e.fileName === 'xl/sharedStrings.xml');
-      if (sharedEntry) {
-        const xml = sharedEntry.method === 8 ? await decompressDeflateRaw(sharedEntry.data) : new TextDecoder().decode(sharedEntry.data.subarray(0, 262144));
-        if (xml) {
-          const plain = xmlToPlainText(xml);
-          if (plain) return `[XLSX: ${fileName || 'spreadsheet.xlsx'}]\n${plain}`;
+        // Headers/footers/footnotes/endnotes/comments: labelled, bounded.
+        const aux = entries
+          .filter(e => /^word\/(header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i.test(e.fileName))
+          .sort((a, b) => a.fileName.localeCompare(b.fileName));
+        for (const e of aux) {
+          const part = await readZipEntryText(e);
+          const plain = part.text ? xmlToPlainText(part.text) : '';
+          if (plain) sections.push(`[${e.fileName.replace(/^word\//, '').replace(/\.xml$/, '')}]\n${withTruncMark(plain, part.truncated)}`);
         }
+        if (sections.length) return `[DOCX: ${fileName || 'document.docx'}]\n${sections.join('\n\n')}`;
       }
-      const slideEntries = entries.filter(e => /^ppt\/slides\/slide\d+\.xml$/i.test(e.fileName));
+      const xlsxText = await extractXlsxText(entries, fileName);
+      if (xlsxText) return xlsxText;
+      const slideEntries = entries.filter(e => /^ppt\/slides\/slide\d+\.xml$/i.test(e.fileName))
+        .sort((a, b) => a.fileName.localeCompare(b.fileName, undefined, { numeric: true }));
       if (slideEntries.length > 0) {
         const slideTexts = [];
         for (let i = 0; i < Math.min(slideEntries.length, 10); i++) {
-          const sEntry = slideEntries[i];
-          const xml = sEntry.method === 8 ? await decompressDeflateRaw(sEntry.data) : new TextDecoder().decode(sEntry.data.subarray(0, 262144));
+          const { text: xml, truncated } = await readZipEntryText(slideEntries[i]);
           if (xml) {
             const plain = xmlToPlainText(xml);
-            if (plain) slideTexts.push(`Slide ${i + 1}: ${plain}`);
+            if (plain) slideTexts.push(`Slide ${i + 1}: ${withTruncMark(plain, truncated)}`);
           }
         }
+        if (slideEntries.length > 10) slideTexts.push(`[truncated: ${slideEntries.length - 10} more slide(s) not read]`);
         if (slideTexts.length > 0) return `[PPTX: ${fileName || 'presentation.pptx'}]\n${slideTexts.join('\n\n')}`;
       }
       const odfEntry = entries.find(e => e.fileName === 'content.xml');
       if (odfEntry) {
-        const xml = odfEntry.method === 8 ? await decompressDeflateRaw(odfEntry.data, 262144) : new TextDecoder().decode(odfEntry.data.subarray(0, 262144));
-        if (xml) { const plain = xmlToPlainText(xml); if (plain) return `[ODF: ${fileName || 'document'}]\n${plain}`; }
+        const { text: xml, truncated } = await readZipEntryText(odfEntry);
+        if (xml) { const plain = xmlToPlainText(xml); if (plain) return `[ODF: ${fileName || 'document'}]\n${withTruncMark(plain, truncated)}`; }
       }
       const epubEntries = entries.filter(e => /\.(xhtml|html|htm)$/i.test(e.fileName) && !/nav|toc/i.test(e.fileName)).slice(0, 10);
       if (epubEntries.length) {
         const texts = [];
         for (const e of epubEntries) {
-          const xml = e.method === 8 ? await decompressDeflateRaw(e.data, 262144) : new TextDecoder().decode(e.data.subarray(0, 262144));
-          if (xml) { const plain = xmlToPlainText(xml); if (plain) texts.push(plain); }
+          const { text: xml, truncated } = await readZipEntryText(e);
+          if (xml) { const plain = xmlToPlainText(xml); if (plain) texts.push(withTruncMark(plain, truncated)); }
         }
         if (texts.length) return `[EPUB: ${fileName || 'book.epub'}]\n${texts.join('\n\n')}`;
       }
@@ -1314,7 +1359,7 @@ function inferCadenceMinutes(text) {
   return 1440;
 }
 
-function extractPlanOrDigestIntent(text) {
+function extractPlanOrDigestIntent(text, botUsername) {
   const trimmed = String(text || '').trim();
   if (!trimmed) return null;
   if (/^(?:stop|pause|disable|mute)\s+(?:daily\s+)?digest\b|^(?:أوقف|ايقاف|إيقاف|عطّل|عطل)\s+(?:الملخص|التحديث)/i.test(trimmed)) {
@@ -1323,9 +1368,9 @@ function extractPlanOrDigestIntent(text) {
   if (/^(?:resume|enable|start)\s+(?:daily\s+)?digest\b|^(?:فعّل|فعل|تشغيل)\s+(?:الملخص|التحديث)/i.test(trimmed)) {
     return { kind: 'digest_toggle', enabled: true };
   }
-  const explicitCmd = trimmed.match(/^\/(?:plan|schedule)(?:@[A-Za-z0-9_]+)?\s+([\s\S]+)$/i);
-  if (explicitCmd) {
-    const prompt = sanitizeExtractedMemory(explicitCmd[1], 800);
+  const explicitCmd = trimmed.match(/^\/(?:plan|schedule)(?:@([A-Za-z0-9_]+))?\s+([\s\S]+)$/i);
+  if (explicitCmd && commandSuffixAllowed(explicitCmd[1], botUsername)) {
+    const prompt = sanitizeExtractedMemory(explicitCmd[2], 800);
     if (!prompt) return null;
     return { kind: 'plan', explicit: true, title: prompt.slice(0, 100), prompt, cadenceMinutes: inferCadenceMinutes(prompt) };
   }
@@ -1602,7 +1647,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const text = [String(message.text ?? message.caption ?? '').trim(), telegramStructuredText(message),
     replyReferent ? `[Replying to earlier message — untrusted quoted context]: ${String(replyReferent).trim().slice(0, 4000)}` : '']
     .filter(Boolean).join('\n');
-  const startCommand = /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
+  const startMatch = text.match(/^\/start(?:@([A-Za-z0-9_]+))?(?:\s|$)/i);
+  const startCommand = Boolean(startMatch) && commandSuffixAllowed(startMatch[1], env.TELEGRAM_BOT_USERNAME);
   const phoneNumber = sharedTelegramPhone(message, chatId, userId);
   const isImmediateOnboarding = startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')));
   let typingHeartbeat = null;
@@ -1689,7 +1735,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // impersonation, no tools/actions/secrets), create no dispatch job,
   // and every decision emits a telegram_fast_path audit event (intent
   // + decision only, never message text). Anything else escalates.
-  const fastPath = media.type === 'text' ? classifyTelegramFastPath(text) : null;
+  const fastPath = media.type === 'text' ? classifyTelegramFastPath(text, env.TELEGRAM_BOT_USERNAME) : null;
   if (fastPath) {
     const auditFastPath = async decision => {
       await doState.recordHopTelemetry?.(eventId, 'telegram_fast_path', {
@@ -1715,11 +1761,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // consensus; /both means consensus only when the operator set
   // DUAL_CONSENSUS_ENABLED=1, otherwise both agents reply separately
   // author-tagged and a disabled leg never blocks the enabled leg.
-  const consensusRaw = parseConsensusCommand(text);
+  const consensusRaw = parseConsensusCommand(text, env.TELEGRAM_BOT_USERNAME);
   const dualCommand = consensusRaw && (consensusRaw.word !== 'both' || env.DUAL_CONSENSUS_ENABLED === '1') ? consensusRaw : null;
-  const bothCommand = dualCommand ? null : parseTelegramBothCommand(text);
-  const agentCommand = (dualCommand || bothCommand) ? null : parseTelegramAgentCommand(text);
-  const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text);
+  const bothCommand = dualCommand ? null : parseTelegramBothCommand(text, env.TELEGRAM_BOT_USERNAME);
+  const agentCommand = (dualCommand || bothCommand) ? null : parseTelegramAgentCommand(text, env.TELEGRAM_BOT_USERNAME);
+  const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text, env.TELEGRAM_BOT_USERNAME);
   if (agentsCommand || agentCommand || bothCommand || dualCommand) {
     typingHeartbeat?.stop();
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
@@ -1874,7 +1920,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 
   const effectiveText = nameIntent && !nameIntent.standalone ? nameIntent.remainder : text;
-  const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText) : null;
+  const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   if (planIntent?.kind === 'digest_toggle') {
     typingHeartbeat?.stop();
     await doState.upsertClientProfile?.({

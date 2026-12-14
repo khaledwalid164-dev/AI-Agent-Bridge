@@ -25,7 +25,7 @@
 // here deploys or enables anything; enabling requires proof each
 // participant completes handoffs as itself (provider === target_agent).
 
-import { isTelegramAgentEnabled } from './telegram-agents.mjs';
+import { commandSuffixAllowed, isTelegramAgentEnabled } from './telegram-agents.mjs';
 import { labelAgentReply } from './telegram-agents.mjs';
 
 export const DUAL_CONSENSUS_AGENTS = Object.freeze(['muse', 'instinct']);
@@ -112,15 +112,15 @@ function normalizeCommandText(text) {
 }
 
 // `/dual|/both|/trio|/quad <task>` explicit forms; exact names only.
-export function parseConsensusCommand(text) {
-  const m = normalizeCommandText(text).match(/^\/(dual|both|trio|quad)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
-  if (!m) return null;
+export function parseConsensusCommand(text, expectedBotUsername) {
+  const m = normalizeCommandText(text).match(/^\/(dual|both|trio|quad)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (!m || !commandSuffixAllowed(m[2], expectedBotUsername)) return null;
   const word = m[1].toLowerCase();
-  return { mode: word === 'both' ? 'dual' : word, word, task: String(m[2] ?? '').trim() };
+  return { mode: word === 'both' ? 'dual' : word, word, task: String(m[3] ?? '').trim() };
 }
 
-export function parseDualConsensusCommand(text) {
-  const parsed = parseConsensusCommand(text);
+export function parseDualConsensusCommand(text, expectedBotUsername) {
+  const parsed = parseConsensusCommand(text, expectedBotUsername);
   return parsed && parsed.mode === 'dual' ? { task: parsed.task } : null;
 }
 

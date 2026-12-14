@@ -39,6 +39,8 @@ if ($FromClipboard -and $PSBoundParameters.ContainsKey('Value')) { throw 'Choose
 
 $secretValue = $null
 $secureValue = $null
+$vaultMutex = $null
+$vaultMutexAcquired = $false
 $bstr = [IntPtr]::Zero
 try {
   if ($FromClipboard) {
@@ -52,6 +54,13 @@ try {
   }
   if ([string]::IsNullOrWhiteSpace($secretValue)) { throw 'Secret value cannot be empty.' }
 
+  # DPAPI vault mutex (root0919 Track C): whole-vault read-modify-write
+  # must serialize across add/split/freellmapi writers or concurrent
+  # writers silently drop each other's keys (last Replace wins).
+  $vaultMutex = New-Object System.Threading.Mutex($false, 'Local\AI-Agent-Bridge-DpapiVault')
+  $vaultMutexAcquired = $false
+  try { $vaultMutexAcquired = $vaultMutex.WaitOne(30000) } catch [System.Threading.AbandonedMutexException] { $vaultMutexAcquired = $true }
+  if (-not $vaultMutexAcquired) { throw 'Timed out waiting for DPAPI vault mutex' }
   Add-Type -AssemblyName System.Security
   $vault = @{}
   if (Test-Path -LiteralPath $vaultPath) {
@@ -76,6 +85,8 @@ try {
 } catch {
   throw 'Vault operation failed. Secret contents were not displayed.'
 } finally {
+  if ($vaultMutexAcquired) { $vaultMutex.ReleaseMutex(); $vaultMutexAcquired = $false }
+  if ($vaultMutex) { $vaultMutex.Dispose() }
   if ($bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
   if ($secureValue) { $secureValue.Dispose() }
   $secretValue = $null

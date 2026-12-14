@@ -42,7 +42,14 @@ test('P5Hn source guards: dual media, ingress ladder, daemon lease, linear fallb
   const ingress = readFileSync(new URL('../src/ingress.mjs', import.meta.url), 'utf8');
   assert.match(ingress, /mediaPayload: dualMediaPayload/);
   assert.match(ingress, /dualUnderstood\.thumbnail_description/);
-  assert.match(ingress, /response\.status === 429 && rateRetries < 1/);
+  // root0919 Track C: ingress ladder unified into reply-delivery
+  // shared sender (429 budget + specific-400 fallback); ingress
+  // must delegate, not carry its own sendMessage ladder.
+  assert.match(ingress, /sendTelegramText\(env, \{/);
+  assert.doesNotMatch(ingress, /sendMessage/);
+  const delivery = readFileSync(new URL('../src/reply-delivery.mjs', import.meta.url), 'utf8');
+  assert.match(delivery, /telegramRes\.status === 429/);
+  assert.match(delivery, /TELEGRAM_MAX_TRANSIENT_RETRIES/);
   assert.doesNotMatch(ingress, /Fallback 3: message_thread_id failure/);
   const daemon = readFileSync(new URL('../local/daemon.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(daemon, /\$\{lease \?\? 'none'\}\.pending/);

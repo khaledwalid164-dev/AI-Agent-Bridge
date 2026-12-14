@@ -9,7 +9,7 @@
 // whole-output tolerant parsing. The SQL trigger in worker.mjs is only a
 // backstop for the same table; this module is the authority.
 
-import { structuredVerdictGate } from './verdict.mjs';
+import { parseStructuredVerdict, structuredVerdictGate } from './verdict.mjs';
 
 export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 
@@ -613,7 +613,19 @@ function signatureMismatch(text, expectedAgent) {
 
 // ---- Main entry ----------------------------------------------------------
 
-export function detectFalseSuccessOutput(output, { mode = null, expectedJobId = null, expectedAgent = null, requireStructured = false } = {}) {
+export function detectFalseSuccessOutput(output, opts = {}) {
+  const result = detectFalseSuccessOutputInner(output, opts);
+  // Canary counter (Track A): 1 when no structured verdict was
+  // present, so REQUIRE_STRUCTURED_VERDICT rollout can be measured
+  // before any default flip. Non-enumerable: result shape / JSON /
+  // deepEqual contracts of existing callers are unchanged, while
+  // result.structured_verdict_absent stays readable.
+  const absent = parseStructuredVerdict(String(output ?? '')).kind === 'absent' ? 1 : 0;
+  Object.defineProperty(result, 'structured_verdict_absent', { value: absent, enumerable: false });
+  return result;
+}
+
+function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = null, expectedAgent = null, requireStructured = false } = {}) {
   // Cloud fallbacks wrap provider output for provenance. Classification must
   // see the provider payload too; a prefix must never turn a rejected
   // review into success.
