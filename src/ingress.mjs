@@ -20,6 +20,11 @@ import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtoc
 export { TELEGRAM_REFERENCE_MAX_BYTES, aggregateTelegramAlbum, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 export { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, extractTarEntries, extractZipEntries, uint8ToBase64, xmlToPlainText, OFFICE_PART_MAX_BYTES } from './telegram-archive.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
+import { GEMINI_INLINE_MIME_TYPES, buildTelegramMediaExtractionPrompt, isArabicTelegramUser, naturalMediaPrompt, normalizeGeminiMimeType, sniffTelegramMediaMime, telegramStructuredText } from './telegram-media-prompt.mjs';
+export { GEMINI_INLINE_MIME_TYPES, buildTelegramMediaExtractionPrompt, normalizeGeminiMimeType, sniffTelegramMediaMime, telegramStructuredText };
+import { TELEGRAM_CHANNEL_INSTRUCTION, maskTelegramHandle, sharedTelegramPhone, telegramContactSavedReply, telegramDisplayName, telegramFirstUseNotice, telegramPromptName, telegramWelcome, telegramWelcomeKeyboard } from './telegram-identity.mjs';
+export { TELEGRAM_CHANNEL_INSTRUCTION };
+const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its ingress callers
 
 const maxBytes = 32768;
 const completionMaxBytes = 262144;
@@ -228,33 +233,6 @@ async function readRawBodySafely(request, limit = maxBytes) {
   }
 }
 
-function maskTelegramHandle(username) {
-  if (typeof username !== 'string' || !username) return 'unknown';
-  return `user****${username.slice(-2)}`;
-}
-
-function telegramDisplayName(from = {}) {
-  const name = [from.first_name, from.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim();
-  if (name) return name.slice(0, 160);
-  if (typeof from.username === 'string' && from.username.trim()) return `@${from.username.replace(/^@/, '').slice(0, 64)}`;
-  return String(from.id ?? 'unknown').slice(0, 128);
-}
-
-function telegramPromptName(from = {}) {
-  return [from.first_name, from.last_name].filter(value => typeof value === 'string' && value.trim()).join(' ').trim() || 'the user';
-}
-
-function sharedTelegramPhone(message, chatId, userId) {
-  const contact = message.contact;
-  if (typeof contact?.phone_number !== 'string' || !contact.phone_number.trim()) return null;
-  const sharedWithSender = contact.user_id != null && String(contact.user_id) === userId;
-  const sharedInPrivateChat = contact.user_id == null && String(chatId) === userId;
-  return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
-}
-
-// Thin wrapper over the shared sender in reply-delivery.mjs
-// (Track C union: ingress logic moved verbatim there). Exported
-// signature and boolean return preserved for all callers/tests.
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -311,17 +289,6 @@ export function isTelegramOwner(userId, chatId, allowlist) {
 
 export { sendTelegramChatAction };
 
-function telegramWelcomeKeyboard() {
-  return { inline_keyboard: [
-    [{ text: 'العربية', callback_data: 'lang:ar' }, { text: 'English', callback_data: 'lang:en' }],
-    [{ text: '✨ Recommendations', callback_data: 'rec:run' }],
-  ] };
-}
-
-function isArabicTelegramUser(from = {}, sample = '') {
-  return String(from?.language_code ?? '').toLowerCase().startsWith('ar') || /[\u0600-\u06ff]/u.test(String(sample || ''));
-}
-
 async function sendTelegramMultipart(env, method, fields = {}, fileField, bytes, filename, contentType) {
   if (!env?.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function' || !bytes?.byteLength) return false;
   try {
@@ -342,138 +309,6 @@ async function sendTelegramMultipart(env, method, fields = {}, fileField, bytes,
   } catch {
     return false;
   }
-}
-
-function telegramContactSavedReply(from, displayName) {
-  const arabic = isArabicTelegramUser(from, displayName);
-  return arabic
-    ? `شكراً يا ${displayName}! تم حفظ رقمك واسمك بدون أي تسجيل دخول — أرسل رسالتك أو ملفك أو صوتك الآن.`
-    : `Thanks, ${displayName}! Your name and number are saved with no login needed — send a message, voice note, photo, or file anytime.`;
-}
-
-function telegramWelcome(from, displayName, { hasRealName = true } = {}) {
-  const arabic = isArabicTelegramUser(from, displayName);
-  if (arabic) {
-    const nameHint = hasRealName ? '' : ' لإضافة اسمك المفضل في ملفك الشخصي، أرسل لي: "اسمي ...".';
-    return `أهلاً ${displayName}! لا تحتاج إلى تسجيل دخول — يتم حفظ معرّف تيليجرام واسمك تلقائياً في ملفك الشخصي لتخصيص التوصيات والمهام المجدولة لك.${nameHint} أرسل نصاً أو رسالة صوتية أو صورة أو فيديو أو ملفاً في أي وقت، وسأساعدك.`;
-  }
-  const nameHint = hasRealName ? '' : ' To set your preferred name, just reply with "my name is ...".';
-  return `Welcome, ${displayName}! No login is needed — your Telegram ID/number and name are saved automatically in your personal profile to customize recommendations and scheduled plans.${nameHint} Send me text, a voice note, photo, video, or file anytime, and I’ll help.`;
-}
-
-function telegramFirstUseNotice(from, displayName, { hasRealName = true } = {}) {
-  const arabic = isArabicTelegramUser(from, displayName);
-  if (arabic) {
-    const namePrompt = hasRealName ? '' : ' ويمكنك إخباري باسمك المفضل عبر إرسال "اسمي ...".';
-    return `مرحباً ${displayName}! تم إنشاء ملفك الشخصي تلقائياً باستخدام معرّف تيليجرام واسمك بدون تسجيل دخول أو كلمة مرور لتخصيص التوصيات والمهام لك.${namePrompt}`;
-  }
-  const namePrompt = hasRealName ? '' : ' You can also reply with "my name is ..." anytime to set your preferred name.';
-  return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
-}
-
-export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. All media/file/sticker types are accepted up to 19.5MB (the cloud Telegram Bot API download ceiling is 20MB; larger files such as 100MB cannot be downloaded by a cloud bot at all). If attached media is unreadable (media_unreadable marker), a link is unreadable (link_unreadable marker), or a file exceeds 19.5MB (accepted up to 100MiB as a queued reference for the local daemon/named agent, not yet read), tell the user honestly in their language, or ask for a compressed copy/direct HTTPS link for immediate analysis; never invent media or link contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests. ' + TELEGRAM_QUALITY_INSTRUCTION;
-
-function naturalMediaPrompt(mediaType, displayName, from) {
-  const arabic = isArabicTelegramUser(from, displayName);
-  return `${arabic ? `أجب ${displayName} بالمصرية بناءً على ${mediaType} المرفق وسياق المحادثة.` : `Help ${displayName} using the attached ${mediaType} and conversation context.`} ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
-}
-
-const telegramMedia = parseTelegramMedia;
-
-// Non-file Telegram payloads (contact/location/venue/poll/dice/game/
-// checklist) carry real user intent; surface them as structured text
-// instead of dispatching an empty task. Phone numbers are withheld.
-export function telegramStructuredText(message) {
-  if (!message || typeof message !== 'object') return '';
-  const parts = [];
-  if (message.contact && !(message.contact.user_id != null && message.from?.id != null && String(message.contact.user_id) === String(message.from.id))) {
-    const name = [message.contact.first_name, message.contact.last_name].filter(v => typeof v === 'string' && v.trim()).join(' ');
-    parts.push(`[Shared contact: ${name || 'unnamed'}${message.contact.vcard ? ' (vCard attached, contents withheld)' : ''}; phone number withheld]`);
-  }
-  if (message.location && Number.isFinite(message.location.latitude) && Number.isFinite(message.location.longitude)) {
-    parts.push(`[Shared location: ${message.location.latitude}, ${message.location.longitude}${message.location.live_period ? ' (live)' : ''}]`);
-  }
-  if (message.venue) parts.push(`[Shared venue: ${String(message.venue.title ?? '').slice(0, 200)} — ${String(message.venue.address ?? '').slice(0, 300)}]`);
-  if (message.poll) {
-    const opts = Array.isArray(message.poll.options) ? message.poll.options.map(o => String(o?.text ?? '').slice(0, 200)).filter(Boolean) : [];
-    parts.push(`[Poll: ${String(message.poll.question ?? '').slice(0, 500)}${opts.length ? ` | options: ${opts.join(' / ')}` : ''}]`);
-  }
-  if (message.dice) parts.push(`[Dice ${String(message.dice.emoji ?? '').slice(0, 8)}: ${message.dice.value ?? '?'}]`);
-  if (message.game) parts.push(`[Game: ${String(message.game.title ?? '').slice(0, 200)}]`);
-  if (message.checklist && Array.isArray(message.checklist.tasks)) {
-    parts.push(`[Checklist: ${String(message.checklist.title ?? '').slice(0, 200)} | ${message.checklist.tasks.map(t => String(t?.text ?? '').slice(0, 200)).filter(Boolean).join(' / ')}]`);
-  }
-  if (message.story?.id != null) parts.push(`[Telegram story reference: story_id=${String(message.story.id).slice(0, 64)}; Bot API exposes no story file download]`);
-  if (message.invoice) parts.push(`[Invoice: ${String(message.invoice.title ?? '').slice(0, 200)} ${message.invoice.total_amount ?? ''} ${String(message.invoice.currency ?? '').slice(0, 8)}]`);
-  if (message.successful_payment) parts.push(`[Successful payment: ${message.successful_payment.total_amount ?? ''} ${String(message.successful_payment.currency ?? '').slice(0, 8)}; charge ids withheld]`);
-  if (message.gift || message.unique_gift) { const g = message.unique_gift ?? message.gift; parts.push(`[Gift: ${String(g.name ?? g.id ?? '').slice(0, 200)}]`); }
-  return parts.join('\n');
-}
-
-export const GEMINI_INLINE_MIME_TYPES = Object.freeze(new Set([
-  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
-  'video/mp4', 'video/webm', 'video/quicktime',
-  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/webm',
-  'application/pdf',
-]));
-
-export function normalizeGeminiMimeType(mimeType, mediaType = 'photo') {
-  const clean = String(mimeType || '').split(';')[0].trim().toLowerCase();
-  if (GEMINI_INLINE_MIME_TYPES.has(clean)) return clean;
-  if (clean === 'image/jpg') return 'image/jpeg';
-  // Present but unsupported MIME (image/heic, video/avi, audio/amr, ...):
-  // return null so the caller skips the provider instead of mislabeling
-  // the bytes as jpeg/mp4/pdf — wrong MIME passthrough corrupts analysis.
-  if (clean) return null;
-  // Absent MIME: Telegram photo/video_note items carry none; use the
-  // type's canonical format.
-  if (mediaType === 'photo') return 'image/jpeg';
-  if (mediaType === 'sticker') return 'image/webp';
-  if (mediaType === 'video' || mediaType === 'video_note' || mediaType === 'animation') return 'video/mp4';
-  if (mediaType === 'voice') return 'audio/ogg';
-  if (mediaType === 'audio') return 'audio/mpeg';
-  if (mediaType === 'document') return 'application/pdf';
-  return null;
-}
-
-export function buildTelegramMediaExtractionPrompt(media = {}, userPrompt = null, from = null) {
-  const arabic = isArabicTelegramUser(from ?? {}, userPrompt || '');
-  const request = String(userPrompt ?? '').trim().slice(0, 4000);
-  const kind = media.type || 'file';
-  if (arabic) return [
-    `أنت محرك فهم وسائط دقيق. حلّل ${kind} المرفق نفسه، لا تخمّن من اسم الملف.`,
-    request ? `طلب المستخدم الحرفي: ${request}` : 'المستخدم لم يكتب طلبًا؛ اشرح المحتوى المفيد مباشرة.',
-    'استخرج أولًا كل النصوص والأرقام والتواريخ والعملات والعناوين وأسماء الحقول والجداول الظاهرة حرفيًا كما هي، مع ربط كل رقم بمعناه. في الفيديو اذكر الأحداث والحوار بتسلسل زمني تقريبي. في المستند اذكر العناوين والبنود والأرقام المهمة.',
-    'بعد الاستخراج أجب طلب المستخدم بناءً على الأدلة المستخرجة فقط. ميّز صراحة بين الظاهر والمستنتج وغير المقروء، ولا تخترع رقمًا أو نصًا. لا تكتفِ بوصف عام مثل «لوحة تحكم» دون القيم الظاهرة.',
-  ].join('\n');
-  return [
-    `You are a precise media-understanding engine. Analyze the attached ${kind} itself; do not guess from its filename.`,
-    request ? `User's exact request: ${request}` : 'The user gave no caption; explain the useful content directly.',
-    'First extract every visible text, number, date, currency, label, field name, and table value verbatim in its original language, tying each number to its meaning. For video, report events/dialogue in approximate time order. For documents, report headings, clauses, and important figures.',
-    'Then answer the user from that extracted evidence only. Explicitly separate visible, inferred, and unreadable content; never invent a number or text. A generic description without visible values is a failure.',
-  ].join('\n');
-}
-
-export function sniffTelegramMediaMime(bytes) {
-  if (!bytes?.byteLength) return null;
-  const b = bytes;
-  const ascii = (start, len) => String.fromCharCode(...b.subarray(start, start + len));
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (b.length >= 8 && ascii(1, 3) === 'PNG') return 'image/png';
-  if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP') return 'image/webp';
-  if (b.length >= 6 && ['GIF87a', 'GIF89a'].includes(ascii(0, 6))) return 'image/gif';
-  if (b.length >= 5 && ascii(0, 5) === '%PDF-') return 'application/pdf';
-  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && [0x03,0x05,0x07].includes(b[2])) return 'application/zip';
-  if (b.length >= 12 && ascii(4, 4) === 'ftyp') {
-    const brand = ascii(8, 4).toLowerCase();
-    return brand.startsWith('m4a') ? 'audio/mp4' : 'video/mp4';
-  }
-  if (b.length >= 4 && ascii(0, 4) === 'OggS') return 'audio/ogg';
-  if (b.length >= 3 && (ascii(0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0))) return 'audio/mpeg';
-  if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WAVE') return 'audio/wav';
-  if (b.length >= 4 && ascii(0, 4) === '\x1aE\xdf\xa3') return 'video/webm';
-  if (b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b) return 'application/gzip';
-  return null;
 }
 
 function mediaAttempt(provider, status, reason = null) {

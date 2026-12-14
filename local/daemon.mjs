@@ -24,7 +24,6 @@ const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khale
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
-const EXPLICIT_ERROR_INDICATOR_RE = /^\s*(?:CRITICAL(?:[_ -]+)FAILURE|ERROR_CODE)\s*:\s*\S/im;
 const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'plan', 'review']);
 
 const INTERNAL_BANNER_PREFIX_RE = /^(?:\s*\[(?:Cloud fallback|Local fallback|Bridge fallback|Fallback|Bridge|Router|Provider|Route|System|Internal|Debug)\s*:[^\]]*\]\s*)+/i;
@@ -48,18 +47,6 @@ export function formatTelegramReplyText(output, isTelegram = false) {
 
 function isFalseLikeFlag(val) {
   return val === false || (typeof val === 'string' && val.trim().toLowerCase() === 'false');
-}
-
-function explicitErrorIndicatorLine(text) {
-  // N118 refinement parity with cloud classifier: markers scanned in prose
-  // only; a quoted fenced example is not a failure unless the fenced block
-  // is the whole answer (no prose outside it).
-  const raw = String(text ?? '');
-  const prose = raw.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '').trim();
-  // CRITICAL_FAILURE anywhere; ERROR_CODE in prose (or whole-answer block).
-  const m = /^\s*CRITICAL(?:[_ -]+)FAILURE\s*:\s*\S/im.exec(raw)
-    || EXPLICIT_ERROR_INDICATOR_RE.exec(prose || raw);
-  return m ? m[0].trim() : null;
 }
 
 function parseProviderOutputEnvelope(output) {
@@ -341,17 +328,12 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       if (isFalseLikeFlag(verdict?.approved) || isFalseLikeFlag(verdict?.ok) || /"(?:approved|ok)"\s*:\s*(?:false\b|"false")/i.test(strippedOutput)) {
         result = { status: 'blocked', provider: result.provider ?? provider, reason: 'Provider output declined approval' };
       } else {
-        const matchedIndicatorLine = explicitErrorIndicatorLine(strippedOutput);
-        const refusalMatch = strippedOutput.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(strippedOutput);
-        const verdictRejected = /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(strippedOutput);
-        const inlineExit = /"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(strippedOutput);
+        // Expand-2051 C: explicit-indicator/refusal/verdict/exit checks
+        // were daemon-only subsets of the shared classifier; the one
+        // classifier verdict is the authority (no drift surface).
         const sharedClassifier = detectFalseSuccessOutput(strippedOutput);
         const failure = providerEnvelopeFailure(verdict)
-          || (sharedClassifier.invalid ? `False-success classifier: ${sharedClassifier.reason}` : null)
-          || matchedIndicatorLine
-          || (refusalMatch ? 'Model refused task execution' : null)
-          || (verdictRejected ? 'Provider output reported VERDICT/STATUS: REJECTED' : null)
-          || (inlineExit ? 'Provider output reported non-zero exit_code' : null);
+          || (sharedClassifier.invalid ? `False-success classifier: ${sharedClassifier.reason}` : null);
         if (failure) {
           result = {
             status: 'failed',

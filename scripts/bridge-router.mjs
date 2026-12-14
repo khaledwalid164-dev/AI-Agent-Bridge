@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
 import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
-import { detectFalseSuccessOutput, HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE } from '../src/output-classifier.mjs';
+import { detectFalseSuccessOutput, RUNTIME_FAILURE_RE, validateProviderOutput } from '../src/output-classifier.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped provider bodies
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
@@ -20,16 +20,9 @@ const DEFAULT_WORKTREE_DIR = process.env.BRIDGE_WORKTREE_DIR ?? 'E:\\AI-Workspac
 const DEFAULT_TEMP_DIR = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
 const DEFAULT_PROVIDER_TIMEOUT_MS = 180_000;
 
-// Expand-next parity: composed from the classifier's two regexes
-// (single source) instead of a third hand-copied shape list that
-// drifted from both. Flags: prose anchors need m; helper is i.
-export const RUNTIME_FAILURE_RE = new RegExp(
-  `${HELPER_FAILURE_RE.source}|${PROSE_RUNTIME_FAILURE_RE.source}`
-  // Legacy RUNTIME-only markers preserved; ERROR_CODE deliberately
-  // excluded — the classifier owns it with fenced-example logic
-  // (N118) that a flat pre-check regex would preempt.
-  + '|(?:^|\\n)\\s*CRITICAL(?:[_ -]+)FAILURE\\s*[:=]\\s*\\S'
-  + '|authentication required|please sign in', 'im');
+// Expand-2051 C: shared authority in src/output-classifier.mjs —
+// no per-surface copy to drift (was verbatim-duplicated in both surfaces).
+export { RUNTIME_FAILURE_RE };
 const STDERR_FAILURE_RE = /\bENOENT\b|\bEAI_AGAIN\b|local execution helper exited|before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable/i;
 
 // N132 parity: router validates with the same shared classifier as

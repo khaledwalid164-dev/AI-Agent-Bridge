@@ -10,30 +10,18 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bridgeRequest, fullJitterBackoff, processClaimedJob, runDaemonMain } from '../local/daemon.mjs';
-import { detectFalseSuccessOutput, HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE } from '../src/output-classifier.mjs';
+import { detectFalseSuccessOutput, RUNTIME_FAILURE_RE, validateProviderOutput } from '../src/output-classifier.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { resolveDaemonCredentials } from './lib/vault-secret.mjs';
 
 export { fullJitterBackoff };
 
-// Expand-next parity: composed from the classifier's two regexes
-// (single source) instead of a third hand-copied shape list that
-// drifted from both. Flags: prose anchors need m; helper is i.
-export const RUNTIME_FAILURE_RE = new RegExp(
-  `${HELPER_FAILURE_RE.source}|${PROSE_RUNTIME_FAILURE_RE.source}`
-  // Legacy RUNTIME-only markers preserved; ERROR_CODE deliberately
-  // excluded — the classifier owns it with fenced-example logic
-  // (N118) that a flat pre-check regex would preempt.
-  + '|(?:^|\\n)\\s*CRITICAL(?:[_ -]+)FAILURE\\s*[:=]\\s*\\S'
-  + '|authentication required|please sign in', 'im');
+// Expand-2051 C: shared authority in src/output-classifier.mjs —
+// no per-surface copy to drift (was verbatim-duplicated in both surfaces).
+export { RUNTIME_FAILURE_RE };
 
-// N132 parity: same shared classifier as cloud/worker/router.
-export function validateDaemonOutput(output) {
-  const cleaned = String(output ?? '').replace(/^(?:\[Cloud fallback:[^\]]+\]\s*)+/i, '').trim();
-  if (!cleaned) return { invalid: true, reason: 'empty_output' };
-  if (RUNTIME_FAILURE_RE.test(cleaned)) return { invalid: true, reason: 'runtime_error_in_output' };
-  return detectFalseSuccessOutput(cleaned);
-}
+// N132/expand-2051 C parity: delegate to the one shared validator.
+export const validateDaemonOutput = validateProviderOutput;
 
 const BLOCKED_RE = /No diff was produced|did not approve|refusing implicit approval|runtime provisioning service/i;
 
@@ -67,8 +55,13 @@ function adaptRouteTask(routeTask, secret) {
         error_details: { provider, stage: 'local-exec', exit_code: Number(exitCode), stderr_tail: diagnostic(routed.stderr ?? output).slice(0, 800) },
       };
     }
-    if (routed.ok === false || routed.approved === false || routed.success === false
-      || ['blocked', 'failed', 'fail', 'denied', 'rejected', 'error'].includes(String(routed.status ?? '').toLowerCase())) {
+    // Expand-2051 C: routed verdict via shared classifier table, not a
+    // 6-status subset (completed/passed/timeout/... escaped the shim).
+    const routedVerdict = detectFalseSuccessOutput(JSON.stringify({
+      ok: routed.ok, approved: routed.approved, success: routed.success,
+      completed: routed.completed, passed: routed.passed, status: routed.status,
+    }));
+    if (routedVerdict.invalid && !['empty_output','empty_json_output'].includes(routedVerdict.reason)) {
       const error = String(routed.error ?? routed.feedback ?? 'Provider did not approve the task');
       return { status: BLOCKED_RE.test(error) ? 'blocked' : 'failed', provider, error: diagnostic(error), reason: diagnostic(error) };
     }
