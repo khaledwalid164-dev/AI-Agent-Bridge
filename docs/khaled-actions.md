@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `8902faa` (Claude-review wave4, suite 998/987/0/11 at that SHA) and is NOT deployed; production remains pin `014b835`. PR #165 head `85ab1b3` (includes f5a2337) checks ci/test/secret-scan/evals/guardian all success but mergeable_state blocked, not merged; branch protection read-back still owed; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
+> Current `main` is `31f4f3a` (Phase0 selective wave, suite 1023/1012/0/11 at that SHA; exact-SHA CI green confirmed by dot 2026-12-14: Test+secret-scan 49180001146, Evals 49180001083, Drift Guardian 49180001104; aggregate `ci` PR-only) and is NOT deployed; production remains pin `014b835`, DOT-3 UNVERIFIED, Notion Resume HOLD. PR #165 head `85ab1b3` base `f5a2337` is behind main `31f4f3a`, no approving review, not merged — dot/owner must update it onto current main, prove exact-head CI incl. aggregate `ci`, then merge or state the exact blocker; branch protection read-back still owed; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
 
 Quota reset 2026-12-13 02:00 EET has passed and production on pin `014b835` recovered (RUNNING; numeric DOT-3 still UNVERIFIED, Notion Resume still HOLD until endpoint proof). Poll as little as possible — every poll can burn rows-read.
 
