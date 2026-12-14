@@ -176,10 +176,11 @@ export async function lintSkillsDirectory(
     const skillDir = path.join(skillsDir, entry.name);
     const skillPath = path.join(skillDir, 'SKILL.md');
     const exists = await access(skillPath).then(() => true).catch(() => false);
-    const measured = await measureSkill(skillDir);
+    const measured = await measureSkill(skillDir).catch((e) => ({ bytes: 0, files: 0, largestFileBytes: 0, symlinks: [], measureError: String(e?.code || e?.message || e) }));
     const itemErrors = [];
     const itemWarnings = [];
     for (const link of measured.symlinks) itemErrors.push(`symlink_not_allowed (${link})`);
+    if (measured.measureError) itemErrors.push(`skill_measure_failed (${measured.measureError})`);
     if (measured.bytes > maxSkillBytes) itemErrors.push(`skill_bytes_exceeds_cap (${measured.bytes} > ${maxSkillBytes})`);
     if (measured.files > maxSkillFiles) itemErrors.push(`skill_files_exceeds_cap (${measured.files} > ${maxSkillFiles})`);
     if (measured.largestFileBytes > maxSkillFileBytes) itemErrors.push(`skill_file_bytes_exceeds_cap (${measured.largestFileBytes} > ${maxSkillFileBytes})`);
@@ -196,7 +197,7 @@ export async function lintSkillsDirectory(
       continue;
     }
 
-    const raw = await readFile(skillPath, 'utf8');
+    const raw = await readFile(skillPath, 'utf8').catch((e) => { itemErrors.push(`skill_md_unreadable (${String(e?.code || e?.message || e)})`); return ''; });
     const skillMdBytes = Buffer.byteLength(raw, 'utf8');
     if (skillMdBytes > maxSkillMdBytes) itemErrors.push(`skill_md_bytes_exceeds_cap (${skillMdBytes} > ${maxSkillMdBytes})`);
     const parsed = parseSkillFrontmatter(raw);

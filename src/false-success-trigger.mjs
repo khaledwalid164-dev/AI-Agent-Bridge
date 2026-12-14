@@ -22,7 +22,7 @@ const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
 const rLike = pat(R, 'LIKE');
 const rGlob = pat(R, 'GLOB');
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'did not succeed'; // expand-2349 rotated: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'command failed with exit code'; // wave-0040 rotated: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -291,6 +291,9 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
     "%\"incomplete\":true%", "%\"is_incomplete\":true%", "%\"truncated\":true%", "%\"is_truncated\":true%",
     "%\"timeout\":true%", "%\"has_timeout\":true%", "%\"missing\":true%", "%\"is_missing\":true%",
     "%\"corrupt\":true%", "%\"corrupted\":true%", "%\"stale\":true%", "%\"is_stale\":true%"]),
+  `        OR TRIM(${U}) IN ('ci failed','ci failed.','workflow failed','workflow failed.','test run failed','test run failed.','command failed','command failed.','oomkilled','no space left on device','dns resolution failed','internal server error')`,
+  `        OR (TRIM(${U}) GLOB 'command failed with exit code *' OR TRIM(${U}) GLOB 'command failed (exit code *)' OR TRIM(${U}) GLOB 'http error [45][0-9][0-9]*' OR TRIM(${U}) GLOB 'status code [45][0-9][0-9]*' OR TRIM(${U}) GLOB 'exited with code -*' OR TRIM(${U}) LIKE 'process exited with non-zero%')`,
+  `        OR ${T}LOWER(key) IN ('delivered','sent','published','merged','deployed','uploaded','saved','written','created','updated','deleted','applied','executed','processed','handled','acknowledged','received','stored','persisted','committed','pushed','released','launched') AND (type = 'false' OR (type IN ('integer','real') AND value = 0)))`,
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,
