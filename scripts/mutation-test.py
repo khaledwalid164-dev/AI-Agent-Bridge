@@ -51,6 +51,8 @@ CASES = [
     ("tap_not_ok", "TAP version 13\n1..1\nnot ok 1 - boom"),
     ("pytest_failed", "1 failed, 2 passed in 0.12s"),
     ("structured_verdict_failed", '{"verdict_version":1,"status":"failed","error":{"code":"X"}}'),
+    ("terminal_predicate", "Widget frobnicate failed."),
+    ("multiword_verdict", "result: did not succeed"),
     ("structured_verdict_no_evidence", '{"verdict_version":1,"status":"succeeded"}'),
 ]
 
@@ -77,6 +79,7 @@ MUTATIONS = [
     ("pair_scan", "const pairReason = scanPairs(normalized);", "const pairReason = null;"),
     ("tap_failure", "if (tapFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };", "if (false) return { invalid: true, reason: 'verdict_failed' };"),
     ("test_report_failure", "if (testReportFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };", "if (false) return { invalid: true, reason: 'verdict_failed' };"),
+    ("terminal_predicate_grammar", "(?:failed|failing|failure|errors?|crashed|crash|down|", "(?:zzz_no_match|"),
     ("structured_verdict_gate", "if (structuredGate && structuredGate !== 'structured_ok') {", "if (false) {"),
 ]
 
