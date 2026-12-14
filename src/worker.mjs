@@ -12,7 +12,9 @@ import agentMesh from '../migrations/0010-agent-mesh.sql';
 import subjectRouter from '../migrations/0011-subject-router.sql';
 import deliveryOutbox from '../migrations/0012-delivery-outbox.sql';
 import dropDeadTables from '../migrations/0013-drop-dead-tables.sql';
-import { handleIngress } from './ingress.mjs';
+import telegramAlbumBuffer from '../migrations/0014-telegram-album-buffer.sql';
+import { flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
+import { TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, withTelegramAlbumBuffer } from './telegram-album-buffer.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
@@ -55,8 +57,9 @@ export const MIGRATION_ORDER = [
   '0011-subject-router.sql',
   '0012-delivery-outbox.sql',
   '0013-drop-dead-tables.sql',
+  '0014-telegram-album-buffer.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Bump when constructor DDL below changes; warm reconstructions then
 // skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
@@ -593,7 +596,7 @@ export class OAuthState extends DurableObject {
   }
 }
 
-export class BridgeState extends OAuthState {
+export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
   constructor(ctx, env) {
     super(ctx, env);
     this._admission = createAdmissionController();
@@ -755,6 +758,7 @@ export class BridgeState extends OAuthState {
       'listAudits', 'recordHopTelemetry', 'reconcileAlarm', 'alarm',
       'routeEmail', 'releaseEmail', 'enqueue', 'jobStatus', 'listJobs', 'recordTelegramUserActivity',
       'dispatchEvent', 'completeHandoffJob', 'resumeCloudJobs', 'sweepExpiredLeases',
+      'bufferTelegramAlbumItem', 'claimDueTelegramAlbums',
       'recordConversationTurn', 'postLiveChat', 'claimMeshDuty', 'meshEnvelopesFor',
     ]);
     const startupNow = Date.now();
@@ -1794,6 +1798,13 @@ export class BridgeState extends OAuthState {
     const earliestTimer = this.ctx.storage.sql.exec(
       `SELECT MIN(due_ms) AS next_timer FROM scheduled_timers ${timerFilter}`,
     ).toArray()[0]?.next_timer ?? null;
+    // Album buffer: one indexed MIN on (status, flush_at). Due rows
+    // are cleared by the alarm flush itself (success deletes,
+    // failure moves flush_at future, cap dead-letters), so a past
+    // value is immediate-clearable like a lease, never a 1s loop.
+    const earliestAlbum = this.ctx.storage.sql.exec(
+      "SELECT MIN(flush_at) AS next_album FROM telegram_album_buffer WHERE status IN ('buffered','flushing') AND flush_at IS NOT NULL",
+    ).toArray()[0]?.next_album ?? null;
     const earliestLease = this.ctx.storage.sql.exec(
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
@@ -1855,6 +1866,7 @@ export class BridgeState extends OAuthState {
     if (typeof targetAt === 'number' && Number.isFinite(targetAt)) immediate.push(Math.max(now + 1000, targetAt));
     if (earliestLease != null) immediate.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
+    if (earliestAlbum != null) immediate.push(Math.max(now + 250, Number(earliestAlbum)));
     const backoffCandidates = [];
     if (earliestTimer != null) {
       const timerAt = Number(earliestTimer);
@@ -3656,6 +3668,12 @@ export class BridgeState extends OAuthState {
       this.syncEmailInflight(now);
       this.ctx.storage.sql.exec('DELETE FROM notion_verification WHERE expires_at <= ?', now);
       const inbound = this.ctx.storage.sql.exec('DELETE FROM inbound_events WHERE received_at < ?', cutoff).rowsWritten;
+      // Dead-letter albums are retained for review, then pruned;
+      // buffered/flushing rows are never pruned (no silent loss).
+      this.ctx.storage.sql.exec(
+        "DELETE FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ?",
+        now - TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS,
+      );
       const slack = this.ctx.storage.sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
       this.invalidateJobsStatusCounts();
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
@@ -3738,6 +3756,7 @@ export class BridgeState extends OAuthState {
         const r = await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
         if (r !== null) this.markThrottled('last_client_alarms_at', now);
       }
+      await runIsolated('flushDueTelegramAlbums', () => flushDueTelegramAlbums(this.env, this, now));
       await runIsolated('scheduledTimers', async () => {
         const dueTimers = this.listDueScheduledTimers(now, 50);
         for (const timer of dueTimers) {

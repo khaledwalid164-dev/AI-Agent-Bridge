@@ -11,6 +11,7 @@ import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
 import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
+import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
@@ -1210,31 +1211,25 @@ const telegramAlbumAggregator = createTelegramAlbumAggregator({
     const pending = albumPendingContexts.get(key);
     albumPendingContexts.delete(key);
     if (!pending || !album) return null;
-    const first = messages[0];
-    const synthetic = {
-      update_id: pending.updateId,
-      message: {
-        ...first,
-        caption: album.caption ?? first.caption ?? null,
-        __album_aggregated: true,
-        __album: {
-          kind: album.kind, media_group_id: album.media_group_id,
-          item_count: album.item_count, carried_count: album.carried_count,
-          overflow_count: album.overflow_count, truncated: album.truncated,
-          message_ids: album.message_ids, types: album.types,
-          total_file_size: album.total_file_size,
-          unknown_size_count: album.unknown_size_count,
-          items: album.items.map(item => ({
-            message_id: item.message_id, caption: item.caption,
-            media_reference: item.media_reference,
-          })),
-        },
-        __album_context: formatTelegramAlbumContext(album),
-      },
-    };
-    return processClaimedTelegramUpdate(synthetic, pending.env, pending.ctx, pending.state, pending.doState);
+    const built = buildAggregatedAlbumUpdate(
+      messages.map((message, i) => ({ update_id: i === 0 ? pending.updateId : null, message })),
+    );
+    if (!built) return null;
+    return processClaimedTelegramUpdate(built.update, pending.env, pending.ctx, pending.state, pending.doState);
   },
 });
+
+// DO-backed album flush: shared claim/dispatch loop lives in
+// telegram-album-buffer.mjs; ingress supplies the claimed-update
+// dispatcher (eviction-proof: buffer is SQLite, not isolate RAM).
+export function flushDueTelegramAlbums(env, doState, now = Date.now()) {
+  return flushDueTelegramAlbumsShared(env, doState, now, async update => {
+    const waits = [];
+    const ctx = { waitUntil: promise => waits.push(Promise.resolve(promise).catch(() => {})) };
+    await processClaimedTelegramUpdate(update, env, ctx, () => doState, doState);
+    await Promise.all(waits);
+  });
+}
 
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
@@ -1311,9 +1306,29 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     const rate = await doState.checkTelegramRate(userId);
     if (rate && !rate.allowed) return;
   }
+  // DO-backed buffer (both exact-'1' gates): durable in SQLite, no
+  // waitUntil needed, isolate eviction cannot lose the album.
+  // Overflow / DO error falls through to per-item dispatch below —
+  // honest fallback, never buffer-and-lose.
+  if (isTelegramAlbumDoBufferEnabled(env) && message.media_group_id
+    && !message.__album_aggregated
+    && typeof doState.bufferTelegramAlbumItem === 'function') {
+    try {
+      const buffered = await doState.bufferTelegramAlbumItem({
+        updateId: update?.update_id ?? null, message,
+        windowMs: telegramAlbumWindowMs(env), now: Date.now(),
+      });
+      if (buffered?.status === 'buffered' || buffered?.status === 'duplicate') return;
+      if (buffered?.status === 'flush_ready') {
+        await flushDueTelegramAlbums(env, doState, Date.now());
+        return;
+      }
+      // overflow / not_album: fall through per-item.
+    } catch { /* DO unavailable: fall through per-item */ }
+  }
   if (env.TELEGRAM_ALBUM_AGGREGATION === '1' && message.media_group_id
     && !message.__album_aggregated && typeof ctx?.waitUntil === 'function') {
-    const windowMs = Math.max(250, Math.min(5000, Math.trunc(Number(env.TELEGRAM_ALBUM_WINDOW_MS)) || 1200));
+    const windowMs = telegramAlbumWindowMs(env);
     const pushed = telegramAlbumAggregator.push(message, { windowMs });
     if (pushed.status === 'buffered' || pushed.status === 'duplicate') {
       if (!albumPendingContexts.has(pushed.key)) {
