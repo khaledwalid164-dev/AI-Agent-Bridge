@@ -38,7 +38,17 @@ const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
 function getWebhookHmacSecret(env) {
   const hmac = typeof env.CF_HMAC_SECRET === 'string' ? env.CF_HMAC_SECRET.trim() : '';
   const daemon = typeof env.CF_WEBHOOK_SHARED_SECRET === 'string' ? env.CF_WEBHOOK_SHARED_SECRET.trim() : '';
-  if (!hmac || !daemon || timingSafeEqual(hmac, daemon)) return null;
+  if (!hmac) return null;
+  if (daemon && timingSafeEqual(hmac, daemon)) return null;
+  if (!daemon) {
+    // Legacy shared secret may be retired only in strict mode with every
+    // legacy-shared purpose token issued; otherwise its absence is a
+    // misconfiguration (a legacy surface would silently lose its credential).
+    const strict = String(env.SCOPED_TOKENS_STRICT || '').trim() === '1';
+    const allIssued = Object.values(PURPOSE_TOKENS).filter(s => s.legacyShared)
+      .every(s => typeof env[s.envName] === 'string' && env[s.envName].trim());
+    if (!strict || !allIssued) return null;
+  }
   // Scoped tokens: the HMAC surface secret must also differ from every
   // configured per-purpose token, or one value unlocks two surfaces.
   for (const spec of Object.values(PURPOSE_TOKENS)) {

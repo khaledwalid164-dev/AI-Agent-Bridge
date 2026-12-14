@@ -427,19 +427,26 @@ export class OAuthState extends DurableObject {
   checkOAuthAuthorizeRate(bucket, now = Date.now()) {
     // N138: bound unauthenticated authorize GET (CIMD fetch + DO write).
     return this.ctx.storage.transactionSync(() => {
-      const check = (key, limit) => {
+      // Peek-then-bump (parity with register): a global-denied request must
+      // not burn the per-IP quota.
+      const peek = (key, limit) => {
         const rec = this.ctx.storage.sql.exec('SELECT count, window_start FROM oauth_register_attempts WHERE bucket=?', key).toArray()[0];
-        if (!rec || (now - rec.window_start) >= OAUTH_REG_WINDOW_MS) {
-          this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_register_attempts (bucket, count, window_start) VALUES (?, 1, ?)', key, now);
-          return { allowed: true };
-        }
+        if (!rec || (now - rec.window_start) >= OAUTH_REG_WINDOW_MS) return { allowed: true, fresh: true };
         if (rec.count >= limit) return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.window_start + OAUTH_REG_WINDOW_MS - now) / 1000)) };
-        this.ctx.storage.sql.exec('UPDATE oauth_register_attempts SET count=count+1 WHERE bucket=?', key);
-        return { allowed: true };
+        return { allowed: true, fresh: false };
       };
-      const perIp = check(`authorize:${bucket || 'ip:unknown'}`, 30);
+      const bump = (key, fresh) => {
+        if (fresh) this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_register_attempts (bucket, count, window_start) VALUES (?, 1, ?)', key, now);
+        else this.ctx.storage.sql.exec('UPDATE oauth_register_attempts SET count=count+1 WHERE bucket=?', key);
+      };
+      const ipKey = `authorize:${bucket || 'ip:unknown'}`;
+      const perIp = peek(ipKey, 30);
       if (!perIp.allowed) return perIp;
-      return check('authorize:__global__', 300);
+      const global = peek('authorize:__global__', 300);
+      if (!global.allowed) return global;
+      bump(ipKey, perIp.fresh);
+      bump('authorize:__global__', global.fresh);
+      return { allowed: true };
     });
   }
 

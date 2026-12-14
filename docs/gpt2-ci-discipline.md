@@ -1,5 +1,7 @@
 # GPT-2 — CI discipline: branch protection, required checks, merge rules
 
+> **Superseded 2026-12-14:** PR #165 merged at `0a99960`; aggregate `ci` + `merge_group` are on `main` and `docs/ci-aggregate-gate.md` is deleted. Below is historical context; branch-protection read-back still owed.
+
 > **Historical / superseded (2026-12-12 evening):** deploy target, suite counts, and CI statements below are a dated snapshot. Current facts: pin `014b835` deployed (Version `49095077-704a-4e60-8e25-b386f163c9ae`), `main` `1efa719` suite 691/680/0/11, required checks `ci` + `evals` + `guardian`, branch protection not yet enabled. See `docs/CLAIMS.md` + `docs/roadmap-to-100.md` for current state; do not follow deploy instructions in this file.
 
 **Status:** CI is green on recent heads (first green check-runs

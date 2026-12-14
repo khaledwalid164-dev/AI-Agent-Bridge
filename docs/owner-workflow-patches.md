@@ -17,25 +17,13 @@ Proof after merge: dispatch a chemeng-cloud `reactor_ignition_delay`
 job; structured result must report backend Cantera (not a skip/error).
 `plugins/chemeng-core-mcp/requirements.txt` already pins the floor.
 
-## 2. CI governance: aggregate `ci` + merge queue (queue #30)
+## 2. CI governance — DONE (`0a99960`, 2026-12-14)
 
-File: `.github/workflows/test.yml`. Add `merge_group:` under `on:`
-(alongside `pull_request:` / `push:`), and append an aggregate job:
-
-```yaml
-  ci:
-    needs: [test, secret-scan]
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - run: echo "all required checks passed"
-```
-
-Then in GitHub Settings → Branches → branch protection for `main`
-(owner-only): require status check `ci`, require merge queue, block
-direct pushes. PR #165 already carries an aggregate-`ci` variant; either
-merge it after rebase or apply the block above and close #165 as
-superseded. Do not claim protection until read back via Settings/API.
+PR #165 merged aggregate `ci` + `merge_group` onto `main`. The earlier
+weaker snippet that was here is removed — do not apply it (it would regress
+the merged gate). Remaining owner item: branch protection requiring
+`ci` + `evals` + `guardian` with read-back; do not claim protection until
+read back via Settings/API.
 
 ## 3. Dispatch secret-scope reduction (Claude: secret separation)
 

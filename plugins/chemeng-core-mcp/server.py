@@ -32,8 +32,8 @@ ALLOWED_CANTERA_MECHANISMS: frozenset[str] = frozenset({
 
 
 def _finite_number(value: Any, name: str) -> float:
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be a finite number, not bool")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
     parsed = float(value)
     if not math.isfinite(parsed):
         raise ValueError(f"{name} must be a finite number")
@@ -64,7 +64,12 @@ def _validate_composition_fractions(fractions: Any, field_name: str) -> dict[str
         val = _finite_number(raw_val, f"{field_name}[{species}]")
         if val < 0.0 or val > 1.0 + CLOSURE_TOLERANCE:
             raise ValueError(f"{field_name}[{species}] must be in [0, 1]")
-        parsed[species.strip()] = val
+        key = species.strip()
+        if key in parsed:
+            raise ValueError(f"{field_name} has duplicate species after stripping: {key!r}")
+        if len(key) > 64:
+            raise ValueError(f"{field_name} species name too long")
+        parsed[key] = val
         total += val
     if abs(total - 1.0) > CLOSURE_TOLERANCE:
         raise ValueError(f"{field_name} must sum to 1.0 within {CLOSURE_TOLERANCE:.1e} (got {total:.9f})")
@@ -93,6 +98,8 @@ def verify_mass_energy_balance(
     """Check steady-state mass (kg/s), species, and enthalpy/energy (W) closure strictly within < 1e-6 relative error."""
     if not inlet_streams or not outlet_streams:
         raise ValueError("Both inlet_streams and outlet_streams must be non-empty")
+    if len(inlet_streams) > 64 or len(outlet_streams) > 64:
+        raise ValueError("At most 64 streams per side")
 
     heat_val = _finite_number(heat_duty_w, "heat_duty_w")
     work_val = _finite_number(work_power_w, "work_power_w")
@@ -102,8 +109,8 @@ def verify_mass_energy_balance(
     any_mass_fractions = False
 
     for s in inlet_streams:
-        m = _finite_number(s["mass_flow_kg_s"], "mass_flow_kg_s")
-        h = _finite_number(s["enthalpy_j_kg"], "enthalpy_j_kg")
+        m = _finite_number(s.get("mass_flow_kg_s") if isinstance(s, dict) else None, "mass_flow_kg_s")
+        h = _finite_number(s.get("enthalpy_j_kg") if isinstance(s, dict) else None, "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
         mf = None
@@ -111,12 +118,12 @@ def verify_mass_energy_balance(
             mf = _validate_composition_fractions(s["mass_fractions"], "mass_fractions")
             any_mass_fractions = True
         if s.get("mole_fractions") is not None:
-            _validate_composition_fractions(s["mole_fractions"], "mole_fractions")
+            raise ValueError("mole_fractions are not closure-verified without molar masses; provide mass_fractions")
         parsed_inlets.append((m, h, mf))
 
     for s in outlet_streams:
-        m = _finite_number(s["mass_flow_kg_s"], "mass_flow_kg_s")
-        h = _finite_number(s["enthalpy_j_kg"], "enthalpy_j_kg")
+        m = _finite_number(s.get("mass_flow_kg_s") if isinstance(s, dict) else None, "mass_flow_kg_s")
+        h = _finite_number(s.get("enthalpy_j_kg") if isinstance(s, dict) else None, "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
         mf = None
@@ -124,11 +131,13 @@ def verify_mass_energy_balance(
             mf = _validate_composition_fractions(s["mass_fractions"], "mass_fractions")
             any_mass_fractions = True
         if s.get("mole_fractions") is not None:
-            _validate_composition_fractions(s["mole_fractions"], "mole_fractions")
+            raise ValueError("mole_fractions are not closure-verified without molar masses; provide mass_fractions")
         parsed_outlets.append((m, h, mf))
 
     m_in = sum(m for m, _, _ in parsed_inlets)
     m_out = sum(m for m, _, _ in parsed_outlets)
+    if m_in <= 0 or m_out <= 0:
+        raise ValueError("Total inlet and outlet mass flow must be positive (zero-flow closure is degenerate)")
     h_in_raw = sum(m * h for m, h, _ in parsed_inlets)
     h_out_raw = sum(m * h for m, h, _ in parsed_outlets)
 

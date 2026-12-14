@@ -189,7 +189,7 @@ export async function processOne(secret, options = {}) {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: {
-          ...process.env,
+          ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/(TOKEN|SECRET|PASSWORD|_PIN$)/i.test(k))),
           ...(process.platform === 'win32' && !process.env.CODEX_HOME ? { CODEX_HOME: 'E:\\AI-Workspace\\codex-home' } : {}),
           TEMP: tempDir,
           TMP: tempDir,
@@ -205,12 +205,20 @@ export async function processOne(secret, options = {}) {
         timedOut = true;
         terminateProcessTree(child);
       }, timeoutMs);
-      child.stdout.on('data', chunk => { stdout += chunk; });
-      child.stderr.on('data', chunk => { stderr += chunk; });
+      const MAX_CHILD_OUTPUT = 1024 * 1024;
+      let outputOverflow = false;
+      const appendCapped = (current, chunk) => {
+        const next = current + chunk;
+        if (next.length > MAX_CHILD_OUTPUT && !outputOverflow) { outputOverflow = true; terminateProcessTree(child); }
+        return next.slice(0, MAX_CHILD_OUTPUT);
+      };
+      child.stdout.on('data', chunk => { stdout = appendCapped(stdout, chunk); });
+      child.stderr.on('data', chunk => { stderr = appendCapped(stderr, chunk); });
       const code = await new Promise((resolve, reject) => {
         child.once('error', reject);
         child.once('close', resolve);
       }).finally(() => clearTimeout(timer));
+      if (outputOverflow) throw new Error('Router output exceeded 1MiB cap');
       if (timedOut) throw new Error(`Router timed out after ${timeoutMs}ms`);
       if (code !== 0) throw new Error(stderr.slice(-500) || `router exit ${code}`);
       return parseRouterJson(stdout);

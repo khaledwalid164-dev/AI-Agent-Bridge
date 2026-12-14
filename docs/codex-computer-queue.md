@@ -1,5 +1,7 @@
 # Codex Computer queue — stored orders, execute on laptop open
 
+> **Superseded 2026-12-14:** PR #165 merged at `0a99960`; aggregate `ci` + `merge_group` are on `main` and `docs/ci-aggregate-gate.md` is deleted. Below is historical context; branch-protection read-back still owed.
+
 Stored 2026-12-13 ~06:57 EET by Muse on Khaled's order: dot stores these
 queued orders for **Codex Computer** and relays them for immediate execution,
 in order, as soon as Khaled's laptop opens and Codex Computer is online.

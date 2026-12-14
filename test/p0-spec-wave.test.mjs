@@ -87,6 +87,11 @@ test('CLAIMS sweep: current wave counts pinned, stale 811/800 gone', () => {
     assert.doesNotMatch(doc, /Current `main` is `8902faa`/, p);
     assert.doesNotMatch(doc, /Suite at `main` `7ef2112`/, p);
     assert.doesNotMatch(doc, /suite 998\/987\/0\/11 at 8902faa \(tests/, p);
+    // Post-merge honesty (0a99960): PR #165 merged, aggregate ci on main.
+    assert.match(doc, /0a99960/, p);
+    assert.doesNotMatch(doc, /PR #165 still open/, p);
+    assert.doesNotMatch(doc, /aggregate `ci` PR-only\)/, p);
+    assert.doesNotMatch(doc, /Current `main` is `31f4f3a`/, p);
   }
   // Production honesty must survive every docs refresh.
   assert.match(claims, /014b835/);

@@ -7,7 +7,7 @@ paste a secret value into chat, Notion, Slack, Linear, or GitHub.
 > quota reset 2026-12-13 02:00 EET + post-reset verification (§6),
 > Notion Resume (§6.1, only after reset + endpoint verification),
 > branch protection (§3–§4), B4 (§5), second deploy after re-pin (§9).
-> Current `main` is `31f4f3a` (Phase0 selective wave, suite 1023/1012/0/11 at that SHA; exact-SHA CI green confirmed by dot 2026-12-14: Test+secret-scan 49180001146, Evals 49180001083, Drift Guardian 49180001104; aggregate `ci` PR-only) and is NOT deployed; production remains pin `014b835`, DOT-3 UNVERIFIED, Notion Resume HOLD. PR #165 head `85ab1b3` base `f5a2337` is behind main `31f4f3a`, no approving review, not merged — dot/owner must update it onto current main, prove exact-head CI incl. aggregate `ci`, then merge or state the exact blocker; branch protection read-back still owed; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
+> Current `main` is `0a99960` (PR #165 merged 2026-12-14, documented owner admin-merge; aggregate `ci` + `merge_group` on main; suite 1023/1012/0/11 historical at `31f4f3a`, CI runs 49180001146/49180001083/49180001104) and is NOT deployed; production remains pin `014b835`, DOT-3 UNVERIFIED, Notion Resume HOLD. Branch protection read-back still owed; before any strict scoped-token flip, issue distinct `BRIDGE_DAEMON_TOKEN` + `BRIDGE_JOB_CALLBACK_TOKEN` values (names only here) into Worker secrets and the Windows vault.
 
 Quota reset 2026-12-13 02:00 EET has passed and production on pin `014b835` recovered (RUNNING; numeric DOT-3 still UNVERIFIED, Notion Resume still HOLD until endpoint proof). Poll as little as possible — every poll can burn rows-read.
 
@@ -194,22 +194,11 @@ npx --no-install wrangler rollback   # interactive: pick the previous version
 
 ---
 
-## 3. CI aggregate gate (apply once, from your local checkout)
+## 3. CI aggregate gate — DONE (`0a99960`, 2026-12-14)
 
-> **Updated 2026-12-12 evening:** branch protection is NOT enabled and the
-> aggregate `ci` job is not yet in the workflows. The current workflow
-> patch is posted on **Issue #162 comment 7655918619** for Codex Computer
-> (aggregate `ci` + `merge_group` on all three required-check workflows,
-> plus F2/F5/F6/F8/F9/F10). It already contains the regenerated aggregate
-> gate from `docs/ci-aggregate-gate.md` — apply that patch **or** the
-> standalone doc patch, never both. The old inline patch that was here
-> (ci as the single required check) is superseded and removed: required
-> checks are **`ci` + `evals` + `guardian`** (§4).
-
-Expected after applying: PR runs show `ci`, `evals`, and `guardian` checks,
-all green. If `git apply` fails, stop and send the error; do not hand-edit
-workflows blind. Delete `docs/ci-aggregate-gate.md` in a follow-up commit
-once applied (per that doc).
+PR #165 merged: aggregate `ci` (needs `test` + `secret-scan`, fails if
+either fails) + `merge_group` triggers are on `main`. Do not re-apply any
+older patch. Remaining: §4 branch protection read-back.
 
 ---
 
@@ -225,7 +214,7 @@ protection rule (or Rulesets → New ruleset), target branch: **`main`**
   - [x] Require branches to be up to date before merging (strict)
   - Required checks: **`ci` + `evals` + `guardian`** — all three (unified
     policy, docs/roadmap-to-100.md + docs/gpt2-ci-discipline.md +
-    docs/ci-aggregate-gate.md). `ci` aggregates `test` + `secret-scan`
+    roadmap). `ci` aggregates `test` + `secret-scan`
     (do not also require those two separately); `evals` and `guardian` are
     separate workflows and must be required individually or they stop
     gating merges.
@@ -242,10 +231,8 @@ test → merge button blocked by required `ci`/`evals`/`guardian` → close the 
 then on, no more direct pushes to `main` (that was N128: 15 direct pushes in
 the fix wave).
 
-Note: do §3 **before** §4 — `ci`, `evals`, and `guardian` must exist as
-check names before GitHub lets you require them. As of 2026-12-12 evening
-branch protection is NOT enabled and the aggregate `ci` job is not yet in
-the workflows (patch on Issue #162 comment 7655918619 for Codex Computer).
+Note: §3 is done (`0a99960`), so `ci`, `evals`, and `guardian` exist as
+check names and can be required. Branch-protection read-back still owed.
 
 ---
 
@@ -346,7 +333,7 @@ DOT-3 counters T+0/T+5/T+20/T+60 (rows read, rows written): … / … / … / �
 ### Sources used for this draft
 
 - Repo clone `quota-investigation/repo` @ `e548730` (read-only):
-  `docs/ci-aggregate-gate.md` (patch + settings, verbatim in §3),
+  `docs/ci-aggregate-gate.md` (historical, deleted after PR #165 merged `0a99960`),
   `DEPLOYMENT.md`, `wrangler.jsonc` (Worker name `ai-agent-bridge`),
   `package.json` (Node ≥24, wrangler devDependency).
 - `docs/roadmap-to-100.md` was **not in this clone** (clone predates it;

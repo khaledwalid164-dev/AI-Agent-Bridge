@@ -75,7 +75,7 @@ class ChemEngClosureTests(unittest.TestCase):
         # Closed species balance succeeds
         res = SERVER.verify_mass_energy_balance(
             inlet_streams=[
-                {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.4}, "mole_fractions": {"A": 0.5, "B": 0.5}},
+                {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.4}},
                 {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.2, "B": 0.8}},
             ],
             outlet_streams=[
@@ -102,6 +102,29 @@ class ChemEngClosureTests(unittest.TestCase):
                 inlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.5, "B": 0.5}}],
                 outlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.4}}],
             )
+
+    def test_degenerate_and_unverifiable_inputs_rejected(self):
+        # Zero-flow closure is degenerate, not closed.
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"mass_flow_kg_s": 0.0, "enthalpy_j_kg": 9999.0}],
+                outlet_streams=[{"mass_flow_kg_s": 0.0, "enthalpy_j_kg": -9999.0}])
+        # Mole fractions cannot be closure-verified without molar masses.
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0, "mole_fractions": {"A": 1.0}}],
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}])
+        # Duplicate species after stripping, string numbers, missing keys.
+        for bad in ({"H2": 0.5, " H2 ": 0.5},):
+            with self.assertRaises(ValueError):
+                SERVER._validate_composition_fractions(bad, "mass_fractions")
+        for val in ("1e3", None, [1]):
+            with self.assertRaises(ValueError):
+                SERVER._finite_number(val, "x")
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"enthalpy_j_kg": 1.0}],
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}])
 
     def test_thermo_flash_rejects_non_positive_si(self):
         with self.assertRaises(ValueError):

@@ -484,7 +484,8 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
 export const EXPOSE_HEADERS = 'WWW-Authenticate, Retry-After, X-Queue-Depth';
 
 export function buildWwwAuthenticateHeader(origin, { error = null, scope = null, resourceMetadataPath = '/.well-known/oauth-protected-resource' } = {}) {
-  const base = origin || 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+  if (!origin) throw new TypeError('buildWwwAuthenticateHeader requires an explicit origin (no hardcoded production fallback)');
+  const base = origin;
   const parts = [`resource_metadata="${new URL(resourceMetadataPath, base).href}"`];
   if (error) parts.push(`error="${error}"`);
   if (scope) parts.push(`scope="${scope}"`);
