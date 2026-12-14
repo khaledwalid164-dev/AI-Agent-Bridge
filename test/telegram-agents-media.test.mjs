@@ -177,7 +177,7 @@ test('telegram: empty task usage, no dispatch', async () => {
   const { state, dispatched } = telegramStub();
   const sent = await sendTelegram(state, { DOT_ENABLED: '1' }, ownerMsg('/dot'));
   assert.equal(dispatched.length, 0);
-  assert.match(sent.join('\n'), /Usage: \/dot <task>/);
+  assert.match(sent.join('\n'), /Usage: \/dot &lt;task&gt;/);
 });
 
 test('telegram: public user refused even when enabled; owner dispatches fallback:false', async () => {

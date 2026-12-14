@@ -79,7 +79,7 @@ test('Telegram completion target sends a bounded status summary to the exact cha
     assert.deepEqual(result, { delivered: true, channel: 'telegram' });
     assert.match(sent.url, /\/sendMessage$/);
     assert.equal(sent.body.chat_id, '1234567');
-    assert.match(sent.body.text, /succeeded/);
+    assert.doesNotMatch(sent.body.text, /Bridge|succeeded/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -241,7 +241,7 @@ test('both completion handlers preserve Telegram answer newlines, omit the echoe
     await completion('/jobs/cloud-callback', 'Bearer callback-secret', { CLOUD_CALLBACK_SECRET: 'callback-secret' });
     assert.equal(sent.length, 2);
     for (const text of sent) {
-      assert.match(text, /^\[Bridge succeeded\]\nfirst line\n/);
+      assert.match(text, /^first line\n/); assert.doesNotMatch(text, /\[Bridge/);
       assert.ok(text.length > 240);
       assert.doesNotMatch(text, /Summarize the private prompt/);
     }
@@ -277,7 +277,7 @@ test('retry_wait Telegram completion reports a retry and does not claim terminal
     for (const message of sent) {
       assert.match(message, /will be retried/);
       assert.match(message, /temporary provider timeout/);
-      assert.match(message, /^\[Bridge retry scheduled\]/);
+      assert.doesNotMatch(message, /\[Bridge/);
       assert.doesNotMatch(message, /permanent|terminal/i);
     }
   } finally {
@@ -314,7 +314,7 @@ test('long Telegram replies are split at newline boundaries and sent sequentiall
     assert.ok(sent.length > 1);
     assert.ok(sent.every(chunk => chunk.length <= 3500));
     assert.equal(maxInFlight, 1);
-    assert.equal(sent.join(''), `[Bridge succeeded]\n${answer}`);
+    assert.equal(sent.join(''), answer);
     assert.doesNotMatch(sent.join(''), /This prompt must not appear/);
   } finally {
     globalThis.fetch = originalFetch;

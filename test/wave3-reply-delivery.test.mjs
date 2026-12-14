@@ -57,22 +57,22 @@ test('Wave3 Telegram preserves message_thread_id strictly across parse_mode, rep
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     sent.push(body);
-    if (body.text.startsWith('[Bridge succeeded]') && body.parse_mode) {
+    if (body.text.startsWith('Part 1:') && body.parse_mode) {
       return new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: can't parse entities" }), {
         status: 400,
         headers: { 'content-type': 'application/json' },
       });
     }
-    if (body.text.startsWith('[Bridge succeeded]') && body.reply_to_message_id) {
+    if (body.text.startsWith('Part 1:') && body.reply_to_message_id) {
       return new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message to be replied not found' }), {
         status: 400,
         headers: { 'content-type': 'application/json' },
       });
     }
-    if (body.text.startsWith('[Bridge succeeded]')) {
+    if (body.text.startsWith('Part 1:')) {
       return Response.json({ ok: true, result: { message_id: 301 } });
     }
-    if (body.text.startsWith('[Bridge] Partial reply:')) {
+    if (body.text.includes('وصل 1/2')) {
       return Response.json({ ok: true, result: { message_id: 399 } });
     }
     // Chunk 2 fails with 429 retry_after exceeding budget -> must NOT strip message_thread_id!
@@ -102,7 +102,7 @@ test('Wave3 Telegram preserves message_thread_id strictly across parse_mode, rep
     assert.equal(res.recovery_notice_sent, true);
     assert.ok(sent.every(c => c.message_thread_id === 777), 'message_thread_id must never leak into main chat');
     const notice = sent[sent.length - 1];
-    assert.match(notice.text, /^\[Bridge\] Partial reply: sent 1\/2 parts; part 2 failed/);
+    assert.match(notice.text, /وصل 1\/2/);
     assert.equal(notice.parse_mode, undefined);
     assert.equal(notice.reply_to_message_id, undefined);
   } finally {

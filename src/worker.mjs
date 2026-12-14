@@ -1051,7 +1051,7 @@ export class BridgeState extends OAuthState {
         return clean ? { ...note, content: clean } : null;
       })
       .filter(Boolean);
-    const recentTurns = this.getRecentConversationTurns(userId, chatId, 6).map(turn => ({
+    const recentTurns = this.getRecentConversationTurns(userId, chatId, 12).map(turn => ({
       ...turn,
       content: scrubSensitiveUserContext(String(turn.content ?? '')),
     }));

@@ -125,7 +125,7 @@ test('Telegram captures only self-shared contacts and gives captionless media a 
   await Promise.all(background);
   assert.equal(activities[0].display_name, 'Sam'); assert.equal(activities[0].phone_number, '+111222333');
   assert.equal(activities[1].display_name, '@sammy'); assert.equal(activities[1].phone_number, undefined);
-  assert.match(payloads[0].task, /Help Sam naturally using the attached photo/); assert.match(payloads[1].task, /attached voice/);
+  assert.match(payloads[0].task, /Help Sam using the attached photo/); assert.match(payloads[1].task, /attached voice/);
 });
 
 test('Telegram media downloads stay on Telegram, reject redirects, and attach transcription, vision, and document text', async () => {

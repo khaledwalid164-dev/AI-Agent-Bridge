@@ -11,6 +11,7 @@ import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, i
 import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
+import { formatTelegramChunks, telegramHtmlToPlain, TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
 import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
 export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
@@ -251,7 +252,8 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
       mode = replyMarkup.parse_mode ?? parseMode;
     }
 
-    const chunks = splitTelegramReply(text);
+    const chunks = mode ? splitTelegramReply(text) : formatTelegramChunks(text);
+    if (!mode) mode = 'HTML';
     for (let index = 0; index < chunks.length; index += 1) {
       const currentPayload = {
         chat_id: chatId,
@@ -289,7 +291,7 @@ async function sendTelegramReply(env, chatId, text, threadId = null, replyToMess
           return false;
         }
         if (response.status === 400 && currentPayload.parse_mode && !/message to be replied not found|replied message not found|message thread not found|thread not found|topic_deleted/i.test(desc)) {
-          delete currentPayload.parse_mode; continue;
+          delete currentPayload.parse_mode; currentPayload.text = telegramHtmlToPlain(currentPayload.text); continue;
         }
         if (response.status === 400 && currentPayload.reply_to_message_id != null && /message to be replied not found|replied message not found|reply_to_message_id/i.test(desc)) {
           delete currentPayload.reply_to_message_id;
@@ -439,13 +441,11 @@ function telegramFirstUseNotice(from, displayName, { hasRealName = true } = {}) 
   return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
 }
 
-export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. All media/file/sticker types are accepted up to 19.5MB (the cloud Telegram Bot API download ceiling is 20MB; larger files such as 100MB cannot be downloaded by a cloud bot at all). If attached media is unreadable (media_unreadable marker), a link is unreadable (link_unreadable marker), or a file exceeds 19.5MB (accepted up to 100MiB as a queued reference for the local daemon/named agent, not yet read), tell the user honestly in their language, or ask for a compressed copy/direct HTTPS link for immediate analysis; never invent media or link contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests.';
+export const TELEGRAM_CHANNEL_INSTRUCTION = 'Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. All media/file/sticker types are accepted up to 19.5MB (the cloud Telegram Bot API download ceiling is 20MB; larger files such as 100MB cannot be downloaded by a cloud bot at all). If attached media is unreadable (media_unreadable marker), a link is unreadable (link_unreadable marker), or a file exceeds 19.5MB (accepted up to 100MiB as a queued reference for the local daemon/named agent, not yet read), tell the user honestly in their language, or ask for a compressed copy/direct HTTPS link for immediate analysis; never invent media or link contents you could not read. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests. ' + TELEGRAM_QUALITY_INSTRUCTION;
 
 function naturalMediaPrompt(mediaType, displayName, from) {
   const arabic = isArabicTelegramUser(from, displayName);
-  return arabic
-    ? `أجب المستخدم (${displayName}) بسلاسة بلغته بناءً على محتوى ${mediaType} المرفق. لخّص أو أجب عن المقصود مباشرة، واطلب توضيحاً فقط عند الحاجة.`
-    : `Help ${displayName} naturally using the attached ${mediaType}. Respond in their language, summarize or answer directly, and ask for clarification only if needed.`;
+  return `${arabic ? `أجب ${displayName} بالمصرية بناءً على ${mediaType} المرفق وسياق المحادثة.` : `Help ${displayName} using the attached ${mediaType} and conversation context.`} ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
 }
 
 const telegramMedia = parseTelegramMedia;
@@ -782,7 +782,7 @@ async function describeMediaWithFreeVision(bytes, media, env, prompt = null) {
   // Animation (mp4/gif) is video, never an image-model input; only
   // photos and static stickers go to image vision.
   const canUseImageVision = media.type === 'photo' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
-  const defaultPrompt = prompt || 'Describe this image briefly.';
+  const defaultPrompt = !prompt ? TELEGRAM_MEDIA_EXTRACTION_PROMPT : prompt.includes('Read the attached media exactly') ? prompt : `${prompt}\n\n${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
   // Skip LLaVA above its limit instead of truncating bytes (a truncated
   // image is corrupt and yields fabricated descriptions).
   if (env.AI?.run && canUseImageVision && bytes.byteLength <= LLAVA_MAX_IMAGE_BYTES) {
@@ -970,7 +970,7 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
       const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
         const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env,
-          userPrompt?.trim() || 'Describe this thumbnail only; the full file was not downloaded.');
+          `Describe this thumbnail only; the full file was not downloaded. ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`);
         if (desc) result.thumbnail_description = desc.slice(0, 4000);
       }
     }
@@ -999,9 +999,9 @@ export async function processTelegramMediaBytes(media, bytes, env, userPrompt = 
     return result;
   }
   const isArabic = isArabicTelegramUser(from ?? {});
-  const effectivePrompt = userPrompt?.trim() || (isArabic
-    ? 'حلّل هذه الصورة/الملف وأجب المستخدم بوضوح.'
-    : 'Analyze this image/file and answer clearly.');
+  const effectivePrompt = userPrompt?.trim()
+    ? `${userPrompt.trim()}\n\n${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`
+    : TELEGRAM_MEDIA_EXTRACTION_PROMPT;
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
     const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt);

@@ -1,4 +1,6 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
+import { formatTelegramChunks, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-format.mjs';
+export { formatTelegramChunks, markdownToTelegramHtml, stripInternalTelegramTags } from './telegram-format.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
 const TELEGRAM_RETRY_BUDGET_MS = 5000;
@@ -112,6 +114,7 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget) {
       !isTelegramThreadNotFoundError(telegramRes, telegramJson)
     ) {
       delete currentPayload.parse_mode;
+      currentPayload.text = telegramHtmlToPlain(currentPayload.text);
       continue;
     }
 
@@ -302,12 +305,15 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
-      const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${safeSummary}`);
+      const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
+      const chunks = explicitParseMode && explicitParseMode !== 'HTML'
+        ? splitTelegramReply(stripInternalTelegramTags(safeSummary))
+        : formatTelegramChunks(safeSummary, { author: body?.author ?? null });
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;
       let effectiveThreadId = threadId;
-      const initialParseMode = body?.parse_mode || body?.options?.parse_mode || null;
+      const initialParseMode = body?.parse_mode || body?.options?.parse_mode || 'HTML';
       const budget = { remainingMs: TELEGRAM_RETRY_BUDGET_MS };
 
       for (let index = 0; index < total_chunks; index++) {
@@ -348,7 +354,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         if (chunks_sent > 0) {
           recovery_notice_sent = false;
           try {
-            const noticeText = `[Bridge] Partial reply: sent ${chunks_sent}/${total_chunks} parts; part ${index + 1} failed (${String(outcome.error || 'delivery_failed').slice(0, 100)}).`;
+            const noticeText = `⚠️ وصل ${chunks_sent}/${total_chunks} أجزاء من الرد، والباقي فشل في الإرسال. ابعت «كمّل» وأكمل من حيث وقفنا.`;
             const noticePayload = {
               chat_id: chatId,
               text: noticeText,

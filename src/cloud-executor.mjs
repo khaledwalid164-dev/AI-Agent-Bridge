@@ -2,6 +2,7 @@ import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravit
 import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetchOpenAlexContext, isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { redactSensitiveText } from './security.mjs';
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
+import { TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 
 const MAX_ERROR_CHARS = 2048;
 export const TELEGRAM_OFFLINE_DEADLINE_MS = 10 * 60 * 1000;
@@ -266,14 +267,17 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
   const isTelegram = String(job?.reply_target || '').startsWith('telegram:') || String(job?.source || '').toLowerCase() === 'telegram' || Boolean(userContext?.telegram_number || userContext?.channel === 'telegram');
   const telegramInstruction = isTelegram
-    ? 'Telegram Channel Context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If media is unreadable (media_unreadable marker) or exceeds its per-type limit (photo 6MB, sticker 2MB, voice/audio 10MB, video/animation 12MB, document 8MB), politely ask the user in their language to re-send or compress it directly in Telegram; never invent media contents you could not read. Keep replies fast, natural, concise, and tailored to their language and interests.'
+    ? `Telegram Channel Context: mobile/desktop, OS-agnostic, Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. If media is unreadable or oversized, say so honestly in the user language; never invent contents. ${TELEGRAM_QUALITY_INSTRUCTION}`
     : '';
   const staticSystem = [
     'Answer the current request directly in the user’s language. Use profile and memory only when relevant, keep facts grounded, and follow the requested format.',
     telegramInstruction,
   ].filter(Boolean).join(' ');
   const systemContent = buildCacheStablePrompt({ staticSystem });
-  const history = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12).flatMap(turn => {
+  const rawTurns = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12);
+  // The current user message is recorded before dispatch; do not feed it twice.
+  if (rawTurns.length && rawTurns[rawTurns.length - 1].role === 'user' && task.includes(String(rawTurns[rawTurns.length - 1].content ?? '').slice(0, 120)) && String(rawTurns[rawTurns.length - 1].content ?? '').length >= 8) rawTurns.pop();
+  const history = rawTurns.flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];
     const content = cleanContextValue(turn.content, 3000);
     return content ? [{ role: turn.role, content }] : [];

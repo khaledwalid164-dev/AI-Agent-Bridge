@@ -132,7 +132,7 @@ test('/both both disabled: zero jobs, both named; empty task usage; non-owner re
   const empty = stubState();
   const sentEmpty = await sendTelegram(empty, { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' }, ownerMsg('/both'), 45);
   assert.equal(empty.dispatched.length, 0);
-  assert.match(sentEmpty.join('\n'), /Usage: \/both <task>/);
+  assert.match(sentEmpty.join('\n'), /Usage: \/both &lt;task&gt;/);
 
   const pub = stubState();
   const sentPub = await sendTelegram(pub, { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1', TELEGRAM_ALLOW_PUBLIC_USERS: '1' },
@@ -266,8 +266,8 @@ test('worker E2E: /both legs queue; mismatch rejected; completions author-tagged
     const instinctDone = await callback({ idempotency_key: 'tg-60:instinct', ok: true, provider: 'instinct', output: 'Instinct verdict with full supporting detail here.' });
     assert.equal(instinctDone.status, 200);
 
-    assert.ok(sent.some(t => t.includes('\n[Muse] Muse verdict')), sent.join('\n---\n'));
-    assert.ok(sent.some(t => t.includes('\n[Instinct] Instinct verdict')), sent.join('\n---\n'));
+    assert.ok(sent.some(t => t.startsWith('[Muse] Muse verdict')), sent.join('\n---\n'));
+    assert.ok(sent.some(t => t.startsWith('[Instinct] Instinct verdict')), sent.join('\n---\n'));
     const done = f.db.prepare('SELECT idempotency_key,status,provider FROM jobs ORDER BY idempotency_key').all();
     assert.deepEqual(done.map(r => [r.idempotency_key, r.status, r.provider]), [
       ['tg-60:instinct', 'succeeded', 'instinct'],

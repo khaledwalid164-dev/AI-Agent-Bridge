@@ -1,0 +1,125 @@
+// Telegram presentation layer: internal status never reaches the user,
+// markdown becomes Telegram HTML, Arabic lines get an RTL mark, and
+// chunking never splits a tag/entity/surrogate pair.
+export const TELEGRAM_QUALITY_INSTRUCTION = [
+  'Answer quality: reply directly and specifically in the user language; if the user writes Arabic, use clear Egyptian Arabic.',
+  'Lead with the answer, then exact evidence (numbers, labels, dates) when present. No generic filler, no invented details, no internal status tags such as [Bridge succeeded], and never mention routing/providers unless asked.',
+  'Use short paragraphs and simple **bold** headings or lists only when they help; formatting is rendered for Telegram.',
+  'Conversation continuity: use the recent turns in this chat as context, resolve follow-ups/pronouns from them, and do not restart or re-ask what was already answered.',
+].join(' ');
+
+export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [
+  'Read the attached media exactly. First extract every visible number, amount, percentage, date, label, title, and status word verbatim (keep currency/units); for dashboards/billing screenshots list each metric with its exact value.',
+  'Then give a short structured summary and the concrete implication/next action. Mark anything cropped, blurred, or unreadable as unreadable — never guess or invent a value.',
+  'Answer in the user language (Egyptian Arabic if Arabic), direct and specific, no generic filler.',
+].join(' ');
+
+const INTERNAL_TAG = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*)\]\s*/i;
+
+export function stripInternalTelegramTags(text) {
+  let out = String(text ?? '').replace(/\r\n?/g, '\n');
+  for (let i = 0; i < 4 && INTERNAL_TAG.test(out); i += 1) out = out.replace(INTERNAL_TAG, '');
+  return out.trim();
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function inlineHtml(line) {
+  // Tokenize code/links first so their contents are never re-formatted.
+  const tokens = [];
+  let s = line.replace(/`([^`\n]+)`/g, (_, c) => { tokens.push(`<code>${escapeHtml(c)}</code>`); return `\u0001${tokens.length - 1}\u0002`; });
+  s = s.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)/g, (_, t, u) => {
+    tokens.push(`<a href="${escapeHtml(u).replace(/"/g, '&quot;')}">${escapeHtml(t)}</a>`);
+    return `\u0001${tokens.length - 1}\u0002`;
+  });
+  s = escapeHtml(s);
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  s = s.replace(/__([^_\n]+)__/g, '<b>$1</b>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+  s = s.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  return s.replace(/\u0001(\d+)\u0002/g, (_, i) => tokens[Number(i)]);
+}
+
+export function markdownToTelegramHtml(text) {
+  const lines = stripInternalTelegramTags(text).split('\n');
+  const out = [];
+  let inFence = false;
+  let fenceBuf = [];
+  const flushFence = () => { out.push(`<pre>${escapeHtml(fenceBuf.join('\n'))}</pre>`); fenceBuf = []; };
+  for (const raw of lines) {
+    if (/^\s*```/.test(raw)) {
+      if (inFence) { flushFence(); inFence = false; } else inFence = true;
+      continue;
+    }
+    if (inFence) { fenceBuf.push(raw); continue; }
+    let line = raw.trimEnd();
+    const heading = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
+    if (heading) line = `**${heading[1]}**`;
+    line = line.replace(/^\s*[-*+]\s+/, '• ');
+    let html = inlineHtml(line);
+    // RTL: mark Arabic-leading lines so embedded Latin/numbers order sanely.
+    if (/^[\s•\d.)-]*[\u0600-\u06FF]/.test(line) && line.trim()) html = `\u200F${html}`;
+    out.push(html);
+  }
+  if (inFence) flushFence();
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function telegramHtmlToPlain(html) {
+  return String(html ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(?:b|i|s|u|code|pre|a)(?:\s[^>]*)?>/gi, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+    .replace(/\u200F/g, '');
+}
+
+// Split rendered HTML on line boundaries; a single over-long line is cut
+// at a space outside any tag/entity. <pre> blocks close/reopen per chunk.
+export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
+  const lines = String(html ?? '').split('\n');
+  const chunks = [];
+  let cur = '';
+  let inPre = false;
+  const push = () => { if (cur) chunks.push(inPre ? `${cur}</pre>` : cur); cur = inPre ? '<pre>' : ''; };
+  for (let line of lines) {
+    while (line.length > maxChars - 16) {
+      let cut = line.lastIndexOf(' ', maxChars - 16);
+      if (cut < maxChars / 3) cut = maxChars - 16;
+      // Never cut inside a tag or entity.
+      const lt = line.lastIndexOf('<', cut); const gt = line.lastIndexOf('>', cut);
+      if (lt > gt) cut = lt;
+      const amp = line.lastIndexOf('&', cut); const semi = line.lastIndexOf(';', cut);
+      if (amp > semi && cut - amp < 10) cut = amp;
+      if (cut > 1 && /[\uD800-\uDBFF]/.test(line[cut - 1])) cut -= 1;
+      const part = line.slice(0, cut);
+      if (cur && cur.length + part.length + 1 > maxChars) push();
+      cur = cur ? `${cur}\n${part}` : part;
+      push();
+      line = line.slice(cut).trimStart();
+      if (chunks.length >= maxChunks - 1) break;
+    }
+    const opens = (line.match(/<pre>/g) || []).length;
+    const closes = (line.match(/<\/pre>/g) || []).length;
+    if (cur && cur.length + line.length + 2 > maxChars) { cur += '\n'; push(); }
+    cur = cur ? `${cur}\n${line}` : line;
+    if (opens > closes) inPre = true;
+    if (closes > opens) inPre = false;
+    if (chunks.length >= maxChunks - 1 && cur.length > maxChars) break;
+  }
+  if (cur && cur !== '<pre>') chunks.push(inPre && !cur.endsWith('</pre>') ? `${cur}</pre>` : cur);
+  const bounded = chunks.slice(0, maxChunks);
+  if (chunks.length > maxChunks) { const last = bounded[maxChunks - 1]; const close = last.includes('<pre>') ? '</pre>' : ''; bounded[maxChunks - 1] = `${last.replace(/<\/pre>$/, '').slice(0, maxChars - 1 - close.length)}…${close}`; }
+  return bounded.length ? bounded : [''];
+}
+
+const KNOWN_AUTHORS = new Set(['Muse', 'Instinct', 'dot', 'ChatGPT', 'Gemini', 'Antigravity', 'Codex']);
+
+export function formatTelegramChunks(text, { author = null, maxChars = 3500, maxChunks = 6 } = {}) {
+  let clean = stripInternalTelegramTags(text) || '(no text output)';
+  if (author && KNOWN_AUTHORS.has(author) && !new RegExp(`^\\[${author}\\]`, 'i').test(clean)) {
+    clean = `[${author}]\n${clean}`;
+  }
+  return splitTelegramHtml(markdownToTelegramHtml(clean), maxChars, maxChunks);
+}
