@@ -2955,6 +2955,8 @@ export async function handleIngress(request, env, ctx = null) {
     let payload;
     try { payload = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
+    const expectedSig = await hmacSha256Hex(env.LINEAR_WEBHOOK_SECRET, raw);
+    if (!timingSafeEqual(expectedSig, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const timestamp = payload.webhookTimestamp;
     const nowSeconds = Math.floor(Date.now() / 1000);
     if ((typeof timestamp !== 'number' && typeof timestamp !== 'string') ||
@@ -2963,8 +2965,6 @@ export async function handleIngress(request, env, ctx = null) {
     const numericTimestamp = Number(timestamp);
     const timestampSeconds = numericTimestamp > 1e12 ? Math.floor(numericTimestamp / 1000) : numericTimestamp;
     if (!Number.isSafeInteger(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > 60) return new Response('Stale webhook', { status: 401 });
-    const expected = await hmacSha256Hex(env.LINEAR_WEBHOOK_SECRET, raw);
-    if (!timingSafeEqual(expected, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const delivery = request.headers.get('linear-delivery');
     if (!delivery || !/^[A-Za-z0-9-]{1,128}$/.test(delivery)) return new Response('Invalid delivery ID', { status: 400 });
     // N145: event-type allowlist (no remove/update-only dispatch).
@@ -2983,6 +2983,12 @@ export async function handleIngress(request, env, ctx = null) {
     if (isLinearBotActor) {
       return Response.json({ ok: true, ignored: true, reason: 'bot_actor' });
     }
+    // Optional owner allowlist: when configured, only canonical
+    // project/team dispatches; unset = signed workspace-wide untrusted.
+    const linProject = payload.data?.projectId || payload.data?.project?.id || payload.data?.issue?.projectId || null;
+    const linTeam = payload.data?.teamId || payload.data?.team?.id || payload.data?.issue?.teamId || null;
+    if (env.LINEAR_PROJECT_ID && linProject !== env.LINEAR_PROJECT_ID) return Response.json({ ok: true, ignored: true, reason: 'project_not_allowlisted' });
+    if (env.LINEAR_TEAM_ID && linTeam !== env.LINEAR_TEAM_ID) return Response.json({ ok: true, ignored: true, reason: 'team_not_allowlisted' });
     const key = `linear:${delivery}`;
     const bodyReplayKey = `linear_body:${await sha256Hex(raw)}`;
     try {

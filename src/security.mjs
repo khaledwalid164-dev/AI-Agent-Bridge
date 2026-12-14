@@ -322,7 +322,7 @@ export function assertPublicUrl(rawUrl) {
   if (url.port && url.port !== '443') throw new Error('SSRF_BLOCKED: only port 443 is allowed');
   if (url.username || url.password) throw new Error('SSRF_BLOCKED: credentials in URL are not allowed');
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.arpa') ||
+  if (!host || (!host.includes('.') && !host.includes(':')) || /\.(svc|corp|home|lan|intranet)$/.test(host) || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.arpa') ||
       /(?:^|\.)(?:nip\.io|sslip\.io|localtest\.me|lvh\.me|xip\.io)$/.test(host)) {
     throw new Error(`SSRF_BLOCKED: private hostname ${host}`);
   }

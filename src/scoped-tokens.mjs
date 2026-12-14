@@ -132,14 +132,12 @@ export function verifyPurposeToken(env, purpose, presented) {
   if (!candidate) return deny('missing_token');
   const resolved = resolvePurposeToken(env, purpose);
   if (!resolved.token) return deny('purpose_unconfigured');
-  if (resolved.source === 'purpose') {
-    // Distinctness is checked against the configured value itself:
-    // if Khaled pasted the same value into two slots, neither surface
-    // may claim scoped separation.
-    const clash = otherConfiguredTokens(env, purpose)
-      .find(other => timingSafeEqual(resolved.token, other.value));
-    if (clash) return deny('purpose_token_not_distinct');
-  }
+  // Distinctness on EVERY source: equal master/shared/purpose values
+  // must fail closed even via master-fallback or legacy-shared.
+  const clash = otherConfiguredTokens(env, purpose)
+    .filter(other => other.envName !== resolved.envName)
+    .find(other => timingSafeEqual(resolved.token, other.value));
+  if (clash) return deny('purpose_token_not_distinct');
   if (!timingSafeEqual(candidate, resolved.token)) return deny('token_mismatch');
   return {
     authorized: true, purpose, source: resolved.source,

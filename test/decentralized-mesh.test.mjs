@@ -60,7 +60,7 @@ test('OpenClaw endpoints authenticate, dispatch idempotently, and parse skill ga
   assert.equal((await chat.json()).object, 'chat.completion');
   const dispatched = [];
   const hookRequest = new Request('https://edge/hooks/agent', { method: 'POST', headers: { authorization: 'Bearer hook', 'Idempotency-Key': 'job-1', 'content-type': 'application/json' }, body: JSON.stringify({ message: 'research this topic' }) });
-  const hook = await handleOpenClawHookAgent(hookRequest, { OPENCLAW_HOOKS_TOKEN: 'hook' }, null, () => ({ dispatchEvent: async (...args) => dispatched.push(args) }));
+  const hook = await handleOpenClawHookAgent(hookRequest, { OPENCLAW_HOOKS_TOKEN: 'hook' }, null, () => ({ dispatchEvent: async (...args) => { dispatched.push(args); return { deduplicated: false, status: 'queued' }; } }));
   assert.equal(hook.status, 202);
   assert.equal(dispatched[0][3].allowRequestSessionKey, false);
   const unauth = await handleOpenClawHookAgent(new Request('https://edge/hooks/agent', { method: 'POST' }), {}, null, null);

@@ -387,7 +387,8 @@ async function postLinearMilestone({ token, payloads, issueId = null, fetchImpl 
   const team = meta.data?.teams?.nodes?.[0];
   if (!team?.id) return { ok: false, error: 'linear_no_team_found' };
   const projects = meta.data?.projects?.nodes || [];
-  const project = projects.find(p => /P-KHA-1|AI-Agent-Bridge/i.test(String(p.name || ''))) || null; // fail closed: never projects[0] fallback (wrong-project posts)
+  const project = projects.find(p => /P-KHA-1/.test(String(p.name || '')) || (String(p.name || '') === 'AI-Agent-Bridge')) || null;
+  if (!project?.id) return { ok: false, error: 'linear_project_not_found' }; // fail closed: no orphan/duplicate posts
 
   const created = await runGql(
     'mutation CreateMilestone($teamId: String!, $title: String!, $description: String!, $projectId: String) { issueCreate(input: { teamId: $teamId, title: $title, description: $description, projectId: $projectId }) { success issue { id identifier url } } }',

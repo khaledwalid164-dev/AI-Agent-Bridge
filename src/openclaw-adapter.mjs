@@ -20,6 +20,7 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   let body;
   try { body = JSON.parse(raw || '{}'); } catch { return json({ error: { message: 'Invalid JSON', type: 'invalid_request_error' } }, 400); }
   if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.length > 50 || body.messages.some(m => !m || !['system', 'developer', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || m.content.length > 8000)) return json({ error: { message: 'messages must be <=50 system/developer/user/assistant role/content objects (<=8000 chars each)', type: 'invalid_request_error' } }, 400);
+  if (body.stream === true || body.tools !== undefined) return json({ error: { message: 'stream/tools not supported', type: 'invalid_request_error' } }, 400);
   if (body.mode !== undefined && !['solo','router','council','builder-reviewer','parallel-research','autonomous-pipeline'].includes(body.mode)) return json({ error: { message: 'invalid mode', type: 'invalid_request_error' } }, 400);
   const task = body.messages.map(m => `${m.role}: ${m.content}`).join('\n');
   const route = classifyTaskRoute(task);
@@ -30,12 +31,14 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
     if (!env.AI?.run) return json({ error: { message: redactSensitiveText(error?.message || 'No provider available', envSecrets(env), 300), type: 'server_error' } }, 503);
     try {
       const ai = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages: body.messages, max_tokens: 1024 });
-      result = { output: String(ai?.response || ai?.result?.response || ''), provider: 'workers-ai' };
+      if (ai?.success === false || ai?.errors?.length) throw new Error('Workers AI returned error envelope');
+      result = { output: String(ai?.response || ai?.result?.response || ''), provider: 'workers-ai', model: '@cf/meta/llama-3.1-8b-instruct' };
     } catch (fallbackError) { return json({ error: { message: redactSensitiveText(fallbackError?.message || 'Workers AI failed', envSecrets(env), 300), type: 'server_error' } }, 503); }
   }
+  if (!result || !String(result.output || '').trim()) return json({ error: { message: 'Provider returned empty completion', type: 'server_error' } }, 503);
+  const strictInt = v => Number.isSafeInteger(v) && v >= 0;
   const hasRealUsage = result?.usage && typeof result.usage === 'object'
-    && Number.isFinite(Number(result.usage.prompt_tokens))
-    && Number.isFinite(Number(result.usage.completion_tokens));
+    && strictInt(result.usage.prompt_tokens) && strictInt(result.usage.completion_tokens);
   const usage = hasRealUsage
     ? {
         prompt_tokens: Number(result.usage.prompt_tokens),
@@ -45,7 +48,7 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
           : Number(result.usage.prompt_tokens) + Number(result.usage.completion_tokens),
       }
     : undefined;
-  const completion = { id: `chatcmpl-${crypto.randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: body.model || result.model || result.provider || 'mesh', choices: [{ index: 0, message: { role: 'assistant', content: String(result.output || '') }, finish_reason: 'stop' }], ...(usage ? { usage } : {}) };
+  const completion = { id: `chatcmpl-${crypto.randomUUID()}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: result.model || result.provider || 'mesh', choices: [{ index: 0, message: { role: 'assistant', content: String(result.output || '') }, finish_reason: 'stop' }], ...(usage ? { usage } : {}) };
   return json(completion);
 }
 
@@ -69,6 +72,7 @@ export async function handleOpenClawHookAgent(request, env = {}, ctx = null, sta
     if (result?.blocked || result?.status === 'blocked') return json({ error: 'blocked', idempotency_key: idempotencyKey }, 403);
     if (result?.queue_full || result?.status === 'queue_full') return json({ error: 'queue_full', idempotency_key: idempotencyKey }, 429);
     if (result?.conflict || result?.status === 'conflict') return json({ error: 'conflict', idempotency_key: idempotencyKey }, 409);
+    if (!result || result.error || !(result.ok === true || result.accepted === true || result.job_id || result.id || typeof result.deduplicated === 'boolean' || ['queued','running','succeeded','blocked','dead_letter'].includes(String(result.status || '')))) return json({ error: 'dispatch_failed', idempotency_key: idempotencyKey }, 503);
     if (typeof scheduleCloudExecutionIfEligible === 'function') {
       const pending = scheduleCloudExecutionIfEligible({ env, ctx, state: () => accessor, key: `openclaw:${idempotencyKey}`, decision: { mode, task, target_agent: 'llm-mesh', fallback: true }, dispatchResult: result });
       if (ctx?.waitUntil) ctx.waitUntil(Promise.resolve(pending));

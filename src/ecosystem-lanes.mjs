@@ -50,7 +50,7 @@ export const INGRESS_LANES = Object.freeze([
   Object.freeze({ channel: 'telegram', proof: PROOF.CODE, gate: 'owner-allowlist', note: '19.5MiB direct + queue to 100MiB' }),
   Object.freeze({ channel: 'slack', proof: PROOF.PROVEN, gate: 'signed-webhook', note: '[Muse → Instinct] signatures' }),
   Object.freeze({ channel: 'notion', proof: PROOF.CODE, gate: 'webhook-resume-HOLD', note: 'dot hub comments proven; webhook paused' }),
-  Object.freeze({ channel: 'linear', proof: PROOF.CODE, gate: 'fail-closed', note: 'canonical P-KHA-1 only' }),
+  Object.freeze({ channel: 'linear', proof: PROOF.CODE, gate: 'fail-closed', note: 'signed webhook; LINEAR_PROJECT_ID/LINEAR_TEAM_ID allowlist when configured, else workspace-wide untrusted-downgraded' }),
   Object.freeze({ channel: 'github', proof: PROOF.PROVEN, gate: 'branch-protection-pending-readback', note: 'Issue #162 + aggregate ci on main' }),
 ]);
 

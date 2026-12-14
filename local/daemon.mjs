@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { readDaemonSecret, resolveDaemonCredentials } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
+import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 
 const windowsWorkspaceRoot = 'E:\\AI-Workspace';
@@ -336,7 +337,9 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
         const refusalMatch = strippedOutput.length <= 400 && /^\s*i(?:'m| am)\s+sorry,?\s+i\s+(?:can't|cannot|could not|couldn't)\s+(?:complete|fulfill|perform)/i.test(strippedOutput);
         const verdictRejected = /\b(?:VERDICT|STATUS)\s*:\s*REJECTED\b/i.test(strippedOutput);
         const inlineExit = /"exit_code"\s*:\s*(?!0\b)-?\d+\b/i.test(strippedOutput);
+        const sharedClassifier = detectFalseSuccessOutput(strippedOutput);
         const failure = providerEnvelopeFailure(verdict)
+          || (sharedClassifier.invalid ? `False-success classifier: ${sharedClassifier.reason}` : null)
           || matchedIndicatorLine
           || (refusalMatch ? 'Model refused task execution' : null)
           || (verdictRejected ? 'Provider output reported VERDICT/STATUS: REJECTED' : null)

@@ -2,7 +2,7 @@
 
 Precedence: task-specific skill > general skill > AGENTS.md defaults. Conflicting always/never directives in the same scope must be resolved here before use.
 
-Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security audit; differential-review = diff-scoped review; mcp-server-review = MCP server surface only. workers-best-practices = Worker code patterns; wrangler = CLI/config/deploy commands (owner-only deploy). cantera/coolprop-db/pycalphad = respective thermo backend only; literature-review must not require new paid/API keys ($0 rule wins).
+Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security audit; differential-review = diff-scoped review; mcp-server-review = MCP server surface only. workers-best-practices = Worker code patterns; wrangler = CLI/config/deploy commands (owner-only deploy). cantera/coolprop-db/pycalphad = respective thermo backend only; literature-review must not require new paid/API keys ($0 rule wins). Project rules > skill defaults: report-file only when owner asked (differential-review vs security guidance); caveman never overrides bridge sync/reporting; database-lookup never inspects .env/secrets (vault names only); design-doc never uploads externally without owner order; wrangler deploy/secret-put owner-only hard stop; no external network/installs when $0/no-download rule applies.
 
 - ai-agent-bridge-live — .agents/skills/ai-agent-bridge-live/SKILL.md
 - cantera — .agents/skills/cantera/SKILL.md
@@ -19,7 +19,7 @@ Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security
 - workers-best-practices — .agents/skills/workers-best-practices/SKILL.md
 - wrangler — .agents/skills/wrangler/SKILL.md
 
-## Size budget (measured 2026-12-14, enforced by test/skills-budget.test.mjs)
+## Size budget (measured 2026-12-14, enforced by test/code-wave-0847.test.mjs)
 
 | Skill | Files | Bytes |
 |---|---:|---:|

@@ -80,7 +80,7 @@ test('OpenClaw research hook uses valid mode and exposes blocked and queue-full 
 });
 
 test('OpenClaw timing-safe auth trims configured token', async () => {
-  const response = await handleOpenClawHookAgent(new Request('https://edge/hooks/agent', { method: 'POST', headers: { authorization: 'Bearer hook', 'idempotency-key': 'k', 'content-type': 'application/json' }, body: JSON.stringify({ task: 'hello' }) }), { OPENCLAW_HOOKS_TOKEN: ' hook ' }, null, () => ({ dispatchEvent: async () => ({}) }));
+  const response = await handleOpenClawHookAgent(new Request('https://edge/hooks/agent', { method: 'POST', headers: { authorization: 'Bearer hook', 'idempotency-key': 'k', 'content-type': 'application/json' }, body: JSON.stringify({ task: 'hello' }) }), { OPENCLAW_HOOKS_TOKEN: ' hook ' }, null, () => ({ dispatchEvent: async () => ({ deduplicated: false, status: 'queued' }) }));
   assert.equal(response.status, 202);
 });
 

@@ -147,8 +147,13 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       const meter = this;
       const wrapped = function meteredExec(sql, ...params) {
         const scope = scopeContext.getStore() ?? 'unscoped';
-        const cursor = exec(sql, ...params);
-        return wrapCursor(cursor, scope, sqlLabel(sql));
+        try {
+          const cursor = exec(sql, ...params);
+          return wrapCursor(cursor, scope, sqlLabel(sql));
+        } catch (err) {
+          record(scope, sqlLabel(sql), 0, 0); // failed exec still a query
+          throw err;
+        }
       };
       wrapped.__quotaMeter = meter;
       return wrapped;

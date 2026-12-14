@@ -571,7 +571,16 @@ export async function invokeOpenAiMeshProvider(providerId, {
       try { data = rawText ? JSON.parse(rawText) : null; } catch {}
 
       if (res.ok) {
-        const content = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+        // Root fix: HTTP 200 is not success. Reject error/truncation/
+        // refusal envelopes before content, else health is poisoned.
+        const choice = data?.choices?.[0] ?? {};
+        const envelopeError = data?.success === false || (data?.error && (typeof data.error !== 'object' || Object.keys(data.error).length))
+          || choice?.message?.refusal || (choice?.finish_reason && choice.finish_reason !== 'stop');
+        if (envelopeError) {
+          lastError = createMeshError(`${providerId} (${selectedModel}) returned error/truncated/refusal envelope (finish_reason=${choice?.finish_reason ?? 'n/a'})`, { provider: providerId, httpStatus: res.status, isProviderFault: true });
+          break;
+        }
+        const content = choice?.message?.content ?? choice?.text ?? '';
         const output = typeof content === 'string'
           ? content.trim()
           : Array.isArray(content)
@@ -587,7 +596,9 @@ export async function invokeOpenAiMeshProvider(providerId, {
         }
         return {
           provider: providerId,
-          model: selectedModel,
+          model: typeof data?.model === 'string' && data.model ? data.model : selectedModel,
+          requested_model: selectedModel,
+          ...(data?.usage && typeof data.usage === 'object' ? { usage: data.usage } : {}),
           executionPlane: 'cloudflare-edge',
           output,
           latencyMs: Date.now() - startedAt,

@@ -513,17 +513,17 @@ async function parseOAuthBody(request) {
     parsed = JSON.parse(raw || '{}');
   }
   const auth = request.headers.get('authorization') || '';
-  if (!parsed.client_id && auth.toLowerCase().startsWith('basic ')) {
+  if (auth.toLowerCase().startsWith('basic ')) {
     try {
       const decodedBytes = Uint8Array.from(atob(auth.slice(6).trim()), c => c.charCodeAt(0));
       const decoded = new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes);
       const colonIdx = decoded.indexOf(':');
       if (colonIdx > 0) {
         // N138: Basic secret cannot be verified — reject rather than ignore.
-        if (decoded.slice(colonIdx + 1)) throw new Error('client_secret_basic unsupported');
-        parsed.client_id = decodeURIComponent(decoded.slice(0, colonIdx));
+        if (decoded.slice(colonIdx + 1)) throw Object.assign(new Error('client_secret_basic unsupported'), { code: 'client_secret_basic_unsupported' });
+        if (!parsed.client_id) parsed.client_id = decodeURIComponent(decoded.slice(0, colonIdx));
       }
-    } catch {}
+    } catch (err) { if (err?.code === 'client_secret_basic_unsupported') throw err; }
   }
   return parsed;
 }

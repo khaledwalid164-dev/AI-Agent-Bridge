@@ -300,7 +300,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
   messages ??= await buildEnrichedCloudMessages(job, { env });
   const isHeavy = Boolean(job?.media) || route?.taskClass === 'research' || String(job?.mode || '').toLowerCase() === 'research';
   const councilTimeoutMs = Math.min(12000, isHeavy ? 12000 : 7000);
-  const advisorMessages = [{ role: 'system', content: 'Cloud Council core model. Produce an accurate answer. Muse advisor role: add creative, proactive strategic insight. Instinct advisor role: preserve continuity, actionable next steps, and relevant cross-app context. Integrate both perspectives when available.' }, ...messages];
+  const advisorMessages = [{ role: 'system', content: 'Cloud Council core model (simulated perspectives only, not the real Muse/Instinct agents). Produce an accurate answer. Muse advisor role: add creative, proactive strategic insight. Instinct advisor role: preserve continuity, actionable next steps, and relevant cross-app context. Integrate both perspectives when available.' }, ...messages];
   const calls = providers.map(async provider => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error('Council provider timed out')), councilTimeoutMs);
@@ -318,7 +318,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     } finally { clearTimeout(timeout); signal?.removeEventListener('abort', relayAbort); }
   });
   const settled = await Promise.allSettled(calls);
-  const successes = settled.filter(item => item.status === 'fulfilled' && item.value?.output);
+  const successes = settled.filter(item => item.status === 'fulfilled' && item.value?.output && !detectFalseSuccessOutput(item.value.output).invalid);
   if (!successes.length) return null;
   const drafts = successes.map(item => item.value);
   if (drafts.length === 1) return drafts[0];
@@ -346,16 +346,18 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     const synthesizer = uniqueDrafts.find(draft => draft.provider === 'gemini');
     if (synthesizer && env.GEMINI_API_KEY) {
       const result = await withTimeout(controllerSignal => executeAntigravityCloud({ prompt: synthesisTask, mode: 'council', env, fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal: controllerSignal }) }), councilTimeoutMs);
+      if (detectFalseSuccessOutput(result.output).invalid) throw new Error('council synthesis false-success');
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
     if (env.AI) {
       const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), councilTimeoutMs);
+      if (detectFalseSuccessOutput(result.output).invalid) throw new Error('council synthesis false-success');
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
   } catch (err) {
     console.warn('Cloud council synthesis failed; returning primary draft:', sanitizeText(err?.message ?? err, [env.GEMINI_API_KEY]));
   }
-  return { ...uniqueDrafts[0], contributors: uniqueDrafts.map(draft => draft.provider) };
+  return { ...uniqueDrafts[0], contributors: [uniqueDrafts[0].provider], partial: 'synthesis_failed_single_draft' };
 }
 
 export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null }) {

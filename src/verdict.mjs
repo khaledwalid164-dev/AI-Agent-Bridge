@@ -160,13 +160,23 @@ export function parseStructuredVerdict(output) {
   }
 
   let lastIssues = ['unparseable'];
+  const valid = [];
   for (const candidate of candidates) {
     let parsed;
     try { parsed = JSON.parse(candidate); } catch { continue; }
     if (!isPlainObject(parsed) || !('verdict_version' in parsed)) continue;
     const { ok, issues } = validateStructuredVerdict(parsed);
-    if (ok) return { kind: 'structured', verdict: parsed };
-    lastIssues = issues;
+    if (ok) valid.push(parsed); else lastIssues = issues;
+  }
+  // Authority requires exactly one distinct verdict; quoted/example/
+  // replayed second verdicts must not launder non-execution.
+  const distinct = [...new Map(valid.map(v => [JSON.stringify([v.job_id ?? null, v.agent ?? null, v.status]), v])).values()];
+  if (distinct.length > 1) return { kind: 'malformed', issues: ['multiple_structured_verdicts'] };
+  if (distinct.length === 1) {
+    if (/\b(example|template|sample|quoted)\b[^\n]{0,80}$/im.test(text.slice(0, Math.max(0, firstMarkerIdx - 200)))) {
+      return { kind: 'malformed', issues: ['example_verdict_not_authoritative'] };
+    }
+    return { kind: 'structured', verdict: distinct[0] };
   }
   return { kind: 'malformed', issues: lastIssues };
 }

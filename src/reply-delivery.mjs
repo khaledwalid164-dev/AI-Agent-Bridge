@@ -299,6 +299,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       if (ok && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, body.media_reply.caption ?? resultSummary);
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
+        if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const chunks = splitTelegramReply(`[Bridge ${statusTag}]\n${safeSummary}`);

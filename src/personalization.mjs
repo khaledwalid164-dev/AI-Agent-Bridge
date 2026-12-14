@@ -119,7 +119,7 @@ export function generateTailoredRecommendations({ user, preferences, interests, 
     if (recentTopics.has(topic)) continue;
     recentTopics.add(topic);
     recs.push({
-      id: `rec-${topic}-${now}`,
+      id: `rec-${String(prefs.channel || user?.channel || 'telegram').replace(/[^a-z0-9_-]/gi,'_')}-${String(prefs.user_id || user?.user_id || 'anon').replace(/[^a-z0-9_-]/gi,'_')}-${topic.replace(/[^\p{L}\p{N}_-]/gu,'_')}-${now}`,
       channel: prefs.preferred_channel || prefs.channel || user?.channel || 'telegram',
       user_id: prefs.user_id || user?.user_id || '',
       topic: it.topic,
