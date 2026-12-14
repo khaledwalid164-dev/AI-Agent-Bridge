@@ -74,4 +74,22 @@ test('CLAIMS sweep: current wave counts pinned, stale 811/800 gone', () => {
   assert.match(claims, /878\/867\/0\/11/);
   assert.match(claims, /40b3e00[^\n]*825\/814\/0\/11/);
   assert.doesNotMatch(claims, /811 tests, 800 pass/);
+  // Docs-honesty pin (2026-12-14): current main wave must be cited with its
+  // exact SHA + suite + CI run IDs in all three owner-facing docs, and no doc
+  // may present an older wave as current. Historical mentions stay labelled.
+  for (const p of ['docs/CLAIMS.md', 'docs/roadmap-to-100.md', 'docs/khaled-actions.md']) {
+    const doc = read(p);
+    assert.match(doc, /31f4f3a/, p);
+    assert.match(doc, /1023\/1012\/0\/11/, p);
+    assert.match(doc, /49180001146/, p);
+    assert.match(doc, /49180001083/, p);
+    assert.match(doc, /49180001104/, p);
+    assert.doesNotMatch(doc, /Current `main` is `8902faa`/, p);
+    assert.doesNotMatch(doc, /Suite at `main` `7ef2112`/, p);
+    assert.doesNotMatch(doc, /suite 998\/987\/0\/11 at 8902faa \(tests/, p);
+  }
+  // Production honesty must survive every docs refresh.
+  assert.match(claims, /014b835/);
+  assert.match(read('docs/khaled-actions.md'), /DOT-3 UNVERIFIED/);
+  assert.match(read('docs/khaled-actions.md'), /Notion Resume HOLD/);
 });
