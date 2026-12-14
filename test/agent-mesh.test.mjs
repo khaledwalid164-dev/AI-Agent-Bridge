@@ -199,3 +199,21 @@ test('migration 0010 creates mesh tables with dedup + claim uniqueness', () => {
   db.prepare("INSERT INTO agent_mesh_peers(peer_id,vector_json,digest_root,updated_at_ms) VALUES ('dot','{}','root',1)").run();
   db.close();
 });
+
+test('interconnect hardening: cross-author supersede hides nothing; NaN lease rejected', async () => {
+  const { resolveMeshDisplay } = await import('../src/mesh-protocol.mjs');
+  const { ClaimTable } = await import('../src/agent-mesh.mjs');
+  const envs = [
+    { id: 'a', author: 'muse', type: 'NOTE', lamport: 1 },
+    { id: 'b', author: 'instinct', type: 'NOTE', lamport: 2, supersedes: 'a' },
+    { id: 'c', author: 'muse', type: 'NOTE', lamport: 3, supersedes: 'c' },
+  ];
+  assert.deepEqual(resolveMeshDisplay(envs).map((e) => e.id), ['a', 'b', 'c']);
+  const same = [...envs, { id: 'd', author: 'muse', type: 'NOTE', lamport: 4, supersedes: 'a' }];
+  assert.ok(!resolveMeshDisplay(same).some((e) => e.id === 'a'));
+  const t = new ClaimTable();
+  assert.equal(t.claim('t1', 'muse', { leaseMs: NaN }).ok, false);
+  assert.equal(t.claim('t1', 'muse', { leaseMs: 10 ** 9 }).ok, false);
+  assert.equal(t.claim('t1', 'muse', { leaseMs: 60_000 }).ok, true);
+  assert.equal(t.claim('t1', 'instinct', { leaseMs: 60_000 }).ok, false);
+});

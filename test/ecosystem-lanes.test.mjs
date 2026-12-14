@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ECOSYSTEM_LANES, MESH_PROVIDER_LANES, INGRESS_LANES, laneFor, activationPlan, claimLane, PROOF } from '../src/ecosystem-lanes.mjs';
+import { ECOSYSTEM_LANES, MESH_PROVIDER_LANES, INGRESS_LANES, laneFor, activationPlan, claimLane, PROOF, reachabilityMatrix, allToAllSummary, expandingCircle } from '../src/ecosystem-lanes.mjs';
 import { VALID_TARGET_AGENTS } from '../src/cloud-executor.mjs';
 
 test('existing entities only: no Manus/Anthropic-future lanes', () => {
@@ -42,4 +42,32 @@ test('claim conflict: first wins, attribution from lane', () => {
   assert.equal(claimLane(claims, 't2', 'manus').ok, false);
   assert.equal(laneFor('copilot').dispatch_target, false);
   assert.ok(INGRESS_LANES.some((i) => i.channel === 'notion' && /HOLD/.test(i.gate)));
+});
+
+test('all-to-all matrix: complete, honest, no fallback, external never target', () => {
+  const rows = reachabilityMatrix({});
+  assert.equal(rows.length, ECOSYSTEM_LANES.length * (ECOSYSTEM_LANES.length - 1));
+  assert.ok(rows.every((r) => r.fallback === false && r.from !== r.to));
+  // gates off: nothing claimed direct-live
+  assert.equal(rows.filter((r) => r.status === 'direct-live').length, 0);
+  assert.ok(rows.filter((r) => r.to === 'copilot').every((r) => r.status === 'external-research-only'));
+  assert.ok(rows.filter((r) => r.to === 'dsh' && laneFor(r.from).dispatch_target).every((r) => r.status === 'blocked-unproven'));
+  const s = allToAllSummary({});
+  assert.equal(s.ordered_pairs, rows.length);
+  assert.equal(s.fully_live, false);
+  // both proven+gate-on => direct-live; CODE side never live by env
+  const env = { GEMINI_ENABLED: '1', WORKERS_AI_ENABLED: '1', INSTINCT_ENABLED: '1' };
+  const m = reachabilityMatrix(env);
+  assert.equal(m.find((r) => r.from === 'gemini' && r.to === 'workers-ai').status, 'direct-live');
+  assert.notEqual(m.find((r) => r.from === 'gemini' && r.to === 'instinct').status, 'direct-live');
+});
+
+test('expanding circle: proven first, recruiter named, proposals never live-claim', () => {
+  const next = expandingCircle(['muse', 'gemini'], {});
+  assert.ok(!next.some((n) => n.entity === 'muse' || n.entity === 'gemini'));
+  assert.ok(!next.some((n) => n.entity === 'copilot'));
+  assert.equal(next[0].proof, PROOF.PROVEN);
+  assert.equal(next.at(-1).proof, PROOF.UNPROVEN);
+  assert.ok(next.every((n) => n.recruit_via === 'muse' && n.fallback === false && n.live_now === false));
+  assert.ok(next.every((n) => typeof n.proof_required === 'string' && n.proof_required.length > 10));
 });

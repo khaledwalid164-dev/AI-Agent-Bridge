@@ -74,6 +74,70 @@ export function activationPlan(env = {}) {
   });
 }
 
+// All-to-all reachability (Khaled 2026-12-14: decentralized, every
+// entity reaches every entity and helps it). Pure planner, honest by
+// construction: a pair is 'direct-live' only when BOTH lanes are live
+// under activationPlan (exact-'1' gate + PROVEN); CODE pairs are
+// 'direct-code-pending-proof' (never claimed live); any UNPROVEN side
+// is 'blocked-unproven'; external lanes are research-only, never
+// dispatch targets. No pair ever falls back to a substitute agent.
+export function reachabilityMatrix(env = {}) {
+  const live = new Map(activationPlan(env).map((r) => [r.entity, r.live]));
+  const rows = [];
+  for (const from of ECOSYSTEM_LANES) {
+    for (const to of ECOSYSTEM_LANES) {
+      if (from.entity === to.entity) continue;
+      let status;
+      if (!from.dispatch_target || !to.dispatch_target) status = 'external-research-only';
+      else if (live.get(from.entity) && live.get(to.entity)) status = 'direct-live';
+      else if (from.proof === PROOF.UNPROVEN || to.proof === PROOF.UNPROVEN) status = 'blocked-unproven';
+      else status = 'direct-code-pending-proof';
+      rows.push(Object.freeze({
+        from: from.entity, to: to.entity, status, fallback: false,
+        channel: status === 'direct-live' ? 'bridge-handoff' : to.channel,
+        intermediary_policy: 'fallback-only-when-direct-unavailable-and-exhausted',
+      }));
+    }
+  }
+  return Object.freeze(rows);
+}
+
+export function allToAllSummary(env = {}) {
+  const rows = reachabilityMatrix(env);
+  const counts = {};
+  for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1;
+  return Object.freeze({
+    entities: ECOSYSTEM_LANES.length,
+    ordered_pairs: rows.length,
+    counts: Object.freeze(counts),
+    fully_live: rows.every((r) => r.status === 'direct-live' || r.status === 'external-research-only'),
+  });
+}
+
+// Expanding circle: given entities already reached live, propose the
+// next entities to recruit — PROVEN first, then CODE, UNPROVEN last —
+// each with a reached recruiter and the exact proof still required.
+// Proposals only: nothing here marks an entity reached or live.
+export function expandingCircle(reached = [], env = {}) {
+  const reachedSet = new Set(reached);
+  const live = new Map(activationPlan(env).map((r) => [r.entity, r.live]));
+  const rank = { [PROOF.PROVEN]: 0, [PROOF.CODE]: 1, [PROOF.UNPROVEN]: 2 };
+  return Object.freeze(ECOSYSTEM_LANES
+    .filter((l) => l.dispatch_target && !reachedSet.has(l.entity))
+    .sort((a, b) => rank[a.proof] - rank[b.proof] || a.entity.localeCompare(b.entity))
+    .map((l) => Object.freeze({
+      entity: l.entity, proof: l.proof, gate_env: l.gate_env,
+      recruit_via: [...reachedSet].find((e) => laneFor(e)?.dispatch_target) ?? null,
+      live_now: live.get(l.entity) === true,
+      proof_required: l.proof === PROOF.PROVEN
+        ? `exact-1 ${l.gate_env} + signed round-trip as itself`
+        : l.proof === PROOF.CODE
+          ? 'deploy+canary signed round-trip, then reviewed proof flip'
+          : 'live proof path must be built first; never env alone',
+      fallback: false,
+    })));
+}
+
 // Claim/conflict: first claim wins, same task never double-claimed,
 // attribution is the claiming lane — body text cannot re-attribute.
 export function claimLane(claims, taskId, entity) {

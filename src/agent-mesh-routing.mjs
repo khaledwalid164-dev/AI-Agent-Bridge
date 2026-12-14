@@ -27,7 +27,7 @@ export const INTERMEDIARY_CHANNELS = Object.freeze(['github', 'slack', 'notion',
 // addresses an agent, it never re-targets to a model.
 export const MESH_AGENTS = Object.freeze([
   'muse', 'instinct', 'dot', 'chatgpt', 'codex', 'claude', 'claude-code',
-  'antigravity', 'goose', 'dsh',
+  'antigravity-cloud', 'goose', 'dsh',
 ]);
 
 // Why a direct leg counts as exhausted. Closed allowlist so a vague
@@ -39,6 +39,13 @@ export const DIRECT_EXHAUSTED_REASONS = Object.freeze([
   'direct_handoff_blocked',
   'direct_attempts_exhausted',
 ]);
+
+// Registry name is antigravity-cloud; 'antigravity' is an alias only.
+const AGENT_ALIASES = Object.freeze({ antigravity: 'antigravity-cloud' });
+export function normalizeMeshAgent(name) {
+  const n = typeof name === 'string' ? name.trim().toLowerCase() : '';
+  return AGENT_ALIASES[n] ?? n;
+}
 
 function gateOn(env, name) {
   return Boolean(env) && typeof env === 'object' && env[name] === '1';
@@ -83,8 +90,8 @@ function blocked(from, to, reason) {
 // fallback must be exactly false — anything else is rejected so no
 // substitute can ever answer for `to`.
 export function planAgentMeshRoute({ from, to, env, direct, intermediaries, fallback } = {}) {
-  const src = typeof from === 'string' ? from.trim().toLowerCase() : '';
-  const dst = typeof to === 'string' ? to.trim().toLowerCase() : '';
+  const src = normalizeMeshAgent(from);
+  const dst = normalizeMeshAgent(to);
   if (!MESH_AGENTS.includes(src)) return blocked(src || null, dst || null, 'unknown_source_agent');
   if (!MESH_AGENTS.includes(dst)) return blocked(src, dst || null, 'unknown_target_agent');
   if (src === dst) return blocked(src, dst, 'self_route_not_a_mesh_handoff');
@@ -116,14 +123,13 @@ export function planAgentMeshRoute({ from, to, env, direct, intermediaries, fall
   }
   const candidates = Array.isArray(intermediaries) ? intermediaries : [];
   const seen = new Set();
+  let sawUnproven = false;
   for (const candidate of candidates) {
     const channel = typeof candidate?.channel === 'string' ? candidate.channel.trim().toLowerCase() : '';
     if (!INTERMEDIARY_CHANNELS.includes(channel) || seen.has(channel)) continue;
     seen.add(channel);
     if (candidate.available !== true) continue;
-    if (candidate.proven !== true) {
-      return { ...blocked(src, dst, 'intermediary_available_but_unproven'), intermediary_considered: true, direct_exhausted_reason: d.exhausted_reason };
-    }
+    if (candidate.proven !== true) { sawUnproven = true; continue; } // later proven may win
     return {
       ok: true, proof: 'UNPROVEN', route: 'intermediary_fallback', channel,
       from: src, to: dst, target_agent: dst, fallback: false,
@@ -131,14 +137,14 @@ export function planAgentMeshRoute({ from, to, env, direct, intermediaries, fall
       intermediary_considered: true, direct_exhausted_reason: d.exhausted_reason,
     };
   }
-  return { ...blocked(src, dst, 'no_proven_intermediary_available'), intermediary_considered: true, direct_exhausted_reason: d.exhausted_reason };
+  return { ...blocked(src, dst, sawUnproven ? 'intermediary_available_but_unproven' : 'no_proven_intermediary_available'), intermediary_considered: true, direct_exhausted_reason: d.exhausted_reason };
 }
 
 // Completion honesty: only the target agent itself may complete a mesh
 // route, on either leg. Any other provider is impersonation, rejected.
 export function validateMeshCompletion({ to, provider } = {}) {
-  const dst = typeof to === 'string' ? to.trim().toLowerCase() : '';
-  const who = typeof provider === 'string' ? provider.trim().toLowerCase() : '';
+  const dst = normalizeMeshAgent(to);
+  const who = normalizeMeshAgent(provider);
   if (!MESH_AGENTS.includes(dst)) return { ok: false, reason: 'unknown_target_agent' };
   if (who !== dst) return { ok: false, reason: 'provider_must_equal_target_agent_no_impersonation' };
   return { ok: true, reason: 'completed_by_target_agent_itself' };

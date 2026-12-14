@@ -141,3 +141,12 @@ test('bridge_status exposes mesh status; planner sends nothing itself', () => {
   assert.doesNotMatch(src, /\bfetch\s*\(/);
   assert.doesNotMatch(src, /chat\.postMessage|api\.notion|api\.github|linear\.app/);
 });
+
+test('roster uses registry name antigravity-cloud, alias normalized', async () => {
+  const { MESH_AGENTS, normalizeMeshAgent, validateMeshCompletion } = await import('../src/agent-mesh-routing.mjs');
+  assert.ok(MESH_AGENTS.includes('antigravity-cloud'));
+  assert.ok(!MESH_AGENTS.includes('antigravity'));
+  assert.equal(normalizeMeshAgent(' Antigravity '), 'antigravity-cloud');
+  assert.equal(validateMeshCompletion({ to: 'antigravity', provider: 'antigravity-cloud' }).ok, true);
+  assert.equal(validateMeshCompletion({ to: 'antigravity-cloud', provider: 'gemini' }).ok, false);
+});

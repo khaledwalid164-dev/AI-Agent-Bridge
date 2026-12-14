@@ -24,3 +24,13 @@ minutes (runner/daemon), minutes-hours (conversational hubs),
 laptop-on (Codex Computer). $0: free tiers/existing subscriptions only;
 unknown-cost providers stay excluded until Khaled opts in by name.
 Production remains `014b835`; nothing here is deployed by this wave.
+
+All-to-all (2026-12-14): `reachabilityMatrix(env)` enumerates every
+ordered entity pair honestly — `direct-live` only when both lanes are
+gate-on+PROVEN, `direct-code-pending-proof` for CODE pairs,
+`blocked-unproven` for UNPROVEN, `external-research-only` for
+non-targets; intermediaries remain fallback-only-when-direct-exhausted,
+never a substitute (`fallback:false` on every pair).
+`expandingCircle(reached, env)` proposes next recruits PROVEN-first
+with a named recruiter and exact proof required; proposals never mark
+an entity reached or live. `allToAllSummary(env)` counts pair statuses.

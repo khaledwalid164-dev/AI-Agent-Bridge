@@ -246,6 +246,9 @@ export class DedupStore {
 export class ClaimTable {
   constructor() { this.claims = new Map(); }
   claim(taskId, agent, { nowMs = Date.now(), leaseMs = 120_000, hlc = null } = {}) {
+    if (!Number.isFinite(nowMs) || !Number.isFinite(leaseMs) || leaseMs < 1 || leaseMs > 300_000) {
+      return { ok: false, reason: 'invalid_lease' };
+    }
     const current = this.claims.get(taskId);
     if (current && current.expires_at_ms > nowMs && current.agent !== agent) {
       return { ok: false, reason: 'already_claimed', holder: current.agent, expires_at_ms: current.expires_at_ms };

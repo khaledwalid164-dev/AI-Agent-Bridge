@@ -160,7 +160,11 @@ export function resolveMeshDisplay(envelopes) {
   const byId = new Map(envelopes.map(e => [e.id, e]));
   const superseded = new Set();
   for (const e of envelopes) {
-    if (e.supersedes && byId.has(e.supersedes) && byId.get(e.supersedes).type !== 'DISSENT') {
+    // Only the same author may supersede; cross-author/self pointers
+    // hide nothing (no censorship, no cycle wipe).
+    if (e.supersedes && e.supersedes !== e.id && byId.has(e.supersedes)
+      && byId.get(e.supersedes).author === e.author
+      && byId.get(e.supersedes).type !== 'DISSENT') {
       superseded.add(e.supersedes);
     }
   }
