@@ -7,8 +7,8 @@
 //
 // Source shrink (root0919-b): the SQL below is GENERATED from compact
 // pattern tables, but the generated string is byte-identical to the
-// previous hand-written literal (sha256 ff88d8a1cdba00593f0b87ac66e41fba0ed2ba9060f931cc34555714013dc189,
-// length 143120 (expand-2225 parity clauses added); pinned by test/root0919-b-trigger-helpers.test.mjs).
+// previous hand-written literal (sha256 ed53b623f5167f0269be5c5e6a4f1833798faacb1260fdcce91c3a01aa529d62,
+// length 147709 (expand-2323 parity + two-trigger depth split); pinned by test/root0919-b-trigger-helpers.test.mjs).
 // Runtime SQL, trigger semantics and recreation marker are unchanged:
 // no clause was added, removed, reordered or rewritten, so classifier
 // parity cannot drift from this change. To change a clause, edit the
@@ -22,14 +22,15 @@ const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
 const rLike = pat(R, 'LIKE');
 const rGlob = pat(R, 'GLOB');
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'compilation failed'; // expand-2225 rotated: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'internal server error'; // expand-2323 rotated: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
+  `      DROP TRIGGER IF EXISTS trg_no_false_success_update_2;`,
   `      CREATE TRIGGER trg_no_false_success_update`,
   `      BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs`,
   `      WHEN NEW.status = 'succeeded' AND (`,
-  `        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null', '{}', '[]', '"{}"', '"[]"') OR`,
+  `        NEW.result_json IS NULL OR TRIM(NEW.result_json) IN ('', '""', 'null', '{}', '[]', '"{}"', '"[]"', '"internal server error"') OR`,
   `        NEW.last_error IS NOT NULL OR`,
   `        NEW.provider IS NULL OR TRIM(NEW.provider) = '' OR`,
   `        ${R} LIKE '%"approved":false%' OR ${R} LIKE '%"approved": false%' OR`,
@@ -290,6 +291,13 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
     "%\"incomplete\":true%", "%\"is_incomplete\":true%", "%\"truncated\":true%", "%\"is_truncated\":true%",
     "%\"timeout\":true%", "%\"has_timeout\":true%", "%\"missing\":true%", "%\"is_missing\":true%",
     "%\"corrupt\":true%", "%\"corrupted\":true%", "%\"stale\":true%", "%\"is_stale\":true%"]),
+  `     )`,
+  `      BEGIN`,
+  `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,
+  `      END;`,
+  `      CREATE TRIGGER trg_no_false_success_update_2`,
+  `      BEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs`,
+  `      WHEN NEW.status = 'succeeded' AND (1 = 0`,
   `        -- Round8 parity (stringified form).`,
   ...uLike(["%\"everything_ok\":false%", "%\"checks_passed\":false%", "%\"tests_ok\":false%",
     "%\"build_ok\":false%", "%\"deploy_ok\":false%", "%\"is_online\":false%", "%\"connected\":false%",
@@ -459,6 +467,18 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        OR (TRIM(${U}) LIKE 'fail: %' AND LENGTH(TRIM(${U})) <= 120)`,
   `        OR ${T}LOWER(key) IN ('error_code','errorcode') AND type = 'text' AND TRIM(value) <> '' AND LOWER(TRIM(value)) NOT IN ('none','null','nil','n/a','0','ok','success','passed'))`,
   `        OR ${T}key = 'code' AND ((type IN ('integer','real') AND value >= 400 AND value <= 599) OR (type = 'text' AND TRIM(value) GLOB '[45][0-9][0-9]')))`, 
+  `        -- Expand-2323 parity (internal server error marker): dotted`,
+  `        -- bare keys, YAML tag/anchor values, space flag keys,`,
+  `        -- markdown-table transpose, bare HTTP reason / failure`,
+  `        -- count / exit-status statements. Length-bounded where`,
+  `        -- the classifier is whole-output/line anchored.`,
+  `        OR ((${U} LIKE '%.success: false%' OR ${U} LIKE '%.success:false%' OR ${U} LIKE '%.ok: false%' OR ${U} LIKE '%.status: failed%' OR ${U} LIKE '%.error: %') AND LENGTH(TRIM(${U})) <= 80)`,
+  `        OR ${U} LIKE '%success: !!bool false%' OR ${U} LIKE '%ok: !!bool false%' OR ${U} LIKE '%status: !!str failed%' OR ${U} GLOB '*success: &* false*' OR ${U} GLOB '*status: &* failed*'`,
+  `        OR ${U} LIKE '%success flag: false%' OR ${U} LIKE '%success flag = false%' OR ${U} LIKE '%ok flag: false%' OR ${U} LIKE '%health check: failed%'`,
+  `        OR (${U} LIKE '%| success |%' AND ${U} LIKE '%| false |%') OR (${U} LIKE '%| status |%' AND ${U} LIKE '%| failed |%')`,
+  `        OR TRIM(${U}) IN ('internal server error','internal server error.','service unavailable','service unavailable.','bad gateway','bad gateway.','gateway timeout','gateway timeout.','too many requests','too many requests.','forbidden','forbidden.','not found','not found.','conflict','conflict.','bad request','bad request.')`,
+  `        OR (TRIM(${U}) GLOB '[1-9]* errors*' AND LENGTH(TRIM(${U})) <= 16) OR (TRIM(${U}) GLOB '[1-9]* failures*' AND LENGTH(TRIM(${U})) <= 18) OR (TRIM(${U}) GLOB '[1-9]* failure*' AND LENGTH(TRIM(${U})) <= 17)`,
+  `        OR (TRIM(${U}) GLOB 'exit status [1-9]*' AND LENGTH(TRIM(${U})) <= 18) OR (TRIM(${U}) GLOB 'return code [1-9]*' AND LENGTH(TRIM(${U})) <= 18) OR (TRIM(${U}) GLOB 'exit code [1-9]*' AND LENGTH(TRIM(${U})) <= 16)`, 
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,

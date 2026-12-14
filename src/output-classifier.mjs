@@ -41,138 +41,7 @@ export const AI_INABILITY_RE = /(?:^\s*as an ai(?: (?:language )?model)?(?:,?\s+
 
 export const TERMINAL_FAILURE_RE = /(?:invalid[_ ]?(?:api[_ ]?key|client|grant|token|credentials)|unauthorized|authentication[_ ]?(?:failed|required)|not authenticated|unsupported (?:target_agent|provider)|unknown (?:target_agent|provider)|CreateProcessWithLogonW failed|app runtime provisioning service is unavailable|provisioning service is unavailable|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|\bModuleNotFoundError\b|\bnpm ERR!|^\s*panic:|\bENOENT:\s*no such file or directory\b|(?:\bPI_AI_ERROR\s*[:=]\s*\S|(?:^|\r?\n)\s*PI_AI_ERROR\s*(?:\r?\n|$)|\b(?:error|fatal)\s*:\s*PI_AI_ERROR\b|"(?:error|code|status|reason|message|fatal)"\s*:\s*"[^"]*\bPI_AI_ERROR\b|\bPI_AI_ERROR\s+(?:error|failed|failure|fatal)\b)|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured|(?:^|\r?\n)\s*(?:(?:[❌✖✗]\s*)?(?:Error|FAIL(?:ED)?|Result|Status)\s*[:=]\s*)?missing test file\b|\bmissing test file\s*[:=]|\bMISSING_TEST_FILE\b|\bno test files? found\b|(?:^|\r?\n)\s*(?:[❌✖✗]\s*)?(?:(?:Error|FAIL(?:ED)?)\s*:\s*)?Test suite failed\b|\bTest suite failed(?:\s+to\s+run|\s*[:!]|(?=\s*(?:\r?\n|$))))/im;
 
-// ---- Normalization -------------------------------------------------------
-
-function decodeEscapes(text) {
-  return text
-    // F5: NFKC folds fullwidth separators/letters (success\uFF1Afalse)
-    // to ASCII; numeric/colon HTML entities decode to the separator.
-    .normalize('NFKC')
-    // Round6: Cyrillic/Greek homoglyphs cannot launder a key
-    // (suc\u0441ess:false); fold lookalikes to Latin for matching only.
-    .replace(/[\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u04bb\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u03b1\u03b5\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a7\u0396]/g,
-      c => ({'\u0430':'a','\u0435':'e','\u043e':'o','\u0440':'p','\u0441':'c','\u0445':'x','\u0443':'y','\u0456':'i','\u0458':'j','\u04bb':'h','\u0410':'A','\u0412':'B','\u0415':'E','\u041a':'K','\u041c':'M','\u041d':'H','\u041e':'O','\u0420':'P','\u0421':'C','\u0422':'T','\u0425':'X','\u03b1':'a','\u03b5':'e','\u03b9':'i','\u03ba':'k','\u03bd':'v','\u03bf':'o','\u03c1':'p','\u03c4':'t','\u03c5':'u','\u03c7':'x','\u0391':'A','\u0392':'B','\u0395':'E','\u0397':'H','\u0399':'I','\u039a':'K','\u039c':'M','\u039d':'N','\u039f':'O','\u03a1':'P','\u03a4':'T','\u03a7':'X','\u0396':'Z'}[c] ?? c))
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const cp = Number(dec);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
-    })
-    .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, hex) => {
-      const cp = parseInt(hex, 16);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
-    })
-    .replace(/(?:%[0-9a-fA-F]{2})+/g, m => { try { return decodeURIComponent(m); } catch { return m; } }) // expand-2051 percent-encoded envelope
-    .replace(/&colon;/gi, ':')
-    .replace(/&nbsp;/gi, ' ').replace(/&Tab;/g, '\t').replace(/&NewLine;/gi, '\n') // expand-2203 html-space entities cannot launder a pair
-    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))) // expand-2203 \x3a separator escape
-    .replace(/&equals;/gi, '=')
-    .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {
-      const cp = parseInt(hex, 16);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
-    })
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/[‘’]/g, "'")
-    .replace(/[“”]/g, '"')
-    // Round4: zero-width/bidi chars are stripped, not spaced, so a
-    // split key (suc<ZWSP>cess: false) cannot launder a verdict;
-    // NBSP remains a word separator.
-    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, '') // trackr4: soft-hyphen/word-joiner/invisible operators too
-    .normalize('NFD') // round5: decompose so composed accents expose combining marks
-    .replace(/[\u0300-\u036f\ufe00-\ufe0f]/g, '') // round5: combining marks + variation selectors split keys too
-    .replace(/\\"/g, "'") // trackr4: stringified-envelope parity (single-quote so outer string token cannot swallow the inner key)
-    .replace(/\u00a0/g, ' ');
-}
-
-// Strip markdown decoration that hides a label at line start:
-// "> - **ERROR_CODE:** x", "### STATUS: FAIL", "`success: false`".
-function normalizeLines(text) {
-  return text.split(/\r?\n/).map(line => {
-    let s = line;
-    s = s.replace(/^\s*(?:>\s*)+/, ''); // blockquote
-    s = s.replace(/^\s*#{1,6}\s+/, ''); // heading
-    s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''); // list marker
-    s = s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1');
-    s = s.replace(/\*([A-Za-z_][\w-]*\s*[:=][^*]*)\*/g, '$1'); // expand-2203 *success:* false
-    s = s.replace(/`([^`\n]+)`/g, '$1');
-    return s;
-  }).join('\n');
-}
-
-// Expand-2051 D root: shape-dependence came from each syntax (:=, ->,
-// "is", table rows, query strings, CSV/semicolon/pipe rows, paren or
-// {value:...} wrapped values, leading ( [ < " wrappers) needing its own
-// kin rule. Canonicalize pair syntax ONCE, generically, before the one
-// verdict table — a new wrapper/separator then cannot change the verdict.
-function canonicalizeShapes(text) {
-  // Expand-2203 CSV header+row: "success,error\nfalse,boom" is the
-  // same verdict table transposed; emit key: value lines generically.
-  const rawLines = text.split(/\r?\n/);
-  const expanded = [];
-  for (let i = 0; i < rawLines.length; i += 1) {
-    const header = /^\s*"?([A-Za-z_][\w-]*)"?(?:\s*,\s*"?[A-Za-z_][\w-]*"?)+\s*$/.exec(rawLines[i]);
-    const next = rawLines[i + 1];
-    if (header && typeof next === 'string' && next.includes(',')) {
-      const keys = rawLines[i].split(',').map(k => k.trim().replace(/^"|"$/g, ''));
-      const vals = next.split(',').map(v => v.trim().replace(/^"|"$/g, ''));
-      if (keys.length === vals.length && vals.every(v => /^[A-Za-z0-9_.!-]+$/.test(v))) {
-        keys.forEach((k, j) => expanded.push(`${k}: ${vals[j]}`));
-        i += 1;
-        continue;
-      }
-    }
-    expanded.push(rawLines[i]);
-  }
-  return expanded.map(line => {
-    let s = line;
-    // HTML presentation wrappers cannot launder a pair (<div>success:
-    // false</div>); verdict XML tags are NOT in this list, so the XML
-    // envelope rules below still see them.
-    s = s.replace(/<\/?(?:div|span|p|b|i|strong|em|code|pre|section|article|li|ul|ol|table|thead|tbody|tr|td|th|br|hr|blockquote|small|sub|sup)\b[^>]*>/gi, ' ');
-    // JS declaration assignment: const result = {success: false};
-    s = s.replace(/^\s*(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?=[{[])/, '').replace(/;\s*$/, '');
-    // Markdown table row: | success | false | -> success: false
-    const table = /^\s*\|\s*"?([A-Za-z_][\w-]*)"?\s*\|\s*"?([^|"]+?)"?\s*\|?\s*$/.exec(s);
-    if (table && !/^-+$/.test(table[2].trim())) s = `${table[1]}: ${table[2].trim()}`;
-    // Whole-line CSV/semicolon/pipe/tab pair: success,false / success|false
-    else {
-      const row = /^\s*"?([A-Za-z_][\w-]*)"?\s*[,;|\t]\s*"?([A-Za-z0-9_.!-]+)"?\s*$/.exec(s);
-      if (row) s = `${row[1]}: ${row[2]}`;
-    }
-    // Leading wrappers before a pair: (success: false) / "success: false"
-    s = s.replace(/^(\s*)[([<"'`]+(?=[A-Za-z_][\w-]*\s*(?::=|=>|->|[:=]))/, '$1');
-    // Query-string pair: ?success=false / &status=failed
-    s = s.replace(/(^|[\s?&])([A-Za-z_][\w-]*)=/g, '$1$2=');
-    if (/^\s*[?&]/.test(s)) s = s.replace(/^\s*[?&]/, '');
-    // Alternative separators: success:=false, success -> false, success is false
-    s = s.replace(/\b([A-Za-z_][\w-]*)\s*(?::=|->|===|==)\s*/g, '$1: '); // expand-2203 ==/=== comparison shape
-    s = s.replace(/\b([A-Za-z_][\w-]*)\s+is\s+(false|true|failed|failure|error|denied|rejected|blocked|down|unavailable|ok|passed|succeeded)\b/gi, '$1: $2');
-    // Slash/backslash pair + label-dash verdict, whole-line only.
-    s = s.replace(/^\s*"?([A-Za-z_][\w-]*)"?\s*[/\\]\s*"?([A-Za-z0-9_.!-]+)"?\s*$/, '$1: $2');
-    s = s.replace(/^\s*(result|status|verdict|outcome)\s*[-\u2013\u2014]\s*(failed|failure|error|denied|rejected|blocked|down|unavailable|passed|succeeded|ok)\s*[.!]?\s*$/i, '$1: $2');
-    // Multiword code keys: status code: 500 / http status: 500
-    s = s.replace(/\b(status|http|response|exit|return|error)\s+(code|status)\s*[:=]\s*/gi, '$1_$2: ');
-    // Cross-mark / negated-true values are false verdicts in any syntax.
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)[\u2717\u2716\u274c\u2718\u2715\u00d7]/g, '$1false');
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)not\s+true\b/gi, '$1false');
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)~(?=\s*(?:$|[,}\]]))/g, '$1null');
-    s = s.replace(/^\s*([A-Za-z_][\w-]*)\s*[:=]\s*[nf]\s*$/i, '$1: false');
-    // Wrapped values: success: (false), {"success":{"value":false}}, status: {value: failed}
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)\(\s*([^()\n]+?)\s*\)/g, '$1$2');
-    s = s.replace(/("[A-Za-z_][\w-]*"|[A-Za-z_][\w-]*)\s*[:=]\s*\{\s*"?(?:value|result|state|status|verdict|outcome)"?\s*[:=]\s*("[^"]*"|'[^']*'|[^}\n]+?)\s*\}/g, '$1: $2');
-    return s;
-  }).join('\n');
-}
-
-function stripFences(text) {
-  return text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
-}
-
-function fencedBlocks(text) {
-  const blocks = [];
-  const re = /```(?:[a-zA-Z0-9_-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
-  let m;
-  while ((m = re.exec(text)) !== null) blocks.push(m[1]);
-  return blocks;
-}
+import { canonicalizeShapes, decodeEscapes, fencedBlocks, normalizeLines, stripFences } from './output-normalize.mjs';
 
 // ---- Verdict table -------------------------------------------------------
 
@@ -917,7 +786,13 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
     || /^unhandled\s+exception(?:\s*[:\-]\s*\S[^\n]{0,80})?[.!]?$/i.test(prose)
     || /^http(?:\/\d(?:\.\d)?)?\s+[45]\d\d(?:\s+\S[^\n]{0,60})?[.!]?$/i.test(prose)
     || /^[45]\d\d\s+(?:bad request|unauthorized|forbidden|not found|method not allowed|request timeout|conflict|gone|unprocessable entity|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway timeout)[.!]?$/i.test(prose)
-    || /^[\u2717\u2716\u274c\u2718\u26d4🔴]\uFE0F?\s*(?:[A-Za-z0-9][\w-]*\s+){0,3}?(?:failed|failure|error|blocked|broken|denied)\b[^\n]{0,60}$/iu.test(prose)) {
+    || /^[\u2717\u2716\u274c\u2718\u26d4🔴]\uFE0F?\s*(?:[A-Za-z0-9][\w-]*\s+){0,3}?(?:failed|failure|error|blocked|broken|denied)\b[^\n]{0,60}$/iu.test(prose)
+    // Expand-2323 whole-output: bare HTTP reason phrase, failure
+    // count, bare exit-status/return-code. Anchored: discussion
+    // continuations ("2 errors were fixed...") stay valid.
+    || /^(?:bad request|unauthorized|forbidden|not found|method not allowed|request timeout|conflict|gone|unprocessable entity|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway timeout)[.!]?$/i.test(prose)
+    || /^[1-9]\d*\s+(?:errors?|failures?|exceptions?|crashes|timeouts?)[.!]?$/i.test(prose)
+    || /^(?:exit status|return code|exit code)\s+[1-9]\d*[.!]?$/i.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
 

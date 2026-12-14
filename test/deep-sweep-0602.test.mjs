@@ -12,7 +12,7 @@ test('deep-sweep: WWW-Authenticate has no hardcoded production origin fallback',
 });
 
 test('deep-sweep: legacy shared secret retirable only strict + all purpose tokens', () => {
-  const src = read('src/ingress.mjs');
+  const src = read('src/ingress.mjs') + read('src/ingress-helpers.mjs'); // expand-2323 extraction
   assert.match(src, /SCOPED_TOKENS_STRICT/);
   assert.match(src, /legacyShared\)\s*\n?\s*\.every/);
   assert.doesNotMatch(src, /if \(!hmac \|\| !daemon/);
