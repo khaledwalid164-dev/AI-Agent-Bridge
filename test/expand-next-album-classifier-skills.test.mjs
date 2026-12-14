@@ -57,6 +57,34 @@ test('classifier: verdict-key label cannot launder an inner envelope (shape pari
   assert.equal(validateDaemonOutput('Result: {"success": false}').invalid, true);
 });
 
+test('classifier: deep nesting (50+ levels) is bounded, caught, no stack overflow', () => {
+  // Antigravity conditional: envelope recursion must have a depth cap.
+  // scanPairs recurses only while depth < 3 and verdictForParsed stops
+  // past depth 8; the flat inner pair is still found directly, so a
+  // failure buried 50+ levels deep is caught without unbounded
+  // recursion (verified to 20,000 levels in the expand-next leg).
+  const nest = (key, n, inner) => {
+    let s = inner;
+    for (let i = 0; i < n; i++) s = `{"${key}":${s}}`;
+    return s;
+  };
+  const nestArr = (n, inner) => {
+    let s = inner;
+    for (let i = 0; i < n; i++) s = `[${s}]`;
+    return s;
+  };
+  for (const n of [50, 500]) {
+    assert.equal(detectFalseSuccessOutput(nest('a', n, '{"success":false}')).invalid, true, `obj ${n}`);
+    assert.equal(detectFalseSuccessOutput(nest('result', n, '{"success":false}')).invalid, true, `result ${n}`);
+    assert.equal(detectFalseSuccessOutput(nest('status', n, '{"success":false}')).invalid, true, `status ${n}`);
+    assert.equal(detectFalseSuccessOutput(nestArr(n, '{"success":false}')).invalid, true, `arr ${n}`);
+    assert.equal(detectFalseSuccessOutput(`Result: ${nest('a', n, '{"success":false}')}`).invalid, true, `label ${n}`);
+    // Valid deep controls stay valid (no false positive from depth).
+    assert.equal(detectFalseSuccessOutput(nest('result', n, '{"success":true}')).invalid, false, `valid ${n}`);
+    assert.equal(detectFalseSuccessOutput(nestArr(n, '{"success":true}')).invalid, false, `valid arr ${n}`);
+  }
+});
+
 // ---- Daemon duplication parity --------------------------------------
 test('daemon parity: one regex source for helper/prose/runtime failures', () => {
   assert.equal(LOCAL_HELPER_RE, HELPER_FAILURE_RE, 'local/lib re-exports classifier object');
