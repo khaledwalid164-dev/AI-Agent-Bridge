@@ -130,7 +130,7 @@ export function canonicalizeShapes(text) {
     s = s.replace(/\b(success|ok|passed|succeeded|health)\s+(?:flag|check)\s*[:=]\s*/gi, (m, k) => k.toLowerCase() === 'health' ? 'health: ' : `${k.toLowerCase()}_flag: `);
     // Cross-mark / negated-true values are false verdicts in any syntax.
     s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)[\u2717\u2716\u274c\u2718\u2715\u00d7]/g, '$1false');
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)not\s+true\b/gi, '$1false');
+    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)not\s+true\b/gi, '$1false'); s = s.replace(/\b(status|result|verdict|outcome|state|phase|health|conclusion|decision|overall|success|ok|passed|completed|succeeded|approved)"?\s*[:=]\s*"?(not ok|did not succeed|did not complete|not successful|not completed|no success|not working|not responding)\b/gi, (m, k, v) => `${k.toLowerCase()}: ${v.toLowerCase().replace(/\s+/g, '_')}`); s = s.replace(/"?(passed|pass|success|successful|completed|succeeded|approved|checks_passed|tests_passed)_count"?\s*[:=]\s*"?0\b/gi, '$1: false'); s = s.replace(/"?(?:tests|checks|jobs|tasks)_(?:run|executed|completed)"?\s*[:=]\s*"?0\b/gi, 'tests_passed: false'); s = s.replace(/"?(?:failing|broken|errored|failed)_(?:tests|checks|jobs|tasks)"?\s*[:=]\s*"?[1-9]\d*\b/gi, 'failed: true'); s = s.replace(/"?(?:all_skipped|no_tests_run|all_tests_skipped|nothing_ran)"?\s*[:=]\s*"?(?:true|yes|1)\b/gi, 'success: false'); // expand-0051 multiword verdict + generic zero/failing count keys
     s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)~(?=\s*(?:$|[,}\]]))/g, '$1null');
     s = s.replace(/^\s*([A-Za-z_][\w-]*)\s*[:=]\s*[nf]\s*$/i, '$1: false');
     // Wrapped values: success: (false), {"success":{"value":false}}, status: {value: failed}
