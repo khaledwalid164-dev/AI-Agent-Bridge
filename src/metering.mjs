@@ -30,7 +30,9 @@ export function sqlLabel(sql) {
   const text = String(sql ?? '').replace(/\s+/g, ' ').trim();
   const verb = (text.match(/^([A-Za-z]+)/)?.[1] ?? 'other').toLowerCase();
   const table = text.match(/\b(?:FROM|INTO|UPDATE|TABLE(?:\s+IF\s+NOT\s+EXISTS)?|INDEX(?:\s+IF\s+NOT\s+EXISTS)?|TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?|JOIN)\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)/i)?.[1]?.toLowerCase();
-  return table ? `${verb}:${table}` : verb;
+  const multi = (text.match(/;/g) || []).length > 1;
+  const base = table ? `${verb}:${table}` : verb;
+  return multi ? `multi:${base}` : base;
 }
 
 function emptyBucket() {
@@ -61,7 +63,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
     return entry;
   }
 
-  function record(scope, label, rowsRead, rowsWritten) {
+  function record(scope, label, rowsRead, rowsWritten, countQuery = true) {
     const at = now();
     const atDay = new Date(at).toISOString().slice(0, 10);
     if (atDay !== day) {
@@ -69,7 +71,7 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       Object.assign(today, emptyBucket());
     }
     for (const target of [totals, today, bucket(byScope, scope), bucket(byLabel, label)]) {
-      target.queries += 1;
+      if (countQuery) target.queries += 1;
       target.rows_read += rowsRead;
       target.rows_written += rowsWritten;
     }
@@ -80,18 +82,27 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       record(scope, label, 0, 0);
       return cursor;
     }
-    let finalized = false;
+    let recorded = null;
     let returnedRows = null;
+    // Delta-correcting finalize: a cursor consumed after an await
+    // (microtask already fired with rowsRead=0) re-records only the
+    // difference on later consumption/access — never double-counts.
     const finalize = () => {
-      if (finalized) return;
-      finalized = true;
       let rowsRead = Number(cursor.rowsRead);
       if (!Number.isFinite(rowsRead)) {
         rowsReadSource = 'returned_rows_fallback';
         rowsRead = returnedRows ?? 0;
       }
-      const rowsWritten = Number(cursor.rowsWritten);
-      record(scope, label, Math.max(0, rowsRead), Number.isFinite(rowsWritten) ? Math.max(0, rowsWritten) : 0);
+      rowsRead = Math.max(0, rowsRead);
+      const rawWritten = Number(cursor.rowsWritten);
+      const rowsWritten = Number.isFinite(rawWritten) ? Math.max(0, rawWritten) : 0;
+      if (!recorded) {
+        recorded = { rowsRead, rowsWritten };
+        record(scope, label, rowsRead, rowsWritten, true);
+      } else if (rowsRead > recorded.rowsRead || rowsWritten > recorded.rowsWritten) {
+        record(scope, label, Math.max(0, rowsRead - recorded.rowsRead), Math.max(0, rowsWritten - recorded.rowsWritten), false);
+        recorded = { rowsRead: Math.max(recorded.rowsRead, rowsRead), rowsWritten: Math.max(recorded.rowsWritten, rowsWritten) };
+      }
     };
     // Ignored cursors (fire-and-forget INSERT/UPDATE/DDL) still count.
     queueMicrotask(finalize);
@@ -147,13 +158,10 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       const meter = this;
       const wrapped = function meteredExec(sql, ...params) {
         const scope = scopeContext.getStore() ?? 'unscoped';
-        try {
-          const cursor = exec(sql, ...params);
-          return wrapCursor(cursor, scope, sqlLabel(sql));
-        } catch (err) {
-          record(scope, sqlLabel(sql), 0, 0); // failed exec still a query
-          throw err;
-        }
+        let cursor;
+        try { cursor = exec(sql, ...params); }
+        catch (err) { record(scope, sqlLabel(sql), 0, 0, true); throw err; }
+        return wrapCursor(cursor, scope, sqlLabel(sql));
       };
       wrapped.__quotaMeter = meter;
       return wrapped;

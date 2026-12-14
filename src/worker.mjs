@@ -223,15 +223,9 @@ function boundedAuditDetail(detailObj, sensitiveValues = []) {
 }
 
 // Telegram User Intelligence Functions
-function redactUsername(username) {
-  if (!username || typeof username !== 'string') return 'unknown';
-  const parts = username.split('@');
-  if (parts.length < 2) return 'user****';
-  const name = parts[1];
-  if (name.length <= 2) return 'user****';
-  return `user****${name.slice(-2)}`;
-}
-function initOAuthSchema(sql) {
+function initOAuthSchema(sql) { // stamp-gated warm path
+  sql.exec('CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  if (sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'oauth_schema_stamp').toArray()[0]?.value === 'oauth-schema-v1-20261214') return;
   sql.exec(`
     CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -276,6 +270,7 @@ function initOAuthSchema(sql) {
     if (!oauthAuditCols.some(c => c.name === 'entry_hash')) sql.exec('ALTER TABLE oauth_audit_events ADD COLUMN entry_hash TEXT');
   sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id)');
   sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id)');
+  sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'oauth_schema_stamp', 'oauth-schema-v1-20261214');
 }
 
 function pruneOAuthStorage(sql, now, nowIso) {

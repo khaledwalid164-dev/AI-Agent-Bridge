@@ -312,7 +312,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       let deliveryPayload = {
         ok: true,
         output: execResult.output,
-        exit_code: execResult.exitCode ?? 0,
+        exit_code: execResult.exitCode ?? null, // cloud: never fabricate 0
         provider: execResult.provider,
         lease_token: claimed.lease_token,
         ...(claimed.lease_generation !== undefined ? { lease_generation: claimed.lease_generation } : {}),

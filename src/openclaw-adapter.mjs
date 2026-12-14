@@ -3,6 +3,7 @@ import { scheduleCloudExecutionIfEligible as scheduleCloudExecution } from './mc
 import { readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { envSecrets } from './reply-delivery.mjs';
 import { verifyPurposeToken } from './scoped-tokens.mjs';
+import { detectFalseSuccessOutput } from './output-classifier.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
@@ -37,6 +38,10 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   }
   if (!result || !String(result.output || '').trim()) return json({ error: { message: 'Provider returned empty completion', type: 'server_error' } }, 503);
   const strictInt = v => Number.isSafeInteger(v) && v >= 0;
+  const outputText = String(result?.output || '');
+  if (!outputText.trim() || detectFalseSuccessOutput(outputText, { mode: body.mode || 'router' }).invalid) {
+    return json({ error: { message: 'Provider returned invalid or empty output', type: 'server_error' } }, 503);
+  }
   const hasRealUsage = result?.usage && typeof result.usage === 'object'
     && strictInt(result.usage.prompt_tokens) && strictInt(result.usage.completion_tokens);
   const usage = hasRealUsage
