@@ -8,6 +8,7 @@ import { routeLocalTask } from './bridge-router.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
+import { consumeQueuedMediaEntry, extractMediaQueueEntries, formatQueuedMediaProof, mediaQueueEntryConfigured } from './daemon-media-queue.mjs';
 
 const windowsWorkspaceRoot = 'E:\\AI-Workspace';
 function resolveWorkspace(configured, platform = process.platform) {
@@ -194,7 +195,7 @@ export async function bridgeRequest(route, secret, body = {}, request = fetch) {
   return data;
 }
 
-export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000, io = {}, timers = {} } = {}) {
+export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000, io = {}, timers = {}, env = process.env, fetchImpl = undefined, consumeMediaQueue = consumeQueuedMediaEntry } = {}) {
   const writeFile = io.writeFile ?? writeFileDefault;
   const rename = io.rename ?? renameDefault;
   const rm = io.rm ?? rmDefault;
@@ -234,7 +235,12 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     payloadMedia?.image_description ||
     payloadMedia?.document_excerpt
   );
-  if (isTelegramJob && hasAttachedMedia && !hasMediaContent) {
+  // Expand-2102 queue consumer: a configured queued reference is
+  // downloaded on this laptop (under the heartbeat below) instead of
+  // bouncing cloud->daemon->cloud unread. Unconfigured = old guard.
+  const queueEntries = extractMediaQueueEntries(job);
+  const queueEntry = queueEntries.find(entry => mediaQueueEntryConfigured(entry, env)) ?? null;
+  if (isTelegramJob && hasAttachedMedia && !hasMediaContent && !queueEntry) {
     if (job.lease_token != null) {
       await request('/jobs/complete', secret, {
         idempotency_key: key,
@@ -260,7 +266,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     };
   }
   const lease = job.lease_token;
-  const task = formatBridgeJobTask(job);
+  let task = formatBridgeJobTask(job);
   const requestedMode = String(job.decision?.mode ?? 'ask').toLowerCase();
   const mode = SUPPORTED_MODES.has(requestedMode) ? requestedMode : 'ask';
   const provider = job.target_agent && job.target_agent !== 'auto' ? job.target_agent : 'auto';
@@ -305,6 +311,16 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   let cloudFailoverEligible = false;
   let localExhausted = false;
   try {
+    if (queueEntry) {
+      // Download first (heartbeat timer already running); a coded
+      // consumer failure lands in the catch below as a failed job
+      // (retry_wait/dead_letter, no cloud failover — cloud cannot
+      // download >19.5MiB either, bouncing was the root bug).
+      const proof = await consumeMediaQueue({
+        entry: queueEntry, jobKey: key, outputDir, env, fetchImpl,
+      });
+      task = `${task}\n\n${formatQueuedMediaProof(proof, queueEntries.length - 1)}`;
+    }
     result = await route(task, {
       provider, mode, signal: abortController.signal,
       source,

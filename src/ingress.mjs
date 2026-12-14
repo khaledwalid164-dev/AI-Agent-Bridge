@@ -12,6 +12,8 @@ import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, i
 import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
 import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
+import { callGeminiFilesDetailed, isGeminiFilesApiEnabled } from './gemini-files.mjs';
+import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
@@ -324,7 +326,17 @@ export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
   if (!bytes?.byteLength || typeof fetch !== 'function') return { text: null, provider: 'gemini', status: 'failed', reason: 'empty_bytes' };
   const cleanMime = normalizeGeminiMimeType(mimeType);
   if (!cleanMime) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'unsupported_mime' };
-  if (bytes.byteLength > 14 * 1024 * 1024) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'provider_too_large' };
+  if (bytes.byteLength > 14 * 1024 * 1024) {
+    // 14-19.5MiB gap (expand-2102): Files API leg only behind the
+    // exact-'1' GEMINI_FILES_API_ENABLED gate; gate off keeps the
+    // previous provider_too_large verdict byte-for-byte. This choke
+    // point covers vision/audio/video/pdf/sticker callers alike.
+    if (!isGeminiFilesApiEnabled(env)) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'provider_too_large' };
+    const files = await callGeminiFilesDetailed(env, bytes, cleanMime, prompt);
+    return files.text
+      ? { ...files, text: redactSensitiveText(files.text, envSecrets(env), 12000) }
+      : files;
+  }
   const configured = typeof env.GEMINI_VISION_MODEL === 'string' && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
     ? env.GEMINI_VISION_MODEL.trim() : null;
   const models = [...new Set([configured, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
@@ -1535,6 +1547,15 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 
   const understood = media.type !== 'text' ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
+  // Album all-media (expand-2102, gate-off): budgeted analysis of the
+  // carried non-primary items; primary is not re-spent. Gate off =
+  // primary-only + reference metadata, as before.
+  const albumAnalysis = message.__album && isTelegramAlbumAllMediaEnabled(env)
+    ? await analyzeTelegramAlbumItems({
+      album: message.__album, env, primaryFileId: media.file_id ?? null,
+      analyzeItem: itemMedia => processTelegramMedia(itemMedia, env, effectiveText, message.from ?? {}),
+    }).catch(() => null)
+    : null;
   // Replied-to media understanding: only when the current message has
   // no media of its own (the reply target IS the subject then). With
   // own media attached, the reply reference is carried in the payload
@@ -1574,6 +1595,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     replyUnderstood?.document_excerpt && `Replied-to media document excerpt: ${replyUnderstood.document_excerpt}`,
     replyUnderstood?.media_unreadable && `[reply_media_unreadable: ${replyUnderstood.media_unreadable_reason || 'unreadable'}] [Note: the replied-to ${replyContext.media.type} could not be read; do not invent its contents.]`,
     oversizeNotice,
+    albumAnalysis?.context,
     TELEGRAM_CHANNEL_INSTRUCTION,
     ...urlExcerpts.map(item => item.text),
   ].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
@@ -1603,6 +1625,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     type: media.type,
     ...(media.media_group_id ? { media_group_id: media.media_group_id } : {}),
     ...(message.__album ? { album: message.__album } : {}),
+    ...(albumAnalysis ? { album_analysis: { items: albumAnalysis.items, analyzed_count: albumAnalysis.analyzed_count, attempted_count: albumAnalysis.attempted_count, charged_bytes: albumAnalysis.charged_bytes } } : {}),
     ...(replyContext ? {
       reply_to_message_id: replyContext.message_id,
       reply_kind: replyContext.kind,
