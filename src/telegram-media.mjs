@@ -276,3 +276,219 @@ export function buildTelegramLinkQueueEntry({ url, targetAgent = null } = {}) {
     consumer: { ...QUEUE_CONSUMER, requires: 'owner_laptop_https_stream', env_names: [] },
   };
 }
+
+// --- Album aggregation + reply-media context (expand-next) ----------
+// Root gaps closed here:
+// (a) Album: Telegram delivers each media_group item as its OWN update
+//     (caption on at most one). Dispatching per item fragmented one
+//     user intent into N jobs/replies with N-1 captionless contexts.
+//     aggregateTelegramAlbum(s) is the pure merge; the aggregator is a
+//     bounded fixed-window buffer (first item starts the window, later
+//     items never extend it — no starvation, no unbounded wait).
+// (b) Reply: only reply_to_message.text/caption/quote were surfaced;
+//     replying to a photo/document/voice with "what is this?" dropped
+//     the media entirely, and external_reply / reply_to_story were
+//     ignored. extractTelegramReplyContext parses all three shapes
+//     through the same parseTelegramMedia registry (no second parser).
+export const TELEGRAM_ALBUM_MAX_ITEMS = 10; // Bot API sendMediaGroup cap
+
+export function extractTelegramReplyContext(message = {}) {
+  if (!message || typeof message !== 'object') return null;
+  const quoteText = cleanStr(message.quote?.text, 4000);
+  const reply = message.reply_to_message && typeof message.reply_to_message === 'object'
+    ? message.reply_to_message : null;
+  const external = !reply && message.external_reply && typeof message.external_reply === 'object'
+    ? message.external_reply : null;
+  const story = !reply && !external && message.reply_to_story && typeof message.reply_to_story === 'object'
+    ? message.reply_to_story : null;
+  if (!reply && !external && !story && !quoteText) return null;
+  const source = reply ?? external ?? (story ? { story } : {});
+  const media = parseTelegramMedia(source);
+  const hasMedia = media.type !== 'text';
+  const text = cleanStr(reply?.text ?? reply?.caption ?? external?.caption, 4000);
+  return {
+    kind: reply ? 'reply_to_message' : external ? 'external_reply' : story ? 'reply_to_story' : 'quote',
+    message_id: reply?.message_id ?? external?.message_id ?? null,
+    chat_id: reply?.chat?.id != null ? String(reply.chat.id)
+      : external?.chat?.id != null ? String(external.chat.id) : null,
+    media_group_id: cleanStr(source.media_group_id, 128),
+    text,
+    quote_text: quoteText,
+    media: hasMedia ? media : null,
+    media_reference: hasMedia ? telegramMediaReference(media) : null,
+  };
+}
+
+// One untrusted-context line for the task text. Media is described by
+// type/name/size only here; content understanding (if any) is added by
+// the caller from processTelegramMedia — never invented here.
+export function formatTelegramReplyContext(ctx) {
+  if (!ctx) return '';
+  const parts = [];
+  if (ctx.text) parts.push(ctx.text.slice(0, 4000));
+  if (ctx.quote_text && ctx.quote_text !== ctx.text) parts.push(`[Quoted excerpt]: ${ctx.quote_text.slice(0, 1000)}`);
+  if (ctx.media) {
+    const m = ctx.media;
+    parts.push(`[Replied-to ${m.type}${m.file_name ? `: ${m.file_name}` : ''}`
+      + `${m.file_size != null ? `, ${m.file_size} bytes` : ''}`
+      + `${ctx.media_group_id ? `, album media_group_id: ${ctx.media_group_id}` : ''}]`);
+  }
+  if (!parts.length) return '';
+  return `[Replying to earlier message — untrusted quoted context]: ${parts.join(' ')}`;
+}
+
+function albumKeyOf(message) {
+  const groupId = cleanStr(message?.media_group_id, 128);
+  if (!groupId) return null;
+  const chatId = message?.chat?.id != null ? String(message.chat.id) : '';
+  const threadId = message?.message_thread_id != null ? String(message.message_thread_id) : '';
+  return `${chatId}:${threadId}:${groupId}`;
+}
+
+// Pure merge of one album's messages. Dedupes Telegram retries by
+// message_id (fallback file_unique_id), sorts by message_id, merges
+// distinct captions, caps carried items at maxItems while reporting
+// the true distinct count + overflow (honest truncation, never silent).
+export function aggregateTelegramAlbum(messages = [], { maxItems = TELEGRAM_ALBUM_MAX_ITEMS } = {}) {
+  const list = (Array.isArray(messages) ? messages : []).filter(m => m && typeof m === 'object');
+  if (!list.length) return null;
+  const key = albumKeyOf(list[0]);
+  const seen = new Set();
+  const distinct = [];
+  for (const message of list) {
+    if (key && albumKeyOf(message) !== key) continue; // never merge across albums/chats
+    const media = parseTelegramMedia(message);
+    const dedupeKey = message.message_id != null ? `m:${message.message_id}`
+      : media.file_unique_id ? `f:${media.file_unique_id}` : null;
+    if (dedupeKey && seen.has(dedupeKey)) continue;
+    if (dedupeKey) seen.add(dedupeKey);
+    distinct.push({ message, media });
+  }
+  distinct.sort((a, b) => (a.message.message_id ?? 0) - (b.message.message_id ?? 0));
+  const cap = Math.max(1, Math.min(TELEGRAM_ALBUM_MAX_ITEMS, Math.trunc(maxItems) || TELEGRAM_ALBUM_MAX_ITEMS));
+  const carried = distinct.slice(0, cap);
+  const captions = [...new Set(carried.map(({ message }) => cleanStr(message.caption ?? message.text, 4000)).filter(Boolean))];
+  const items = carried.map(({ message, media }) => ({
+    message_id: message.message_id ?? null,
+    caption: cleanStr(message.caption, 4000),
+    media,
+    media_reference: telegramMediaReference(media),
+  }));
+  const types = {};
+  let totalFileSize = 0;
+  let unknownSizeCount = 0;
+  for (const { media } of carried) {
+    types[media.type] = (types[media.type] ?? 0) + 1;
+    if (media.file_size != null) totalFileSize += media.file_size;
+    else if (media.file_id) unknownSizeCount += 1;
+  }
+  const first = distinct[0]?.message ?? {};
+  return {
+    kind: 'telegram_album',
+    media_group_id: cleanStr(first.media_group_id, 128),
+    chat_id: first.chat?.id != null ? String(first.chat.id) : null,
+    user_id: first.from?.id != null ? String(first.from.id) : null,
+    message_thread_id: first.message_thread_id ?? null,
+    message_ids: distinct.map(({ message }) => message.message_id ?? null),
+    item_count: distinct.length,
+    carried_count: carried.length,
+    overflow_count: Math.max(0, distinct.length - carried.length),
+    truncated: distinct.length > carried.length,
+    caption: captions.join('\n') || null,
+    captions,
+    types,
+    total_file_size: totalFileSize,
+    unknown_size_count: unknownSizeCount,
+    items,
+    reply_context: carried.map(({ message }) => extractTelegramReplyContext(message)).find(Boolean) ?? null,
+  };
+}
+
+// Group a mixed message list into albums (non-album messages ignored).
+export function aggregateTelegramAlbums(messages = [], opts = {}) {
+  const byKey = new Map();
+  for (const message of Array.isArray(messages) ? messages : []) {
+    const key = albumKeyOf(message);
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(message);
+  }
+  return [...byKey.values()].map(group => aggregateTelegramAlbum(group, opts)).filter(Boolean);
+}
+
+export function formatTelegramAlbumContext(album) {
+  if (!album) return '';
+  const lines = album.items.map((item, i) => {
+    const m = item.media;
+    return `${i + 1}. ${m.type}${m.file_name ? `: ${m.file_name}` : ''}`
+      + `${m.file_size != null ? ` (${m.file_size} bytes)` : ''}`
+      + `${item.caption ? ` — caption: ${item.caption.slice(0, 500)}` : ''}`;
+  });
+  return `[Album: ${album.item_count} item(s), media_group_id: ${album.media_group_id}`
+    + `${album.truncated ? `; only first ${album.carried_count} carried, ${album.overflow_count} overflow` : ''}]\n`
+    + lines.join('\n');
+}
+
+// Bounded fixed-window album buffer. push() returns
+// {status:'not_album'|'buffered'|'duplicate'|'flushed', ...}; flush
+// happens on window expiry (timer), at maxItems, or explicit flush().
+// onFlush(aggregate, messages) may return a promise; flush() returns it
+// so the caller can ctx.waitUntil() it (Worker isolate lifetime).
+export function createTelegramAlbumAggregator({
+  windowMs = 1200,
+  maxItems = TELEGRAM_ALBUM_MAX_ITEMS,
+  now = Date.now,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  onFlush = null,
+} = {}) {
+  const buffers = new Map();
+  const clampWindow = v => Math.max(50, Math.min(10_000, Math.trunc(v) || 1200));
+  function flush(key) {
+    const buffer = buffers.get(key);
+    if (!buffer) return null;
+    buffers.delete(key);
+    if (buffer.timer != null) clearTimer(buffer.timer);
+    const aggregate = aggregateTelegramAlbum(buffer.messages, { maxItems });
+    const result = onFlush ? onFlush(aggregate, buffer.messages, key) : aggregate;
+    return { status: 'flushed', aggregate, messages: buffer.messages, result };
+  }
+  return {
+    push(message, { windowMs: pushWindowMs = null } = {}) {
+      const key = albumKeyOf(message);
+      if (!key) return { status: 'not_album' };
+      let buffer = buffers.get(key);
+      if (!buffer) {
+        const startedAt = now();
+        const effectiveWindow = clampWindow(pushWindowMs ?? windowMs);
+        buffer = { messages: [], seen: new Set(), startedAt, flushAt: startedAt + effectiveWindow, timer: null };
+        buffer.timer = setTimer(() => { flush(key); }, effectiveWindow);
+        buffer.timer?.unref?.();
+        buffers.set(key, buffer);
+      }
+      const dedupeKey = message.message_id != null ? `m:${message.message_id}` : null;
+      if (dedupeKey && buffer.seen.has(dedupeKey)) {
+        return { status: 'duplicate', key, count: buffer.messages.length, flush_at: buffer.flushAt };
+      }
+      if (dedupeKey) buffer.seen.add(dedupeKey);
+      buffer.messages.push(message);
+      if (buffer.messages.length >= Math.max(1, Math.min(TELEGRAM_ALBUM_MAX_ITEMS, maxItems))) {
+        return { ...flush(key), key };
+      }
+      return { status: 'buffered', key, count: buffer.messages.length, flush_at: buffer.flushAt };
+    },
+    flush,
+    flushExpired(atMs = now()) {
+      const flushed = [];
+      for (const [key, buffer] of [...buffers]) {
+        if (buffer.flushAt <= atMs) flushed.push(flush(key));
+      }
+      return flushed;
+    },
+    pendingCount() { return buffers.size; },
+    clear() {
+      for (const buffer of buffers.values()) if (buffer.timer != null) clearTimer(buffer.timer);
+      buffers.clear();
+    },
+  };
+}

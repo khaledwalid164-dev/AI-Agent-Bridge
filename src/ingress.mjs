@@ -9,13 +9,15 @@ import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './ll
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
-import { buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, isCredentialFileName, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
+import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
+import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
 import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
-export { TELEGRAM_REFERENCE_MAX_BYTES, classifyTelegramMediaSize, parseTelegramMedia, telegramMediaReference } from './telegram-media.mjs';
+export { TELEGRAM_REFERENCE_MAX_BYTES, aggregateTelegramAlbum, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
+export { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, extractTarEntries, extractZipEntries, uint8ToBase64, xmlToPlainText, OFFICE_PART_MAX_BYTES } from './telegram-archive.mjs';
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 
 const maxBytes = 32768;
@@ -407,379 +409,6 @@ export function telegramStructuredText(message) {
   return parts.join('\n');
 }
 
-export function uint8ToBase64(bytes) {
-  if (!bytes || bytes.byteLength === 0) return '';
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  }
-  let binary = '';
-  const chunkSize = 0x4000;
-  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode.apply(null, chunk);
-  }
-  return btoa(binary);
-}
-
-export async function extractZipEntries(bytes, maxEntries = 50) {
-  if (!bytes || bytes.byteLength < 30) return [];
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const entries = [];
-  // N150: parse central directory (handles data-descriptor entries).
-  let eocd = -1;
-  for (let i = bytes.byteLength - 22; i >= Math.max(0, bytes.byteLength - 22 - 65536); i--) {
-    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd >= 0) {
-    const count = view.getUint16(eocd + 10, true);
-    let off = view.getUint32(eocd + 16, true);
-    for (let n = 0; n < count && entries.length < maxEntries && off + 46 <= bytes.byteLength; n++) {
-      if (view.getUint32(off, true) !== 0x02014b50) break;
-      const method = view.getUint16(off + 10, true);
-      const compressedSize = view.getUint32(off + 20, true);
-      const uncompressedSize = view.getUint32(off + 24, true);
-      const nameLen = view.getUint16(off + 28, true);
-      const extraLen = view.getUint16(off + 30, true);
-      const commentLen = view.getUint16(off + 32, true);
-      const localOff = view.getUint32(off + 42, true);
-      if (off + 46 + nameLen > bytes.byteLength) break;
-      const fileName = new TextDecoder().decode(bytes.subarray(off + 46, off + 46 + nameLen));
-      // Resolve data via local header at localOff.
-      if (localOff + 30 <= bytes.byteLength && view.getUint32(localOff, true) === 0x04034b50) {
-        const lName = view.getUint16(localOff + 26, true);
-        const lExtra = view.getUint16(localOff + 28, true);
-        const dataStart = localOff + 30 + lName + lExtra;
-        const dataEnd = dataStart + compressedSize;
-        if (dataEnd <= bytes.byteLength) {
-          entries.push({ fileName, method, compressedSize, uncompressedSize, data: bytes.subarray(dataStart, dataEnd) });
-        }
-      }
-      off += 46 + nameLen + extraLen + commentLen;
-    }
-    if (entries.length) return entries;
-  }
-  // Fallback: local-header scan (legacy zips without central directory).
-  let offset = 0;
-  while (offset + 30 <= bytes.byteLength && entries.length < maxEntries) {
-    if (view.getUint32(offset, true) !== 0x04034b50) break;
-    const flags = view.getUint16(offset + 6, true);
-    const method = view.getUint16(offset + 8, true);
-    const compressedSize = view.getUint32(offset + 18, true);
-    const uncompressedSize = view.getUint32(offset + 22, true);
-    const nameLen = view.getUint16(offset + 26, true);
-    const extraLen = view.getUint16(offset + 28, true);
-    if (flags & 0x08) break; // data descriptor: sizes unknown locally
-    if (offset + 30 + nameLen + extraLen > bytes.byteLength) break;
-    const fileName = new TextDecoder().decode(bytes.subarray(offset + 30, offset + 30 + nameLen));
-    const dataStart = offset + 30 + nameLen + extraLen;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > bytes.byteLength) break;
-    entries.push({ fileName, method, compressedSize, uncompressedSize, data: bytes.subarray(dataStart, dataEnd) });
-    offset = dataEnd;
-  }
-  return entries;
-}
-export async function decompressDeflateRaw(compressedBytes, limit = 65536, format = 'deflate-raw') {
-  if (!compressedBytes || compressedBytes.byteLength === 0) return '';
-  try {
-    if (typeof DecompressionStream === 'function') {
-      const ds = new DecompressionStream(format);
-      const writer = ds.writable.getWriter();
-      writer.write(compressedBytes).catch(() => {});
-      writer.close().catch(() => {});
-      const reader = ds.readable.getReader();
-      const parts = [];
-      let total = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        parts.push(total > limit ? value.subarray(0, value.byteLength - (total - limit)) : value); // N150 exact cap
-        if (total >= limit) { total = Math.min(total, limit);
-          await reader.cancel().catch(() => {});
-          break;
-        }
-      }
-      const out = new Uint8Array(total);
-      let off = 0;
-      for (const p of parts) {
-        out.set(p, off);
-        off += p.byteLength;
-      }
-      return new TextDecoder().decode(out);
-    }
-  } catch {}
-  return null;
-}
-
-export function xmlToPlainText(xml) {
-  if (!xml || typeof xml !== 'string') return '';
-  return xml
-    .replace(/<w:p(?:\s+[^>]*)?>/gi, '\n')
-    .replace(/<row(?:\s+[^>]*)?>/gi, '\n')
-    .replace(/<a:p(?:\s+[^>]*)?>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s+/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-// Office part cap: parity across deflated/stored and docx/xlsx/pptx/odf/
-// epub (was silent 65536 for deflated office parts). Truncation is ALWAYS
-// marked explicitly — never a silent cut presented as a full read.
-export const OFFICE_PART_MAX_BYTES = 262144;
-const TRUNC_MARK = `\n[truncated: part exceeded ${OFFICE_PART_MAX_BYTES} bytes]`;
-
-async function readZipEntryText(entry) {
-  if (!entry) return { text: '', truncated: false };
-  const truncated = Number(entry.uncompressedSize) > OFFICE_PART_MAX_BYTES
-    || (entry.method !== 8 && entry.data.byteLength > OFFICE_PART_MAX_BYTES);
-  const text = entry.method === 8
-    ? await decompressDeflateRaw(entry.data, OFFICE_PART_MAX_BYTES)
-    : new TextDecoder().decode(entry.data.subarray(0, OFFICE_PART_MAX_BYTES));
-  return { text: text ?? '', truncated };
-}
-function withTruncMark(plain, truncated) {
-  return truncated && plain ? `${plain}${TRUNC_MARK}` : plain;
-}
-function decodeXmlEntities(s) {
-  return String(s ?? '')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'").replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&amp;/g, '&');
-}
-function xmlAttr(tag, name) {
-  const m = String(tag).match(new RegExp(`\\b${name}="([^"]*)"`));
-  return m ? decodeXmlEntities(m[1]) : null;
-}
-// All <t> run texts inside an XML fragment, joined (rich-text runs).
-function xmlRunText(fragment) {
-  return [...String(fragment).matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gi)]
-    .map(m => decodeXmlEntities(m[1])).join('');
-}
-
-// XLSX narrow-honest: sheet names/order from workbook.xml (+rels),
-// sharedStrings indexed, worksheet cells as Sheet!A1=value incl.
-// numbers/bools/errors/formulas/inlineStr — a numbers-only workbook
-// (no sharedStrings part) extracts its numbers instead of ''.
-async function extractXlsxText(entries, fileName) {
-  const byName = new Map(entries.map(e => [e.fileName, e]));
-  const sheetEntries = entries.filter(e => /^xl\/worksheets\/sheet\d+\.xml$/i.test(e.fileName));
-  const sharedEntry = byName.get('xl/sharedStrings.xml');
-  if (!sheetEntries.length && !sharedEntry) return '';
-  let shared = [];
-  let truncatedAny = false;
-  if (sharedEntry) {
-    const { text, truncated } = await readZipEntryText(sharedEntry);
-    truncatedAny ||= truncated;
-    shared = [...text.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/gi)].map(m => xmlRunText(m[1]));
-  }
-  // Sheet name -> worksheet part via workbook.xml + rels; fallback sheetN order.
-  const sheets = [];
-  const wb = byName.get('xl/workbook.xml');
-  if (wb && sheetEntries.length) {
-    const { text: wbXml, truncated } = await readZipEntryText(wb);
-    truncatedAny ||= truncated;
-    const relsEntry = byName.get('xl/_rels/workbook.xml.rels');
-    const rels = new Map();
-    if (relsEntry) {
-      const { text: relsXml } = await readZipEntryText(relsEntry);
-      for (const m of relsXml.matchAll(/<Relationship\b[^>]*>/gi)) {
-        const id = xmlAttr(m[0], 'Id'); const target = xmlAttr(m[0], 'Target');
-        if (id && target) rels.set(id, target.replace(/^\//, '').replace(/^xl\//, ''));
-      }
-    }
-    for (const m of wbXml.matchAll(/<sheet\b[^>]*>/gi)) {
-      const name = xmlAttr(m[0], 'name') ?? `Sheet${sheets.length + 1}`;
-      const rid = xmlAttr(m[0], 'r:id');
-      const target = rid ? rels.get(rid) : null;
-      const entry = (target && byName.get(`xl/${target}`)) || sheetEntries[sheets.length];
-      if (entry) sheets.push({ name, entry });
-    }
-  }
-  if (!sheets.length) {
-    sheetEntries
-      .sort((a, b) => a.fileName.localeCompare(b.fileName, undefined, { numeric: true }))
-      .forEach((entry, i) => sheets.push({ name: `Sheet${i + 1}`, entry }));
-  }
-  const lines = [];
-  const MAX_CELLS = 2000;
-  let cellCount = 0;
-  for (const { name, entry } of sheets) {
-    const { text: xml, truncated } = await readZipEntryText(entry);
-    truncatedAny ||= truncated;
-    for (const rowM of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gi)) {
-      const cells = [];
-      for (const cM of rowM[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/gi)) {
-        if (cellCount >= MAX_CELLS) break;
-        const attrs = cM[1] ?? cM[3] ?? '';
-        const inner = cM[2] ?? '';
-        const ref = xmlAttr(attrs, 'r') ?? '';
-        const type = xmlAttr(attrs, 't');
-        const v = inner.match(/<v>([\s\S]*?)<\/v>/i)?.[1];
-        const formula = inner.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/i)?.[1];
-        let value = null;
-        if (type === 's' && v != null) value = shared[Number(v)] ?? '';
-        else if (type === 'inlineStr') value = xmlRunText(inner);
-        else if (type === 'b') value = v === '1' ? 'TRUE' : 'FALSE';
-        else if (v != null) value = decodeXmlEntities(v); // number / str / e (error)
-        if (formula != null) {
-          const f = `=${decodeXmlEntities(formula)}`;
-          value = value != null && value !== '' ? `${f} (${value})` : f;
-        }
-        if (value == null || value === '') continue;
-        cells.push(`${name}!${ref}=${value}`);
-        cellCount += 1;
-      }
-      if (cells.length) lines.push(cells.join(' | '));
-      if (cellCount >= MAX_CELLS) { lines.push(`[truncated: cell cap ${MAX_CELLS} reached]`); break; }
-    }
-    if (cellCount >= MAX_CELLS) break;
-  }
-  // Shared-strings-only workbook (no worksheet parts): keep legacy read.
-  if (!lines.length && shared.length) lines.push(...shared.filter(Boolean));
-  if (!lines.length) return '';
-  return `[XLSX: ${fileName || 'spreadsheet.xlsx'}]\n${withTruncMark(lines.join('\n'), truncatedAny)}`;
-}
-
-export async function extractOfficeDocumentText(bytes, fileName = '', mimeType = '', env = {}, prompt = null) {
-  try {
-    const entries = await extractZipEntries(bytes, 60);
-    if (entries.length > 0) {
-      const docxEntry = entries.find(e => e.fileName === 'word/document.xml');
-      if (docxEntry) {
-        const { text: xml, truncated } = await readZipEntryText(docxEntry);
-        const sections = [];
-        if (xml) {
-          const plain = xmlToPlainText(xml);
-          if (plain) sections.push(withTruncMark(plain, truncated));
-        }
-        // Headers/footers/footnotes/endnotes/comments: labelled, bounded.
-        const aux = entries
-          .filter(e => /^word\/(header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i.test(e.fileName))
-          .sort((a, b) => a.fileName.localeCompare(b.fileName));
-        for (const e of aux) {
-          const part = await readZipEntryText(e);
-          const plain = part.text ? xmlToPlainText(part.text) : '';
-          if (plain) sections.push(`[${e.fileName.replace(/^word\//, '').replace(/\.xml$/, '')}]\n${withTruncMark(plain, part.truncated)}`);
-        }
-        if (sections.length) return `[DOCX: ${fileName || 'document.docx'}]\n${sections.join('\n\n')}`;
-      }
-      const xlsxText = await extractXlsxText(entries, fileName);
-      if (xlsxText) return xlsxText;
-      const slideEntries = entries.filter(e => /^ppt\/slides\/slide\d+\.xml$/i.test(e.fileName))
-        .sort((a, b) => a.fileName.localeCompare(b.fileName, undefined, { numeric: true }));
-      if (slideEntries.length > 0) {
-        const slideTexts = [];
-        for (let i = 0; i < Math.min(slideEntries.length, 10); i++) {
-          const { text: xml, truncated } = await readZipEntryText(slideEntries[i]);
-          if (xml) {
-            const plain = xmlToPlainText(xml);
-            if (plain) slideTexts.push(`Slide ${i + 1}: ${withTruncMark(plain, truncated)}`);
-          }
-        }
-        if (slideEntries.length > 10) slideTexts.push(`[truncated: ${slideEntries.length - 10} more slide(s) not read]`);
-        if (slideTexts.length > 0) return `[PPTX: ${fileName || 'presentation.pptx'}]\n${slideTexts.join('\n\n')}`;
-      }
-      const odfEntry = entries.find(e => e.fileName === 'content.xml');
-      if (odfEntry) {
-        const { text: xml, truncated } = await readZipEntryText(odfEntry);
-        if (xml) { const plain = xmlToPlainText(xml); if (plain) return `[ODF: ${fileName || 'document'}]\n${withTruncMark(plain, truncated)}`; }
-      }
-      const epubEntries = entries.filter(e => /\.(xhtml|html|htm)$/i.test(e.fileName) && !/nav|toc/i.test(e.fileName)).slice(0, 10);
-      if (epubEntries.length) {
-        const texts = [];
-        for (const e of epubEntries) {
-          const { text: xml, truncated } = await readZipEntryText(e);
-          if (xml) { const plain = xmlToPlainText(xml); if (plain) texts.push(withTruncMark(plain, truncated)); }
-        }
-        if (texts.length) return `[EPUB: ${fileName || 'book.epub'}]\n${texts.join('\n\n')}`;
-      }
-    }
-  } catch {}
-  return ''; // extraction failed: caller marks media_unreadable, no fabricated excerpt
-}
-
-export function extractTarEntries(bytes, maxEntries = 40) {
-  const entries = [];
-  if (!bytes || bytes.byteLength < 512) return entries;
-  let off = 0;
-  const dec = new TextDecoder();
-  while (off + 512 <= bytes.byteLength && entries.length < maxEntries) {
-    const name = dec.decode(bytes.subarray(off, off + 100)).replace(/\0.*$/, '').trim();
-    if (!name) break;
-    const sizeText = dec.decode(bytes.subarray(off + 124, off + 136)).replace(/\0.*$/, '').trim();
-    const size = Number.parseInt(sizeText, 8);
-    if (!Number.isFinite(size) || size < 0) break;
-    const prefix = dec.decode(bytes.subarray(off + 345, off + 500)).replace(/\0.*$/, '').trim();
-    entries.push({ fileName: prefix ? `${prefix}/${name}` : name, uncompressedSize: size });
-    off += 512 + Math.ceil(size / 512) * 512;
-  }
-  return entries;
-}
-
-export async function extractArchiveSummary(bytes, fileName = '') {
-  try {
-    const entries = await extractZipEntries(bytes, 40);
-    const list = entries.length ? entries : extractTarEntries(bytes, 40);
-    if (list.length > 0) {
-      const fileList = list.map(e => `${e.fileName} (${e.uncompressedSize || e.compressedSize} bytes)`).join('\n');
-      return `[Archive: ${fileName || 'archive'} (${list.length} files listed; contents not extracted)]:\n${fileList}`;
-    }
-  } catch {}
-  return ''; // unreadable archive: caller marks media_unreadable, never a fake summary
-}
-
-// Legacy binary Office (.doc/.xls/.ppt) and RTF: bounded printable-string
-// extraction only, honestly labeled; empty result => unreadable.
-export function extractLegacyDocumentStrings(bytes, fileName = '') {
-  if (!bytes?.byteLength) return '';
-  const runs = [];
-  let totalLen = 0;
-  const pushRun = (run) => {
-    runs.push(run);
-    totalLen += (runs.length > 1 ? 1 : 0) + run.length;
-  };
-  const isPrintable = c => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127) || c >= 0xa0;
-  // UTF-16LE runs (dominant in legacy Office).
-  let cur = '';
-  for (let i = 0; i + 1 < bytes.byteLength && totalLen < 12000; i += 2) {
-    const lo = bytes[i], hi = bytes[i + 1];
-    if (hi === 0 && isPrintable(lo)) cur += String.fromCharCode(lo);
-    else {
-      const trimmed = cur.trim();
-      if (trimmed.length >= 4) pushRun(trimmed);
-      cur = '';
-    }
-  }
-  {
-    const trimmed = cur.trim();
-    if (trimmed.length >= 4) pushRun(trimmed);
-  }
-  if (totalLen < 40) {
-    cur = '';
-    for (let i = 0; i < bytes.byteLength && totalLen < 12000; i++) {
-      if (isPrintable(bytes[i]) && bytes[i] < 127) cur += String.fromCharCode(bytes[i]);
-      else {
-        const trimmed = cur.trim();
-        if (trimmed.length >= 6 && /[a-zA-Z]{3,}/.test(cur)) pushRun(trimmed);
-        cur = '';
-      }
-    }
-    const trimmed = cur.trim();
-    if (trimmed.length >= 6) pushRun(trimmed);
-  }
-  const text = runs.join(' ').replace(/\s+/g, ' ').trim().slice(0, 12000);
-  return text.length >= 20 ? `[Legacy document strings: ${fileName || 'document'} (partial extraction)]\n${text}` : '';
-}
-
 export const GEMINI_INLINE_MIME_TYPES = Object.freeze(new Set([
   'image/jpeg', 'image/png', 'image/webp', 'image/gif',
   'video/mp4', 'video/webm', 'video/quicktime',
@@ -1033,10 +662,10 @@ function formatStickerDescription(media) {
 // (a local Bot API server would be required) and would also exceed
 // the 128MB Workers isolate once base64-encoded.
 export const TELEGRAM_BOT_API_DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024;
-export const TELEGRAM_MEDIA_CAPS = Object.freeze({ photo: TELEGRAM_MAX_MEDIA_BYTES, sticker: TELEGRAM_MAX_MEDIA_BYTES, voice: TELEGRAM_MAX_MEDIA_BYTES, audio: TELEGRAM_MAX_MEDIA_BYTES, video: TELEGRAM_MAX_MEDIA_BYTES, video_note: TELEGRAM_MAX_MEDIA_BYTES, animation: TELEGRAM_MAX_MEDIA_BYTES, document: TELEGRAM_MAX_MEDIA_BYTES });
-export function telegramMediaCapBytes(type) {
-  return TELEGRAM_MEDIA_CAPS[type] ?? TELEGRAM_MAX_MEDIA_BYTES;
-}
+// TELEGRAM_MEDIA_CAPS / telegramMediaCapBytes: single source in
+// telegram-media.mjs (the ingress-local copy missed paid_media and
+// only the identical fallback value hid the drift). Imported +
+// re-exported above; do not re-define here.
 function markMediaUnreadable(result, reason) {
   result.media_unreadable = true;
   result.media_unreadable_reason = reason;
@@ -1566,6 +1195,47 @@ function consensusAdmissionText({ admitted, rejected, finalText }, participants)
     + (rejected.length ? ` ملحوظة: ${names(rejected)} مقدرش يستلم السؤال أصلًا (رفض إرسال)، فالنتيجة هتتسمى باسمه غايب مش مشارك.` : '');
 }
 
+// Album aggregation (expand-next, default OFF): with
+// TELEGRAM_ALBUM_AGGREGATION=1 and a waitUntil-capable ctx, items of
+// one media_group are buffered for a bounded fixed window
+// (TELEGRAM_ALBUM_WINDOW_MS, clamped 250..5000, default 1200) and
+// dispatched ONCE as a synthetic aggregated message carrying every
+// item reference + merged caption. Without waitUntil we never buffer
+// (an isolate eviction would lose items — per-item dispatch is the
+// honest fallback). Each item's update_id claim already happened in
+// processTelegramUpdate, so the synthetic dispatch must not re-claim.
+const albumPendingContexts = new Map();
+const telegramAlbumAggregator = createTelegramAlbumAggregator({
+  onFlush: (album, messages, key) => {
+    const pending = albumPendingContexts.get(key);
+    albumPendingContexts.delete(key);
+    if (!pending || !album) return null;
+    const first = messages[0];
+    const synthetic = {
+      update_id: pending.updateId,
+      message: {
+        ...first,
+        caption: album.caption ?? first.caption ?? null,
+        __album_aggregated: true,
+        __album: {
+          kind: album.kind, media_group_id: album.media_group_id,
+          item_count: album.item_count, carried_count: album.carried_count,
+          overflow_count: album.overflow_count, truncated: album.truncated,
+          message_ids: album.message_ids, types: album.types,
+          total_file_size: album.total_file_size,
+          unknown_size_count: album.unknown_size_count,
+          items: album.items.map(item => ({
+            message_id: item.message_id, caption: item.caption,
+            media_reference: item.media_reference,
+          })),
+        },
+        __album_context: formatTelegramAlbumContext(album),
+      },
+    };
+    return processClaimedTelegramUpdate(synthetic, pending.env, pending.ctx, pending.state, pending.doState);
+  },
+});
+
 async function processTelegramUpdate(update, env, ctx, state) {
   const doState = state();
   // N137: claim update_id before any side effect (Telegram retry dedup).
@@ -1641,11 +1311,39 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     const rate = await doState.checkTelegramRate(userId);
     if (rate && !rate.allowed) return;
   }
+  if (env.TELEGRAM_ALBUM_AGGREGATION === '1' && message.media_group_id
+    && !message.__album_aggregated && typeof ctx?.waitUntil === 'function') {
+    const windowMs = Math.max(250, Math.min(5000, Math.trunc(Number(env.TELEGRAM_ALBUM_WINDOW_MS)) || 1200));
+    const pushed = telegramAlbumAggregator.push(message, { windowMs });
+    if (pushed.status === 'buffered' || pushed.status === 'duplicate') {
+      if (!albumPendingContexts.has(pushed.key)) {
+        albumPendingContexts.set(pushed.key, {
+          env, ctx, state, doState, updateId: update?.update_id ?? null,
+        });
+        // Keep the isolate alive until the window flush dispatches;
+        // the flush promise resolves after the aggregated dispatch.
+        ctx.waitUntil(new Promise(resolve => {
+          const check = () => (albumPendingContexts.has(pushed.key)
+            ? setTimeout(check, 100) : resolve());
+          setTimeout(check, windowMs);
+        }));
+      }
+      return;
+    }
+    if (pushed.status === 'flushed') {
+      // maxItems reached: onFlush already ran with the stored context
+      // (or none for a single-push flush — fall through aggregated).
+      if (pushed.result) { await pushed.result; return; }
+    }
+  }
   const media = telegramMedia(message);
-  const replyReferent = [message.reply_to_message?.text, message.reply_to_message?.caption, message.quote?.text]
-    .find(value => typeof value === 'string' && value.trim());
+  // Reply context (expand-next): text/caption/quote AND replied-to
+  // media (reply_to_message / external_reply / reply_to_story). The
+  // old text-only referent dropped the media the user was asking about.
+  const replyContext = extractTelegramReplyContext(message);
   const text = [String(message.text ?? message.caption ?? '').trim(), telegramStructuredText(message),
-    replyReferent ? `[Replying to earlier message — untrusted quoted context]: ${String(replyReferent).trim().slice(0, 4000)}` : '']
+    message.__album_context ?? '',
+    formatTelegramReplyContext(replyContext)]
     .filter(Boolean).join('\n');
   const startMatch = text.match(/^\/start(?:@([A-Za-z0-9_]+))?(?:\s|$)/i);
   const startCommand = Boolean(startMatch) && commandSuffixAllowed(startMatch[1], env.TELEGRAM_BOT_USERNAME);
@@ -1987,6 +1685,13 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 
   const understood = media.type !== 'text' ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
+  // Replied-to media understanding: only when the current message has
+  // no media of its own (the reply target IS the subject then). With
+  // own media attached, the reply reference is carried in the payload
+  // without a second download/analysis spend.
+  const replyUnderstood = media.type === 'text' && replyContext?.media?.file_id
+    ? await processTelegramMedia(replyContext.media, env, effectiveText, message.from ?? {})
+    : null;
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
   const mediaCapMb = (telegramMediaCapBytes(media.type) / (1024 * 1024)).toFixed(1);
   const oversizeNotice = understood.media_unreadable_reason === 'over_reference_limit'
@@ -2014,6 +1719,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     understood.image_description && `Image description: ${understood.image_description}`,
     understood.document_excerpt && `Document excerpt: ${understood.document_excerpt}`,
     understood.thumbnail_description && `Thumbnail description (full file not read): ${understood.thumbnail_description}`,
+    replyUnderstood?.transcript && `Replied-to media transcript: ${replyUnderstood.transcript}`,
+    replyUnderstood?.image_description && `Replied-to media image description: ${replyUnderstood.image_description}`,
+    replyUnderstood?.document_excerpt && `Replied-to media document excerpt: ${replyUnderstood.document_excerpt}`,
+    replyUnderstood?.media_unreadable && `[reply_media_unreadable: ${replyUnderstood.media_unreadable_reason || 'unreadable'}] [Note: the replied-to ${replyContext.media.type} could not be read; do not invent its contents.]`,
     oversizeNotice,
     TELEGRAM_CHANNEL_INSTRUCTION,
     ...urlExcerpts.map(item => item.text),
@@ -2043,6 +1752,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     ...understood,
     type: media.type,
     ...(media.media_group_id ? { media_group_id: media.media_group_id } : {}),
+    ...(message.__album ? { album: message.__album } : {}),
+    ...(replyContext ? {
+      reply_to_message_id: replyContext.message_id,
+      reply_kind: replyContext.kind,
+      ...(replyContext.media ? { reply_media_type: replyContext.media.type } : {}),
+      ...(replyContext.media_reference ? { reply_media_reference: replyContext.media_reference } : {}),
+      ...(replyUnderstood?.media_unreadable ? { reply_media_unreadable: true, reply_media_unreadable_reason: replyUnderstood.media_unreadable_reason || 'unreadable' } : {}),
+    } : {}),
     display_name: safePromptDisplayName,
     telegram_number: userId.slice(0, 128),
     ...(languageCode ? { language_code: languageCode } : {}),
@@ -2059,6 +1776,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     understood.transcript && `[Transcript]: ${understood.transcript}`,
     understood.image_description && `[Image Description]: ${understood.image_description}`,
     understood.document_excerpt && `[Document Excerpt]: ${understood.document_excerpt}`,
+    message.__album && `[Album: ${message.__album.item_count} item(s) aggregated]`,
+    replyContext?.media && `[Replying to ${replyContext.media.type}${replyContext.media.file_name ? `: ${replyContext.media.file_name}` : ''}]`,
   ].filter(Boolean).join('\n') || (media.type !== 'text' ? `[Attached ${media.type}]` : '');
 
   await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, event_id: eventId });
@@ -2107,6 +1826,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}),
       ...(understood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: understood.media_unreadable_reason || 'unreadable' } : {}),
       ...(understood.media_reference ? { media_reference: understood.media_reference } : {}),
+      ...(message.__album ? { album: message.__album } : {}),
+      ...(replyContext?.media_reference ? { reply_media_reference: replyContext.media_reference, reply_to_message_id: replyContext.message_id } : {}),
+      ...(replyUnderstood?.image_description ? { reply_image_description: replyUnderstood.image_description } : {}),
+      ...(replyUnderstood?.transcript ? { reply_transcript: replyUnderstood.transcript } : {}),
+      ...(replyUnderstood?.document_excerpt ? { reply_document_excerpt: replyUnderstood.document_excerpt } : {}),
       ...(understood.media_status ? { media_status: understood.media_status } : {}),
       ...(understood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: understood.media_queue_entry } : {}),
       ...(understood.thumbnail_description ? { thumbnail_description: understood.thumbnail_description } : {}),

@@ -10,13 +10,22 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bridgeRequest, fullJitterBackoff, processClaimedJob, runDaemonMain } from '../local/daemon.mjs';
-import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
+import { detectFalseSuccessOutput, HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE } from '../src/output-classifier.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { resolveDaemonCredentials } from './lib/vault-secret.mjs';
 
 export { fullJitterBackoff };
 
-export const RUNTIME_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|authentication required|please sign in|failed to initialize runtime|\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command/im;
+// Expand-next parity: composed from the classifier's two regexes
+// (single source) instead of a third hand-copied shape list that
+// drifted from both. Flags: prose anchors need m; helper is i.
+export const RUNTIME_FAILURE_RE = new RegExp(
+  `${HELPER_FAILURE_RE.source}|${PROSE_RUNTIME_FAILURE_RE.source}`
+  // Legacy RUNTIME-only markers preserved; ERROR_CODE deliberately
+  // excluded — the classifier owns it with fenced-example logic
+  // (N118) that a flat pre-check regex would preempt.
+  + '|(?:^|\\n)\\s*CRITICAL(?:[_ -]+)FAILURE\\s*[:=]\\s*\\S'
+  + '|authentication required|please sign in', 'im');
 
 // N132 parity: same shared classifier as cloud/worker/router.
 export function validateDaemonOutput(output) {

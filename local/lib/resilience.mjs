@@ -1,3 +1,12 @@
+// Daemon parity (expand-next): helper/prose runtime-failure regexes
+// have ONE source — src/output-classifier.mjs. The stale local copies
+// here missed ERR_*/panic/exit-code/node:internal/Could-not-find shapes
+// the cloud classifier catches, so a provider output could fail on
+// cloud and pass isHelperFailureOutput on the daemon (and vice versa
+// after any classifier update). Import + re-export, never copy.
+import { HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE } from '../../src/output-classifier.mjs';
+export { HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE };
+
 export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 5, goose: 2, 'claude-code': 5, muse: 3, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
 
 // Must mirror src/cloud-executor.mjs CLOUD_ONLY_TARGET_AGENTS minus
@@ -217,10 +226,8 @@ export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = 
   return result;
 }
 
-export const HELPER_FAILURE_RE = /The local execution helper exited with status|local execution helper exited|exited with status \d+ before Node started|No command stderr was captured|CreateProcessWithLogonW failed|setup refresh had errors|app runtime provisioning service is unavailable|provisioning service is unavailable|failed to initialize runtime/i;
 export const DSH_CLI_ERROR_RE = /(?:^|\r?\n)dsh:\s*(?:SERVER|QUOTA|RATE_LIMIT|CONTEXT_WINDOW_EXCEEDED|TIMEOUT|TRANSPORT|EMPTY_RESPONSE|MALFORMED_RESPONSE|ERROR)\s*:/i;
 export const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g;
-export const PROSE_RUNTIME_FAILURE_RE = /\bMODULE_NOT_FOUND\b|Cannot find module ['"`]|^Traceback \(most recent call last\):|\bError:\s*(?:spawn\s+\S+\s+)?ENOENT\b|\bENOENT:\s*no such file or directory\b|\bSyntaxError:\s*Unexpected token|\bcommand not found\b|is not recognized as an internal or external command|\b(?:process )?exited with (?:code|status)\s+[1-9]\d*/im;
 export const TERMINAL_PROVIDER_ERROR_RE = /\bPI_AI_ERROR\b|no credits remaining|insufficient[_ -]?quota|\bquota exhausted\b|\bbilling (?:required|account|limit|issue|disabled)\b|no BYOK provider configured/i;
 
 export function isTerminalProviderError(value) {

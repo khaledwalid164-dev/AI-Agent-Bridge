@@ -8,6 +8,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const MAX_SKILL_DESCRIPTION_CHARS = 600;
 export const MAX_SKILL_BODY_LINES = 200;
+// Skills bloat caps (expand-next): the lint previously read ONLY
+// SKILL.md, so references/scripts/assets could grow unbounded and a
+// symlinked skill dir was invisible (Dirent.isDirectory() is false
+// for symlinks) while doctor/self-heal reported ok; the CI budget
+// test was the only guard and it does not run on the owner's laptop
+// self-heal path. Caps mirror .agents/skills/INDEX.md budget
+// ceilings (total/per-skill) plus per-file and SKILL.md byte caps
+// (a single giant line evaded the 200-line body warning).
+export const MAX_SKILL_BYTES = 450_000;
+export const MAX_SKILL_FILES = 100;
+export const MAX_SKILL_FILE_BYTES = 65_536;
+export const MAX_SKILL_MD_BYTES = 32_768;
+export const MAX_SKILLS_TOTAL_BYTES = 1_750_000;
+export const MAX_SKILLS_TOTAL_FILES = 220;
 
 const base = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const workspaceRoot = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.tmpdir(), 'ai-agent-bridge'));
@@ -90,33 +104,91 @@ export function parseSkillFrontmatter(raw) {
 }
 
 /**
- * Lint `.agents/skills/<name>/SKILL.md` files for valid frontmatter, concise descriptions, and body length telemetry.
+ * Lint `.agents/skills/<name>/SKILL.md` files for valid frontmatter, concise
+ * descriptions, body length telemetry, and recursive bloat caps (bytes/files
+ * per skill + totals, no symlinks, no SKILL.md-less dirs).
  */
 export async function lintSkillsDirectory(
   skillsDir = path.join(repoRoot, '.agents', 'skills'),
-  { maxDescriptionChars = MAX_SKILL_DESCRIPTION_CHARS, maxBodyLines = MAX_SKILL_BODY_LINES } = {},
+  { maxDescriptionChars = MAX_SKILL_DESCRIPTION_CHARS, maxBodyLines = MAX_SKILL_BODY_LINES,
+    maxSkillBytes = MAX_SKILL_BYTES, maxSkillFiles = MAX_SKILL_FILES,
+    maxSkillFileBytes = MAX_SKILL_FILE_BYTES, maxSkillMdBytes = MAX_SKILL_MD_BYTES,
+    maxTotalBytes = MAX_SKILLS_TOTAL_BYTES, maxTotalFiles = MAX_SKILLS_TOTAL_FILES } = {},
 ) {
   const dirStat = await stat(skillsDir).catch(() => null);
   if (!dirStat || !dirStat.isDirectory()) {
-    return { dir: skillsDir, exists: false, total: 0, passed: 0, warnings: 0, errors: 0, ok: true, items: [] };
+    return { dir: skillsDir, exists: false, total: 0, passed: 0, warnings: 0, errors: 0, ok: true, items: [], totalBytes: 0, totalFiles: 0, budgetErrors: [] };
   }
 
   const entries = (await readdir(skillsDir, { withFileTypes: true }))
-    .filter(entry => entry.isDirectory())
     .sort((a, b) => a.name.localeCompare(b.name));
+
+  // Recursive byte/file accounting without following symlinks: a
+  // symlink can point outside the repo and hide arbitrary bloat (or
+  // content) from every size guard, so it is an error, never counted
+  // as its target.
+  async function measureSkill(dir) {
+    let bytes = 0;
+    let files = 0;
+    let largestFileBytes = 0;
+    const symlinks = [];
+    const walk = async current => {
+      for (const entry of await readdir(current, { withFileTypes: true })) {
+        const child = path.join(current, entry.name);
+        if (entry.isSymbolicLink()) { symlinks.push(path.relative(dir, child)); continue; }
+        if (entry.isDirectory()) { await walk(child); continue; }
+        if (!entry.isFile()) continue;
+        const size = (await stat(child)).size;
+        files += 1;
+        bytes += size;
+        if (size > largestFileBytes) largestFileBytes = size;
+      }
+    };
+    await walk(dir);
+    return { bytes, files, largestFileBytes, symlinks };
+  }
 
   const items = [];
   for (const entry of entries) {
-    const skillPath = path.join(skillsDir, entry.name, 'SKILL.md');
+    if (entry.isSymbolicLink()) {
+      items.push({
+        skill: entry.name, path: path.join(skillsDir, entry.name), name: null,
+        hasFrontmatter: false, descriptionLength: 0, bodyLines: 0,
+        bytes: 0, files: 0, largestFileBytes: 0, skillMdBytes: 0,
+        status: 'error', errors: ['symlink_skill_dir_not_allowed'], warnings: [],
+      });
+      continue;
+    }
+    if (!entry.isDirectory()) continue;
+    const skillDir = path.join(skillsDir, entry.name);
+    const skillPath = path.join(skillDir, 'SKILL.md');
     const exists = await access(skillPath).then(() => true).catch(() => false);
-    if (!exists) continue;
+    const measured = await measureSkill(skillDir);
+    const itemErrors = [];
+    const itemWarnings = [];
+    for (const link of measured.symlinks) itemErrors.push(`symlink_not_allowed (${link})`);
+    if (measured.bytes > maxSkillBytes) itemErrors.push(`skill_bytes_exceeds_cap (${measured.bytes} > ${maxSkillBytes})`);
+    if (measured.files > maxSkillFiles) itemErrors.push(`skill_files_exceeds_cap (${measured.files} > ${maxSkillFiles})`);
+    if (measured.largestFileBytes > maxSkillFileBytes) itemErrors.push(`skill_file_bytes_exceeds_cap (${measured.largestFileBytes} > ${maxSkillFileBytes})`);
+    if (!exists) {
+      // Previously skipped silently: a dir without SKILL.md was
+      // invisible to total/passed and to every bloat guard.
+      itemErrors.push('missing_skill_md');
+      items.push({
+        skill: entry.name, path: skillPath, name: null, hasFrontmatter: false,
+        descriptionLength: 0, bodyLines: 0, bytes: measured.bytes, files: measured.files,
+        largestFileBytes: measured.largestFileBytes, skillMdBytes: 0,
+        status: 'error', errors: itemErrors, warnings: itemWarnings,
+      });
+      continue;
+    }
 
     const raw = await readFile(skillPath, 'utf8');
+    const skillMdBytes = Buffer.byteLength(raw, 'utf8');
+    if (skillMdBytes > maxSkillMdBytes) itemErrors.push(`skill_md_bytes_exceeds_cap (${skillMdBytes} > ${maxSkillMdBytes})`);
     const parsed = parseSkillFrontmatter(raw);
     const bodyTrimmed = parsed.body.replace(/\r\n/g, '\n').replace(/\n$/, '');
     const bodyLines = bodyTrimmed.length === 0 ? 0 : bodyTrimmed.split('\n').length;
-    const itemErrors = [];
-    const itemWarnings = [];
 
     if (!parsed.hasFrontmatter) {
       itemErrors.push('missing_frontmatter');
@@ -151,16 +223,25 @@ export async function lintSkillsDirectory(
       hasFrontmatter: parsed.hasFrontmatter,
       descriptionLength: parsed.description.length,
       bodyLines,
+      bytes: measured.bytes,
+      files: measured.files,
+      largestFileBytes: measured.largestFileBytes,
+      skillMdBytes,
       status: itemErrors.length > 0 ? 'error' : (itemWarnings.length > 0 ? 'warn' : 'ok'),
       errors: itemErrors,
       warnings: itemWarnings,
     });
   }
 
-  const errors = items.filter(item => item.errors.length > 0).length;
+  const totalBytes = items.reduce((sum, item) => sum + item.bytes, 0);
+  const totalFiles = items.reduce((sum, item) => sum + item.files, 0);
+  const budgetErrors = [];
+  if (totalBytes > maxTotalBytes) budgetErrors.push(`skills_total_bytes_exceeds_cap (${totalBytes} > ${maxTotalBytes})`);
+  if (totalFiles > maxTotalFiles) budgetErrors.push(`skills_total_files_exceeds_cap (${totalFiles} > ${maxTotalFiles})`);
+  const errors = items.filter(item => item.errors.length > 0).length + budgetErrors.length;
   const warnings = items.filter(item => item.warnings.length > 0).length;
-  const passed = items.length - errors;
-  return { dir: skillsDir, exists: true, total: items.length, passed, warnings, errors, ok: errors === 0, items };
+  const passed = items.length - items.filter(item => item.errors.length > 0).length;
+  return { dir: skillsDir, exists: true, total: items.length, passed, warnings, errors, ok: errors === 0, items, totalBytes, totalFiles, budgetErrors };
 }
 
 async function http(pathname) {

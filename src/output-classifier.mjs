@@ -412,7 +412,17 @@ function scanPairs(normalized, depth = 0) { // trackr4 depth: stringified envelo
     // Trackr4: a string value that itself carries a structured
     // envelope ({"result":"{\"success\":false}"}) must not launder
     // the inner verdict behind the outer string token.
-    if (depth < 3 && /^"[^"\n]*"$/.test(token) && token.includes(':')) {
+    // Expand-next root fix (shape-dependence): the same laundering
+    // happened for OBJECT/ARRAY values under a verdict key —
+    // `Result: {"success": false}` / `Status: [{"ok": false}]`
+    // matched key=result/status with the whole envelope as its token,
+    // verdictFor() saw a non-scalar and returned null, and PAIR_RE
+    // resumed AFTER the envelope, so the inner pair was never scanned
+    // (while `x {"success": false}` was caught). Recurse into
+    // object/array tokens exactly like stringified envelopes, so the
+    // label in front of an envelope cannot change the verdict.
+    if (depth < 3 && token.includes(':')
+      && (/^"[^"\n]*"$/.test(token) || /^\{[\s\S]*\}$/.test(token) || /^\[[\s\S]*\]$/.test(token))) {
       const saved = PAIR_RE.lastIndex;
       const inner = scanPairs(token.slice(1, -1), depth + 1);
       PAIR_RE.lastIndex = saved;

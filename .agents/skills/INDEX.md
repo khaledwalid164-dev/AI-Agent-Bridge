@@ -37,6 +37,6 @@ Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security
 | security-audit-skill | 21 | 314723 |
 | workers-best-practices | 5 | 33745 |
 | wrangler | 2 | 14594 |
-| **Total** | **204** | **1571265** |
+| **Total** | **203** | **1571265** |
 
 Budget ceilings: total <= 1750000 bytes and <= 220 files; per-skill <= 450000 bytes. Growth beyond a ceiling fails CI; pruning remains an owner decision (no automatic deletion).
