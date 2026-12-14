@@ -52,13 +52,14 @@ CASES = [
     ("structured_verdict_no_evidence", '{"verdict_version":1,"status":"succeeded"}'),
 ]
 
-# Anchors live in src/output-classifier.mjs (OMEGA-15 N131/N132 shared
-# classifier). Each mutant must make at least one CASE escape.
+# Anchors live in src/output-classifier.mjs unless a mutant names another
+# target file (4th element, e.g. markdown stripping moved to
+# src/output-normalize.mjs). Each mutant must make at least one CASE escape.
 MUTATIONS = [
     ("empty_output", "if (!visible) return { invalid: true, reason: 'empty_output' };", "if (!visible) return { invalid: false, reason: 'empty_output' };"),
     ("helper_failure", "if (HELPER_FAILURE_RE.test(text)) return { invalid: true, reason: 'helper_failure' };", "if (false) return { invalid: true, reason: 'helper_failure' };"),
     ("runtime_failure", "if (PROSE_RUNTIME_FAILURE_RE.test(text)) return { invalid: true, reason: 'runtime_error_in_output' };", "if (false) return { invalid: true, reason: 'runtime_error_in_output' };"),
-    ("explicit_error_indicator", "if (EXPLICIT_ERROR_INDICATOR_RE.test(prose) || /(?:^|\\s)(?:CRITICAL_FAILURE|ERROR_CODE)\\s*[:=]\\s*\\S/.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };", "if (false) return { invalid: true, reason: 'explicit_error_indicator' };"),
+    ("explicit_error_indicator", "if (EXPLICIT_ERROR_INDICATOR_RE.test(prose) || /(?:^|\\s)(?:CRITICAL[_ -]+FAILURE|ERROR_CODE)\\s*[:=]\\s*\\S/.test(prose)) return { invalid: true, reason: 'explicit_error_indicator' };", "if (false) return { invalid: true, reason: 'explicit_error_indicator' };"),
     ("errtrigger", "if (ERROR_TRIGGER_RE.test(prose) || blocks.some(b => ERROR_TRIGGER_RE.test(b))) {", "if (false) {"),
     ("refusal", "return { invalid: true, reason: 'model_refusal' };", "return { invalid: false, reason: 'model_refusal' };"),
     ("flag_false_bool", "if (value.kind === 'bool' && value.parsed === false) return 'rejected_or_not_ok';", "if (value.kind === 'bool' && value.parsed === true) return 'rejected_or_not_ok';"),
@@ -70,7 +71,7 @@ MUTATIONS = [
     ("error_array", "if (value.kind === 'array' && value.raw.replace(/[\\[\\]\\s,'\"]/g, '') !== '') return 'provider_error';", "if (false) return 'provider_error';"),
     ("exit_code", "if (n !== null && n !== 0) return 'nonzero_exit_code';", "if (n !== null && n === 0) return 'nonzero_exit_code';"),
     ("bare_false", "if (parsed === null || parsed === '' || parsed === false) {", "if (parsed === null || parsed === '') {"),
-    ("markdown_strip", "s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')", "s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '**$1**')"),
+    ("markdown_strip", "s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')", "s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '**$1**')", "output-normalize.mjs"),
     ("pair_scan", "const pairReason = scanPairs(normalized);", "const pairReason = null;"),
     ("tap_failure", "if (tapFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };", "if (false) return { invalid: true, reason: 'verdict_failed' };"),
     ("test_report_failure", "if (testReportFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };", "if (false) return { invalid: true, reason: 'verdict_failed' };"),
@@ -118,16 +119,24 @@ def main() -> int:
 
         killed = 0
         survivors: list[str] = []
-        original = source_path.read_text(encoding="utf-8")
-        for name, needle, replacement in MUTATIONS:
+        originals: dict[Path, str] = {}
+        for mutation in MUTATIONS:
+            name, needle, replacement = mutation[:3]
+            target = cloned_src / (mutation[3] if len(mutation) > 3 else "output-classifier.mjs")
+            if target not in originals:
+                originals[target] = target.read_text(encoding="utf-8")
+            original = originals[target]
             if needle not in original:
-                print(f"FAIL: mutation anchor missing: {name}")
+                print(f"FAIL: mutation anchor missing: {name} in {target.name}")
                 return 2
-            source_path.write_text(original.replace(needle, replacement, 1), encoding="utf-8")
-            if run_probe(NODE, probe, cases_file, source_path) != 0:
-                killed += 1
-            else:
-                survivors.append(name)
+            try:
+                target.write_text(original.replace(needle, replacement, 1), encoding="utf-8")
+                if run_probe(NODE, probe, cases_file, source_path) != 0:
+                    killed += 1
+                else:
+                    survivors.append(name)
+            finally:
+                target.write_text(original, encoding="utf-8")
         print(json.dumps({"mutants": len(MUTATIONS), "killed": killed, "survivors": survivors}, separators=(",", ":")))
         return 0 if killed == len(MUTATIONS) else 1
 
