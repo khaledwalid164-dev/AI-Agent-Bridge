@@ -114,7 +114,8 @@ if ($Provider -eq 'sambanova') {
   throw 'SambaNova is excluded under the $0 no-card rule'
 }
 if ($Provider -eq 'nvidia-nim') {
-  if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -ne '1' -or [string]::IsNullOrWhiteSpace($env:NVIDIA_NIM_API_KEY)) {
+  $hasNvidiaKey = (-not [string]::IsNullOrWhiteSpace($env:NVIDIA_NIM_API_KEY)) -or ($vaultSecrets.ContainsKey('NVIDIA_NIM_API_KEY') -and -not [string]::IsNullOrWhiteSpace([string]$vaultSecrets['NVIDIA_NIM_API_KEY']))
+  if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -ne '1' -or -not $hasNvidiaKey) {
     throw 'DSH_NVIDIA_NIM_FREE_ENDPOINT=1 and NVIDIA_NIM_API_KEY are required to use NVIDIA free NIM endpoint'
   }
   if ($Model -and $Model -notin @('nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3.5-super-vl-120b-a12b')) {

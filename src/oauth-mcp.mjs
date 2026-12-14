@@ -41,11 +41,14 @@ export function hasRequiredScope(grantedScope, requiredScope) {
   return granted.has(requiredScope);
 }
 
-function getClientRateBucket(request) {
+export function getClientRateBucket(request) {
+  // SEC01 residual: only cf-connecting-ip is set by the edge and is
+  // trustworthy. x-forwarded-for is caller-controlled when the edge
+  // header is absent, so honouring it let a caller rotate spoofed
+  // values to reset PIN/authorize lockouts. Absent edge IP shares
+  // one bucket (fail-closed; NAT-shared lockout is the lesser risk).
   const cfIp = request.headers.get('cf-connecting-ip')?.trim();
   if (cfIp) return `ip:${cfIp}`;
-  const fwd = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  if (fwd) return `ip:${fwd}`;
   return 'ip:unknown';
 }
 
@@ -280,36 +283,58 @@ async function resolveOAuthClientUncached(clientId, redirectUri, state, env, { s
   };
 }
 
+
+// SEC03 residual: JWKS fetches were uncached (one upstream fetch per
+// client_assertion). Bounded TTL + single-flight cache scoped per env
+// object, mirroring the CIMD cache: positive 5 min, negative 30 s,
+// 128-entry cap. Returns [] on any failure (fail-closed upstream).
+const jwksCaches = new WeakMap();
+export async function fetchJwksKeysCached(jwksUrl, env) {
+  const MAX_JWKS_KEYS = 8;
+  const fetchOnce = async () => {
+    try {
+      const safeUrl = assertPublicUrl(jwksUrl);
+      const fetchFn = env?.CIMD_FETCH ?? fetch;
+      const r = await fetchFn(safeUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
+      if (!r.ok || (r.status >= 300 && r.status < 400)) return [];
+      const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
+      return Array.isArray(j?.keys) ? j.keys.slice(0, MAX_JWKS_KEYS) : [];
+    } catch { return []; }
+  };
+  if (!env || (typeof env !== 'object' && typeof env !== 'function')) return fetchOnce();
+  let cache = jwksCaches.get(env);
+  if (!cache) { cache = new Map(); jwksCaches.set(env, cache); }
+  const key = String(jwksUrl);
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt > now) return hit.promise;
+  if (hit) cache.delete(key);
+  const promise = fetchOnce().then(keys => {
+    const entry = cache.get(key);
+    if (entry && entry.promise === promise) entry.expiresAt = Date.now() + (keys.length ? 300_000 : 30_000);
+    return keys;
+  });
+  cache.set(key, { promise, expiresAt: now + 30_000 });
+  while (cache.size > 128) cache.delete(cache.keys().next().value);
+  return promise;
+}
+
 async function resolveClientJwks(clientId, state, env) {
   const MAX_JWKS_KEYS = 8;
   const stored = typeof state?.getOAuthClient === 'function' ? await state.getOAuthClient(clientId) : null;
   if (stored?.jwks?.keys && Array.isArray(stored.jwks.keys)) return { keys: stored.jwks.keys.slice(0, MAX_JWKS_KEYS), client: stored };
   const jwksSourceUrl = stored?.jwks_uri;
   if (jwksSourceUrl) {
-    try {
-      const safeJwksUrl = assertPublicUrl(jwksSourceUrl);
-      const fetchFn = env?.CIMD_FETCH ?? fetch;
-      const r = await fetchFn(safeJwksUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
-      if (r.ok && !(r.status >= 300 && r.status < 400)) {
-        const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
-        if (Array.isArray(j?.keys)) return { keys: j.keys.slice(0, MAX_JWKS_KEYS), client: stored };
-      }
-    } catch {}
+    const keys = await fetchJwksKeysCached(jwksSourceUrl, env);
+    if (keys.length) return { keys, client: stored };
   }
   if (/^https:\/\//i.test(clientId)) {
     const resolved = await resolveOAuthClient(clientId, null, state, env, { skipRedirectCheck: true }).catch(() => null);
     const c = resolved?.client;
     if (c?.jwks?.keys && Array.isArray(c.jwks.keys)) return { keys: c.jwks.keys.slice(0, MAX_JWKS_KEYS), client: c };
     if (typeof c?.jwks_uri === 'string') {
-      try {
-        const jwksUrl = assertPublicUrl(c.jwks_uri);
-        const fetchFn = env?.CIMD_FETCH ?? fetch;
-        const r = await fetchFn(jwksUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(CIMD_TIMEOUT_MS) });
-        if (r.ok && !(r.status >= 300 && r.status < 400)) {
-          const j = JSON.parse(await readBoundedResponseText(r, CIMD_MAX_BYTES));
-          if (Array.isArray(j?.keys)) return { keys: j.keys.slice(0, MAX_JWKS_KEYS), client: c };
-        }
-      } catch {}
+      const keys = await fetchJwksKeysCached(c.jwks_uri, env);
+      if (keys.length) return { keys, client: c };
     }
     return { keys: [], client: c };
   }
@@ -437,9 +462,9 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
       return { authorized: true, method: 'static', scope: verdict.scope, actor: verdict.actor, purpose, source: verdict.source };
     }
   }
-  const masterToken = typeof env.BRIDGE_MASTER_TOKEN === 'string' ? env.BRIDGE_MASTER_TOKEN.trim() : '';
-  if (masterToken && timingSafeEqual(token, masterToken)) {
-    return { authorized: true, method: 'master', scope: 'mcp:read mcp:private mcp:write bridge:control', actor: 'master' };
+  const masterVerdict = verifyPurposeToken(env, 'operator', token);
+  if (masterVerdict.authorized) {
+    return { authorized: true, method: 'master', scope: masterVerdict.scope, actor: masterVerdict.actor, purpose: 'operator', source: masterVerdict.source };
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
@@ -696,7 +721,7 @@ export async function handleOAuthRequest(request, env, getState) {
       return oauthJson({ error: 'invalid_scope', error_description: `Unsupported scope: ${invalidScopes.join(', ')}` }, 400);
     }
     const doState = getState();
-    if (request.method === 'GET' && typeof doState.checkOAuthAuthorizeRate === 'function') {
+    if (typeof doState.checkOAuthAuthorizeRate === 'function') {
       const rate = await doState.checkOAuthAuthorizeRate(getClientRateBucket(request));
       if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) }); // N138
     }
@@ -853,6 +878,12 @@ export async function handleOAuthRequest(request, env, getState) {
   }
 
   if (request.method === 'POST' && path === '/oauth/revoke') {
+    const doState = getState();
+    const ipBucket = getClientRateBucket(request);
+    if (doState && typeof doState.checkOAuthAuthorizeRate === 'function') {
+      const rate = await doState.checkOAuthAuthorizeRate(`${ipBucket}:${path}`);
+      if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) });
+    }
     let body;
     try { body = await parseOAuthBody(request); } catch {
       return oauthJson({ error: 'invalid_request' }, 400);
@@ -861,7 +892,6 @@ export async function handleOAuthRequest(request, env, getState) {
     if (!token) {
       return oauthJson({ error: 'invalid_request', error_description: 'token is required' }, 400);
     }
-    const doState = getState();
     const tokenHash = await sha256Hex(token);
     const hint = typeof body.token_type_hint === 'string' ? body.token_type_hint : null;
     const tokenOwnerClientId = typeof doState.getOAuthTokenClient === 'function' ? await doState.getOAuthTokenClient({ tokenHash, tokenTypeHint: hint }) : null;
@@ -878,11 +908,17 @@ export async function handleOAuthRequest(request, env, getState) {
   }
 
   if (request.method === 'POST' && path === '/oauth/token') {
+    const doState = getState();
+    const ipBucket = getClientRateBucket(request);
+    if (doState && typeof doState.checkOAuthAuthorizeRate === 'function') {
+      const rate = await doState.checkOAuthAuthorizeRate(`${ipBucket}:${path}`);
+      if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) });
+    }
     let body;
     try { body = await parseOAuthBody(request); } catch {
       return oauthJson({ error: 'invalid_request' }, 400);
     }
-    const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, getState(), env);
+    const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, doState, env);
     if (!assertionCheck.ok) {
       return oauthJson({ error: 'invalid_client', error_description: assertionCheck.reason }, 401);
     }
@@ -917,7 +953,7 @@ export async function handleOAuthRequest(request, env, getState) {
         accessExpiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
         refreshExpiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
       });
-      if (!rotated?.ok) return oauthJson({ error: 'invalid_grant' }, 400);
+      if (!rotated?.ok) return oauthJson({ error: rotated?.reason === 'invalid_scope' ? 'invalid_scope' : 'invalid_grant' }, 400);
       return oauthJson({ access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expires_in: TOKEN_TTL_SECONDS, scope: rotated.scope, resource: rotated.audience }, 200, { 'cache-control': 'no-store' });
     }
     if (body.grant_type !== 'authorization_code' || typeof body.code !== 'string' || !body.code || typeof body.client_id !== 'string' || !body.client_id || typeof body.redirect_uri !== 'string' || !body.redirect_uri || typeof body.code_verifier !== 'string' || !body.code_verifier) {

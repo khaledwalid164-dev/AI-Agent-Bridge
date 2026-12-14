@@ -16,7 +16,10 @@ const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-brid
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? (process.platform === 'win32'
   ? 'E:\\AI-Workspace\\state\\mcp-registry.json'
   : path.join(os.tmpdir(), 'ai-agent-bridge', 'mcp-registry.json'));
-const DEFAULT_CHEMENG_TIMEOUT_MS = Math.max(5000, Number(process.env.CHEMENG_TIMEOUT_MS ?? 60_000));
+const _parsedDefaultChemengTimeout = Number(process.env.CHEMENG_TIMEOUT_MS ?? 60_000);
+const DEFAULT_CHEMENG_TIMEOUT_MS = Number.isFinite(_parsedDefaultChemengTimeout)
+  ? Math.max(5000, _parsedDefaultChemengTimeout)
+  : 60_000;
 const ALLOWED_GATEWAY_HOSTS = new Set(
   String(process.env.BRIDGE_ALLOWED_HOSTS ?? 'ai-agent-bridge.khaledwalid164.workers.dev,127.0.0.1,localhost,::1,[::1]')
     .split(',')
@@ -220,11 +223,14 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     const serverPath = options.chemengServer ?? DEFAULT_CHEMENG_SERVER;
     if (!existsSync(serverPath)) throw new Error('chemeng-core-mcp server script not found');
     const runSpawn = options.spawn ?? spawn;
-    const chemengTimeoutMs = Math.max(5000, Number(options.chemengTimeoutMs ?? DEFAULT_CHEMENG_TIMEOUT_MS));
+    const rawTimeout = Number(options.chemengTimeoutMs ?? DEFAULT_CHEMENG_TIMEOUT_MS);
+    const chemengTimeoutMs = Number.isFinite(rawTimeout) ? Math.max(5000, rawTimeout) : DEFAULT_CHEMENG_TIMEOUT_MS;
     return await new Promise((resolve, reject) => {
       let settled = false;
-      const settleResolve = value => { if (!settled) { settled = true; resolve(value); } };
-      const settleReject = err => { if (!settled) { settled = true; reject(err); } };
+      let killTimer = null;
+      const clearKillTimer = () => { if (killTimer) { clearTimeout(killTimer); killTimer = null; } };
+      const settleResolve = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
+      const settleReject = err => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } };
       const child = runSpawn(pyExe, [serverPath], {
         shell: false,
         windowsHide: true,
@@ -232,49 +238,88 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
         env: Object.fromEntries(['PATH','Path','HOME','USERPROFILE','TEMP','TMP','SystemRoot','LOCALAPPDATA','APPDATA','PYTHONPATH'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]).concat([['FASTMCP_CHECK_FOR_UPDATES','off'],['PYTHONUNBUFFERED','1']])),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
-      const timer = setTimeout(() => { try { child.kill(); } catch {} settleReject(new Error('chemeng-core-mcp call timed out')); }, chemengTimeoutMs);
+      const terminateChild = () => {
+        try { child.kill('SIGTERM'); } catch {}
+        if (!killTimer) {
+          killTimer = setTimeout(() => {
+            try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {}
+          }, 500);
+          killTimer.unref?.();
+        }
+      };
+      const timer = setTimeout(() => {
+        terminateChild();
+        settleReject(new Error('chemeng-core-mcp call timed out'));
+      }, chemengTimeoutMs);
       let buffer = '';
       let stderr = '';
+      let totalStdoutBytes = 0;
       const MAX_CHILD_OUTPUT = 1_048_576;
-      child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-MAX_CHILD_OUTPUT); });
-      child.on('error', err => { clearTimeout(timer); settleReject(err); });
-      child.stdout?.on('data', chunk => {
-        buffer += String(chunk);
-        if (buffer.length > MAX_CHILD_OUTPUT) {
-          clearTimeout(timer); try { child.kill(); } catch {}
-          settleReject(new Error('chemeng-core-mcp output exceeded cap')); return;
+      const processLine = line => {
+        if (!line.trim().startsWith('{')) return false;
+        let msg;
+        try { msg = JSON.parse(line); } catch { return false; }
+        if (msg.id === 1) {
+          child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+          child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: args } })}\n`);
+          return true;
         }
+        if (msg.id === 2) {
+          terminateChild();
+          if (msg.error) { settleReject(new Error(msg.error.message || 'chemeng-core-mcp error')); return true; }
+          const text = msg?.result?.content?.[0]?.text ?? '{}';
+          let parsed;
+          try { parsed = JSON.parse(text); } catch { parsed = { text }; }
+          if (msg?.result?.isError) { settleReject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text)); return true; }
+          settleResolve(parsed);
+          return true;
+        }
+        return false;
+      };
+      child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-MAX_CHILD_OUTPUT); });
+      child.on('error', err => { clearKillTimer(); settleReject(err); });
+      child.stdout?.on('data', chunk => {
+        if (settled) return;
+        const textChunk = String(chunk);
+        totalStdoutBytes += Buffer.isBuffer(chunk) ? chunk.byteLength : Buffer.byteLength(textChunk, 'utf8');
+        if (totalStdoutBytes > MAX_CHILD_OUTPUT) {
+          terminateChild();
+          settleReject(new Error('chemeng-core-mcp output exceeded cap'));
+          return;
+        }
+        buffer += textChunk;
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
         for (const line of lines) {
-          if (!line.trim().startsWith('{')) continue;
-          let msg;
-          try { msg = JSON.parse(line); } catch { continue; }
-          if (msg.id === 1) {
-            child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-            child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: args } })}\n`);
-          } else if (msg.id === 2) {
-            clearTimeout(timer);
-            try { child.kill(); } catch {}
-            if (msg.error) return settleReject(new Error(msg.error.message || 'chemeng-core-mcp error'));
-            const text = msg?.result?.content?.[0]?.text ?? '{}';
-            let parsed;
-            try { parsed = JSON.parse(text); } catch { parsed = { text }; }
-            if (msg?.result?.isError) return settleReject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text));
-            return settleResolve(parsed);
-          }
+          if (settled) return;
+          processLine(line);
         }
       });
-      // External review: a child exiting 0 without a tools/call reply
-      // used to clear the timer and hang forever. Any exit/close
-      // before the reply is an explicit error.
-      const exitedWithoutReply = code => {
-        clearTimeout(timer);
-        settleReject(new Error(`chemeng-core-mcp exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
+      // Settle on 'close' (after stdio streams flush) and flush any trailing
+      // line in buffer; 'exit'-only children get a short grace then settle.
+      let exitGraceTimer = null;
+      const settleOnExit = code => {
+        clearKillTimer();
+        if (!settled && buffer.trim()) { processLine(buffer); buffer = ''; }
+        if (!settled) settleReject(new Error(`chemeng-core-mcp exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
       };
-      child.on('exit', exitedWithoutReply);
-      child.on('close', exitedWithoutReply);
-      child.stdin?.on('error', err => { clearTimeout(timer); settleReject(err); });
+      child.on('exit', code => {
+        if (settled || exitGraceTimer) return;
+        exitGraceTimer = setTimeout(() => settleOnExit(code), 250);
+        exitGraceTimer.unref?.();
+      });
+      child.on('close', code => {
+        if (exitGraceTimer) { clearTimeout(exitGraceTimer); exitGraceTimer = null; }
+        clearKillTimer();
+        if (!settled && buffer.trim()) {
+          processLine(buffer);
+          buffer = '';
+        }
+        if (!settled) {
+          settleReject(new Error(`chemeng-core-mcp exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
+        }
+      });
+      child.stdin?.on('error', err => { settleReject(err); });
       child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'mcp-dynamic-gateway', version: '1.0.0' } } })}\n`);
     });
   }

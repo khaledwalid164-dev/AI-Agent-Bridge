@@ -68,10 +68,30 @@ try {
   }
   if ($dirtyVault) {
     $updatedBytes = [System.Text.Encoding]::UTF8.GetBytes(($vault | ConvertTo-Json -Depth 5))
+    $tmpVaultPath = "$vaultPath.$PID.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
-      [System.IO.File]::WriteAllBytes($vaultPath, [System.Security.Cryptography.ProtectedData]::Protect($updatedBytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser))
+      $protectedOut = [System.Security.Cryptography.ProtectedData]::Protect(
+        $updatedBytes,
+        $null,
+        [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+      )
+      $fs = [System.IO.File]::Open($tmpVaultPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+      try {
+        $fs.Write($protectedOut, 0, $protectedOut.Length)
+        $fs.Flush($true)
+      } finally {
+        $fs.Dispose()
+      }
+      if (Test-Path -LiteralPath $vaultPath) {
+        [System.IO.File]::Replace($tmpVaultPath, $vaultPath, $null, $true)
+      } else {
+        [System.IO.File]::Move($tmpVaultPath, $vaultPath)
+      }
     } finally {
       [Array]::Clear($updatedBytes, 0, $updatedBytes.Length)
+      if (Test-Path -LiteralPath $tmpVaultPath) {
+        Remove-Item -LiteralPath $tmpVaultPath -Force -ErrorAction SilentlyContinue
+      }
     }
   }
 
@@ -134,32 +154,36 @@ try {
   [Array]::Clear($plainBytes, 0, $plainBytes.Length)
 }
 
-if ($Detached) {
-  $childCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
-  $pidOut = $null
-  try {
-    $cim = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $childCmd }
-    if ($cim -and $cim.ReturnValue -eq 0) { $pidOut = $cim.ProcessId }
-  } catch {}
-  if (-not $pidOut) {
-    $proc = Start-Process -FilePath 'node' -ArgumentList @($entry) -WorkingDirectory $freellmapiRoot -WindowStyle Hidden -PassThru
-    $pidOut = $proc.Id
-  }
-  $deadline = (Get-Date).AddSeconds(20)
-  while ((Get-Date) -lt $deadline) {
-    if (Test-FreeLlmApiListening -TargetPort $Port) {
-      Write-Output "FreeLLMAPI ready on 127.0.0.1:$Port (pid=$pidOut)"
-      exit 0
+try {
+  if ($Detached) {
+    $childCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
+    $pidOut = $null
+    try {
+      $cim = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $childCmd }
+      if ($cim -and $cim.ReturnValue -eq 0) { $pidOut = $cim.ProcessId }
+    } catch {}
+    if (-not $pidOut) {
+      $proc = Start-Process -FilePath 'node' -ArgumentList @($entry) -WorkingDirectory $freellmapiRoot -WindowStyle Hidden -PassThru
+      $pidOut = $proc.Id
     }
-    Start-Sleep -Milliseconds 300
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+      if (Test-FreeLlmApiListening -TargetPort $Port) {
+        Write-Output "FreeLLMAPI ready on 127.0.0.1:$Port (pid=$pidOut)"
+        exit 0
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    throw "FreeLLMAPI failed to start listening on 127.0.0.1:$Port"
+  } else {
+    Push-Location -LiteralPath $freellmapiRoot
+    try {
+      & node $entry
+      exit $LASTEXITCODE
+    } finally {
+      Pop-Location
+    }
   }
-  throw "FreeLLMAPI failed to start listening on 127.0.0.1:$Port"
-} else {
-  Push-Location -LiteralPath $freellmapiRoot
-  try {
-    & node $entry
-    exit $LASTEXITCODE
-  } finally {
-    Pop-Location
-  }
+} finally {
+  Remove-Item Env:ENCRYPTION_KEY, Env:FREEAPI_CONFIG_JSON, Env:FREEAPI_DB_PATH -ErrorAction SilentlyContinue
 }

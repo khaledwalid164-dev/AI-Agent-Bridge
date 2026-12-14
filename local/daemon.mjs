@@ -492,7 +492,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   }
   if (pendingFile) {
     try { await rename(pendingFile, finalFile); }
-    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret]) }; }
+    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret, credentials.daemon]) }; }
   }
   return {
     idempotency_key: key,
@@ -567,7 +567,7 @@ async function main() {
       if (wakeRequested || now - lastPoll >= 60_000) {
         wakeRequested = false;
         lastPoll = now;
-        void runDrain().catch(error => appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
+        void runDrain().catch(error => appendFile(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret, credentials.daemon])}\n`));
       }
       await sleep(1000);
     } catch (error) {

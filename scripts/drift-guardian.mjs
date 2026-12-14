@@ -227,7 +227,7 @@ async function checkLive(invariant, fetchImpl, errors) {
 
 function checkSecurityCodeInvariants(repo, errors) {
   const checks = [
-    ['src/worker.mjs', /CREATE TRIGGER\s+(?:IF NOT EXISTS\s+)?trg_no_false_success_update/i, 'Missing trg_no_false_success_update false-success trigger'],
+    ['src/false-success-trigger.mjs', /CREATE TRIGGER\s+(?:IF NOT EXISTS\s+)?trg_no_false_success_update/i, 'Missing trg_no_false_success_update false-success trigger'],
     ['scripts/bridge-router.mjs', /['"]--sandbox['"],\s*['"]read-only['"]/, 'Missing --sandbox read-only guard in scripts/bridge-router.mjs'],
     ['local/bridge-router.mjs', /read-only|sandbox/i, 'Missing read-only sandbox guard in local/bridge-router.mjs'],
     ['src/mcp.mjs', /\bhasRequiredScope\b/, 'Missing per-tool hasRequiredScope check in src/mcp.mjs'],

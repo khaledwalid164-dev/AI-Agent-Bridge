@@ -2,7 +2,7 @@ import { verifySlackEvent } from './slack-ingress.mjs';
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
-import { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
+import { completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
@@ -687,22 +687,39 @@ export async function extractArchiveSummary(bytes, fileName = '') {
 export function extractLegacyDocumentStrings(bytes, fileName = '') {
   if (!bytes?.byteLength) return '';
   const runs = [];
+  let totalLen = 0;
+  const pushRun = (run) => {
+    runs.push(run);
+    totalLen += (runs.length > 1 ? 1 : 0) + run.length;
+  };
   const isPrintable = c => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127) || c >= 0xa0;
   // UTF-16LE runs (dominant in legacy Office).
   let cur = '';
-  for (let i = 0; i + 1 < bytes.byteLength && runs.join(' ').length < 12000; i += 2) {
+  for (let i = 0; i + 1 < bytes.byteLength && totalLen < 12000; i += 2) {
     const lo = bytes[i], hi = bytes[i + 1];
     if (hi === 0 && isPrintable(lo)) cur += String.fromCharCode(lo);
-    else { if (cur.trim().length >= 4) runs.push(cur.trim()); cur = ''; }
-  }
-  if (cur.trim().length >= 4) runs.push(cur.trim());
-  if (runs.join(' ').length < 40) {
-    cur = '';
-    for (let i = 0; i < bytes.byteLength && runs.join(' ').length < 12000; i++) {
-      if (isPrintable(bytes[i]) && bytes[i] < 127) cur += String.fromCharCode(bytes[i]);
-      else { if (cur.trim().length >= 6 && /[a-zA-Z]{3,}/.test(cur)) runs.push(cur.trim()); cur = ''; }
+    else {
+      const trimmed = cur.trim();
+      if (trimmed.length >= 4) pushRun(trimmed);
+      cur = '';
     }
-    if (cur.trim().length >= 6) runs.push(cur.trim());
+  }
+  {
+    const trimmed = cur.trim();
+    if (trimmed.length >= 4) pushRun(trimmed);
+  }
+  if (totalLen < 40) {
+    cur = '';
+    for (let i = 0; i < bytes.byteLength && totalLen < 12000; i++) {
+      if (isPrintable(bytes[i]) && bytes[i] < 127) cur += String.fromCharCode(bytes[i]);
+      else {
+        const trimmed = cur.trim();
+        if (trimmed.length >= 6 && /[a-zA-Z]{3,}/.test(cur)) pushRun(trimmed);
+        cur = '';
+      }
+    }
+    const trimmed = cur.trim();
+    if (trimmed.length >= 6) pushRun(trimmed);
   }
   const text = runs.join(' ').replace(/\s+/g, ' ').trim().slice(0, 12000);
   return text.length >= 20 ? `[Legacy document strings: ${fileName || 'document'} (partial extraction)]\n${text}` : '';
@@ -2358,7 +2375,7 @@ export async function handleIngress(request, env, ctx = null) {
     // A2A 1.0 JSON-RPC names (SendMessage/GetTask) + legacy 0.3 aliases.
     if (['tasks/send', 'message/send', 'SendMessage'].includes(body.method)) {
       if (!hasRequiredScope(auth.scope, 'mcp:write')) {
-        await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:write', operation: 'tasks/send' });
+        await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:write', operation: body.method });
         return Response.json(
           { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Insufficient scope: requires mcp:write' } },
           { status: 403, headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: 'mcp:write', resourceMetadataPath: '/.well-known/oauth-protected-resource/a2a' }) } },
@@ -2390,7 +2407,8 @@ export async function handleIngress(request, env, ctx = null) {
       } catch (err) {
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: err.message } }, { status: 400 });
       }
-      const correlationId = typeof params.correlation_id === 'string' && params.correlation_id.trim() ? params.correlation_id.trim() : key;
+      const rawContextId = params.message?.contextId ?? params.contextId ?? params.correlation_id;
+      const correlationId = typeof rawContextId === 'string' && rawContextId.trim() ? rawContextId.trim() : key;
       const approvalId = typeof params.approval_id === 'string' && params.approval_id ? params.approval_id : null;
       const decision = { mode, source: 'a2a', correlation_id: correlationId, task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(approvalId ? { approval_id: approvalId } : {}) };
       const result = await state().dispatchEvent(key, 'a2a', { task: text, correlation_id: correlationId, target_agent: targetAgent, reply_target: replyTarget, ...(approvalId ? { approval_id: approvalId } : {}) }, decision);
@@ -2412,7 +2430,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (body.method === 'tasks/get' || body.method === 'GetTask') {
       if (!hasRequiredScope(auth.scope, 'mcp:read')) {
-        await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:read', operation: 'tasks/get' });
+        await state().recordSecurityEvent?.('scope_denied', 'a2a', { required_scope: 'mcp:read', operation: body.method });
         return Response.json(
           { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Insufficient scope: requires mcp:read' } },
           { status: 403, headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { error: 'insufficient_scope', scope: 'mcp:read', resourceMetadataPath: '/.well-known/oauth-protected-resource/a2a' }) } },
@@ -2421,16 +2439,20 @@ export async function handleIngress(request, env, ctx = null) {
       const key = body.params?.id || body.params?.idempotency_key;
       if (typeof key !== 'string' || !key) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'id is required' } }, { status: 400 });
       const job = await state().jobStatus(key);
-      if (!job) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32004, message: 'Task not found' } }, { status: 404 });
+      if (!job) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Task not found' } }, { status: 404 });
       const { lease_token: _omittedLease, ...safeJob } = job;
       if (body.method === 'GetTask') {
         const a2aState = { queued: 'submitted', running: 'working', retry_wait: 'working', succeeded: 'completed', dead_letter: 'failed', blocked: 'input-required' }[safeJob.status] ?? safeJob.status;
-        const outputText = typeof safeJob.result === 'string' ? safeJob.result
-          : (typeof safeJob.output === 'string' ? safeJob.output : null);
+        const rawOutput = safeJob.result !== undefined && safeJob.result !== null
+          ? safeJob.result
+          : (safeJob.output !== undefined && safeJob.output !== null ? safeJob.output : null);
+        const artifactParts = typeof rawOutput === 'string' && rawOutput
+          ? [{ kind: 'text', text: rawOutput }]
+          : (rawOutput && typeof rawOutput === 'object' ? [{ kind: 'data', data: rawOutput }] : null);
         return Response.json({ jsonrpc: '2.0', id: body.id ?? null, result: {
           id: key, contextId: safeJob.correlation_id ?? key,
           status: { state: a2aState },
-          ...(outputText ? { artifacts: [{ artifactId: `${key}:result`, parts: [{ kind: 'text', text: outputText }] }] } : {}),
+          ...(artifactParts ? { artifacts: [{ artifactId: `${key}:result`, parts: artifactParts }] } : {}),
           metadata: { bridge_status: safeJob.status, provider: safeJob.provider ?? null, target_agent: safeJob.target_agent ?? null },
         } });
       }
@@ -2518,44 +2540,13 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = result.reply_target && AUTHOR_AGENTS.includes(result.target_agent)
       ? labelAgentReply(result.target_agent, rawSummary)
       : rawSummary;
-    // Delivery outbox: claim the durable intent before sending, mark
-    // sent/ambiguous/failed after. Already-sent or ambiguous intents
-    // are not resent; a duplicate completion only finishes pending
-    // delivery (crash-window recovery).
-    const intent = Array.isArray(result.delivery_outbox) ? result.delivery_outbox[0] : null;
-    let replyStatus;
-    if (intent && typeof doState.claimDeliveryIntent === 'function') {
-      const claimed = await doState.claimDeliveryIntent(intent.id);
-      if (!claimed) {
-        replyStatus = { delivered: intent.status === 'sent', channel: intent.channel,
-          reason: `outbox_${intent.status}`, outbox_id: intent.id };
-      } else {
-        replyStatus = await deliverReplyTarget({
-          env, replyTarget: result.reply_target ?? null,
-          idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
-          ok: body.ok, provider: body.provider ?? null,
-          jobStatus: result.status, body, secrets, state: doState,
-        });
-        const mark = replyStatus.delivered ? 'sent'
-          : replyStatus.ambiguous ? 'ambiguous' : 'failed';
-        await doState.markDeliveryIntent(intent.id, mark, replyStatus.error ?? null);
-        replyStatus = { ...replyStatus, outbox_id: intent.id, outbox_status: mark };
-      }
-    } else {
-      replyStatus = await deliverReplyTarget({
-        env,
-        replyTarget: result.reply_target ?? null,
-        idempotencyKey: body.idempotency_key,
-        taskSummary,
-        resultSummary,
-        ok: body.ok,
-        provider: body.provider ?? null,
-        jobStatus: result.status,
-        body,
-        secrets,
-        state: doState,
-      });
-    }
+    const replyStatus = await deliverViaOutbox({
+      state: doState, intent: result.delivery_outbox?.[0] ?? null,
+      env, replyTarget: result.reply_target ?? null,
+      idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
+      ok: body.ok, provider: body.provider ?? null,
+      jobStatus: result.status, body, secrets,
+    });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
     return Response.json({
@@ -2628,7 +2619,7 @@ export async function handleIngress(request, env, ctx = null) {
     // honest disagreement / labeled single-agent) reaches Telegram.
     const consensusRef = parseConsensusJobId(body.idempotency_key);
     if (consensusRef && typeof doState.recordConsensusVote === 'function') {
-      const decision2 = await doState.recordConsensusVote({
+      let decision2 = await doState.recordConsensusVote({
         sessionId: consensusRef.sessionId, agent: consensusRef.agent, round: consensusRef.round,
         ok: body.ok, output: body.output ?? '',
       });
@@ -2639,21 +2630,32 @@ export async function handleIngress(request, env, ctx = null) {
             ownAnswer: decision2.answers?.[agent] ?? null,
             peerAnswers: decision2.answers ?? {},
           });
-          await doState.dispatchEvent(
+          const r2 = await doState.dispatchEvent(
             consensusJobId(consensusRef.sessionId, agent, 2), 'telegram',
             { task: task2, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: consensusRef.sessionId, round: 2, participants: decision2.participants } },
             { mode: 'router', source: 'telegram', task: task2, target_agent: agent, fallback: false, untrusted_source: false },
             { executionPlane: `${agent}-connector` },
           );
+          if (!r2 || r2.blocked || r2.queue_full || r2.load_shed || r2.conflict) {
+            const fallbackDecision = await doState.recordConsensusVote({
+              sessionId: consensusRef.sessionId, agent, round: 2, ok: false, output: '',
+            });
+            if (fallbackDecision?.action === 'final') {
+              decision2 = fallbackDecision;
+              break;
+            }
+          }
         }
       }
       let replyStatus = { delivered: false, channel: 'telegram', reason: `consensus_${decision2.action}` };
       if (decision2.action === 'final') {
-        replyStatus = await deliverReplyTarget({
+        replyStatus = await deliverViaOutbox({
+          state: doState,
+          enqueue: decision2.reply_target ? { jobKey: consensusRef.sessionId, replyTarget: decision2.reply_target, output: decision2.text } : null,
           env, replyTarget: decision2.reply_target ?? null,
           idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
           resultSummary: redactSensitiveText(decision2.text, secrets, 16000),
-          ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets, state: doState,
+          ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
         });
         await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
       }
@@ -2666,7 +2668,8 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = isHandoff && AUTHOR_AGENTS.includes(jobRow.target_agent) && result.reply_target
       ? labelAgentReply(jobRow.target_agent, rawResultSummary)
       : rawResultSummary;
-    const replyStatus = await deliverReplyTarget({
+    const replyStatus = await deliverViaOutbox({
+      state: doState, intent: result.delivery_outbox?.[0] ?? null,
       env,
       replyTarget: result.reply_target ?? null,
       idempotencyKey: body.idempotency_key,
@@ -2677,7 +2680,6 @@ export async function handleIngress(request, env, ctx = null) {
       jobStatus: result.status,
       body,
       secrets,
-      state: doState,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -2708,7 +2710,8 @@ export async function handleIngress(request, env, ctx = null) {
     const ttlMs = Math.min(3600_000, Math.max(60_000, (Number(ttl_seconds) || 900) * 1000));
     const expiresAt = Date.now() + ttlMs;
     const approvalId = crypto.randomUUID();
-    const channel = env.SLACK_CHANNEL_ID || 'C0CML04BXS6';
+    const channel = env.SLACK_CHANNEL_ID;
+    if (!channel || channel === 'STAGING_NOT_CONFIGURED') return Response.json({ error: 'SLACK_CHANNEL_ID is not configured' }, { status: 503 });
     const safeSummary = escapeSlackMrkdwn(redactSensitiveText(String(summary || action), envSecrets(env)).slice(0, 500));
     const safeJobKey = escapeSlackMrkdwn(job_key);
     const safeAction = escapeSlackMrkdwn(action);

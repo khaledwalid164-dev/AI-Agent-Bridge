@@ -988,10 +988,13 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   if (Number.isInteger(extra.entry_count) && extra.entry_count >= 0) {
     payload.entry_count = extra.entry_count;
   }
+  if (typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim()) {
+    payload.stream_epoch = extra.stream_epoch.trim();
+  }
 
   try {
     await mkdir(agentsDir, { recursive: true });
-    await writeFile(cursorPath, `${JSON.stringify(payload)}\n`, 'utf8');
+    await atomicWriteAndRename(cursorPath, `${JSON.stringify(payload)}\n`);
   } catch {}
 }
 
@@ -1001,6 +1004,7 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
 
   let replayed = 0;
   let remaining = 0;
+  let dropped = 0;
   let edgeSynced = false;
 
   try {
@@ -1044,22 +1048,23 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
       edgeSynced = replayed > 0;
 
       const untried = lines.slice(toReplay.length);
-      // Never silently drop the oldest queued instructions.
+      // Never silently drop the oldest queued instructions; report overflow explicitly.
+      const totalRemaining = failed.length + untried.length;
       const boundedRemaining = [...failed, ...untried].slice(0, 200);
-      if (failed.length + untried.length > 200) remaining = failed.length + untried.length;
+      dropped = Math.max(0, totalRemaining - boundedRemaining.length);
 
       if (boundedRemaining.length === 0) {
         await unlink(outboxPath).catch(() => {});
       } else {
         await mkdir(path.dirname(outboxPath), { recursive: true });
-        await writeFile(outboxPath, boundedRemaining.join('\n') + '\n', 'utf8');
+        await atomicWriteAndRename(outboxPath, boundedRemaining.join('\n') + '\n');
       }
 
       remaining = boundedRemaining.length;
     });
   } catch {}
 
-  return { replayed, remaining, edge_synced: edgeSynced };
+  return { replayed, remaining, ...(dropped > 0 ? { dropped } : {}), edge_synced: edgeSynced };
 }
 
 export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRepo, harness = 'cli', nowDate = new Date() } = {}) {
@@ -1255,7 +1260,7 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
           return;
         }
         lines.push(JSON.stringify(payload));
-        await writeFile(outboxPath, lines.join('\n') + '\n', 'utf8');
+        await atomicWriteAndRename(outboxPath, lines.join('\n') + '\n');
       });
       outboxQueued = !outboxOverflow;
     }
@@ -1377,15 +1382,17 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     }
 
     try {
-      // Catch-up paging: oldest-first from the cursor, follow
-      // has_more, advance the cursor only over messages actually
-      // returned. Epoch change = stream was reset: restart from 0
-      // and flag reconciliation instead of trusting the old cursor.
+      // Catch-up paging: oldest-first from the cursor, advance the
+      // cursor ONLY to the last edge message actually returned to
+      // the caller (no silent tail-skip when edge backlog > limit).
+      // Epoch change = stream was reset: restart from 0.
       let sinceSeq = Math.max(0, lastEdgeSeq);
-      let maxSeq = lastEdgeSeq;
       let epoch = cursorEpoch;
-      for (let page = 0; page < 20; page++) {
-        const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${boundedLimit}&since_seq=${sinceSeq}`;
+      let epochReset = false;
+      const edgeAdded = [];
+      for (let page = 0; page < 20 && edgeAdded.length < boundedLimit; page++) {
+        const remainingBudget = boundedLimit - edgeAdded.length;
+        const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${remainingBudget}&since_seq=${sinceSeq}`;
         const res = await fetchImpl(url, {
           method: 'GET',
           headers: { authorization: `Bearer ${edge.token}` },
@@ -1395,24 +1402,41 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         const data = await readBoundedJsonBody(res, 262144).catch(() => null);
         if (!data || Array.isArray(data)) break; // legacy shape: no cursor advance
         if (data.stream_epoch && epoch && data.stream_epoch !== epoch && sinceSeq > 0) {
-          epoch = data.stream_epoch; sinceSeq = 0; maxSeq = -1;
+          epoch = data.stream_epoch; sinceSeq = 0; epochReset = true;
           continue;
         }
         if (data.stream_epoch) epoch = data.stream_epoch;
         const remoteList = Array.isArray(data.messages) ? data.messages : [];
+        let pageLastSeq = sinceSeq;
         for (const item of remoteList) {
-          if (typeof item?.seq === 'number' && item.seq > maxSeq) maxSeq = item.seq;
+          if (edgeAdded.length >= boundedLimit) break;
           const formatted = formatRemoteChatItem(item);
-          if (formatted && !seen.has(formatted)) { seen.add(formatted); merged.push(formatted); }
+          if (typeof item?.seq === 'number' && item.seq > pageLastSeq) pageLastSeq = item.seq;
+          if (formatted && !seen.has(formatted)) {
+            seen.add(formatted);
+            merged.push(formatted);
+            edgeAdded.push({ seq: typeof item?.seq === 'number' ? item.seq : null, text: formatted });
+          } else if (formatted && typeof item?.seq === 'number') {
+            edgeAdded.push({ seq: item.seq, text: formatted });
+          }
         }
         edgeSynced = true;
-        const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : maxSeq;
+        if (edgeAdded.length >= boundedLimit) break;
+        const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
         if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
         sinceSeq = next;
       }
-      if (resolvedHarness && edgeSynced && (maxSeq > lastEdgeSeq || epoch !== cursorEpoch)) {
+      const returnedMessages = merged.slice(-boundedLimit);
+      const returnedSet = new Set(returnedMessages);
+      let advancedSeq = epochReset ? 0 : lastEdgeSeq;
+      for (const entry of edgeAdded) {
+        if (entry.seq !== null && returnedSet.has(entry.text) && entry.seq > advancedSeq) {
+          advancedSeq = entry.seq;
+        }
+      }
+      if (resolvedHarness && edgeSynced && (advancedSeq > lastEdgeSeq || epoch !== cursorEpoch || epochReset)) {
         await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(),
-          { last_edge_seq: Math.max(0, maxSeq), ...(epoch ? { stream_epoch: epoch } : {}) });
+          { last_edge_seq: Math.max(0, advancedSeq), ...(epoch ? { stream_epoch: epoch } : {}) });
       }
     } catch {}
   }

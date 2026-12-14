@@ -312,7 +312,8 @@ export function versionVector(envelopes) {
   }
   return vector;
 }
-export function sequenceGaps(envelopes) {
+export function sequenceGaps(envelopes, { maxGapsPerOrigin = 1000 } = {}) {
+  const cap = Math.max(0, Math.trunc(Number(maxGapsPerOrigin) || 0));
   const seen = new Map();
   for (const e of envelopes ?? []) {
     if (e?.from && Number.isInteger(e.seq) && e.seq >= 1) {
@@ -322,9 +323,10 @@ export function sequenceGaps(envelopes) {
   }
   const gaps = {};
   for (const [origin, seqs] of seen) {
-    const max = Math.max(...seqs);
+    let max = 0;
+    for (const s of seqs) if (s > max) max = s;
     const missing = [];
-    for (let s = 1; s <= max; s++) if (!seqs.has(s)) missing.push(s);
+    for (let s = 1; s <= max && missing.length < cap; s++) if (!seqs.has(s)) missing.push(s);
     if (missing.length) gaps[origin] = missing;
   }
   return gaps;
@@ -378,9 +380,20 @@ export async function gossipPeers({ envelopeId, peers, fanout = 3, round = 0, ex
 }
 // Merge two envelope logs: union by (from,id), HLC order, tombstones
 // (kind 'mesh.tombstone', payload.target_id) suppress their target.
+function syncDigestHex(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  const s = String(str ?? '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ ((c << 1) ^ i), 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
 export function mergeEnvelopeLogsWithConflicts(local, remote) {
   const byKey = new Map();
-  const conflicts = [];
+  const conflictMap = new Map();
   for (const e of [...(local ?? []), ...(remote ?? [])]) {
     if (!(e?.from && e?.id)) continue;
     const key = `${e.from}:${e.id}`;
@@ -390,12 +403,33 @@ export function mergeEnvelopeLogsWithConflicts(local, remote) {
     if (a === b) continue;
     // Same (from,id), different content: deterministic winner
     // (lexicographically smaller canonical form) regardless of merge
-    // order, and the conflict is reported — never last-writer-wins.
-    if (!conflicts.some(c => c.key === key)) conflicts.push({ key, kept: a < b ? 'first' : 'second' });
+    // order, with commutative conflict digests — never last-writer-wins.
+    const [keptCanon, droppedCanon] = a < b ? [a, b] : [b, a];
     if (b < a) byKey.set(key, e);
+    const entry = conflictMap.get(key) ?? { key, keptCanon, droppedCanons: new Set() };
+    if (keptCanon < entry.keptCanon) {
+      entry.droppedCanons.add(entry.keptCanon);
+      entry.keptCanon = keptCanon;
+    } else if (keptCanon !== entry.keptCanon) {
+      entry.droppedCanons.add(keptCanon);
+    }
+    entry.droppedCanons.add(droppedCanon);
+    conflictMap.set(key, entry);
   }
+  const conflicts = [...conflictMap.values()]
+    .map(({ key, keptCanon, droppedCanons }) => {
+      const droppedDigests = [...droppedCanons].map(syncDigestHex).sort();
+      return {
+        key,
+        kept_digest: syncDigestHex(keptCanon),
+        dropped_digest: droppedDigests[0] ?? null,
+        ...(droppedDigests.length > 1 ? { dropped_digests: droppedDigests } : {}),
+      };
+    })
+    .sort((a, b) => a.key.localeCompare(b.key));
   const tombstoned = new Set([...byKey.values()]
-    .filter(e => e.kind === 'mesh.tombstone' && e.payload?.target_id)
+    .filter(e => e.kind === 'mesh.tombstone' && e.payload?.target_id
+      && (!e.payload.target_from || e.payload.target_from === e.from))
     .map(e => `${e.payload.target_from ?? e.from}:${e.payload.target_id}`));
   const merged = [...byKey.values()]
     .filter(e => e.kind === 'mesh.tombstone' || !tombstoned.has(`${e.from}:${e.id}`))
@@ -413,33 +447,38 @@ export function mergeEnvelopeLogs(local, remote) {
 // honesty rules for the mesh-wide case.
 export function tallyMeshVotes({ participants, votes } = {}) {
   const roster = [...new Set(participants ?? [])];
-  const allCast = (votes ?? []).filter(v => roster.includes(v?.agent));
+  const allCast = (votes ?? [])
+    .filter(v => roster.includes(v?.agent))
+    .map(v => ({ agent: v.agent, choice: String(v?.choice ?? '').trim() }))
+    .filter(v => v.choice.length > 0);
   // One voter, one choice: a voter casting conflicting choices is
   // excluded entirely and reported (old code counted them in both
   // camps and could manufacture a majority).
   const choicesByAgent = new Map();
   for (const vote of allCast) {
     if (!choicesByAgent.has(vote.agent)) choicesByAgent.set(vote.agent, new Set());
-    choicesByAgent.get(vote.agent).add(String(vote.choice ?? ''));
+    choicesByAgent.get(vote.agent).add(vote.choice);
   }
   const conflictingVoters = [...choicesByAgent.entries()]
     .filter(([, choices]) => choices.size > 1).map(([agent]) => agent).sort();
-  const cast = allCast.filter(v => !conflictingVoters.includes(v.agent));
+  const conflictingSet = new Set(conflictingVoters);
+  const cast = allCast.filter(v => !conflictingSet.has(v.agent));
   const byChoice = new Map();
   for (const vote of cast) {
-    const key = String(vote.choice ?? '');
-    if (!byChoice.has(key)) byChoice.set(key, []);
-    byChoice.get(key).push(vote.agent);
+    if (!byChoice.has(vote.choice)) byChoice.set(vote.choice, []);
+    byChoice.get(vote.choice).push(vote.agent);
   }
   const ranked = [...byChoice.entries()]
     .map(([choice, agents]) => ({ choice, agents: [...new Set(agents)].sort() }))
     .sort((a, b) => b.agents.length - a.agents.length || a.choice.localeCompare(b.choice));
   const top = ranked[0] ?? null;
-  const majority = Boolean(top) && top.agents.length * 2 > roster.length;
+  const majority = roster.length >= 2 && Boolean(top) && top.agents.length * 2 > roster.length;
+  const responded = [...new Set(cast.map(v => v.agent))].sort();
+  const respondedSet = new Set(responded);
   return {
     participants: roster,
-    responded: [...new Set(cast.map(v => v.agent))].sort(),
-    missing: roster.filter(a => !cast.some(v => v.agent === a)),
+    responded,
+    missing: roster.filter(a => !respondedSet.has(a) && !conflictingSet.has(a)),
     decision: majority ? top.choice : null,
     majority,
     label: roster.length <= 1 ? 'single-agent' : (majority ? 'majority' : 'no-majority'),

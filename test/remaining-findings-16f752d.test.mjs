@@ -138,10 +138,10 @@ test('WS daemon: subprotocol credential accepted, wrong credential rejected', as
   assert.equal(bad.status, 401);
 });
 
-test('GAS: signature headers only, no query-param fallback', () => {
+test('GAS: signed envelope or headers, no query-param fallback', () => {
   const src = readFileSync(new URL('../scripts/gmail-instinct-apps-script.gs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /params\.(ts|sig|timestamp|signature)/);
-  assert.match(src, /Header-only/);
+  assert.match(src, /signed JSON envelope/); // Apps Script doPost cannot read arbitrary headers
 });
 
 // ---- Wave 2: dead tables, ctor stamp, registry groups, cantera, skills, probe lease ----

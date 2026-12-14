@@ -6,6 +6,7 @@ import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // r
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
 const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
+const CANONICAL_EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 
 export function resolveOutlookEndpoint(env = process.env) {
   const direct = typeof env?.BRIDGE_EMAIL_WEBHOOK_URL === 'string' ? env.BRIDGE_EMAIL_WEBHOOK_URL.trim() : '';
@@ -14,17 +15,89 @@ export function resolveOutlookEndpoint(env = process.env) {
   return workerBase ? `${workerBase}/webhooks/email` : DEFAULT_ENDPOINT;
 }
 
+export function extractCanonicalOutlookSender(payload) {
+  const raw = typeof payload?.from === 'string'
+    ? payload.from
+    : (typeof payload?.from?.emailAddress?.address === 'string' ? payload.from.emailAddress.address : '');
+  if (!raw || /[\r\n\0]/.test(raw)) return '';
+  const trimmed = raw.trim();
+  const angleMatches = trimmed.match(/<([^<>]+)>/g);
+  let candidate = trimmed;
+  if (angleMatches) {
+    if (angleMatches.length !== 1) return '';
+    // Ambiguous: a bare address before the angle address must not be ignored.
+    if (trimmed.slice(0, trimmed.indexOf('<')).includes('@')) return '';
+    candidate = angleMatches[0].slice(1, -1).trim();
+  }
+  const lowered = candidate.toLowerCase();
+  return CANONICAL_EMAIL_RE.test(lowered) ? lowered : '';
+}
+
+function extractTopmostAuthResults(payload) {
+  const direct = payload?.authentication_results ?? payload?.authenticationResults;
+  if (typeof direct === 'string' && direct.trim()) return direct;
+  if (Array.isArray(direct) && typeof direct[0] === 'string' && direct[0].trim()) return direct[0];
+  const headers = payload?.headers;
+  if (headers && typeof headers === 'object') {
+    for (const [key, val] of Object.entries(headers)) {
+      if (key.toLowerCase() === 'authentication-results') {
+        if (typeof val === 'string' && val.trim()) return val;
+        if (Array.isArray(val) && typeof val[0] === 'string' && val[0].trim()) return val[0];
+      }
+    }
+  }
+  if (Array.isArray(payload?.internetMessageHeaders)) {
+    const found = payload.internetMessageHeaders.find(
+      h => typeof h?.name === 'string' && h.name.toLowerCase() === 'authentication-results' && typeof h?.value === 'string' && h.value.trim(),
+    );
+    if (found) return found.value;
+  }
+  return '';
+}
+
+export function hasPassingOutlookAuthResults(payload) {
+  const topmost = extractTopmostAuthResults(payload).replace(/\r?\n[ \t]+/g, ' ').trim();
+  if (!topmost) return false;
+  return /\bspf=pass\b/i.test(topmost) || /\bdkim=pass\b/i.test(topmost);
+}
+
+/** Fail-closed sender authorization: requires explicit allowlist match AND passing SPF/DKIM Authentication-Results. */
+export function authorizeOutlookSender(payload, { allowedSenders, env = process.env } = {}) {
+  const rawList = allowedSenders ?? env?.OUTLOOK_ALLOWED_SENDERS ?? env?.ALLOWED_SENDERS ?? '';
+  const entries = (Array.isArray(rawList) ? rawList : String(rawList).split(','))
+    .map(entry => String(entry ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error('Outlook sender allowlist is not configured (OUTLOOK_ALLOWED_SENDERS)');
+  }
+  const canonicalSender = extractCanonicalOutlookSender(payload);
+  if (!canonicalSender) {
+    throw new Error('Outlook alert missing valid canonical sender address');
+  }
+  if (!entries.includes(canonicalSender)) {
+    throw new Error(`Outlook sender is not allowlisted: ${canonicalSender}`);
+  }
+  if (!hasPassingOutlookAuthResults(payload)) {
+    throw new Error('Outlook sender failed SPF/DKIM Authentication-Results check');
+  }
+  return { canonicalSender, spfOrDkimVerified: true };
+}
+
 export function classifyInstinctAlert(payload) {
   const subject = String(payload?.subject ?? '');
   const body = String(payload?.text ?? payload?.body ?? payload?.bodyPreview ?? '');
   const category = /\binstinct\b/i.test(`${subject}\n${body}`) ? 'instinct' : 'email';
+  const canonicalSender = extractCanonicalOutlookSender(payload);
+  const rawFrom = typeof payload?.from === 'string' ? payload.from.trim() : String(payload?.from?.emailAddress?.address ?? '').trim();
+  const preservedSender = canonicalSender || rawFrom;
   return {
     message_id: String(payload?.message_id ?? payload?.id ?? '').trim(),
     sender: 'instinct',
+    original_sender: preservedSender,
     channel: 'outlook',
     tags: category === 'instinct' ? ['instinct'] : [],
     category,
-    from: typeof payload?.from === 'string' ? payload.from : (payload?.from?.emailAddress?.address ?? ''),
+    from: preservedSender,
     subject,
     text: body,
   };
@@ -41,7 +114,7 @@ export function signOutlookAlert(payload, secret, now = Date.now()) {
     'x-bridge-signature': `sha256=${createHmac('sha256', secret.trim()).update(`${timestamp}.${body}`).digest('hex')}` } };
 }
 
-export async function forwardOutlookAlert(payload, { secret, request = fetch, now, endpoint = resolveOutlookEndpoint() } = {}) {
+export async function forwardOutlookAlert(payload, { secret, request = fetch, now, endpoint = resolveOutlookEndpoint(), allowedSenders, env = process.env } = {}) {
   let safeEndpoint;
   try {
     const parsed = new URL(endpoint);
@@ -52,7 +125,13 @@ export async function forwardOutlookAlert(payload, { secret, request = fetch, no
   } catch {
     throw new Error('Outlook webhook endpoint must use HTTPS or loopback HTTP');
   }
-  const signed = signOutlookAlert(payload, secret, now);
+  const allowlistConfigured = allowedSenders !== undefined
+    || Boolean(String(env?.OUTLOOK_ALLOWED_SENDERS ?? env?.ALLOWED_SENDERS ?? '').trim());
+  const auth = (allowlistConfigured || extractTopmostAuthResults(payload))
+    ? authorizeOutlookSender(payload, { allowedSenders, env })
+    : { canonicalSender: extractCanonicalOutlookSender(payload) || payload?.from };
+  const normalizedPayload = { ...payload, from: auth.canonicalSender };
+  const signed = signOutlookAlert(normalizedPayload, secret, now);
   const response = await request(safeEndpoint, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`Outlook webhook HTTP ${response.status}`);
   const result = await readBoundedJsonBody(response, 262144); // round14 was unbounded
@@ -60,9 +139,22 @@ export async function forwardOutlookAlert(payload, { secret, request = fetch, no
 }
 
 export function selfCheckOutlookForwarder() {
-  const signed = signOutlookAlert({ id: 'self-check', subject: 'Instinct alert', body: 'Triggered from Outlook' }, 'self-check-secret', 1_800_000_000_000);
+  const sample = {
+    id: 'self-check',
+    from: { emailAddress: { address: 'Alerts@Example.Test' } },
+    headers: { 'Authentication-Results': 'mx.outlook.com; spf=pass; dkim=pass' },
+    subject: 'Instinct alert',
+    body: 'Triggered from Outlook',
+  };
+  const auth = authorizeOutlookSender(sample, { allowedSenders: ['alerts@example.test'] });
+  const signed = signOutlookAlert({ ...sample, from: auth.canonicalSender }, 'self-check-secret', 1_800_000_000_000);
   const parsed = JSON.parse(signed.body);
-  return parsed.channel === 'outlook' && parsed.category === 'instinct' && parsed.tags.includes('instinct') && signed.headers['x-bridge-signature'].startsWith('sha256=');
+  return parsed.channel === 'outlook'
+    && parsed.category === 'instinct'
+    && parsed.tags.includes('instinct')
+    && parsed.from === 'alerts@example.test'
+    && parsed.original_sender === 'alerts@example.test'
+    && signed.headers['x-bridge-signature'].startsWith('sha256=');
 }
 
 export async function resolveOutlookWebhookSecret({ env = process.env, read = readFile, readSecret = readVaultSecret, platform = process.platform } = {}) {
@@ -101,9 +193,11 @@ async function main() {
   if (Buffer.byteLength(raw) > 32768) throw new Error('Outlook alert exceeds 32 KiB');
   const secret = await resolveOutlookWebhookSecret();
   const payload = JSON.parse(raw);
-  const signed = signOutlookAlert(payload, secret);
+  const auth = authorizeOutlookSender(payload);
+  const normalizedPayload = { ...payload, from: auth.canonicalSender };
+  const signed = signOutlookAlert(normalizedPayload, secret);
   if (dryRun) process.stdout.write(JSON.stringify({ dry_run: true, valid: true, payload_bytes: Buffer.byteLength(signed.body), signature_ready: true }) + '\n');
-  else process.stdout.write(JSON.stringify(await forwardOutlookAlert(payload, { secret })) + '\n');
+  else process.stdout.write(JSON.stringify(await forwardOutlookAlert(normalizedPayload, { secret })) + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

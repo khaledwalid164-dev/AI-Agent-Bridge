@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+
 def _default_runs_dir() -> Path:
     if os.name == "nt":
         return Path(r"E:\AI-Workspace\chemeng-runs")
@@ -18,15 +19,55 @@ def _default_runs_dir() -> Path:
 
 RUNS_DIR = Path(os.environ["CHEMENG_RUNS_DIR"]) if os.environ.get("CHEMENG_RUNS_DIR") else _default_runs_dir()
 CLOSURE_TOLERANCE = 1e-6
-
-
 MAX_REACTOR_STEPS = 100_000
+
+ALLOWED_CANTERA_MECHANISMS: frozenset[str] = frozenset({
+    "h2o2.yaml",
+    "gri30.yaml",
+    "air.yaml",
+    "methane.yaml",
+    "nDodecane_Reitz.yaml",
+    "nasa_gas.yaml",
+})
 
 
 def _finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number, not bool")
     parsed = float(value)
     if not math.isfinite(parsed):
         raise ValueError(f"{name} must be a finite number")
+    return parsed
+
+
+def _validate_mechanism_name(mechanism: Any) -> str:
+    if not isinstance(mechanism, str) or not mechanism.strip():
+        raise ValueError("mechanism must be a non-empty string")
+    clean = mechanism.strip()
+    if "/" in clean or "\\" in clean or ".." in clean or Path(clean).name != clean:
+        raise ValueError(f"Invalid mechanism name (path traversal rejected): {mechanism!r}")
+    if clean not in ALLOWED_CANTERA_MECHANISMS:
+        raise ValueError(
+            f"Mechanism {clean!r} is not in ALLOWED_CANTERA_MECHANISMS: {sorted(ALLOWED_CANTERA_MECHANISMS)}"
+        )
+    return clean
+
+
+def _validate_composition_fractions(fractions: Any, field_name: str) -> dict[str, float]:
+    if not isinstance(fractions, dict) or not fractions:
+        raise ValueError(f"{field_name} must be a non-empty mapping of species to fractions")
+    parsed: dict[str, float] = {}
+    total = 0.0
+    for species, raw_val in fractions.items():
+        if not isinstance(species, str) or not species.strip():
+            raise ValueError(f"{field_name} species keys must be non-empty strings")
+        val = _finite_number(raw_val, f"{field_name}[{species}]")
+        if val < 0.0 or val > 1.0 + CLOSURE_TOLERANCE:
+            raise ValueError(f"{field_name}[{species}] must be in [0, 1]")
+        parsed[species.strip()] = val
+        total += val
+    if abs(total - 1.0) > CLOSURE_TOLERANCE:
+        raise ValueError(f"{field_name} must sum to 1.0 within {CLOSURE_TOLERANCE:.1e} (got {total:.9f})")
     return parsed
 
 
@@ -44,55 +85,91 @@ def _write_run_artifact(kind: str, payload: dict[str, Any]) -> str:
 
 
 def verify_mass_energy_balance(
-    inlet_streams: list[dict[str, float]],
-    outlet_streams: list[dict[str, float]],
+    inlet_streams: list[dict[str, Any]],
+    outlet_streams: list[dict[str, Any]],
     heat_duty_w: float = 0.0,
     work_power_w: float = 0.0,
 ) -> dict[str, Any]:
-    """Check steady-state mass (kg/s) and enthalpy/energy (W) closure strictly within < 1e-6 relative error."""
+    """Check steady-state mass (kg/s), species, and enthalpy/energy (W) closure strictly within < 1e-6 relative error."""
     if not inlet_streams or not outlet_streams:
         raise ValueError("Both inlet_streams and outlet_streams must be non-empty")
 
     heat_val = _finite_number(heat_duty_w, "heat_duty_w")
     work_val = _finite_number(work_power_w, "work_power_w")
 
-    m_in = 0.0
-    h_in = 0.0
+    parsed_inlets: list[tuple[float, float, dict[str, float] | None]] = []
+    parsed_outlets: list[tuple[float, float, dict[str, float] | None]] = []
+    any_mass_fractions = False
+
     for s in inlet_streams:
         m = _finite_number(s["mass_flow_kg_s"], "mass_flow_kg_s")
         h = _finite_number(s["enthalpy_j_kg"], "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
-        m_in += m
-        h_in += m * h
+        mf = None
+        if s.get("mass_fractions") is not None:
+            mf = _validate_composition_fractions(s["mass_fractions"], "mass_fractions")
+            any_mass_fractions = True
+        if s.get("mole_fractions") is not None:
+            _validate_composition_fractions(s["mole_fractions"], "mole_fractions")
+        parsed_inlets.append((m, h, mf))
 
-    m_out = 0.0
-    h_out = 0.0
     for s in outlet_streams:
         m = _finite_number(s["mass_flow_kg_s"], "mass_flow_kg_s")
         h = _finite_number(s["enthalpy_j_kg"], "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
-        m_out += m
-        h_out += m * h
+        mf = None
+        if s.get("mass_fractions") is not None:
+            mf = _validate_composition_fractions(s["mass_fractions"], "mass_fractions")
+            any_mass_fractions = True
+        if s.get("mole_fractions") is not None:
+            _validate_composition_fractions(s["mole_fractions"], "mole_fractions")
+        parsed_outlets.append((m, h, mf))
+
+    m_in = sum(m for m, _, _ in parsed_inlets)
+    m_out = sum(m for m, _, _ in parsed_outlets)
+    h_in_raw = sum(m * h for m, h, _ in parsed_inlets)
+    h_out_raw = sum(m * h for m, h, _ in parsed_outlets)
 
     mass_residual = abs(m_in - m_out)
     mass_rel = mass_residual / max(abs(m_in), abs(m_out), 1e-12)
 
-    # First Law steady-state open system: sum(m_in * h_in) + Q_in - W_out = sum(m_out * h_out)
-    energy_in_total = h_in + heat_val - work_val
-    energy_residual = abs(energy_in_total - h_out)
-    # Reference-invariant scale (external review): dividing by total
-    # enthalpy rates makes the verdict depend on the arbitrary
-    # enthalpy datum. Scale by duty instead — enthalpy differences
-    # from the outlet-mean datum, plus heat/work — and allow a small
-    # absolute tolerance so near-zero duties are not impossible.
-    datum = (h_out / m_out) if m_out > 0 else 0.0
+    species_max_rel = 0.0
+    if any_mass_fractions:
+        for m, _, mf in parsed_inlets + parsed_outlets:
+            if m > 0.0 and mf is None:
+                raise ValueError("All positive-flow streams must provide mass_fractions for species closure")
+        all_species: set[str] = set()
+        for _, _, mf in parsed_inlets + parsed_outlets:
+            if mf:
+                all_species.update(mf.keys())
+        for sp in sorted(all_species):
+            sp_in = sum(m * (mf.get(sp, 0.0) if mf else 0.0) for m, _, mf in parsed_inlets)
+            sp_out = sum(m * (mf.get(sp, 0.0) if mf else 0.0) for m, _, mf in parsed_outlets)
+            sp_rel = abs(sp_in - sp_out) / max(abs(sp_in), abs(sp_out), 1e-12)
+            if sp_rel > species_max_rel:
+                species_max_rel = sp_rel
+            if sp_rel >= CLOSURE_TOLERANCE:
+                raise ValueError(
+                    f"Species mass closure failed for {sp!r}: species_rel={sp_rel:.3e} (limit {CLOSURE_TOLERANCE:.1e})"
+                )
+
+    # Shift all enthalpies by the outlet-mean datum BEFORE computing energy_residual
+    # and duty_scale so large arbitrary enthalpy datums never cause catastrophic cancellation.
+    datum = (h_out_raw / m_out) if m_out > 0 else 0.0
+    h_in_shifted = sum(m * (h - datum) for m, h, _ in parsed_inlets)
+    h_out_shifted = sum(m * (h - datum) for m, h, _ in parsed_outlets)
+
+    # First Law steady-state open system: sum(m_in * (h_in - datum)) + Q_in - W_out = sum(m_out * (h_out - datum))
+    energy_in_shifted = h_in_shifted + heat_val - work_val
+    energy_residual = abs(energy_in_shifted - h_out_shifted)
+
     duty_scale = abs(heat_val) + abs(work_val)
-    for s in inlet_streams:
-        duty_scale += abs(float(s["mass_flow_kg_s"]) * (float(s["enthalpy_j_kg"]) - datum))
-    for s in outlet_streams:
-        duty_scale += abs(float(s["mass_flow_kg_s"]) * (float(s["enthalpy_j_kg"]) - datum))
+    for m, h, _ in parsed_inlets:
+        duty_scale += abs(m * (h - datum))
+    for m, h, _ in parsed_outlets:
+        duty_scale += abs(m * (h - datum))
     energy_rel = energy_residual / max(duty_scale, 1e-12)
     energy_abs_tolerance_w = 1e-6
 
@@ -102,11 +179,13 @@ def verify_mass_energy_balance(
         "mass_in_kg_s": m_in,
         "mass_out_kg_s": m_out,
         "mass_relative_error": mass_rel,
-        "energy_in_w": energy_in_total,
-        "energy_out_w": h_out,
+        "energy_in_w": h_in_raw + heat_val - work_val,
+        "energy_out_w": h_out_raw,
         "energy_relative_error": energy_rel,
         "energy_residual_w": energy_residual,
         "energy_duty_scale_w": duty_scale,
+        "enthalpy_datum_j_kg": datum,
+        "species_max_relative_error": species_max_rel,
         "tolerance": CLOSURE_TOLERANCE,
         "closed": closed,
     }
@@ -122,7 +201,9 @@ def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any
     """Compute SI thermodynamic state via CoolProp (requires CoolProp installed)."""
     if not isinstance(fluid, str) or not fluid.strip():
         raise ValueError("fluid must be a non-empty string")
-    if not math.isfinite(temp_k) or not math.isfinite(pressure_pa) or temp_k <= 0 or pressure_pa <= 0:
+    t_val = _finite_number(temp_k, "temp_k")
+    p_val = _finite_number(pressure_pa, "pressure_pa")
+    if t_val <= 0 or p_val <= 0:
         raise ValueError("SI temperature (K) and pressure (Pa) must be strictly positive")
     try:
         from CoolProp.CoolProp import PropsSI  # type: ignore
@@ -130,12 +211,12 @@ def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any
         result = {
             "backend": "CoolProp",
             "fluid": fluid,
-            "temp_k": _finite_number(temp_k, "temp_k"),
-            "pressure_pa": _finite_number(pressure_pa, "pressure_pa"),
-            "density_kg_m3": _finite_number(PropsSI("D", "T", temp_k, "P", pressure_pa, fluid), "density_kg_m3"),
-            "enthalpy_j_kg": _finite_number(PropsSI("H", "T", temp_k, "P", pressure_pa, fluid), "enthalpy_j_kg"),
-            "entropy_j_kg_k": _finite_number(PropsSI("S", "T", temp_k, "P", pressure_pa, fluid), "entropy_j_kg_k"),
-            "cp_j_kg_k": _finite_number(PropsSI("C", "T", temp_k, "P", pressure_pa, fluid), "cp_j_kg_k"),
+            "temp_k": t_val,
+            "pressure_pa": p_val,
+            "density_kg_m3": _finite_number(PropsSI("D", "T", t_val, "P", p_val, fluid), "density_kg_m3"),
+            "enthalpy_j_kg": _finite_number(PropsSI("H", "T", t_val, "P", p_val, fluid), "enthalpy_j_kg"),
+            "entropy_j_kg_k": _finite_number(PropsSI("S", "T", t_val, "P", p_val, fluid), "entropy_j_kg_k"),
+            "cp_j_kg_k": _finite_number(PropsSI("C", "T", t_val, "P", p_val, fluid), "cp_j_kg_k"),
         }
     except ImportError as exc:
         raise RuntimeError("CoolProp is required for live thermo_flash calculations; install requirements.txt") from exc
@@ -153,19 +234,21 @@ def reactor_ignition_delay(
     end_time_s: float = 0.05,
 ) -> dict[str, Any]:
     """Simulate a 0D adiabatic ideal-gas constant-pressure reactor via Cantera."""
-    if not isinstance(mechanism, str) or not mechanism.strip():
-        raise ValueError("mechanism must be a non-empty string")
+    clean_mechanism = _validate_mechanism_name(mechanism)
     if not isinstance(composition, str) or not composition.strip():
         raise ValueError("composition must be a non-empty string")
-    if not all(math.isfinite(value) for value in (temp_k, pressure_pa, end_time_s)) or temp_k <= 0 or pressure_pa <= 0 or end_time_s <= 0:
+    t_val = _finite_number(temp_k, "temp_k")
+    p_val = _finite_number(pressure_pa, "pressure_pa")
+    end_t = _finite_number(end_time_s, "end_time_s")
+    if t_val <= 0 or p_val <= 0 or end_t <= 0:
         raise ValueError("temp_k, pressure_pa, and end_time_s must be positive SI values")
     try:
         import cantera as ct  # type: ignore
     except ImportError as exc:
         raise RuntimeError("Cantera is required for reactor_ignition_delay; install requirements.txt") from exc
 
-    gas = ct.Solution(mechanism)
-    gas.TPX = float(temp_k), float(pressure_pa), composition
+    gas = ct.Solution(clean_mechanism)
+    gas.TPX = t_val, p_val, composition
     try:
         reactor = ct.IdealGasConstPressureReactor(gas, clone=True)
     except TypeError:
@@ -175,30 +258,40 @@ def reactor_ignition_delay(
     max_dtemp_dt = 0.0
     prev_t = float(reactor.phase.T)
     prev_time = 0.0
+    final_temp = prev_t
     steps = 0
-    while sim.time < end_time_s:
+    while sim.time < end_t:
         steps += 1
         if steps > MAX_REACTOR_STEPS:
             raise RuntimeError(f"[REACTOR_STALLED] Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps")
         t_now = sim.step()
         if t_now <= prev_time + 1e-18:
             raise RuntimeError("[REACTOR_STALLED] Reactor integrator failed to advance simulation time")
-        dt = max(t_now - prev_time, 1e-12)
+        dt = t_now - prev_time
         reactor_temp = float(reactor.phase.T)
         d_temp_dt = (reactor_temp - prev_t) / dt
+        if t_now > end_t:
+            frac = (end_t - prev_time) / dt
+            final_temp = prev_t + frac * (reactor_temp - prev_t)
+            if d_temp_dt > max_dtemp_dt:
+                max_dtemp_dt = d_temp_dt
+                t_peak = end_t
+            prev_t = final_temp
+            prev_time = end_t
+            break
         if d_temp_dt > max_dtemp_dt:
             max_dtemp_dt = d_temp_dt
             t_peak = t_now
         prev_t = reactor_temp
         prev_time = t_now
+        final_temp = reactor_temp
 
-    final_temp = float(reactor.phase.T)
-    ignited = bool(max_dtemp_dt > 100.0 or (final_temp - float(temp_k)) >= 200.0)
+    ignited = bool(max_dtemp_dt > 100.0 or (final_temp - t_val) >= 200.0)
     result = {
         "backend": "Cantera",
-        "mechanism": mechanism,
-        "initial_temp_k": float(temp_k),
-        "pressure_pa": float(pressure_pa),
+        "mechanism": clean_mechanism,
+        "initial_temp_k": t_val,
+        "pressure_pa": p_val,
         "final_temp_k": final_temp,
         "ignition_delay_s": float(t_peak) if ignited else None,
         "ignited": ignited,
@@ -223,7 +316,7 @@ def chemical_identifiers(query: str) -> dict[str, Any]:
         raise ValueError(f"Unknown chemical identifier: {query}")
 
     def _opt_finite(val: Any) -> float | None:
-        if val is None:
+        if val is None or isinstance(val, bool):
             return None
         num = float(val)
         return num if math.isfinite(num) else None

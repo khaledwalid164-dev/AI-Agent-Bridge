@@ -456,7 +456,7 @@ export async function runAutonomousPipeline(task, options = {}) {
   const verdictMatch = /VERDICT:\s*(PASS|FAIL|NEEDS_REVISION)/i.exec(verification.output)
     ?? /\b(FAIL|NEEDS_REVISION)\b/.exec(verification.output);
   const verdict = verdictMatch ? verdictMatch[1].toUpperCase() : 'UNVERIFIED';
-  const blocked = verdict === 'FAIL' || verdict === 'NEEDS_REVISION';
+  const blocked = verdict !== 'PASS';
   return {
     provider: execution.provider,
     ok: !blocked,
@@ -520,15 +520,21 @@ export async function defaultDiffReviewer(diff, options = {}) {
 // Strict boolean approval: the string "false" (truthy in JS) and any
 // non-boolean must never approve (external review P0).
 export function parseReviewVerdict(output) {
-  const text = String(output ?? '');
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) return { approved: false, feedback: text.slice(0, 500) };
-  try {
-    const parsed = JSON.parse(match[0]);
-    return { approved: parsed.approved === true, feedback: String(parsed.feedback ?? '') };
-  } catch {
-    return { approved: false, feedback: text.slice(0, 500) };
+  const text = String(output ?? '').trim();
+  const fenced = /```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/i.exec(text);
+  const candidates = [];
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  candidates.push(text);
+  // No fragment scanning: a prose-embedded example object must never approve.
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.prototype.hasOwnProperty.call(parsed, 'approved')) {
+        return { approved: parsed.approved === true, feedback: String(parsed.feedback ?? '') };
+      }
+    } catch {}
   }
+  return { approved: false, feedback: text.slice(0, 500) };
 }
 
 export async function runBuilderReviewer(task, options = {}) {
@@ -552,8 +558,9 @@ export async function runBuilderReviewer(task, options = {}) {
   await mkdir(path.dirname(worktree), { recursive: true });
   await exec('git', ['worktree', 'add', '--detach', worktree, 'HEAD'], root);
   try {
+    let currentPrompt = task;
     for (let iteration = 0; iteration <= MAX_FIX_ITERATIONS; iteration += 1) {
-      await exec('codex', ['exec', task], worktree);
+      await exec('codex', ['exec', currentPrompt], worktree);
       const diff = await options.getDiff(worktree);
       if (typeof diff !== 'string' || !diff.trim()) {
         return { approved: false, iterations: iteration, worktree, feedback: 'No diff was produced; review cannot approve an empty change.' };
@@ -571,7 +578,7 @@ export async function runBuilderReviewer(task, options = {}) {
       const verdict = await options.review(diff, worktree);
       if (verdict?.approved === true) return { approved: true, iterations: iteration, worktree, ...exported };
       if (iteration === MAX_FIX_ITERATIONS) return { approved: false, iterations: iteration, worktree, feedback: verdict?.feedback, ...exported };
-      await exec('codex', ['exec', `Fix only these review findings:\n${verdict?.feedback ?? ''}`], worktree);
+      currentPrompt = `Fix only these review findings:\n${verdict?.feedback ?? ''}`;
     }
     throw new Error('Unreachable review loop state');
   } finally {
