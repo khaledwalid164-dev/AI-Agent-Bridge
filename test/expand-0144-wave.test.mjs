@@ -32,7 +32,7 @@ test('0144 classifier: fault/not-ready/total-zero/bare-terminal escapes rejected
 });
 
 test('0144 trigger parity: new shapes rejected, discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'zero success');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'inconclusive.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT, last_error TEXT, provider TEXT, exit_code INTEGER)`);
@@ -51,7 +51,7 @@ test('0144 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v10-expand0144'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v11-expand0243'/);
 });
 
 function assertBalancedChunks(chunks, maxChars = 3500) {

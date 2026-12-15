@@ -31,15 +31,27 @@ function inlineHtml(line) {
   // Tokenize code/links first so their contents are never re-formatted.
   const tokens = [];
   let s = line.replace(/`([^`\n]+)`/g, (_, c) => { tokens.push(`<code>${escapeHtml(c)}</code>`); return `\u0001${tokens.length - 1}\u0002`; });
-  s = s.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)/g, (_, t, u) => {
+  // Expand-0243: URLs with balanced parens (wiki-style) were cut at
+  // the first ')', truncating href and leaking a stray paren.
+  s = s.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, (_, t, u) => {
     tokens.push(`<a href="${escapeHtml(u).replace(/"/g, '&quot;')}">${escapeHtml(t)}</a>`);
     return `\u0001${tokens.length - 1}\u0002`;
   });
+  // Expand-0243: backslash-escaped markers are literal text, not
+  // formatting (\*not italic\* rendered italic with backslashes).
+  const literals = [];
+  s = s.replace(/\\([*_~`])/g, (_, c) => { literals.push(escapeHtml(c)); return `\u0003${literals.length - 1}\u0004`; });
   s = escapeHtml(s);
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  // Expand-0243: nested **bold *italic* end** left raw ** because the
+  // bold body forbade '*'; allow single-star spans inside bold.
+  s = s.replace(/\*\*((?:[^*\n]|\*[^*\n]+\*)+)\*\*/g, '<b>$1</b>');
   s = s.replace(/__([^_\n]+)__/g, '<b>$1</b>');
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+  // Intraword stars are math/globs (2*3*4), not italic: require a
+  // non-word boundary before the opener and after the closer.
+  s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?![\w*])/g, '$1<i>$2</i>');
+  s = s.replace(/(^|[^_\w])_([^_\n]+)_(?![\w_])/g, '$1<i>$2</i>');
   s = s.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  s = s.replace(/\u0003(\d+)\u0004/g, (_, i) => literals[Number(i)]);
   return s.replace(/\u0001(\d+)\u0002/g, (_, i) => tokens[Number(i)]);
 }
 
