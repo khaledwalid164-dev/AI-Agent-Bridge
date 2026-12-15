@@ -39,7 +39,7 @@ function adaptRouteTask(routeTask, secret) {
     if (!routed || typeof routed !== 'object') {
       const output = String(routed ?? '');
       if (!output.trim()) return { status: 'failed', provider: null, error: 'Router returned empty output' };
-      const verdict = validateDaemonOutput(output);
+      const verdict = validateDaemonOutput(output, { expectedAgent: options.provider ?? null }); // expand-1417 shim parity
       if (verdict.invalid) {
         return { status: 'failed', provider: null, error: `Router returned provider runtime error: provider envelope declined (${verdict.reason}): ${diagnostic(output)}` };
       }
@@ -60,13 +60,13 @@ function adaptRouteTask(routeTask, secret) {
     const routedVerdict = detectFalseSuccessOutput(JSON.stringify({
       ok: routed.ok, approved: routed.approved, success: routed.success,
       completed: routed.completed, passed: routed.passed, status: routed.status,
-    }));
+    }), { expectedAgent: provider }); // expand-1417 shim parity
     if (routedVerdict.invalid && !['empty_output','empty_json_output'].includes(routedVerdict.reason)) {
       const error = String(routed.error ?? routed.feedback ?? 'Provider did not approve the task');
       return { status: BLOCKED_RE.test(error) ? 'blocked' : 'failed', provider, error: diagnostic(error), reason: diagnostic(error) };
     }
     if (!output.trim()) return { status: 'failed', provider, error: 'Router returned empty output' };
-    const verdict = validateDaemonOutput(output);
+    const verdict = validateDaemonOutput(output, { expectedAgent: provider }); // expand-1417 shim parity
     if (verdict.invalid) {
       return { status: 'failed', provider, error: `Router returned provider runtime error: provider envelope declined (${verdict.reason}): ${diagnostic(output)}` };
     }

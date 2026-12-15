@@ -20,8 +20,8 @@ export function sanitizeConversationContent(value, sensitiveValues = [], maxLeng
   return text;
 }
 
-export function classifyJobFailure({ error = '', error_details = null, output = '', terminal = false, reason = '' } = {}) {
-  const base = classifyDeterministicFailure({ error, error_details, output, terminal });
+export function classifyJobFailure({ error = '', error_details = null, output = '', terminal = false, reason = '', expectedAgent = null } = {}) {
+  const base = classifyDeterministicFailure({ error, error_details, output, terminal, expectedAgent }); // expand-1417 parity
   if (base?.deterministic) return base;
 
   const combined = [

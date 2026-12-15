@@ -77,7 +77,7 @@ export function isTerminalFailure({ error = '', error_details = null, output = '
   return TERMINAL_FAILURE_RE.test(combined);
 }
 
-export function classifyDeterministicFailure({ error = '', error_details = null, output = '', terminal = false } = {}) {
+export function classifyDeterministicFailure({ error = '', error_details = null, output = '', terminal = false, expectedAgent = null } = {}) {
   const combined = [error, typeof error_details === 'string' ? error_details : JSON.stringify(error_details ?? ''), output]
     .filter(Boolean)
     .join('\n');
@@ -94,7 +94,7 @@ export function classifyDeterministicFailure({ error = '', error_details = null,
 
   // Schema/verdict rejections — shared classifier verdict table (N131),
   // so every shape family counts, not only quoted false/rejected.
-  const verdict = output ? detectFalseSuccessOutput(output) : { invalid: false };
+  const verdict = output ? detectFalseSuccessOutput(output, { expectedAgent }) : { invalid: false }; // expand-1417 parity
   if (/schema validation failed|verdict rejected|rejected by schema|schema violation|invalid schema|FALSE_SUCCESS_REJECTED/i.test(combined)
     || (verdict.invalid && ['rejected_or_not_ok', 'review_rejected'].includes(verdict.reason))
     || (verdict.invalid && String(verdict.reason).startsWith('verdict_'))) {
@@ -338,7 +338,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     } finally { clearTimeout(timeout); signal?.removeEventListener('abort', relayAbort); }
   });
   const settled = await Promise.allSettled(calls);
-  const successes = settled.filter(item => item.status === 'fulfilled' && item.value?.output && !detectFalseSuccessOutput(item.value.output).invalid);
+  const successes = settled.filter(item => item.status === 'fulfilled' && item.value?.output && !detectFalseSuccessOutput(item.value.output, { expectedAgent: item.value.provider }).invalid); // expand-1417 parity
   if (!successes.length) return null;
   const drafts = successes.map(item => item.value);
   if (drafts.length === 1) return drafts[0];
@@ -366,12 +366,12 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
     const synthesizer = uniqueDrafts.find(draft => draft.provider === 'gemini');
     if (synthesizer && env.GEMINI_API_KEY) {
       const result = await withTimeout(controllerSignal => executeAntigravityCloud({ prompt: synthesisTask, mode: 'council', env, fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal: controllerSignal }) }), councilTimeoutMs);
-      if (detectFalseSuccessOutput(result.output).invalid) throw new Error('council synthesis false-success');
+      if (detectFalseSuccessOutput(result.output, { expectedAgent: 'gemini' }).invalid) throw new Error('council synthesis false-success');
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
     if (env.AI) {
       const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), councilTimeoutMs);
-      if (detectFalseSuccessOutput(result.output).invalid) throw new Error('council synthesis false-success');
+      if (detectFalseSuccessOutput(result.output, { expectedAgent: 'workers-ai' }).invalid) throw new Error('council synthesis false-success');
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
   } catch (err) {

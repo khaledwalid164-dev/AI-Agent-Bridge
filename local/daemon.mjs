@@ -354,7 +354,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
         // Expand-2051 C: explicit-indicator/refusal/verdict/exit checks
         // were daemon-only subsets of the shared classifier; the one
         // classifier verdict is the authority (no drift surface).
-        const sharedClassifier = detectFalseSuccessOutput(strippedOutput);
+        const sharedClassifier = detectFalseSuccessOutput(strippedOutput, { expectedAgent: result.provider ?? provider }); // expand-1417 daemon parity
         const failure = providerEnvelopeFailure(verdict)
           || (sharedClassifier.invalid ? `False-success classifier: ${sharedClassifier.reason}` : null);
         if (failure) {
