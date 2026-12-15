@@ -33,12 +33,12 @@ test('trigger shrink parity: generated SQL byte-identical to pre-shrink literal 
   // Hash/length of FALSE_SUCCESS_TRIGGER_SQL at f3dc9e3 before the
   // table-driven source shrink. Any clause add/remove/reorder/rewrite
   // changes this and must re-prove classifier parity before updating.
-  assert.equal(FALSE_SUCCESS_TRIGGER_SQL.length, 155957);
+  assert.equal(FALSE_SUCCESS_TRIGGER_SQL.length, 156456); // expand-0144 parity re-proved in expand-0144-wave
   assert.equal(
     createHash('sha256').update(FALSE_SUCCESS_TRIGGER_SQL).digest('hex'),
-    'fd0b30cfddd69addd63a3590989234893742287af555693c930d1002380f9512', // expand-0051 parity re-proved in expand-0051-wave
+    '04dfc39c450f53da8246e19bc7dd21e4cc7cc8a3ef66c097bdfca3d73fe6b5db', // expand-0144 parity re-proved in expand-0144-wave
   );
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'tests did not pass'); // expand-2225 rotation
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'zero success'); // expand-2225 rotation
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const src = readFileSync(new URL('../src/false-success-trigger.mjs', import.meta.url), 'utf8');
   assert.ok(Buffer.byteLength(src) < 70000, `trigger source shrunk: ${Buffer.byteLength(src)} bytes`);
