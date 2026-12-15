@@ -56,7 +56,7 @@ test('0243 signature: Agent-label and bare-dash attribution mismatch rejected', 
 });
 
 test('0243 trigger parity: new shapes rejected, discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'inconclusive.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tests were run.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT, last_error TEXT, provider TEXT, exit_code INTEGER)`);
@@ -73,7 +73,7 @@ test('0243 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v11-expand0243'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v12-expand1417'/);
 });
 
 test('0243 telegram: nested bold-italic, paren URL, escapes, intraword stars', () => {
@@ -99,13 +99,13 @@ test('0243 ratchet: line caps held and byte caps added for monoliths', async () 
   // 892 lines / 153KB at f1d269a). Byte caps pin post-wave sizes; any
   // growth must extract or compact, not append to a mega-line.
   const caps = [
-    ['../src/output-classifier.mjs', 876, 136723],
-    ['../src/classifier-tables.mjs', 25, 18981],
+    ['../src/output-classifier.mjs', 874, 136403],
+    ['../src/classifier-tables.mjs', 57, 21217],
     ['../src/worker.mjs', 3815, 259031],
     ['../src/ingress.mjs', 2943, 191648],
     ['../src/output-normalize.mjs', 153, 11327],
     ['../src/telegram-format.mjs', 199, 10688],
-    ['../src/false-success-trigger.mjs', 470, 69346],
+    ['../src/false-success-trigger.mjs', 422, 68487],
   ];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));

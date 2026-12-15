@@ -34,7 +34,7 @@ export function assertValidOutput(providerName, stdout, stderr = '') {
     throw new Error(`${providerName} runtime error: ${out.slice(0, 300)}`);
   }
   if (out) {
-    const verdict = detectFalseSuccessOutput(out);
+    const verdict = detectFalseSuccessOutput(out, { expectedAgent: providerName }); // expand-1417 router parity
     if (verdict.invalid) {
       throw new Error(`${providerName} false-success output (${verdict.reason}): ${out.slice(0, 300)}`);
     }
