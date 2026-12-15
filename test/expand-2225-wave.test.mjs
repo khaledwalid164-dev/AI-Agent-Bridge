@@ -43,7 +43,7 @@ test('2225 classifier: alternating case + whole-output statements', () => {
 });
 
 test('2225 trigger parity: new shapes rejected, discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'partial success.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, '<status>mixedresults</status>');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT,
@@ -66,7 +66,7 @@ test('2225 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"code":200}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v14-policy'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
 });
 
 function makeZip(entries) {

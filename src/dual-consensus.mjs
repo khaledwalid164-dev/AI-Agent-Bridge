@@ -47,6 +47,16 @@ export const CONSENSUS_DISPLAY_NAMES = Object.freeze({
 export const DUAL_CONSENSUS_GATE_ENV = 'DUAL_CONSENSUS_ENABLED';
 export const CONSENSUS_AGREEMENT_THRESHOLD = 0.55;
 export const CONSENSUS_MAX_ROUNDS = 2;
+// P1 consensus deadline: a session that is still waiting for votes
+// 30 minutes after its last update is decided with the votes it has
+// (pending = not completed, honestly named). Vote-time enforcement
+// only: if NO further vote ever arrives, no timer fires here, so a
+// fully silent session still needs a maintenance sweep (unproven).
+export const CONSENSUS_DEADLINE_MS = 30 * 60 * 1000;
+export function consensusDeadlineExpired(row, nowMs = Date.now(), deadlineMs = CONSENSUS_DEADLINE_MS) {
+  const base = Number(row?.updated_at ?? row?.created_at);
+  return Number.isFinite(base) && base > 0 && nowMs - base >= deadlineMs;
+}
 
 // Optional participants: BOTH the consensus opt-in and the agent's own
 // enable gate must be exact '1'. dot reuses its Telegram handoff gate;

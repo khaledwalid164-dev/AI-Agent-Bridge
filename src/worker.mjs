@@ -31,7 +31,7 @@ import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass }
 import { computeSloBudget } from './slo-budget.mjs';
 import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubject, isValidSubjectPattern, subjectMatches, DEFAULT_MAX_DELIVER } from './subject-router.mjs';
 import { AUDIT_CHAIN_GENESIS, AUDIT_CHECKPOINTS_DDL, auditEntryHash, checkpointAuditPrune, deriveBridgeHealth, latestAuditCheckpoint, listAuditCheckpoints, verifyAuditChain, verifyAuditCheckpoints } from './resilience.mjs';
-import { CONSENSUS_AGENTS, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
+import { CONSENSUS_AGENTS, consensusDeadlineExpired, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
 import { FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_SQL } from './false-success-trigger.mjs';
 import { CROSS_CHANNELS, ONBOARDING_STAGES, PREFERENCE_FIELDS, PROTOTYPE_POISON_KEYS, appendAttemptSummary, clampInt, contentFingerprint, maskPhone, randomLeaseToken, safeJsonParse, sha256Hex } from './worker-helpers.mjs';
@@ -65,7 +65,7 @@ const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSe
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Bump when constructor DDL below changes; warm reconstructions then
 // skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
-const CTOR_SCHEMA_STAMP = 'ctor-schema-v14-policy'; // bumped with trigger marker rotation: trigger check is inside this gate
+const CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'; // bumped with trigger marker rotation: trigger check is inside this gate
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -2764,7 +2764,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
         const outbox = replyTargetStr
           ? this.enqueueDeliveryIntent(key, replyTargetStr, output, now)
           : null;
-        return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane, executor_identity: identity, delivery_outbox: outbox ? [outbox] : [] };
+        return { updated: true, status: 'succeeded', attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, target_agent: row.target_agent ?? null, execution_plane: plane, executor_identity: identity, delivery_outbox: outbox ? [outbox] : [] };
       }
       const isTransientCloudRate = plane === 'cloudflare-edge' && isTransientFreeProviderError(error);
       const classification = classifyJobFailure({ error, error_details, output, terminal });
@@ -2799,7 +2799,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
       const failOutbox = (status === 'blocked' || status === 'dead_letter') && row.reply_target
         ? this.enqueueDeliveryIntent(key, row.reply_target, `${status}:${errorCode}:${output || error || ''}`, now)
         : null;
-      return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, execution_plane: plane, delivery_outbox: failOutbox ? [failOutbox] : [] };
+      return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, target_agent: row.target_agent ?? null, execution_plane: plane, delivery_outbox: failOutbox ? [failOutbox] : [] };
     });
     // Retry wakeup must fire for false-success rejections too
     // (updated:false but status retry_wait), not only clean failures.
@@ -2902,7 +2902,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
           ok: job.status === 'succeeded',
           provider: job.provider ?? job.target_agent ?? 'bridge',
           jobStatus: job.status,
-          body: {},
+          body: {}, trustedAuthorAgent: job.target_agent ?? null,
           secrets: this.sensitiveValues ?? [],
           state: this,
         });
@@ -3103,7 +3103,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
         .filter(a => votes[a] && votes[a].round === round)
         .map(a => [a, votes[a]]));
       const evaluation = evaluateMultiConsensus(roundVotes, participants);
-      const allVoted = evaluation.pending.length === 0;
+      const deadlineExpired = consensusDeadlineExpired(row, now); const allVoted = evaluation.pending.length === 0 || deadlineExpired; // P1: pending past deadline counts as not-completed, never waits forever
       const finish = (text, outcome, evalExtra = evaluation) => {
         this.ctx.storage.sql.exec("UPDATE consensus_sessions SET status='done', updated_at=? WHERE session_id=?", now, sessionId);
         this.recordHopTelemetry(sessionId, 'consensus_decided', {
@@ -3133,7 +3133,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
           failedAgents: participants.filter(a => a !== survivor), participants,
         }), 'single_agent');
       }
-      if (round === 1) {
+      if (round === 1 && !deadlineExpired) { // no escalation round after the deadline
         this.ctx.storage.sql.exec(
           "UPDATE consensus_sessions SET status='round2', round1_votes_json=?, muse_round1_json=?, instinct_round1_json=?, votes_json='{}', muse_vote_json=NULL, instinct_vote_json=NULL, updated_at=? WHERE session_id=?",
           JSON.stringify(roundVotes),
@@ -3153,7 +3153,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
           instinct_answer: roundVotes.instinct?.answer ?? null,
         };
       }
-      return finish(consensusDisagreementText({ votes: roundVotes, evaluation, participants }), 'disagreed');
+      return finish(consensusDisagreementText({ votes: roundVotes, evaluation, participants }), deadlineExpired ? 'deadline_disagreed' : 'disagreed');
     });
   }
 

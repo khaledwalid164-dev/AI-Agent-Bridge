@@ -2138,7 +2138,7 @@ export async function handleIngress(request, env, ctx = null) {
       env, replyTarget: result.reply_target ?? null,
       idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
       ok: body.ok, provider: body.provider ?? null,
-      jobStatus: result.status, body, secrets,
+      jobStatus: result.status, body, secrets, trustedAuthorAgent: result.target_agent ?? null,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -2272,7 +2272,7 @@ export async function handleIngress(request, env, ctx = null) {
       provider: completionOpts.provider,
       jobStatus: result.status,
       body,
-      secrets,
+      secrets, trustedAuthorAgent: jobRow?.target_agent ?? result.target_agent ?? null,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
