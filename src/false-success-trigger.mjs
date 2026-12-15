@@ -22,7 +22,7 @@ const rGlob = pat(R, 'GLOB');
 const sqlList = (vals) => [...vals].map((v) => `'${String(v).replace(/'/g, "''")}'`).join(',');
 const VERDICT_VALUES = sqlList(VERDICT_FAIL);
 const VERDICT_KEYS_SQL = "'status','result','verdict','outcome','state','health','conclusion','decision','overall','phase','disposition'";
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'partial success.'; // policy-C rotation: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = '<status>mixedresults</status>'; // F3 rotation: existing DBs recreate once (spaced-XML mixed parity)
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -270,7 +270,7 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        OR (${T}LOWER(key) IN ('files_changed','fileschanged') AND value=0) AND (SELECT COUNT(*) FROM ${JT} WHERE parent IS NOT NULL)=1)`,
   `        OR EXISTS (SELECT 1 FROM ${JT} a JOIN ${JT} b ON a.parent=b.parent WHERE a.key='passed' AND b.key='total' AND a.type IN ('integer','real') AND b.type IN ('integer','real') AND a.value<b.value AND a.fullkey NOT GLOB '*.history*' AND a.fullkey NOT GLOB '*.previous*')`,
   ...['status', 'verdict', 'result', 'outcome', 'state', 'health', 'conclusion', 'decision', 'overall', 'phase']
-    .map((k) => `        OR ${U} LIKE '%<${k}>mixed</${k}>%'`),
+    .flatMap((k) => ['mixed', 'mixed_results', 'mixedresults'].map((v) => `        OR REPLACE(REPLACE(REPLACE(REPLACE(${U},' ',''),CHAR(9),''),CHAR(10),''),CHAR(13),'') LIKE '%<${k}>${v}</${k}>%'`)), // F3 spaced XML
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,

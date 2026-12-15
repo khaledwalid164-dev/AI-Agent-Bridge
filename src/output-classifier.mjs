@@ -836,7 +836,7 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   // embedded envelopes included — shape must not matter, N118/N131).
   const pairReason = scanPairs(normalized);
   if (pairReason) return { invalid: true, reason: pairReason };
-  if (/<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*mixed\s*</i.test(text)) {
+  if (/<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*mixed(?:[_ ]results)?\s*</i.test(text)) { // F3 spaced XML mixed(_results)
     return { invalid: true, reason: 'verdict_mixed' }; // policy-C mixed_status telemetry
   }
   // Round5: XML envelope (<success>false</success>, <status>failed</status>)

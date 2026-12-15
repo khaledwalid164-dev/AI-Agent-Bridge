@@ -3,7 +3,7 @@
 // chunking never splits a tag/entity/surrogate pair.
 export const TELEGRAM_QUALITY_INSTRUCTION = [
   'Answer quality: reply directly and specifically in the user language; if the user writes Arabic, use clear Egyptian Arabic.',
-  'Lead with the answer, then exact evidence (numbers, labels, dates) when present. No generic filler, no invented details, no internal status tags such as [Bridge succeeded], and never mention routing/providers unless asked.',
+  'Lead with the direct answer in the first sentence, then exact evidence (numbers, labels, dates) when present. No generic filler, no invented details, no internal status tags such as [Bridge succeeded], no internal reasoning or chain-of-thought, no repeated sentences, and never mention routing/providers unless asked.',
   'Use short paragraphs and simple **bold** headings or lists only when they help; formatting is rendered for Telegram.',
   'Conversation continuity: use the recent turns in this chat as context, resolve follow-ups/pronouns from them, and do not restart or re-ask what was already answered.',
 ].join(' ');
@@ -15,11 +15,41 @@ export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [
 ].join(' ');
 
 const INTERNAL_TAG = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*)\]\s*/i;
+const INTERNAL_LINE = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*|internal(?: reasoning)?|reasoning|chain[- ]of[- ]thought|thinking)\]\s*$/i;
+// Internal reasoning must never reach the user: tagged blocks anywhere,
+// plus a leading reasoning section (header line until a blank line or
+// an explicit answer marker). Bounded, deterministic, no provider call.
+const REASONING_BLOCK = /<(think|thinking|reasoning|analysis|internal|chain_of_thought)>[\s\S]*?<\/\1>/gi;
+const REASONING_OPEN = /<(?:think|thinking|reasoning|analysis|internal|chain_of_thought)>[\s\S]*$/i;
+
+export function collapseDegenerateRepetition(text) {
+  let out = String(text ?? '');
+  // Same short phrase looped consecutively (>=4x) -> keep one copy.
+  out = out.replace(/\b((?:[^\s]+\s+){2,7}[^\s]+?)(?:\s+\1\b){3,}/gi,
+    (m, unit) => (new Set(unit.toLowerCase().split(/\s+/)).size >= 3 ? unit : m));
+  // Consecutive duplicate sentences (>=3x) -> keep one.
+  out = out.replace(/([^.!?\u061F\n]{4,}[.!?\u061F])(?:\s*\1){2,}/g, '$1');
+  // Consecutive duplicate lines (>=3x) -> keep one; 2x may be emphasis.
+  const lines = out.split('\n');
+  const kept = [];
+  for (const line of lines) {
+    const norm = line.trim().toLowerCase();
+    const prev = kept.filter((l) => l.trim()).slice(-2).map((l) => l.trim().toLowerCase());
+    if (norm && prev.length === 2 && prev[0] === norm && prev[1] === norm) continue;
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
 
 export function stripInternalTelegramTags(text) {
   let out = String(text ?? '').replace(/\r\n?/g, '\n');
+  out = out.replace(REASONING_BLOCK, '\n').replace(REASONING_OPEN, '');
+  out = out.split('\n').filter((line) => !INTERNAL_LINE.test(line)).join('\n');
   for (let i = 0; i < 4 && INTERNAL_TAG.test(out); i += 1) out = out.replace(INTERNAL_TAG, '');
-  return out.trim();
+  // Leading reasoning section: drop until blank line / answer marker.
+  out = out.replace(/^\s*(?:internal reasoning|reasoning|chain[- ]of[- ]thought|thinking|analysis)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:|$)/i, '');
+  out = out.replace(/^\s*(?:answer|final answer)\s*:\s*/i, '');
+  return collapseDegenerateRepetition(out).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function escapeHtml(s) {

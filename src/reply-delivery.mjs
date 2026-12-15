@@ -314,7 +314,11 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
   }
 }
 
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null }) {
+// trustedAuthorAgent: ONLY from the authenticated job record
+// (target_agent), never from caller body. body.author is ignored:
+// a completion caller must not impersonate another agent (P0).
+const TRUSTED_AUTHOR_DISPLAY = { muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT', gemini: 'Gemini', antigravity: 'Antigravity', codex: 'Codex' };
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null, trustedAuthorAgent = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
   if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook|gmail):/i.test(replyTarget)) {
@@ -416,7 +420,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
       const chunks = explicitParseMode && explicitParseMode !== 'HTML'
         ? splitTelegramReply(stripInternalTelegramTags(safeSummary))
-        : formatTelegramChunks(safeSummary, { author: body?.author ?? null });
+        : formatTelegramChunks(safeSummary, { author: TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null }); // P0: body.author never trusted
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;

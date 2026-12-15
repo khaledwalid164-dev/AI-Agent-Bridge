@@ -75,7 +75,7 @@ export const PUBLIC_REACH_DOCTOR_PROBES = Object.freeze({
 });
 
 const SENSITIVE_QUERY_EXACT = new Set(['ei', 'opi', 'pot', 'sig', 'code']);
-const SENSITIVE_QUERY_SUBSTRINGS = ['signature', 'token', 'secret', 'key', 'auth', 'password', 'passwd', 'session', 'credential'];
+const SENSITIVE_QUERY_SUBSTRINGS = ['signature', 'token', 'secret', 'key', 'auth', 'password', 'passwd', 'pwd', 'passphrase', 'pass_phrase', 'jwt', 'bearer', 'csrf', 'xsrf', 'otp', 'cookie', 'private', 'session', 'credential'];
 
 function isSensitiveQueryKey(key) {
   const lower = String(key).toLowerCase();
@@ -92,8 +92,8 @@ function normalizeHost(host) {
 
 function isValidAllowlistHost(host) {
   if (!host || host.length > 253) return false;
-  if (/[\s/:@%\\_*]/.test(host)) return false; // exact hostnames only, no wildcards/ports
-  if (host.includes(':')) return parseIpv6(host) !== null; // IPv6 literal
+  if (/[\s/@%\\_*]/.test(host)) return false; // exact hostnames only, no wildcards/ports
+  if (host.includes(':')) return parseIpv6(host) !== null; // F5: IPv6 literal (was unreachable: ':' rejected above)
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return parseIpv4(host) !== null;
   return host.includes('.') && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host);
 }
@@ -297,10 +297,29 @@ async function sha256Hex(bytes) {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function readCappedBody(response, maxBytes) {
+async function readCappedBody(response, maxBytes, { signal = null, deadlineMs = null, now = Date.now } = {}) {
+  // F1: the deadline covers the BODY, not just response headers. A
+  // slow-drip body previously hung past totalDeadlineMs because the
+  // fetch timer was cleared once headers arrived. Race every read
+  // against abort/deadline and cancel the reader on timeout.
+  const raceDeadline = async (promise) => {
+    let timer = null;
+    const guards = [];
+    if (signal) guards.push(new Promise((_, reject) => {
+      if (signal.aborted) reject(new ReachError('timeout', 'public reach fetch timed out'));
+      else signal.addEventListener('abort', () => reject(new ReachError('timeout', 'public reach fetch timed out')), { once: true });
+    }));
+    if (deadlineMs !== null) guards.push(new Promise((_, reject) => {
+      const remaining = deadlineMs - now();
+      if (remaining <= 0) reject(new ReachError('timeout', 'public reach total deadline exceeded'));
+      else timer = setTimeout(() => reject(new ReachError('timeout', 'public reach total deadline exceeded')), remaining);
+    }));
+    try { return await Promise.race([promise, ...guards]); }
+    finally { if (timer) clearTimeout(timer); }
+  };
   const reader = response?.body?.getReader?.();
   if (!reader) {
-    const buffer = new Uint8Array(await response.arrayBuffer());
+    const buffer = new Uint8Array(await raceDeadline(response.arrayBuffer()));
     return { bytes: buffer.slice(0, maxBytes), truncated: buffer.byteLength > maxBytes };
   }
   const chunks = [];
@@ -308,7 +327,7 @@ async function readCappedBody(response, maxBytes) {
   let truncated = false;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await raceDeadline(reader.read());
       if (done) break;
       if (total + value.byteLength > maxBytes) {
         chunks.push(value.slice(0, maxBytes - total));
@@ -320,6 +339,9 @@ async function readCappedBody(response, maxBytes) {
       chunks.push(value);
       total += value.byteLength;
     }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
   } finally {
     reader.releaseLock?.();
   }
@@ -344,45 +366,54 @@ async function fetchBounded({ url, policy, accept, fetchImpl, limits, deadlineMs
   for (let hop = 0; hop <= limits.maxRedirects; hop += 1) {
     const remainingMs = deadlineMs - now();
     if (remainingMs <= 0) throw new ReachError('timeout', 'public reach total deadline exceeded');
+    // F2: quota is consumed per network hop (initial + each redirect),
+    // not once per call, so redirects cannot multiply upstream load.
+    if (!consumeQuota(now(), limits)) {
+      throw new ReachError('quota_exceeded', `public reach quota exceeded (${limits.quotaMaxRequests} requests per ${limits.quotaWindowMs}ms per isolate); no network call was made`);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(limits.fetchTimeoutMs, remainingMs));
-    let response;
     try {
-      response = await fetchImpl(current.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        headers: { accept, 'user-agent': USER_AGENT },
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (error?.name === 'AbortError') throw new ReachError('timeout', 'public reach fetch timed out');
-      throw new ReachError('fetch_failed', `public reach fetch failed: ${String(error?.message ?? error).slice(0, 200)}`);
+      let response;
+      try {
+        response = await fetchImpl(current.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          headers: { accept, 'user-agent': USER_AGENT },
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error?.name === 'AbortError') throw new ReachError('timeout', 'public reach fetch timed out');
+        throw new ReachError('fetch_failed', `public reach fetch failed: ${String(error?.message ?? error).slice(0, 200)}`);
+      }
+      const status = response.status;
+      if (status >= 300 && status < 400) {
+        const location = response.headers?.get?.('location');
+        // Drain/cancel redirect bodies so connections are not held open.
+        await response.body?.cancel?.().catch(() => {});
+        if (!location) throw new ReachError('fetch_failed', `redirect (${status}) without a Location header`);
+        if (hop === limits.maxRedirects) throw new ReachError('too_many_redirects', `more than ${limits.maxRedirects} redirects`);
+        const next = validatePublicReachUrl(new URL(location, current).toString(), policy);
+        redirectChain.push(redactPublicReachUrl(next.toString()));
+        current = next;
+        continue;
+      }
+      // F1: timer stays armed through the body read; readCappedBody
+      // also races the total deadline directly.
+      const { bytes, truncated } = await readCappedBody(response, limits.maxBytes, { signal: controller.signal, deadlineMs, now });
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        contentType: String(response.headers?.get?.('content-type') ?? '').slice(0, 128),
+        rateLimit: rateLimitHeaders(response.headers),
+        finalUrl: current,
+        redirectChain,
+        bytes,
+        truncated,
+      };
     } finally {
       clearTimeout(timer);
     }
-    const status = response.status;
-    if (status >= 300 && status < 400) {
-      const location = response.headers?.get?.('location');
-      // Drain/cancel redirect bodies so connections are not held open.
-      await response.body?.cancel?.().catch(() => {});
-      if (!location) throw new ReachError('fetch_failed', `redirect (${status}) without a Location header`);
-      if (hop === limits.maxRedirects) throw new ReachError('too_many_redirects', `more than ${limits.maxRedirects} redirects`);
-      const next = validatePublicReachUrl(new URL(location, current).toString(), policy);
-      redirectChain.push(redactPublicReachUrl(next.toString()));
-      current = next;
-      continue;
-    }
-    const { bytes, truncated } = await readCappedBody(response, limits.maxBytes);
-    return {
-      status,
-      ok: status >= 200 && status < 300,
-      contentType: String(response.headers?.get?.('content-type') ?? '').slice(0, 128),
-      rateLimit: rateLimitHeaders(response.headers),
-      finalUrl: current,
-      redirectChain,
-      bytes,
-      truncated,
-    };
   }
   throw new ReachError('too_many_redirects', `more than ${limits.maxRedirects} redirects`);
 }
@@ -602,10 +633,7 @@ export async function runPublicReach({ env = {}, channel, target, fetchImpl = fe
     if (typeof target !== 'string' || !target.trim()) {
       throw new ReachError('invalid_target', 'target must be a non-empty string');
     }
-    const plan = planRequest(channel, target.trim(), env);
-    if (!consumeQuota(now(), limits)) {
-      throw new ReachError('quota_exceeded', `public reach quota exceeded (${limits.quotaMaxRequests} requests per ${limits.quotaWindowMs}ms per isolate); no network call was made`);
-    }
+    const plan = planRequest(channel, target.trim(), env); // quota: per hop in fetchBounded (F2)
     const fetched = await fetchBounded({
       url: plan.url,
       policy: plan.policy,
