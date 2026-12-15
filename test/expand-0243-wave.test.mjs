@@ -99,7 +99,8 @@ test('0243 ratchet: line caps held and byte caps added for monoliths', async () 
   // 892 lines / 153KB at f1d269a). Byte caps pin post-wave sizes; any
   // growth must extract or compact, not append to a mega-line.
   const caps = [
-    ['../src/output-classifier.mjs', 892, 155140],
+    ['../src/output-classifier.mjs', 876, 136723],
+    ['../src/classifier-tables.mjs', 25, 18981],
     ['../src/worker.mjs', 3815, 259031],
     ['../src/ingress.mjs', 2943, 191648],
     ['../src/output-normalize.mjs', 153, 11327],
