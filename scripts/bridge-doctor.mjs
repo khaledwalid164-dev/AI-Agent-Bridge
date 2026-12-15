@@ -324,12 +324,13 @@ export async function runBridgeDoctor(argv = process.argv.slice(2)) {
   const skillsMode = args.has('--skills');
   const jsonMode = args.has('--json');
   const fixMode = args.has('--fix');
-  const liveMode = args.has('--live') || (!lintMode && !skillsMode && !args.has('--offline'));
+  const publicReachMode = args.has('--public-reach');
+  const liveMode = args.has('--live') || (!lintMode && !skillsMode && !publicReachMode && !args.has('--offline'));
 
   const wranglerRaw = await readFile(path.join(repoRoot, 'wrangler.jsonc'), 'utf8').catch(() => '');
   const manifestRaw = await readFile(path.join(repoRoot, 'local/slack/manifest.json'), 'utf8').catch(() => '');
   const checks = {
-    mode: skillsMode && !lintMode ? 'skills' : (lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline'))),
+    mode: publicReachMode ? 'public-reach' : (skillsMode && !lintMode ? 'skills' : (lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline')))),
     wranglerTracesDisabled: /"traces"\s*:\s*\{[^}]*"enabled"\s*:\s*false/.test(wranglerRaw),
     slackSocketModeDisabled: /"socket_mode_enabled"\s*:\s*false/.test(manifestRaw),
     workspaceDirs: {},
@@ -360,7 +361,17 @@ export async function runBridgeDoctor(argv = process.argv.slice(2)) {
     checks.skills = await lintSkillsDirectory(path.join(repoRoot, '.agents', 'skills'));
   }
 
-  if (!lintMode && !skillsMode) {
+  if (publicReachMode) {
+    // Gate off (default): reports all 4 channels disabled, no network.
+    // Gate on (PUBLIC_REACH_ENABLED=1): probes web/github/rss/youtube
+    // once each; web/rss probes still need allowlisted hosts.
+    // Lazy import: bridge-doctor must stay runnable as a standalone
+    // copy for its other modes (goose/skills/lint discovery tests).
+    const { publicReachDoctor } = await import('../src/public-reach.mjs');
+    checks.publicReach = await publicReachDoctor({ env: process.env });
+  }
+
+  if (!lintMode && !skillsMode && !publicReachMode) {
     checks.goose = gooseCommand();
     checks.ccConnect = command('cc-connect');
     checks.a2abridge = command('a2abridge');
@@ -369,7 +380,7 @@ export async function runBridgeDoctor(argv = process.argv.slice(2)) {
     }
   }
 
-  if (jsonMode || (!lintMode && !skillsMode)) {
+  if (jsonMode || publicReachMode || (!lintMode && !skillsMode)) {
     console.log(JSON.stringify(checks, null, 2));
   } else if (skillsMode && !lintMode) {
     console.log(formatSkillsSummary(checks.skills));
@@ -382,7 +393,10 @@ export async function runBridgeDoctor(argv = process.argv.slice(2)) {
   const lintFailed = enforceLint && (!checks.wranglerTracesDisabled || !checks.slackSocketModeDisabled);
   const liveFailed = liveMode && (!checks.health?.ok || !checks.agentCard?.ok);
   const skillsFailed = skillsMode && !checks.skills?.ok;
-  return { checks, exitCode: (lintFailed || liveFailed || skillsFailed) ? 1 : 0 };
+  // Disabled is the honest default state, not a doctor failure;
+  // enabled-but-unhealthy is.
+  const publicReachFailed = publicReachMode && checks.publicReach?.enabled && !checks.publicReach?.healthy;
+  return { checks, exitCode: (lintFailed || liveFailed || skillsFailed || publicReachFailed) ? 1 : 0 };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

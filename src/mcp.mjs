@@ -8,11 +8,9 @@ import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
 import { resolvePurposeToken } from './scoped-tokens.mjs';
 import { recommendModelForUser, renderClientAnalyticsReport } from './client-intelligence.mjs';
 import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
+import { PUBLIC_REACH_MCP_TOOL, publicReachStatus, runPublicReachTool } from './public-reach.mjs';
 
-const MCP_CORS_HEADERS = {
-  'access-control-allow-origin': '*',
-  'access-control-expose-headers': EXPOSE_HEADERS,
-};
+const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
 
 async function callBridgeState(env, path, init = {}) {
   const namespace = env?.BRIDGE_STATE;
@@ -53,15 +51,13 @@ function sanitizeTelegramData(value, key = '') {
 }
 
 function mcpJson(body, init = {}) {
-  return Response.json(body, {
-    ...init,
-    headers: { ...MCP_CORS_HEADERS, ...(init.headers ?? {}) },
-  });
+  return Response.json(body, { ...init, headers: { ...MCP_CORS_HEADERS, ...(init.headers ?? {}) } });
 }
 
 const TOOL_REQUIRED_SCOPE = Object.freeze({
   bridge_status: 'mcp:read',
   bridge_capabilities: 'mcp:read',
+  bridge_public_reach: 'mcp:read',
   bridge_job_status: 'mcp:read',
   bridge_job_result: 'mcp:read',
   bridge_jobs_list: 'mcp:read',
@@ -570,6 +566,7 @@ export async function handleMcpRequest({
       tools: [
         { name: 'bridge_status', description: 'Read the BridgeState status dashboard.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
         { name: 'bridge_capabilities', description: 'Universal capability registry for every agent + honest route plan (routing/fallback/consensus/media/links/tools) for an optional request. Read-only; unknown capability fails closed; named agent never substituted.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, mode: { type: 'string' }, named_agent: { type: 'string', enum: VALID_TARGET_AGENTS }, media: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, bytes: { type: 'number' } }, additionalProperties: false } }, links: { type: 'array', items: { type: 'string' } }, tools: { type: 'array', items: { type: 'string' } } }, additionalProperties: false } },
+        PUBLIC_REACH_MCP_TOOL,
         {
           name: 'bridge_dispatch',
           description: 'Enqueue an authorized task in BridgeState (executes immediately on cloud when eligible and RUNNING).',
@@ -772,6 +769,7 @@ export async function handleMcpRequest({
         // Direct-first agent mesh routing: names/booleans only, UNPROVEN,
         // gates exact-'1' default-off (src/agent-mesh-routing.mjs).
         value.agent_mesh_routing = agentMeshRoutingStatus(env);
+        value.public_reach = publicReachStatus(env); // names/counts only, gate exact-'1' default-off
       }
       else if (name === 'bridge_capabilities') {
         value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: args.media ?? [], links: args.links ?? [], tools: args.tools ?? [] }, env, namedAgent: args.named_agent ?? null }),
@@ -780,6 +778,7 @@ export async function handleMcpRequest({
           // stays false, no pair claimed proven) + mesh routing status.
           ecosystem: allToAllSummary(env), agent_mesh_routing: agentMeshRoutingStatus(env) };
       }
+      else if (name === 'bridge_public_reach') value = await runPublicReachTool(args, env);
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {
         if (typeof args.lease_id !== 'string' || !args.lease_id.trim()) throw new Error('lease_id is required');
