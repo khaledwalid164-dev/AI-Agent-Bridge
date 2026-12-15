@@ -55,7 +55,7 @@ test('0040 classifier: canonical escapes rejected, controls valid', () => {
 });
 
 test('0040 trigger parity: new shapes rejected in SQLite', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tests were run.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tasks were executed.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT, last_error TEXT, provider TEXT, exit_code INTEGER)');
@@ -67,7 +67,7 @@ test('0040 trigger parity: new shapes rejected in SQLite', async () => {
   succeed('{"delivered":true}');
   succeed('All tests passed.');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v12-expand1417'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v13-residual'/);
 });
 
 function makeZip(entries) {
