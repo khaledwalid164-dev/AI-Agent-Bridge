@@ -39,7 +39,7 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   if (!result || !String(result.output || '').trim()) return json({ error: { message: 'Provider returned empty completion', type: 'server_error' } }, 503);
   const strictInt = v => Number.isSafeInteger(v) && v >= 0;
   const outputText = String(result?.output || '');
-  if (!outputText.trim() || detectFalseSuccessOutput(outputText, { mode: body.mode || 'router' }).invalid) {
+  if (!outputText.trim() || detectFalseSuccessOutput(outputText, { mode: body.mode || 'router', expectedAgent: result.provider }).invalid) {
     return json({ error: { message: 'Provider returned invalid or empty output', type: 'server_error' } }, 503);
   }
   const hasRealUsage = result?.usage && typeof result.usage === 'object'

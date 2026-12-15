@@ -16,7 +16,7 @@ test('0051 classifier: terminal-predicate/multiword/count/XML escapes rejected, 
   for (const s of VALID) assert.equal(detectFalseSuccessOutput(s).invalid, false, s);
 });
 test('0051 trigger parity: new shapes rejected, discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tests were run.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tasks were executed.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT, last_error TEXT, provider TEXT, exit_code INTEGER)`);
@@ -30,7 +30,7 @@ test('0051 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v12-expand1417'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v13-residual'/);
 });
 test('0051 ratchet held: classifier/worker/ingress/normalize caps unchanged', async () => {
   const lines = async (rel) => (await readFile(new URL(rel, import.meta.url), 'utf8')).split('\n').length - 1;

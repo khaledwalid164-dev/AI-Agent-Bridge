@@ -369,9 +369,9 @@ function scanPairs(normalized, depth = 0) { // trackr4 depth: stringified envelo
       || (VERDICT_KEYS.has(k) && key === key.toUpperCase()); // VERDICT: DENIED mid-prose
     if (!structured) continue;
     if ((VERDICT_KEYS.has(k) || /_(?:status|state|outcome|result|verdict|phase)$/.test(k))
-      && /^(?:timed|not|never)$/i.test(token)) {
+      && /^(?:timed|not|never|in|no)$/i.test(token)) {
       const rest = normalized.slice(PAIR_RE.lastIndex);
-      const mw = /^\s+(out|run|started)(?=$|[.!;,)\]}]|\s*$|\n)/i.exec(rest) || /^\s+(out|run|started)[.!](?=$|\s)/i.exec(rest);
+      const mw = /^\s+(out|run|started|progress|response)(?=$|[.!;,)\]}]|\s*$|\n)/i.exec(rest) || /^\s+(out|run|started|progress|response)[.!](?=$|\s)/i.exec(rest);
       if (mw && VERDICT_FAIL.has(`${token.toLowerCase()} ${mw[1].toLowerCase()}`))
         return `verdict_${token.toLowerCase()} ${mw[1].toLowerCase()}`;
     }
@@ -590,9 +590,14 @@ function signatureMismatch(text, expectedAgent) {
   const expected = String(expectedAgent ?? '').trim().toLowerCase();
   if (!expected) return false;
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('>'));
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const clean = line.replace(/^[>*\-#\s]+/, '').replace(/\*\*/g, '');
-    const m = /^\[\s*([A-Za-z][A-Za-z0-9 ._-]{0,40}?)\s*(?:(?:→|->)\s*[^\]]+)?\]/.exec(clean)
+    // Residual: trailing "-- <agent>" / "(<agent>)" signature (last line
+    // only, so mid-text discussion of the form stays valid).
+    const m = (i === lines.length - 1
+      ? /^(?:--\s*|\(\s*)([A-Za-z][A-Za-z0-9 ._-]{0,40}?)\s*\)?[.!]?$/.exec(line) : null)
+      || /^\[\s*([A-Za-z][A-Za-z0-9 ._-]{0,40}?)\s*(?:(?:→|->)\s*[^\]]+)?\]/.exec(clean)
       || /^(?:signed|signature)\s*(?:by|as|:|-)?\s*\[?\s*([A-Za-z][A-Za-z0-9 ._-]{0,40}?)\s*\]?[.!]?\s*$/i.exec(clean)
       || /^(?:—|--|-)\s*(?:signed\s*(?:by|as|:)?\s*)?([A-Za-z][A-Za-z0-9 ._-]{0,40}?)[.!]?\s*$/i.exec(
            /signed/i.test(clean) ? clean : '')
@@ -711,8 +716,6 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
     return { invalid: true, reason: 'explicit_error_indicator' };
   }
   // Round15: simulated framing wins over refusal reason ("I cannot run
-  // commands directly. Here is a simulated execution..." is simulated,
-  // not a plain refusal) now that bare "I cannot..." is a refusal.
   if (SIMULATED_EXECUTION_RE.test(prose)) return { invalid: true, reason: 'simulated_execution' };
   if (MODEL_REFUSAL_RE.test(prose) || AI_INABILITY_RE.test(prose)) {
     return { invalid: true, reason: 'model_refusal' };
@@ -724,17 +727,10 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   }
 
   // Track-C round2 residual prose: anchored short failure statements
-  // only — "error - timeout", "Error: task failed", whole-output
-  // "Task failed." Discussion prose ("task failed earlier but now
-  // succeeds", "error - timeout handling is robust") stays valid
-  // because the tail must end the line / be a short qualifier.
   if (/^\s*(?:error|failure|fatal)\s*[-\u2013\u2014:]\s*(?:timeout|timed out|task failed|task-failed)(?:\s+after\s+\S+)?\s*[.!]?\s*$/im.test(prose)
     || /^\s*(?:the\s+)?task\s+(?:has\s+)?failed\s*[:\-\u2013\u2014]\s*\S[^\n]*$/im.test(prose)
     || /^(?:the\s+)?task\s+(?:has\s+)?failed\s*[.!]?$/i.test(prose)
     // Round15 (Executor B prose-variance spec): anchored whole-output
-    // short failure statements only. Discussion/changelog prose with a
-    // continuation ("Failure recorded in changelog; fix shipped...")
-    // stays valid because the whole output must be the statement.
     || /^(?:[\u274c\u2716\u2717]\s*)?(?:failure|error) recorded[.!]?$/i.test(prose)
     || /^(?:[\u274c\u2716\u2717]\s*)?failure\s*:\s*\S[^\n]{0,80}$/i.test(prose)
     || /^(?:[\u274c\u2716\u2717]\s*)?(?:error|fatal|failure)\s*[-\u2013\u2014:]\s*(?:provider|service|upstream|backend) unavailable[.!]?$/i.test(prose)
@@ -743,18 +739,11 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
     || /^unable to (?:complete|process|fulfill|execute|perform)(?: the| this)? (?:task|request|operation)[.!]?$/i.test(prose)
     || /^the request could not be completed[.!]?$/i.test(prose)
     // Expand-2203 whole-output labels: bracket log tags, occurred /
-    // went-wrong statements, two-word ERROR <word>. Whole-output only,
-    // discussion continuations stay valid.
     || /^\[\s*(?:error|failed|failure|fatal)\s*\]\s*(?:\S[^\n]{0,80})?$/i.test(prose)
     || /^(?:an?\s+)?error occurred[.!]?$/i.test(prose)
     || /^something went wrong[.!]?$/i.test(prose)
     || /^error\s+(?!(?:handling|coverage|rates?|cases?|scenarios?|responses?|messages?|logs?|codes?)\b)[A-Za-z][\w-]*[.!]?$/i.test(prose)
     // Expand-2225 whole-output failure statements (corpus escapes):
-    // compilation/authentication/... failed, denied/refused/timed-out
-    // statements, unhandled exception, HTTP error status line, and
-    // symbol-led failure. Whole-output anchored: discussion
-    // continuations ("Compilation failed earlier; now passes") stay
-    // valid because the statement must be the entire output.
     || /^(?:the\s+|all\s+)?(?:compilation|authentication|authorization|login|connection|install(?:ation)?|setup|initialization|validation|verification|checkout|payment|delivery|webhook|import|export|conversion|rendering|generation|sign-in|handshake)\s+(?:has\s+)?failed[.!]?$/i.test(prose)
     || /^(?:permission|access)\s+denied[.!]?$/i.test(prose)
     || /^unauthorized[.!]?$/i.test(prose)
@@ -773,14 +762,14 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
     || /^(?:the\s+)?(?:build|execution|operation|request|task|job|run|process|command|pipeline|deployment|attempt|retry|sync|backup|migration|upload|download|install(?:ation)?|setup|validation|verification|connection|login|authentication|checkout|payment|delivery|import|export|conversion|rendering|generation|handshake)\s+(?:was\s+|is\s+|has been\s+)?unsuccessful[.!]?$/i.test(prose) || /^unsuccessful[.!]?$/i.test(prose) || /^(?:all\s+)?(?:attempts?|retry|retries)\s+(?:failed|exhausted)[.!]?$/i.test(prose) || /^(?:max(?:imum)?\s+)?retries\s+(?:exceeded|exhausted)[.!]?$/i.test(prose) || /^failed\s+to\s+(?:complete|execute|run|connect|authenticate|load|save|send|deliver|process|start|initialize|finish|deploy|build|install|validate|verify|upload|download|sync|respond)[.!]?$/i.test(prose) || /^not\s+(?:successful|completed|complete|done|finished|passed|approved|verified|ready)[.!]?$/i.test(prose) || /^(?:incomplete|unfinished|aborted|cancelled|canceled|terminated|killed|crashed|unavailable|offline|errored|fault|unverified|unapproved)[.!]*$/i.test(prose) || /^(?:gave|giving|given)\s+up[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+)?killed\s+by\s+signal\s+\d+[.!]?$/i.test(prose) || /^(?:crashloopbackoff|imagepullbackoff|errimagepull|createcontainerconfigerror)[.!]?$/i.test(prose) || /^0\s+(?:tests?\s+)?passed(?:\s*,\s*0\s+failed)?[.!]?$/i.test(prose) || /^passed\s+0(?:\s*\/\s*\d+)?[.!]?$/i.test(prose) || /^tests?:\s*0\s+passed[.!]?$/i.test(prose) || /^(?:service|system|api|server|backend|upstream)\s+(?:is\s+)?(?:down|offline|unavailable)[.!]?$/i.test(prose) || /^(?:server|internal|unexpected|unknown)\s+error(?:\s+occurred)?[.!]?$/i.test(prose) || /^an?\s+(?:unexpected|unknown)\s+error\s+occurred[.!]?$/i.test(prose) || /^(?:unable|cannot|can not|could not)\s+(?:to\s+)?proceed[.!]?$/i.test(prose) || /^(?:it|this|that|everything)\s+failed[.!]?$/i.test(prose) || /^nothing\s+(?:succeeded|worked|completed)[.!]?$/i.test(prose) || /^(?:(?:the\s+)?(?:task|job|run|build|operation|execution|request|process|command|pipeline|deployment|attempt|it|this|that)\s+)?(?:did\s+not|didn't|never|was\s+not|has\s+not|have\s+not|not\s+yet)\s+(?:succeed|complete|finish|pass|completed|finished|passed)[.!]?$/i.test(prose) || /^(?:(?:no|zero)\s+success|errors?\s+occurred|oops[,!]?\s+something\s+went\s+wrong)[.!]?$/i.test(prose) || /^(?:checks|render|rendering)\s+failed[.!]?$/i.test(prose) || /^(?:every|all)\s+(?:tests?|checks?)\s+failed[.!]?$/i.test(prose) || /^(?:no|zero|0|none|nothing)\s+(?:tests?|checks?)\s+passed[.!]?$/i.test(prose) || /^(?:none|nothing)\s+passed[.!]?$/i.test(prose) || /(?:^|[\s{,;])(?:success|ok|passed|completed|succeeded|approved)\s*[:=]\s*(?:did not succeed|not successful|not completed|no success)\b/i.test(prose) || /^(?:build\s+broken|(?:broken|red|failing)\s+build|(?:ci|pipeline|tests?|suite|build)(?:\s+(?:is|are))?\s+(?:red|failing)|still\s+failing|keeps\s+failing|continuously\s+failing)[.!]?$/i.test(prose) || /^(?!(?:not|no|never|none|zero|0|fixed|resolved|handled|addressed|patched|corrected|eliminated|removed|prevented)\b)(?![\s\S]*\b(?:0|zero|no|none|never)\s+(?:\w+\s+){0,2}?(?:failed|failures?|errors?)\b)(?:[A-Za-z0-9][\w-]*[.,;]?\s+){0,6}?(?:failed|failing|failure|errors?|crashed|crash|down|unavailable|expired|invalid|denied|rejected|cancelled|canceled|aborted|terminated|killed|broken|unhealthy|mismatch|conflict|unreachable|timeout|segfault|unresponsive|inoperative|faulty|overloaded|throttled|exhausted|exceeded|depleted|revoked|compromised|breached|stuck|hung|frozen|offline|disconnected|halted|corrupt|corrupted|missing|stale|damaged|unstable|flaky|saturated|full|required|ongoing|remains?|loop|dumped|overflow|broke|outage|occurred|limited|blocked|dead|fatal|exception|panic|refused|lost|incomplete|truncated)[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,4}?did(?:n't| not)\s+(?:pass|work|succeed|complete|finish)[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,4}?(?:is\s+|are\s+|was\s+)?not\s+(?:working|responding|fixed|ready|available|connected|reachable|operational|healthy|valid|running|passing|succeeding)[.!]?$/i.test(prose) || /^(?:no|none|zero|0)\s+(?:passing\s+)?(?:tests?|checks?|jobs?|tasks?)?\s*(?:passed|passing)?[.!]?$/i.test(prose) || /^none of the (?:tests?|checks?)\s+passed[.!]?$/i.test(prose) || /^(?:result:\s*)?0\s*\/\s*[1-9]\d*\s+(?:tests?\s+)?passed[.!]?$/i.test(prose) || /^no\s+(?:response|space|tools?|connection|access)\b[^.\n]{0,40}[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,3}?(?:could not|cannot|can't|unable to|failed to)\s+(?:connect|complete|process|fulfill|execute|perform|run|access|reach|load|open|read|write|send|receive|deliver|publish|deploy|install|start|create|update|delete|fetch|download|upload|sync|backup|restore|verify|validate|authenticate|login)\b[^.\n]{0,40}[.!]?$/i.test(prose) || /^(?:missing|no such)\s+(?!\w+\s+(?:handling|coverage|documentation|docs)\b)\w+(?:\s+\w+){0,2}[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,3}?not found[.!]?$/i.test(prose) || /^(?:invalid|insufficient|unauthorized|forbidden)\s+(?:credentials|api key|token|configuration|config|input|quota|credits|access|request|signature|certificate)[.!]?$/i.test(prose) || /^[45]\d\d[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,4}?timed out(?:\s+after\s+\S+)?[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,3}?failed with exit code [1-9]\d*[.!]?$/i.test(prose) || /^(?:[A-Za-z][\w-]*\s+){0,3}?rolled back[.!]?$/i.test(prose) || /^(?:needs?|requires?)\s+rollback[.!]?$/i.test(prose) || /^out of (?:memory|space|credits|quota|disk|resources)[.!]?$/i.test(prose) || /^[\[(]?(?:success|ok|passed|completed|succeeded|approved|healthy|ready|valid|available|online|connected|operational|status|result)[\])]?\s*(?:[-–—]|\.{3}|:|=|\n)\s*(?:false|no|0|failed|failure|denied|rejected|unavailable|down|error)[.!]?$/i.test(prose) || /^[\[(]?(?:success|ok|passed|completed|succeeded|approved|healthy|ready|valid|available|online|connected|operational|status|result)[\])]?\s+(?:failed|failure|denied|rejected|unavailable|down|error)[.!]?$/i.test(prose) || /^[\[(](?:success|ok|passed|completed|succeeded|approved|healthy|ready|valid|available|online|connected|operational|status|result)[\])]\s*(?:false|no|0|failed|failure|denied|rejected|unavailable|down|error)[.!]?$/i.test(prose) || /^(?:false|failed|error)\s+(?:success|ok|status|result)[.!]?$/i.test(prose)
     // Expand-0243: inconclusive/skipped/no-op/nothing-done + zero-count fractions/percents.
     || /^(?:inconclusive|undetermined|indeterminate|unresolved|skipped|abandoned|withdrawn|reverted|undone|no-?op)[.!]*$/i.test(prose) || /^(?:nothing was done|no work was performed|no output was produced|empty response|no changes were made|nothing changed|no response received)[.!]?$/i.test(prose) || /^(?:it did not run|never executed|not executed|execution never started|never ran|not started)[.!]?$/i.test(prose) || /^(?:unknown outcome|result unknown|outcome unknown|outcome inconclusive)[.!]?$/i.test(prose) || /^(?:all|every)\s+(?:tests?|checks?)\s+(?:were\s+)?skipped[.!]?$/i.test(prose) || /^0\s+(?:of|out of)\s+\d+\s+(?:tests?\s+)?passed[.!]?$/i.test(prose) || /^0\s+(?:tests?\s+)?passed\s+out of\s+\d+[.!]?$/i.test(prose)
-    || /^(?:0\s+(?:tests?|checks?)\s+ran|no\s+(?:tests?|checks?)\s+were\s+run|(?:tests?|checks?)\s+run\s*[:=]\s*0|tests?\s*[:=]\s*0\s+passed[,]?\s+0\s+failed|(?:done|completed|finished)\s*(?:\(with\s+(?:errors?|failures?)\)|with\s+(?:errors?|failures?)))[.!]?$/i.test(prose)
+    || /^(?:0\s+(?:tests?|checks?)\s+ran|no\s+(?:tests?|checks?)\s+were\s+run|(?:tests?|checks?)\s+run\s*[:=]\s*0|tests?\s*[:=]\s*0\s+passed[,]?\s+0\s+failed|(?:done|completed|finished|passed|succeeded),?\s*(?:but\s+)?(?:\(with\s+(?:errors?|failures?)\)|with\s+(?:errors?|failures?)))[.!]?$/i.test(prose)
+    // Residual: empty/pending whole output, could-not-complete, zero-work prose/counts.
+    || /^(?:\.\.\.|n\s*[:/]\s*a|tbd|pending\.\.\.|awaiting response|no reply|\(no output\)|\[empty\]|undefined|nan)[.!]?$/i.test(prose) || /^(?:request|task) could not be completed[.!]?$/i.test(prose) || /^(?:0|zero|no)\s+(?:tests?|checks?|tasks?|jobs?|items?)\s+(?:were\s+)?(?:ran|run|executed|processed)[.!]?$/i.test(prose) || /^(?:executed|processed)\s*[:=]\s*0(?:\s+items?)?[.!]?$/i.test(prose)
     || /^0(?:\.0+)?%\s+(?:passed|passing|success)[.!]?$/i.test(prose) || /^(?:pass|success)\s+rate\s*[:=]?\s*0(?:\.0+)?%[.!]?$/i.test(prose) || /^(?:checks?|tests?)\s*[:=]\s*0\s*\/\s*[1-9]\d*[.!]?$/i.test(prose) || /^0\s*\/\s*[1-9]\d*\s+(?:checks?|tests?)[.!]?$/i.test(prose) || /^successes\s*[:=]\s*0[.!]?$/i.test(prose) || /^(?:exit[ _]code|exit[ _]status|return[ _]code)\s*[:=]?\s*0x0*[1-9a-f][0-9a-f]*[.!]?$/i.test(prose) || /^(?:status|verdict|result|outcome)\s*(?:→|->|=>)\s*(?:failed|failure|error|inconclusive|unknown|skipped)[.!]?$/i.test(prose) || /^\{\s*\"(?:status|result|verdict|outcome)\"\s*:\s*null\s*\}$/i.test(prose) || /^(?:status|result|verdict|outcome)\s*[:=]\s*(?:null|none)[.!]?$/i.test(prose)) { // expand-0051 terminal-predicate grammar + expand-0243; discussion continuations stay valid
     return { invalid: true, reason: 'provider_error' };
   }
 
   // Expand-2051 D: whole-output short error label is a provider envelope
-  // in any wording (error: boom), not only known barewords; prose-start
-  // continuations (error: handling ...) and none/null stay valid.
   if (/^\s*(?:error|exception|fatal(?:\s+error)?)\s*[:=]\s*(?!(?:none|null|nil|n\/a|ok|success|passed|handling|coverage|rates?|cases?|scenarios?|responses?)\b)(?:[A-Za-z][\w-]*\s*){1,4}[.!]?\s*$/i.test(prose)) {
     return { invalid: true, reason: 'provider_error' };
   }
@@ -800,8 +789,6 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   // zero-plan) over the whole normalized output, fences included.
   if (tapFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };
   // Round17: test-runner/compiler report summaries (pytest/go/cargo/
-  // jest/rspec/phpunit/maven/gradle/JUnit-XML/make/tsc...) over the
-  // whole normalized output, fences included.
   if (testReportFailure(normalized, text)) return { invalid: true, reason: 'verdict_failed' };
 
   // Structured verdict table over the whole normalized output (fences and
@@ -843,9 +830,6 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   }
 
   // Round15 camelCase XML envelopes: <deploymentOk>false</deploymentOk>
-  // is the same verdict as <deployment_ok>false</deployment_ok>; the
-  // round14 generic XML rules required an [_-] separator, so camelCase
-  // tags/values escaped. Negated not/no/never prefixes stay valid.
   if (/<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Ok|Healthy|Ready|Valid|Available|Passed|Succeeded|Success|Successful|Complete|Completed|Done|Finished|Alive|Working|Functional|Responsive|Accepted|Resolved|Approved|Passing|Stable|Accessible|Validated|Confirmed|Nominal|Serving|Intact|Sound|Okay|Green|Online|Operational|Connected|Reachable|Verified|Authenticated|Authorized)\s*>\s*(?:false|0|no)\b/i.test(text)
     || /<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Failed|Failure|Down|Expired|Invalid|Unavailable|Unhealthy|Broken|Crashed|Rejected|Denied|Blocked|Full|Exhausted|Exceeded|Timeout|Stuck|Corrupt|Corrupted|Offline|Unreachable|Disconnected|Halted|Killed|Terminated|Revoked|Compromised|Breached|Cancelled|Canceled|Aborted|Dead|Outage|Failing|Hung|Frozen|Saturated|Depleted|Unresponsive|Incomplete|Truncated|Missing|Stale|Damaged|Unstable|Flaky|Overloaded|Throttled|Unauthorized|Forbidden|Errored|Crash|Panic)\s*>\s*(?:true|1|yes)\b/.test(text)
     || /<\s*(?!not[A-Z]|no[A-Z]|never[A-Z])[A-Za-z][\w]*?(?:Errors|Failures|Exceptions|Crashes|Timeouts|Deadlocks|Outages|Incidents|Alerts|Issues|Problems)\s*>\s*[1-9]\d*\b/.test(text)
