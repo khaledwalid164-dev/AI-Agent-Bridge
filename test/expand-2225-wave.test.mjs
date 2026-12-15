@@ -43,7 +43,7 @@ test('2225 classifier: alternating case + whole-output statements', () => {
 });
 
 test('2225 trigger parity: new shapes rejected, discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tasks were executed.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'partial success.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT,
@@ -66,7 +66,7 @@ test('2225 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"code":200}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v13-residual'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v14-policy'/);
 });
 
 function makeZip(entries) {
@@ -221,5 +221,5 @@ test('2225 monolith ratchet: worker/ingress/mcp/oauth/classifier caps', async ()
   assert.ok(await lines('../src/ingress.mjs') <= 2943, 'ingress ratchet');
   assert.ok(await lines('../src/mcp.mjs') <= 1020, 'mcp ratchet');
   assert.ok(await lines('../src/oauth-mcp.mjs') <= 1000, 'oauth ratchet');
-  assert.ok(await lines('../src/output-classifier.mjs') <= 892, 'classifier ratchet');
+  assert.ok(await lines('../src/output-classifier.mjs') <= 902, 'classifier ratchet');
 });

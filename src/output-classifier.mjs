@@ -369,9 +369,9 @@ function scanPairs(normalized, depth = 0) { // trackr4 depth: stringified envelo
       || (VERDICT_KEYS.has(k) && key === key.toUpperCase()); // VERDICT: DENIED mid-prose
     if (!structured) continue;
     if ((VERDICT_KEYS.has(k) || /_(?:status|state|outcome|result|verdict|phase)$/.test(k))
-      && /^(?:timed|not|never|in|no)$/i.test(token)) {
+      && /^(?:timed|not|never|in|no|mixed)$/i.test(token)) {
       const rest = normalized.slice(PAIR_RE.lastIndex);
-      const mw = /^\s+(out|run|started|progress|response)(?=$|[.!;,)\]}]|\s*$|\n)/i.exec(rest) || /^\s+(out|run|started|progress|response)[.!](?=$|\s)/i.exec(rest);
+      const mw = /^\s+(out|run|started|progress|response|results)(?=$|[.!;,)\]}]|\s*$|\n)/i.exec(rest) || /^\s+(out|run|started|progress|response|results)[.!](?=$|\s)/i.exec(rest);
       if (mw && VERDICT_FAIL.has(`${token.toLowerCase()} ${mw[1].toLowerCase()}`))
         return `verdict_${token.toLowerCase()} ${mw[1].toLowerCase()}`;
     }
@@ -450,6 +450,12 @@ function tolerantParse(text) {
 
 function verdictForParsed(value, depth = 0) {
   if (depth > 8 || value === null || typeof value !== 'object') return null;
+  // Structured fraction ({"passed":11,"total":12}) is the same partial
+  // shape as "11/12 passed"; history scopes are skipped by the caller.
+  if (!Array.isArray(value) && typeof value.passed === 'number'
+    && typeof value.total === 'number' && value.passed < value.total) {
+    return 'partial_success_fraction_passed';
+  }
   if (Array.isArray(value)) {
     for (const item of value) {
       const r = verdictForParsed(item, depth + 1);
@@ -615,8 +621,41 @@ function signatureMismatch(text, expectedAgent) {
 
 // ---- Main entry ----------------------------------------------------------
 
+// Partial-success policy C (owner-delegated, B-anchored split): every
+// ambiguous partial shape rejects as false-success, split only by
+// anchoring scope so explained/no-op controls stay valid. The reason
+// enum is the telemetry: it flows to invalid_success hop telemetry
+// and error_details verbatim, carrying the shape class only, never
+// output content. partial_success_shape mirrors it non-enumerably.
+export const PARTIAL_SUCCESS_SHAPES = ['fraction_passed', 'bare_zero_fraction',
+  'partial_success_prose', 'mostly_done', 'zero_files_changed', 'mixed_status'];
+function partialSuccessReason(prose) {
+  const frac = /^(\d+)\s*\/\s*(\d+)(?:\s+(?:tests?|checks?))?\s+(?:passed|passing)[.!]?$/i.exec(prose)
+    || /^passed\s*[:=]\s*(\d+)\s*\/\s*(\d+)[.!]?$/i.exec(prose)
+    || /^(\d+)\s+of\s+(\d+)\s+(?:tests?\s+)?passed[.!]?$/i.exec(prose);
+  if (frac && Number(frac[1]) < Number(frac[2])) return 'partial_success_fraction_passed';
+  if (/^0\s*\/\s*[1-9]\d*[.!]?$/.test(prose)) return 'partial_success_bare_zero_fraction';
+  if (/^(?:partial success|partially (?:successful|complete|completed|done))[.!]?$/i.test(prose)) {
+    return 'partial_success_partial_success_prose';
+  }
+  if (/^mostly (?:done|complete|completed|finished)[.!]?$/i.test(prose)) {
+    return 'partial_success_mostly_done';
+  }
+  // Zero-delta alone is no evidence of work; with an explicit success
+  // claim or summary alongside it is a legitimate no-op and stays valid.
+  if (/^\{\s*["']?files_?changed["']?\s*:\s*0\s*\}$/i.test(prose)
+    || /^files[_ ]changed\s*[:=]\s*0[.!]?$/i.test(prose)) {
+    return 'partial_success_zero_files_changed';
+  }
+  return null;
+}
 export function detectFalseSuccessOutput(output, opts = {}) {
   const result = detectFalseSuccessOutputInner(output, opts);
+  const shape = result.reason === 'verdict_mixed' || result.reason === 'verdict_mixed_results' || result.reason === 'verdict_mixed results'
+    ? 'mixed_status'
+    : String(result.reason ?? '').startsWith('partial_success_')
+      ? result.reason.slice('partial_success_'.length) : null;
+  Object.defineProperty(result, 'partial_success_shape', { value: shape, enumerable: false });
   // Canary counter (Track A): 1 when no structured verdict was
   // present, so REQUIRE_STRUCTURED_VERDICT rollout can be measured
   // before any default flip. Non-enumerable: result shape / JSON /
@@ -696,6 +735,8 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   const normalized = canonicalizeShapes(normalizeLines(text)); // expand-2051 D
   const prose = stripFences(normalized).trim();
   const blocks = fencedBlocks(normalized);
+  const partialReason = partialSuccessReason(prose);
+  if (partialReason) return { invalid: true, reason: partialReason };
 
   // Explicit indicators: prose always; fenced only when the block IS the
   // whole answer (N118/N126 quoted-example exception stays valid).
@@ -795,10 +836,13 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   // embedded envelopes included — shape must not matter, N118/N131).
   const pairReason = scanPairs(normalized);
   if (pairReason) return { invalid: true, reason: pairReason };
+  if (/<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*mixed\s*</i.test(text)) {
+    return { invalid: true, reason: 'verdict_mixed' }; // policy-C mixed_status telemetry
+  }
   // Round5: XML envelope (<success>false</success>, <status>failed</status>)
   // is the same structured verdict in another syntax.
   if (/<\s*(?:success|ok|approved|completed|passed|succeeded|success_flag|has_passed|all_succeeded|is_ok|all_passed|is_passed|all_ok|healthy|is_healthy|ready|is_ready|available|is_available|alive|is_alive|online|everything_ok|checks_passed|tests_ok|build_ok|deploy_ok|is_online|connected|is_connected|reachable|responding|operational|functional|working|is_working|valid|is_valid|accepted|resolved|up|responsive|verified|confirmed|all_good|service_up|in_service|healthy_flag|pass_flag|okay|is_okay|passing|is_passing|all_checks_passed|checks_ok|is_green|green|tests_green|build_green|ci_green|health_ok|status_ok|result_ok|all_clear|nominal|stable|is_stable|intact|serving|is_serving|live|is_live|in_order|done|finished|complete|build_passing|is_done|is_finished|is_complete|pass|build_passed|tests_success|overall_ok|service_healthy|all_healthy|system_healthy|service_ok|api_ok|db_ok|endpoint_ok|all_operational|everything_passed|build_succeeded|deploy_succeeded|job_succeeded|checks_green|fully_operational|healthcheck_passed|probe_ok|cluster_healthy|database_healthy|auth_ok|sync_ok|backup_ok|migration_ok|all_done|sound|is_sound|pristine|optimal|robust|flawless|unbroken|undamaged|error_free|fault_free|no_errors|no_failures|no_issues|ci_passing|checks_passing|all_tests_passed|test_passed|validated|authenticated|authorized|accessible|system_ok|platform_ok|app_ok|site_ok|network_ok|storage_ok|queue_ok|gateway_ok|cache_ok|dns_ok|email_ok|payment_ok|login_ok|all_systems_ok|services_ok|endpoints_ok|hosts_ok|nodes_ok|pods_ok|suite_passed|pipeline_passed|task_succeeded|run_succeeded|sync_succeeded|backup_succeeded|migration_succeeded|release_ok|rollout_ok|e2e_passed|lint_passed|security_ok|sla_ok|quota_ok|circuit_closed|connection_ok|upstream_ok|services_healthy|endpoints_healthy|fully_healthy|everything_healthy|serving_traffic|accepting_requests|replication_ok|integrity_ok|checksum_ok)\s*>\s*(?:false|0|fail|failed|failure|denied|rejected|no|unsuccessful|incomplete|unfinished|aborted|cancelled|canceled|terminated|crashed|unavailable|offline|did not succeed|not successful|not completed|no success)\s*<\//i.test(normalized)
-    || /<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*(?:errored|fault|not[-_ ]ready|not[-_ ]verified|fail|failed|failure|denied|rejected|error|cancelled|blocked|timeout|timed out|aborted|unavailable|fatal|dead-letter|dead_letter|unsuccessful|not-ok|incomplete|unhealthy|down|offline|false|partial_failure|service_unavailable|internal_error|not_found|permission_denied|throttled|critical|invalid|expired|refused|gone|conflict|too_many_requests|bad_request|request_timeout|payload_too_large|not_implemented|failing|broken|unresponsive|not_running|crash|malfunction|outage|stalled|stuck|erroring|hung|frozen|unreachable|disconnected|halted|inoperative|not_ready|faulty|defective|in_error|red|crash_loop|alerting|access_denied|crashing|hanging|auth_failed|build_failed|system_down|service_down|major_outage|not_operational|database_down|connection_lost|network_error|server_error|upstream_error|dependency_failure|circuit_open|sla_breached|deadline_exceeded|capacity_exceeded|action_required|needs_attention|unstable|flaky|unreliable|damaged|impaired|saturated|depleted|revoked|locked_out|out_of_memory|segfault|panicked|not_authorized|not_authenticated|access_revoked|partial_outage|total_outage|service_unhealthy|system_failed|platform_down|app_down|site_down|gateway_down|upstream_down|dependency_down|data_loss|disk_full|connection_refused|connection_error|auth_error|payment_failed|sync_failed|backup_failed|migration_failed|runtime_error|certificate_expired|token_expired|quota_hit|compromised|breached|escalated|intervention_required|out_of_service|service_outage|system_outage|not_healthy)\s*<\//i.test(normalized)) {
+    || /<\s*(?:status|verdict|result|outcome|state|phase|health|conclusion|decision|overall)\s*>\s*(?:errored|fault|not[-_ ]ready|not[-_ ]verified|fail|failed|failure|denied|rejected|error|cancelled|blocked|timeout|timed out|aborted|unavailable|fatal|dead-letter|dead_letter|unsuccessful|not-ok|incomplete|unhealthy|down|offline|false|partial_failure|mixed|service_unavailable|internal_error|not_found|permission_denied|throttled|critical|invalid|expired|refused|gone|conflict|too_many_requests|bad_request|request_timeout|payload_too_large|not_implemented|failing|broken|unresponsive|not_running|crash|malfunction|outage|stalled|stuck|erroring|hung|frozen|unreachable|disconnected|halted|inoperative|not_ready|faulty|defective|in_error|red|crash_loop|alerting|access_denied|crashing|hanging|auth_failed|build_failed|system_down|service_down|major_outage|not_operational|database_down|connection_lost|network_error|server_error|upstream_error|dependency_failure|circuit_open|sla_breached|deadline_exceeded|capacity_exceeded|action_required|needs_attention|unstable|flaky|unreliable|damaged|impaired|saturated|depleted|revoked|locked_out|out_of_memory|segfault|panicked|not_authorized|not_authenticated|access_revoked|partial_outage|total_outage|service_unhealthy|system_failed|platform_down|app_down|site_down|gateway_down|upstream_down|dependency_down|data_loss|disk_full|connection_refused|connection_error|auth_error|payment_failed|sync_failed|backup_failed|migration_failed|runtime_error|certificate_expired|token_expired|quota_hit|compromised|breached|escalated|intervention_required|out_of_service|service_outage|system_outage|not_healthy)\s*<\//i.test(normalized)) {
     return { invalid: true, reason: 'verdict_failed' };
   }
   // Round9: inverted XML envelope (<has_issues>true</has_issues>).

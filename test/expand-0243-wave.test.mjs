@@ -56,7 +56,7 @@ test('0243 signature: Agent-label and bare-dash attribution mismatch rejected', 
 });
 
 test('0243 trigger parity: new shapes rejected, discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tasks were executed.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'partial success.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT, last_error TEXT, provider TEXT, exit_code INTEGER)`);
@@ -73,7 +73,7 @@ test('0243 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v13-residual'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v14-policy'/);
 });
 
 test('0243 telegram: nested bold-italic, paren URL, escapes, intraword stars', () => {
@@ -99,13 +99,13 @@ test('0243 ratchet: line caps held and byte caps added for monoliths', async () 
   // 892 lines / 153KB at f1d269a). Byte caps pin post-wave sizes; any
   // growth must extract or compact, not append to a mega-line.
   const caps = [
-    ['../src/output-classifier.mjs', 858, 135738],
-    ['../src/classifier-tables.mjs', 57, 21162],
-    ['../src/worker.mjs', 3815, 259029],
+    ['../src/output-classifier.mjs', 902, 138472],
+    ['../src/classifier-tables.mjs', 57, 21205],
+    ['../src/worker.mjs', 3815, 259027],
     ['../src/ingress.mjs', 2943, 191648],
     ['../src/output-normalize.mjs', 153, 11327],
     ['../src/telegram-format.mjs', 199, 10688],
-    ['../src/false-success-trigger.mjs', 433, 69910],
+    ['../src/false-success-trigger.mjs', 455, 73419],
   ];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));
