@@ -76,6 +76,40 @@ export function telegramHtmlToPlain(html) {
     .replace(/\u200F/g, '');
 }
 
+// Expand-0144: every emitted chunk must be valid Telegram HTML on its
+// own. A long single-line <b>/<code>/<a> span split across chunks left
+// an unclosed opener in one chunk and a stray closer in the next
+// (Telegram rejects the whole message), and a tag longer than a chunk
+// (huge href) made the cut land at 0, looping forever. Balance each
+// chunk: drop stray closers and trailing partial tag/entity, append
+// closers for open tags, truncating content first to stay in budget.
+function balanceTelegramChunk(chunk, maxChars) {
+  let s = chunk.replace(/<[^>]*$/, '').replace(/&[a-z]*$/i, '');
+  const stack = [];
+  s = s.replace(/<(\/?)(b|i|s|u|code|pre|a)(?:\s[^>]*)?>/gi, (tag, slash, name) => {
+    const n = name.toLowerCase();
+    if (!slash) { stack.push(n); return tag; }
+    const at = stack.lastIndexOf(n);
+    if (at === -1) return ''; // stray closer from a split span
+    stack.splice(at, 1);
+    return tag;
+  });
+  const closers = stack.reverse().map((n) => `</${n}>`).join('');
+  if (s.length + closers.length > maxChars) {
+    let cut = maxChars - closers.length - 1;
+    const lt = s.lastIndexOf('<', cut); const gt = s.lastIndexOf('>', cut);
+    if (lt > gt) cut = lt;
+    const amp = s.lastIndexOf('&', cut); const semi = s.lastIndexOf(';', cut);
+    if (amp > semi && cut - amp < 10) cut = amp;
+    if (cut > 1 && /[\uD800-\uDBFF]/.test(s[cut - 1])) cut -= 1;
+    s = `${s.slice(0, Math.max(cut, 0))}…`;
+    // Truncation may have removed a closer balanced above; re-balance
+    // the shortened body once (closers then fit by construction).
+    return balanceTelegramChunk(s, maxChars);
+  }
+  return s + closers;
+}
+
 // Split rendered HTML on line boundaries; a single over-long line is cut
 // at a space outside any tag/entity. <pre> blocks close/reopen per chunk.
 export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
@@ -85,6 +119,9 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
   let inPre = false;
   const push = () => { if (cur) chunks.push(inPre ? `${cur}</pre>` : cur); cur = inPre ? '<pre>' : ''; };
   for (let line of lines) {
+    // Expand-0144: a <pre> opened on this same over-long line must be
+    // known before splitting, or the first chunk ships unclosed.
+    if ((line.match(/<pre>/g) || []).length > (line.match(/<\/pre>/g) || []).length) inPre = true;
     while (line.length > maxChars - 16) {
       let cut = line.lastIndexOf(' ', maxChars - 16);
       if (cut < maxChars / 3) cut = maxChars - 16;
@@ -94,6 +131,15 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
       const amp = line.lastIndexOf('&', cut); const semi = line.lastIndexOf(';', cut);
       if (amp > semi && cut - amp < 10) cut = amp;
       if (cut > 1 && /[\uD800-\uDBFF]/.test(line[cut - 1])) cut -= 1;
+      if (cut <= 0) {
+        // Expand-0144: the line starts with a tag longer than a whole
+        // chunk (e.g. a huge link href). Cutting at 0 looped forever;
+        // drop the oversized tag (its text and stray closer are kept
+        // valid by balanceTelegramChunk) and continue.
+        const tagEnd = line.indexOf('>');
+        if (line.startsWith('<') && tagEnd >= 0) { line = line.slice(tagEnd + 1); continue; }
+        cut = maxChars - 16;
+      }
       const part = line.slice(0, cut);
       if (cur && cur.length + part.length + 1 > maxChars) push();
       cur = cur ? `${cur}\n${part}` : part;
@@ -126,6 +172,7 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
     if (cut > 1 && /[\uD800-\uDBFF]/.test(bounded[i][cut - 1])) cut -= 1;
     bounded[i] = `${bounded[i].slice(0, cut)}…${close}`;
   }
+  for (let i = 0; i < bounded.length; i += 1) bounded[i] = balanceTelegramChunk(bounded[i], maxChars);
   return bounded.length ? bounded : [''];
 }
 
