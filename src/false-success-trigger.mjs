@@ -2,7 +2,18 @@
 import { VERDICT_FAIL } from './classifier-tables.mjs';
 const U = "LOWER(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT))";
 const R = "LOWER(NEW.result_json)";
-const T = "EXISTS (SELECT 1 FROM json_tree((CASE WHEN json_valid(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) THEN CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT) ELSE '{}' END)) WHERE ";
+const JT = "json_tree((CASE WHEN json_valid(CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT)) THEN CAST(COALESCE(json_extract(NEW.result_json, '$'), NEW.result_json) AS TEXT) ELSE '{}' END))";
+const T = `EXISTS (SELECT 1 FROM ${JT} WHERE `;
+// Partial-success policy C helpers: digit-only numerator/denominator
+// extraction so SQL arithmetic matches the JS fraction grammar exactly.
+const TR = `TRIM(${U})`;
+const NUM = `TRIM(substr(${TR},1,instr(${TR},'/')-1))`;
+const DENFULL = `ltrim(substr(${TR},instr(${TR},'/')+1))`;
+const DEN = `substr(${DENFULL},1,instr(${DENFULL},' ')-1)`;
+const TAIL = `substr(${DENFULL},instr(${DENFULL},' ')+1)`;
+const PF = `ltrim(substr(${TR},7),' :=')`; // fraction after "passed"
+const OFN = `substr(${TR},1,instr(${TR},' ')-1)`;
+const OFD = `substr(${TR},instr(${TR},' of ')+4,instr(substr(${TR},instr(${TR},' of ')+4),' ')-1)`;
 const pat = (expr, op) => (patterns) => patterns.map((p) => `        OR ${expr} ${op} '${p}'`);
 const uLike = pat(U, 'LIKE');
 const uGlob = pat(U, 'GLOB');
@@ -11,7 +22,7 @@ const rGlob = pat(R, 'GLOB');
 const sqlList = (vals) => [...vals].map((v) => `'${String(v).replace(/'/g, "''")}'`).join(',');
 const VERDICT_VALUES = sqlList(VERDICT_FAIL);
 const VERDICT_KEYS_SQL = "'status','result','verdict','outcome','state','health','conclusion','decision','overall','phase','disposition'";
-export const FALSE_SUCCESS_TRIGGER_MARKER = 'no tasks were executed.'; // residual rotation: existing DBs recreate once
+export const FALSE_SUCCESS_TRIGGER_MARKER = 'partial success.'; // policy-C rotation: existing DBs recreate once
 export const FALSE_SUCCESS_TRIGGER_SQL = [
   ``,
   `      DROP TRIGGER IF EXISTS trg_no_false_success_update;`,
@@ -249,6 +260,17 @@ export const FALSE_SUCCESS_TRIGGER_SQL = [
   `        OR ${T}key IN ('exit_code','exitcode','return_code','returncode','process_exit_code') AND type='null')`,
   `        OR TRIM(${U}) IN ('no tests were run.','no tests were run','no checks were run.','no checks were run','0 tests ran','0 tests ran.','0 checks ran','0 checks ran.','tests: 0 passed 0 failed','tests: 0 passed, 0 failed','tests run: 0','checks run: 0','exit_code: null','done (with errors).','done (with errors)','completed with failures.','completed with failures','completed with errors.','finished with errors.','finished with errors','finished with failures.','completed: 0')`,
   `        OR (TRIM(${U}) GLOB 'completed: 0 of [0-9]*' AND LENGTH(TRIM(${U})) <= 22)`,
+  // Partial-success policy C parity (B-anchored split, whole-output
+  // prose/fraction, sole zero-delta, mixed verdict via VERDICT_VALUES).
+  `        OR ${TR} IN ('partial success.','partial success','partially successful.','partially successful','partially complete.','partially complete','partially completed.','partially completed','partially done.','partially done','mostly done.','mostly done','mostly complete.','mostly complete','mostly completed.','mostly completed','mostly finished.','mostly finished','files_changed: 0','files_changed:0','files_changed: 0.','files_changed:0.','files_changed = 0','files_changed=0','files changed: 0','files changed:0','files changed = 0')`,
+  `        OR (${TR} GLOB '[0-9]*/*' AND ${NUM} NOT GLOB '*[^0-9]*' AND ${DEN} NOT GLOB '*[^0-9]*' AND ${TAIL} IN ('passed','passed.','passing','passing.','test passed','test passed.','tests passed','tests passed.','check passed','check passed.','checks passed','checks passed.','test passing','tests passing','check passing','checks passing','test passing.','tests passing.','check passing.','checks passing.') AND CAST(${NUM} AS INTEGER) < CAST(${DEN} AS INTEGER))`,
+  `        OR (${TR} GLOB 'passed: [0-9]*/[0-9]*' OR ${TR} GLOB 'passed:[0-9]*/[0-9]*' OR ${TR} GLOB 'passed : [0-9]*/[0-9]*' OR ${TR} GLOB 'passed = [0-9]*/[0-9]*' OR ${TR} GLOB 'passed= [0-9]*/[0-9]*' OR ${TR} GLOB 'passed=[0-9]*/[0-9]*') AND substr(${PF},1,instr(${PF},'/')-1) NOT GLOB '*[^0-9]*' AND rtrim(substr(${PF},instr(${PF},'/')+1),'.') NOT GLOB '*[^0-9]*' AND CAST(substr(${PF},1,instr(${PF},'/')-1) AS INTEGER) < CAST(substr(${PF},instr(${PF},'/')+1) AS INTEGER)`,
+  `        OR (${TR} GLOB '[0-9]* of [0-9]* passed' OR ${TR} GLOB '[0-9]* of [0-9]* passed.' OR ${TR} GLOB '[0-9]* of [0-9]* tests passed' OR ${TR} GLOB '[0-9]* of [0-9]* tests passed.' OR ${TR} GLOB '[0-9]* of [0-9]* test passed' OR ${TR} GLOB '[0-9]* of [0-9]* test passed.') AND ${OFN} NOT GLOB '*[^0-9]*' AND ${OFD} NOT GLOB '*[^0-9]*' AND CAST(${OFN} AS INTEGER) < CAST(${OFD} AS INTEGER)`,
+  `        OR (replace(${TR},' ','') GLOB '0/[1-9]*' AND substr(replace(${TR},' ',''),3) NOT GLOB '*[^0-9]*') OR (replace(${TR},' ','') GLOB '0/[1-9]*.' AND substr(replace(${TR},' ',''),3,length(replace(${TR},' ',''))-3) NOT GLOB '*[^0-9]*')`,
+  `        OR (${T}LOWER(key) IN ('files_changed','fileschanged') AND value=0) AND (SELECT COUNT(*) FROM ${JT} WHERE parent IS NOT NULL)=1)`,
+  `        OR EXISTS (SELECT 1 FROM ${JT} a JOIN ${JT} b ON a.parent=b.parent WHERE a.key='passed' AND b.key='total' AND a.type IN ('integer','real') AND b.type IN ('integer','real') AND a.value<b.value AND a.fullkey NOT GLOB '*.history*' AND a.fullkey NOT GLOB '*.previous*')`,
+  ...['status', 'verdict', 'result', 'outcome', 'state', 'health', 'conclusion', 'decision', 'overall', 'phase']
+    .map((k) => `        OR ${U} LIKE '%<${k}>mixed</${k}>%'`),
   `     )`,
   `      BEGIN`,
   `        SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');`,

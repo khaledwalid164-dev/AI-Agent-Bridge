@@ -70,7 +70,7 @@ test('1417 classifier: escape families rejected, history/discussion controls val
 });
 
 test('1417 trigger parity: new shapes rejected, history/discussion accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tasks were executed.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'partial success.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, result_json TEXT, last_error TEXT, provider TEXT, exit_code INTEGER)`);
@@ -85,7 +85,7 @@ test('1417 trigger parity: new shapes rejected, history/discussion accepted', as
   // current failure beside history still rejects at SQL layer
   assert.throws(() => succeed('{"status":"failed","history":[{"status":"passed"}]}'), /FALSE_SUCCESS_REJECTED/);
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v13-residual'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v14-policy'/);
 });
 
 test('1417 expectedAgent wiring: router/shim/cloud reject mis-signed output', async () => {
@@ -105,10 +105,10 @@ test('1417 expectedAgent wiring: router/shim/cloud reject mis-signed output', as
 });
 
 test('1417 ratchet: classifier/trigger caps held or tightened vs PR1', async () => {
-  const caps = [['../src/output-classifier.mjs', 858, 135738],
-    ['../src/worker.mjs', 3815, 259029],
+  const caps = [['../src/output-classifier.mjs', 902, 138472],
+    ['../src/worker.mjs', 3815, 259027],
     ['../src/ingress.mjs', 2943, 191648],
-    ['../src/false-success-trigger.mjs', 433, 69910]];
+    ['../src/false-success-trigger.mjs', 455, 73419]];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));
     assert.ok(buf.toString('utf8').split('\n').length - 1 <= maxLines, `${rel} lines`);

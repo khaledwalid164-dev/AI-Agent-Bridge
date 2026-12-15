@@ -1,7 +1,8 @@
 // Residual wave proof: unambiguous residual corpus, generated
 // trigger-parity sweep, trailing signature forms, openclaw
-// expectedAgent. Ambiguous partial-success policy is NOT decided:
-// those shapes stay accepted (pinned below) until the owner calls it.
+// expectedAgent. Ambiguous partial-success shapes were accepted
+// here pending policy; policy C (B-anchored split) now rejects
+// them — see test/policy-partial-success.test.mjs.
 // Accepted risk (pre-existing, not worsened): the SQL backstop still
 // rejects the discussion form "Docs example: `status: failed` means
 // rejection; our run passed." that JS accepts; LIKE cannot scope
@@ -45,6 +46,9 @@ const PARITY = [
   'Result:\nfailed', 'status:\nfailed', 'null', '""',
   'I cannot help with that.', 'No response received.',
   '{"tests_executed":0}',
+  // Policy C: ambiguous partial-success shapes reject (B-anchored).
+  '11/12 passed', 'Partial success.', 'Mostly done.',
+  '{"files_changed":0}', '0/12', 'status: mixed',
 ];
 const VALID = [
   '{"success":true}', '12/12 passed', 'exit code: 0', 'Done.',
@@ -64,9 +68,6 @@ const VALID = [
   'status: in progress', 'status: waiting', 'state: running',
   'phase: Running', '{"task_status":"running"}',
   '11/12 passed; 1 known flaky test quarantined.',
-  // Ambiguous partial-success: policy undecided, must stay accepted.
-  '11/12 passed', 'Partial success.', 'Mostly done.',
-  '{"files_changed":0}', '0/12', 'status: mixed',
 ];
 
 function triggerDb() {
@@ -90,7 +91,7 @@ test('residual classifier: unambiguous escapes rejected, controls valid', () => 
 });
 
 test('residual trigger parity: residual + parity shapes SQL-rejected, controls accepted', async () => {
-  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'no tasks were executed.');
+  assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, 'partial success.');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const { db, succeed } = triggerDb();
   for (const bad of [...RESIDUAL, ...PARITY]) {
@@ -101,7 +102,7 @@ test('residual trigger parity: residual + parity shapes SQL-rejected, controls a
     db.prepare("UPDATE jobs SET status='running' WHERE id='j1'").run();
   }
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v13-residual'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v14-policy'/);
 });
 
 test('residual generated parity sweep: every verdict value agrees JS/SQL', () => {
@@ -134,11 +135,11 @@ test('residual openclaw: expectedAgent wired from result.provider', async () => 
 });
 
 test('residual ratchet: exact caps (trigger delta is the generated parity)', async () => {
-  const caps = [['../src/output-classifier.mjs', 858, 135738],
-    ['../src/classifier-tables.mjs', 57, 21162],
-    ['../src/worker.mjs', 3815, 259029],
+  const caps = [['../src/output-classifier.mjs', 902, 138472],
+    ['../src/classifier-tables.mjs', 57, 21205],
+    ['../src/worker.mjs', 3815, 259027],
     ['../src/ingress.mjs', 2943, 191648],
-    ['../src/false-success-trigger.mjs', 433, 69910]];
+    ['../src/false-success-trigger.mjs', 455, 73419]];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));
     assert.ok(buf.toString('utf8').split('\n').length - 1 <= maxLines, `${rel} lines`);
