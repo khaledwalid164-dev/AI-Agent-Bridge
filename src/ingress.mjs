@@ -13,6 +13,7 @@ import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMedia
 import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
 import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
 import { callGeminiFilesDetailed, isGeminiFilesApiEnabled } from './gemini-files.mjs';
+import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegram-inbox.mjs';
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
@@ -448,7 +449,18 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
     if (transcript) result.transcript = transcript;
     else markMediaUnreadable(result, 'transcription_failed');
   } else if (media.type === 'photo' || (media.type === 'paid_media' && media.paid_media_kind !== 'video')) {
-    const desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt, attempts);
+    let desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt, attempts);
+    if (!desc && bytes.byteLength > 14 * 1024 * 1024 && media.reduced_file_id) {
+      // 14-19.5MiB dead zone, Files gate off: read Telegram's own
+      // <=14MiB size variant instead of failing vision outright.
+      const reducedBytes = await getTelegramMediaBytes({ file_id: media.reduced_file_id, type: 'photo' }, env).catch(() => null);
+      if (reducedBytes?.byteLength && reducedBytes.byteLength <= 14 * 1024 * 1024) {
+        const reducedDesc = await describeMediaWithFreeVision(
+          reducedBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt, attempts,
+        );
+        if (reducedDesc) desc = `[reduced-size copy] ${reducedDesc}`;
+      }
+    }
     if (desc) result.image_description = desc;
     else markMediaUnreadable(result, 'vision_failed');
   } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation' || media.type === 'paid_media') {
@@ -868,6 +880,19 @@ export function flushDueTelegramAlbums(env, doState, now = Date.now()) {
     const waits = [];
     const ctx = { waitUntil: promise => waits.push(Promise.resolve(promise).catch(() => {})) };
     await processClaimedTelegramUpdate(update, env, ctx, () => doState, doState);
+    await Promise.all(waits);
+  });
+}
+
+// Durable inbox drain: shared claim/process loop lives in
+// telegram-inbox.mjs; ingress supplies processTelegramUpdate (dedup
+// claim + F8 release semantics unchanged). Runs regardless of the
+// TELEGRAM_DURABLE_INBOX gate so stored rows survive a flip off.
+export function drainTelegramInbox(env, doState, now = Date.now()) {
+  return drainTelegramInboxRows(doState, now, async update => {
+    const waits = [];
+    const ctx = { waitUntil: promise => waits.push(Promise.resolve(promise).catch(() => {})) };
+    await processTelegramUpdate(update, env, ctx, () => doState);
     await Promise.all(waits);
   });
 }
@@ -2421,8 +2446,29 @@ export async function handleIngress(request, env, ctx = null) {
     }
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+    // Track C ack-fast, exact-'1' TELEGRAM_DURABLE_INBOX only:
+    // store the sanitized update durably, ack, drain via waitUntil
+    // (+ DO alarm). Store failure answers 503 so Telegram retries;
+    // overflow/invalid and phone-contact updates (phone numbers are
+    // never stored) fall through to the synchronous path below.
+    // Gate absent = previous synchronous behaviour byte-for-byte.
+    if (isTelegramDurableInboxEnabled(env) && !parsed.data?.message?.contact?.phone_number) {
+      try {
+        const doState = state();
+        if (typeof doState.storeTelegramInboxUpdate === 'function') {
+          const stored = await doState.storeTelegramInboxUpdate(parsed.data);
+          if (stored.status === 'stored' || stored.status === 'duplicate') {
+            const drain = drainTelegramInbox(env, doState).catch(() => {});
+            if (ctx?.waitUntil) ctx.waitUntil(drain);
+            return Response.json({ ok: true });
+          }
+        }
+      } catch {
+        return Response.json({ error: 'State unavailable' }, { status: 503 });
+      }
+    }
     // Durable intake before ack (503 on store failure); dedup claim
-    // inside makes Telegram retries safe. N137 ack-fast residual noted.
+    // inside makes Telegram retries safe.
     try {
       await processTelegramUpdate(parsed.data, env, ctx, state);
       return Response.json({ ok: true });

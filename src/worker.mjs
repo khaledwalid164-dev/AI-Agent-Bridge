@@ -13,8 +13,11 @@ import subjectRouter from '../migrations/0011-subject-router.sql';
 import deliveryOutbox from '../migrations/0012-delivery-outbox.sql';
 import dropDeadTables from '../migrations/0013-drop-dead-tables.sql';
 import telegramAlbumBuffer from '../migrations/0014-telegram-album-buffer.sql';
-import { flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
+import telegramInbox from '../migrations/0015-telegram-inbox.sql';
+import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
 import { TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, withTelegramAlbumBuffer } from './telegram-album-buffer.mjs';
+import { TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, withTelegramInbox } from './telegram-inbox.mjs';
+import { withConsensusSweep } from './consensus-sweep.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
@@ -31,7 +34,7 @@ import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass }
 import { computeSloBudget } from './slo-budget.mjs';
 import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubject, isValidSubjectPattern, subjectMatches, DEFAULT_MAX_DELIVER } from './subject-router.mjs';
 import { AUDIT_CHAIN_GENESIS, AUDIT_CHECKPOINTS_DDL, auditEntryHash, checkpointAuditPrune, deriveBridgeHealth, latestAuditCheckpoint, listAuditCheckpoints, verifyAuditChain, verifyAuditCheckpoints } from './resilience.mjs';
-import { CONSENSUS_AGENTS, consensusDeadlineExpired, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
+import { CONSENSUS_AGENTS, CONSENSUS_DEADLINE_MS, consensusDeadlineExpired, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
 import { FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_SQL } from './false-success-trigger.mjs';
 import { CROSS_CHANNELS, ONBOARDING_STAGES, PREFERENCE_FIELDS, PROTOTYPE_POISON_KEYS, appendAttemptSummary, clampInt, contentFingerprint, maskPhone, randomLeaseToken, safeJsonParse, sha256Hex } from './worker-helpers.mjs';
@@ -60,12 +63,13 @@ export const MIGRATION_ORDER = [
   '0012-delivery-outbox.sql',
   '0013-drop-dead-tables.sql',
   '0014-telegram-album-buffer.sql',
+  '0015-telegram-inbox.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Bump when constructor DDL below changes; warm reconstructions then
 // skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
-const CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'; // bumped with trigger marker rotation: trigger check is inside this gate
+const CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'; // bumped with trigger marker rotation: trigger check is inside this gate
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -467,7 +471,7 @@ export class OAuthState extends DurableObject {
   }
 }
 
-export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
+export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegramAlbumBuffer(OAuthState))) {
   constructor(ctx, env) {
     super(ctx, env);
     this._admission = createAdmissionController();
@@ -520,6 +524,12 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
     if (!consensusCols.some(c => c.name === 'participants_json')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN participants_json TEXT');
     if (!consensusCols.some(c => c.name === 'votes_json')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN votes_json TEXT');
     if (!consensusCols.some(c => c.name === 'round1_votes_json')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN round1_votes_json TEXT');
+    // Track C: durable consensus final text/outcome/delivery close
+    // (silent-session sweep in consensus-sweep.mjs).
+    if (!consensusCols.some(c => c.name === 'final_text')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN final_text TEXT');
+    if (!consensusCols.some(c => c.name === 'final_outcome')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN final_outcome TEXT');
+    if (!consensusCols.some(c => c.name === 'final_delivered_at')) this.ctx.storage.sql.exec('ALTER TABLE consensus_sessions ADD COLUMN final_delivered_at INTEGER');
+    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS consensus_sessions_status_updated ON consensus_sessions (status, updated_at)');
     const columns = this.ctx.storage.sql.exec('PRAGMA table_info(jobs)').toArray();
     const hasColumn = name => columns.some(column => column.name === name);
     if (!hasColumn('result_json')) this.ctx.storage.sql.exec('ALTER TABLE jobs ADD COLUMN result_json TEXT');
@@ -629,7 +639,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
       'listAudits', 'recordHopTelemetry', 'reconcileAlarm', 'alarm',
       'routeEmail', 'releaseEmail', 'enqueue', 'jobStatus', 'listJobs', 'recordTelegramUserActivity',
       'dispatchEvent', 'completeHandoffJob', 'resumeCloudJobs', 'sweepExpiredLeases',
-      'bufferTelegramAlbumItem', 'claimDueTelegramAlbums',
+      'bufferTelegramAlbumItem', 'claimDueTelegramAlbums', 'storeTelegramInboxUpdate', 'claimDueTelegramInbox', 'sweepExpiredConsensusSessions',
       'recordConversationTurn', 'postLiveChat', 'claimMeshDuty', 'meshEnvelopesFor',
     ]);
     const startupNow = Date.now();
@@ -1676,6 +1686,14 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
     const earliestAlbum = this.ctx.storage.sql.exec(
       "SELECT MIN(flush_at) AS next_album FROM telegram_album_buffer WHERE status IN ('buffered','flushing') AND flush_at IS NOT NULL",
     ).toArray()[0]?.next_album ?? null;
+    // Durable Telegram inbox + silent consensus: indexed MIN
+    // candidates, cleared by the alarm drain/sweep themselves.
+    const earliestInbox = this.ctx.storage.sql.exec(
+      "SELECT MIN(next_attempt_at) AS next_inbox FROM telegram_inbox WHERE status IN ('pending','processing')",
+    ).toArray()[0]?.next_inbox ?? null;
+    const earliestConsensus = this.ctx.storage.sql.exec(
+      "SELECT MIN(updated_at) AS oldest_open FROM consensus_sessions WHERE status<>'done'",
+    ).toArray()[0]?.oldest_open ?? null;
     const earliestLease = this.ctx.storage.sql.exec(
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
@@ -1738,6 +1756,8 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
     if (earliestLease != null) immediate.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
     if (earliestAlbum != null) immediate.push(Math.max(now + 250, Number(earliestAlbum)));
+    if (earliestInbox != null) immediate.push(Math.max(now + 250, Number(earliestInbox)));
+    if (earliestConsensus != null) immediate.push(Math.max(now + 1000, Number(earliestConsensus) + CONSENSUS_DEADLINE_MS));
     const backoffCandidates = [];
     if (earliestTimer != null) {
       const timerAt = Number(earliestTimer);
@@ -3105,7 +3125,7 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
       const evaluation = evaluateMultiConsensus(roundVotes, participants);
       const deadlineExpired = consensusDeadlineExpired(row, now); const allVoted = evaluation.pending.length === 0 || deadlineExpired; // P1: pending past deadline counts as not-completed, never waits forever
       const finish = (text, outcome, evalExtra = evaluation) => {
-        this.ctx.storage.sql.exec("UPDATE consensus_sessions SET status='done', updated_at=? WHERE session_id=?", now, sessionId);
+        this.ctx.storage.sql.exec("UPDATE consensus_sessions SET status='done', final_text=?, final_outcome=?, updated_at=? WHERE session_id=?", String(text).slice(0, 16000), outcome, now, sessionId);
         this.recordHopTelemetry(sessionId, 'consensus_decided', {
           agent: participants.join('+'), status: outcome, source: 'dual-consensus',
           extra: {
@@ -3545,6 +3565,10 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
         "DELETE FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ?",
         now - TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS,
       );
+      this.ctx.storage.sql.exec(
+        "DELETE FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ?",
+        now - TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS,
+      );
       const slack = this.ctx.storage.sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
       this.invalidateJobsStatusCounts();
       const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
@@ -3615,6 +3639,8 @@ export class BridgeState extends withTelegramAlbumBuffer(OAuthState) {
       });
       await runIsolated('expireOfflineTelegramJobs', () => this.expireOfflineTelegramJobs(now));
       await runIsolated('sweepStaleDeliveries', () => this.sweepStaleDeliveries(now));
+      await runIsolated('sweepExpiredConsensusSessions', () => this.deliverSweptConsensusFinals(now));
+      await runIsolated('drainTelegramInbox', () => drainTelegramInbox(this.env, this, now));
       await runIsolated('drainPendingDeliveries', () => this.drainPendingDeliveries(now));
       if (this.controlMode() === 'RUNNING') {
         await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));

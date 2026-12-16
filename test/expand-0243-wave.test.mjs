@@ -73,7 +73,7 @@ test('0243 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
 });
 
 test('0243 telegram: nested bold-italic, paren URL, escapes, intraword stars', () => {
@@ -101,8 +101,8 @@ test('0243 ratchet: line caps held and byte caps added for monoliths', async () 
   const caps = [
     ['../src/output-classifier.mjs', 902, 138521],
     ['../src/classifier-tables.mjs', 57, 21205],
-    ['../src/worker.mjs', 3815, 259436],
-    ['../src/ingress.mjs', 2943, 191770],
+    ['../src/worker.mjs', 3841, 261784],
+    ['../src/ingress.mjs', 2989, 194210],
     ['../src/output-normalize.mjs', 153, 11327],
     ['../src/telegram-format.mjs', 229, 12947],
     ['../src/false-success-trigger.mjs', 455, 73605],

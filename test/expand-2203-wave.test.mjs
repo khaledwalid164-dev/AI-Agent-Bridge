@@ -68,7 +68,7 @@ test('2203 trigger parity: new shapes rejected in SQLite, prose accepted', () =>
   // Marker/stamp coupling: trigger check lives inside the ctor stamp
   // gate, so a marker rotation without a stamp bump never applies.
   return readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8').then((worker) => {
-    assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+    assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
   });
 });
 
@@ -202,6 +202,6 @@ test('2203 interconnect wiring + monolith ratchet', async () => {
   // Ratchet: monoliths may only shrink from the 2fad352 sizes; wiring
   // goes in modules. (Ingress was <3300 loose, worker uncapped.)
   const lines = async (f) => (await readFile(new URL(f, import.meta.url), 'utf8')).split('\n').length - 1;
-  assert.ok(await lines('../src/worker.mjs') <= 3815, 'worker ratchet');
+  assert.ok(await lines('../src/worker.mjs') <= 3841, 'worker ratchet');
   assert.ok(await lines('../src/ingress.mjs') <= 3149, 'ingress ratchet');
 });

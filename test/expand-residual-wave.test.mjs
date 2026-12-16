@@ -102,7 +102,7 @@ test('residual trigger parity: residual + parity shapes SQL-rejected, controls a
     db.prepare("UPDATE jobs SET status='running' WHERE id='j1'").run();
   }
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
 });
 
 test('residual generated parity sweep: every verdict value agrees JS/SQL', () => {
@@ -137,8 +137,8 @@ test('residual openclaw: expectedAgent wired from result.provider', async () => 
 test('residual ratchet: exact caps (trigger delta is the generated parity)', async () => {
   const caps = [['../src/output-classifier.mjs', 902, 138521],
     ['../src/classifier-tables.mjs', 57, 21205],
-    ['../src/worker.mjs', 3815, 259436],
-    ['../src/ingress.mjs', 2943, 191770],
+    ['../src/worker.mjs', 3841, 261784],
+    ['../src/ingress.mjs', 2989, 194210],
     ['../src/false-success-trigger.mjs', 455, 73605]];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));

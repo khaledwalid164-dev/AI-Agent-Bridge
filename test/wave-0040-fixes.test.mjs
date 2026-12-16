@@ -67,7 +67,7 @@ test('0040 trigger parity: new shapes rejected in SQLite', async () => {
   succeed('{"delivered":true}');
   succeed('All tests passed.');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
 });
 
 function makeZip(entries) {

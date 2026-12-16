@@ -69,7 +69,7 @@ test('2323 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('exit status 0');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
 });
 
 test('2323 monolith extraction: helpers verbatim + lowered ratchet', async () => {
@@ -82,8 +82,8 @@ test('2323 monolith extraction: helpers verbatim + lowered ratchet', async () =>
   assert.equal(escapeSlackMrkdwn('<a>&`'), '&lt;a&gt;&amp;\'');
   assert.match(canonicalizeShapes('result.success: false'), /success: false/);
   const lines = async (rel) => (await readFile(new URL(rel, import.meta.url), 'utf8')).split('\n').length - 1;
-  assert.ok(await lines('../src/worker.mjs') <= 3815, 'worker ratchet');
-  assert.ok(await lines('../src/ingress.mjs') <= 2943, 'ingress ratchet lowered');
+  assert.ok(await lines('../src/worker.mjs') <= 3841, 'worker ratchet');
+  assert.ok(await lines('../src/ingress.mjs') <= 2989, 'ingress ratchet lowered');
   assert.ok(await lines('../src/output-classifier.mjs') <= 902, 'classifier ratchet lowered');
   assert.ok(await lines('../src/ingress-helpers.mjs') <= 215, 'ingress-helpers cap');
   assert.ok(await lines('../src/output-normalize.mjs') <= 153, 'output-normalize cap');

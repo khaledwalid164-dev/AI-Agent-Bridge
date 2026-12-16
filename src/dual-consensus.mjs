@@ -49,9 +49,9 @@ export const CONSENSUS_AGREEMENT_THRESHOLD = 0.55;
 export const CONSENSUS_MAX_ROUNDS = 2;
 // P1 consensus deadline: a session that is still waiting for votes
 // 30 minutes after its last update is decided with the votes it has
-// (pending = not completed, honestly named). Vote-time enforcement
-// only: if NO further vote ever arrives, no timer fires here, so a
-// fully silent session still needs a maintenance sweep (unproven).
+// (pending = not completed, honestly named). Enforced at vote time
+// (recordConsensusVote) and, for fully silent sessions, by the DO
+// alarm sweep (sweepExpiredConsensusSessions in worker.mjs).
 export const CONSENSUS_DEADLINE_MS = 30 * 60 * 1000;
 export function consensusDeadlineExpired(row, nowMs = Date.now(), deadlineMs = CONSENSUS_DEADLINE_MS) {
   const base = Number(row?.updated_at ?? row?.created_at);

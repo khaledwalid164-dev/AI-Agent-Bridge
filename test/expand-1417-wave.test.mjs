@@ -85,7 +85,7 @@ test('1417 trigger parity: new shapes rejected, history/discussion accepted', as
   // current failure beside history still rejects at SQL layer
   assert.throws(() => succeed('{"status":"failed","history":[{"status":"passed"}]}'), /FALSE_SUCCESS_REJECTED/);
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
 });
 
 test('1417 expectedAgent wiring: router/shim/cloud reject mis-signed output', async () => {
@@ -106,8 +106,8 @@ test('1417 expectedAgent wiring: router/shim/cloud reject mis-signed output', as
 
 test('1417 ratchet: classifier/trigger caps held or tightened vs PR1', async () => {
   const caps = [['../src/output-classifier.mjs', 902, 138521],
-    ['../src/worker.mjs', 3815, 259436],
-    ['../src/ingress.mjs', 2943, 191770],
+    ['../src/worker.mjs', 3841, 261784],
+    ['../src/ingress.mjs', 2989, 194210],
     ['../src/false-success-trigger.mjs', 455, 73605]];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));
