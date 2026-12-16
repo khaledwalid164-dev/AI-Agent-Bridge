@@ -158,7 +158,17 @@ export async function consumeQueuedMediaEntry({
     const partHash = createHash('sha256');
     for await (const chunk of createReadStream(partPath)) partHash.update(chunk);
     if (partHash.digest('hex') !== proof.sha256) throw new Error('queue_proof_mismatch');
-    await rename(partPath, finalPath);
+    const renameFn = downloaders.rename ?? rename;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await renameFn(partPath, finalPath);
+        break;
+      } catch (err) {
+        const retryable = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+        if (!retryable || attempt >= 4) throw err;
+        await new Promise(r => setTimeout(r, 25 * (2 ** attempt)));
+      }
+    }
     const textExcerpt = await deriveLocalTextExcerpt(finalPath);
     return {
       kind: entry.kind,
@@ -171,8 +181,13 @@ export async function consumeQueuedMediaEntry({
       ...(textExcerpt ? { text_excerpt: textExcerpt } : {}),
     };
   } catch (error) {
-    out.destroy();
-    await rm(partPath, { force: true }).catch(() => {});
+    if (!out.destroyed && !out.closed) {
+      await new Promise(resolve => {
+        out.once('close', resolve);
+        out.destroy();
+      });
+    }
+    await rm(partPath, { force: true, maxRetries: 4, retryDelay: 25 }).catch(() => {});
     throw error;
   }
 }
