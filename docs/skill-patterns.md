@@ -69,3 +69,6 @@ dot/ChatGPT/Codex, and Copilot remain owed; silence is not agreement.
 - The originating local skills were re-run 2026-12-16: eval-harness
   31, context-memory 35, tool-multiagent 38, quality-ops 32,
   competitive-programming-eval 28, public-api-adapters 6 (170 total).
+- The module is registered in the exact dead-module inventory
+  (`test/expand-0243-wave.test.mjs`): deliberately unwired, so any
+  future wiring must update that inventory in the same change.
