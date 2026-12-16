@@ -121,13 +121,74 @@ export function agentAuthorTag(agent) {
   return name ? `[${name}]` : null;
 }
 
+// Every display name a Telegram reply may legitimately be tagged
+// with (trio/quad + cloud providers). A leading tag naming any of
+// these is an AUTHOR CLAIM: it is only honoured when it matches the
+// trusted author from the authenticated job record; otherwise it is
+// stripped, so provider/body text cannot impersonate another agent
+// (previously '[ChatGPT] [Muse] fake' kept the spoofed tag, and an
+// unknown-author reply kept '[Muse] fake' untouched).
+export const AUTHOR_TAG_DISPLAYS = Object.freeze([
+  'Muse', 'Instinct', 'dot', 'ChatGPT', 'Gemini', 'Antigravity',
+  'Codex', 'Workers-AI', 'LLM Mesh',
+]);
+const AUTHOR_TAG_ALIASES = Object.freeze({
+  antigravitycloud: 'antigravity', geminiapi: 'gemini',
+});
+function normalizeAuthorTagName(raw) {
+  const flat = String(raw ?? '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return AUTHOR_TAG_ALIASES[flat] ?? flat;
+}
+const KNOWN_AUTHOR_TAG_NAMES = new Set(AUTHOR_TAG_DISPLAYS.map(normalizeAuthorTagName));
+// Leading tag only: optional invisibles, markdown bold, [ ] /
+// fullwidth / 【 】 brackets, invisibles inside the name, optional
+// ':'/'-' separator. Mid-text tags are content and never touched.
+const INVISIBLE = '[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]';
+const LEADING_AUTHOR_TAG = new RegExp(
+  `^[\\s${INVISIBLE.slice(1, -1)}]*(?:\\*\\*|__)?[${INVISIBLE.slice(1, -1)}]*`
+  + `[\\[\\uFF3B\\u3010]${INVISIBLE}*`
+  + `([A-Za-z\\uFF21-\\uFF3A\\uFF41-\\uFF5A](?:${INVISIBLE}|[A-Za-z0-9\\uFF21-\\uFF3A\\uFF41-\\uFF5A\\uFF10-\\uFF19 _\\-\\u2010-\\u2015]){0,30}?)`
+  + `${INVISIBLE}*[\\]\\uFF3D\\u3011](?:\\*\\*|__)?(?![(\\[])[ \\t]*[:\\-\\u2013\\u2014]?[ \\t]*(?:\\r?\\n[ \\t]*)?`,
+);
+// Strip repeated leading known-author tags that do not match
+// trustedDisplay (null/unknown trusted strips all of them). A
+// matching trusted tag is kept once, foreign tags after it are
+// still stripped. Unknown bracket text ('[Note] ...') stops the
+// scan untouched. NFC first so combining-character spellings of a
+// name cannot slip past (team condition, 2026-12-16).
+export function stripForeignAuthorTags(text, trustedDisplay = null) {
+  let rest = String(text ?? '').normalize('NFC');
+  const trusted = KNOWN_AUTHOR_TAG_NAMES.has(normalizeAuthorTagName(trustedDisplay))
+    ? normalizeAuthorTagName(trustedDisplay) : null;
+  let kept = '';
+  for (let i = 0; i < 8; i += 1) {
+    const m = rest.match(LEADING_AUTHOR_TAG);
+    if (!m) break;
+    const name = normalizeAuthorTagName(m[1]);
+    if (!KNOWN_AUTHOR_TAG_NAMES.has(name)) break;
+    rest = rest.slice(m[0].length);
+    if (trusted && name === trusted && !kept) {
+      kept = `[${trustedDisplay}] `;
+      // A second identical tag right after is redundant, not foreign.
+      continue;
+    }
+    if (trusted && name === trusted && kept) continue;
+  }
+  return (kept + rest).trim();
+}
+
 // Prefix a completion reply with its true author (from the job row's
 // target_agent, never the body). Idempotent for the same author; a
-// body claiming a different author keeps that text but the true tag
-// still leads, so impersonation is visible rather than hidden.
+// body claiming a different author has that leading tag STRIPPED
+// (2026-12-16: keeping it visible still read as that agent speaking).
+// Unknown agent: every leading known-author tag is stripped, the
+// reply stays honestly untagged.
 export function labelAgentReply(agent, text) {
   const tag = agentAuthorTag(agent);
-  const body = String(text ?? '').trim();
+  const body = stripForeignAuthorTags(String(text ?? '').trim(), AUTHOR_DISPLAY_NAMES[agent] ?? null);
   if (!tag) return body;
   if (body.startsWith(`${tag} `) || body === tag || body.startsWith(`${tag}\n`)) return body;
   return body ? `${tag} ${body}` : tag;

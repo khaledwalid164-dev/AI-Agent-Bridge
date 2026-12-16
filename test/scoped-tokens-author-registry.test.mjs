@@ -51,7 +51,7 @@ test('author labels: trio + ChatGPT tagged, unknown untagged, impersonation visi
   assert.equal(agentAuthorTag('chatgpt'), '[ChatGPT]');
   assert.equal(labelAgentReply('chatgpt', 'answer'), '[ChatGPT] answer');
   assert.equal(labelAgentReply('chatgpt', '[ChatGPT] answer'), '[ChatGPT] answer');
-  assert.equal(labelAgentReply('chatgpt', '[Muse] fake'), '[ChatGPT] [Muse] fake');
+  assert.equal(labelAgentReply('chatgpt', '[Muse] fake'), '[ChatGPT] fake'); // spoofed tag stripped
   assert.equal(labelAgentReply('dot', 'answer'), '[dot] answer');
   assert.equal(labelAgentReply('cohere', 'answer'), 'answer');
   assert.equal(labelAgentReply(undefined, 'answer'), 'answer');

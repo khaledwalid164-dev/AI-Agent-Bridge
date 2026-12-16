@@ -111,7 +111,7 @@ test('scoped tokens: static MCP accepts daemon/internal-mcp only, never control 
 test('author-labelled replies: trio + ChatGPT tagged, providers never dressed as agents', () => {
   assert.deepEqual([...AUTHOR_AGENTS], ['muse', 'instinct', 'dot', 'chatgpt']);
   assert.equal(labelAgentReply('chatgpt', 'done'), '[ChatGPT] done');
-  assert.equal(labelAgentReply('chatgpt', '[Muse] fake'), '[ChatGPT] [Muse] fake');
+  assert.equal(labelAgentReply('chatgpt', '[Muse] fake'), '[ChatGPT] fake'); // spoofed tag stripped
   assert.equal(labelAgentReply('dot', '[dot] done'), '[dot] done');
   assert.equal(labelAgentReply('cohere', 'done'), 'done');
   const votes = {

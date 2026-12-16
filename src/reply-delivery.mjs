@@ -1,5 +1,6 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
 import { formatTelegramChunks, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-format.mjs';
+import { stripForeignAuthorTags } from './telegram-agents.mjs';
 export { formatTelegramChunks, markdownToTelegramHtml, stripInternalTelegramTags } from './telegram-format.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
@@ -415,7 +416,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         // Caption is provider text: strip internal tags/reasoning and
         // lead with the trusted author tag (never body.author).
         const authorName = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
-        const cleanCaption = stripInternalTelegramTags(body.media_reply.caption ?? resultSummary ?? '');
+        const cleanCaption = stripForeignAuthorTags(stripInternalTelegramTags(body.media_reply.caption ?? resultSummary ?? ''), authorName);
         const caption = (authorName && !new RegExp(`^\\[${authorName}\\]`, 'i').test(cleanCaption)
           ? `[${authorName}] ${cleanCaption}` : cleanCaption).slice(0, 900);
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, caption);
@@ -425,9 +426,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
       const authorDisplay = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null; // P0: body.author never trusted
+      const strippedSummary = stripForeignAuthorTags(stripInternalTelegramTags(safeSummary), authorDisplay);
       const chunks = explicitParseMode && explicitParseMode !== 'HTML'
-        ? splitTelegramReply(authorDisplay && !new RegExp(`^\\[${authorDisplay}\\]`, 'i').test(stripInternalTelegramTags(safeSummary))
-          ? `[${authorDisplay}]\n${stripInternalTelegramTags(safeSummary)}` : stripInternalTelegramTags(safeSummary))
+        ? splitTelegramReply(authorDisplay && !strippedSummary.startsWith(`[${authorDisplay}]`)
+          ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
         : formatTelegramChunks(safeSummary, { author: authorDisplay });
       const total_chunks = chunks.length;
       const sent_message_ids = [];

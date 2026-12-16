@@ -1,6 +1,7 @@
 // Telegram presentation layer: internal status never reaches the user,
 // markdown becomes Telegram HTML, Arabic lines get an RTL mark, and
 // chunking never splits a tag/entity/surrogate pair.
+import { stripForeignAuthorTags as stripTags, AUTHOR_TAG_DISPLAYS as AUTHORS } from './telegram-agents.mjs';
 export const TELEGRAM_QUALITY_INSTRUCTION = [
   'Answer quality: reply directly and specifically in the user language; if the user writes Arabic, use clear Egyptian Arabic.',
   'Lead with the direct answer in the first sentence, then exact evidence (numbers, labels, dates) when present. No generic filler, no invented details, no internal status tags such as [Bridge succeeded], no internal reasoning or chain-of-thought, no repeated sentences, and never mention routing/providers unless asked.',
@@ -218,12 +219,8 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
   return bounded.length ? bounded : [''];
 }
 
-const KNOWN_AUTHORS = new Set(['Muse','Instinct','dot','ChatGPT','Gemini','Antigravity','Codex','Workers-AI','LLM Mesh']);
-
 export function formatTelegramChunks(text,{author=null,maxChars=3500,maxChunks=6}={}) {
-  let clean=stripInternalTelegramTags(text)||'(no text output)';
-  if(author&&KNOWN_AUTHORS.has(author)&&!new RegExp(`^\\[${author}\\]`,'i').test(clean)){
-    clean = `[${author}]\n${clean}`;
-  }
+  let clean=stripTags(stripInternalTelegramTags(text),author)||'(no text output)';
+  if(author&&AUTHORS.includes(author)&&!clean.startsWith(`[${author}]`))clean=`[${author}]\n${clean}`;
   return splitTelegramHtml(markdownToTelegramHtml(clean), maxChars, maxChunks);
 }
