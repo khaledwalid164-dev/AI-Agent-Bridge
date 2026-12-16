@@ -443,3 +443,62 @@ export function evaluateMeshConsensus({ envelopes = [], participants = [], corre
   const evaluation = evaluateMultiConsensus(votes, participants);
   return { votes, evaluation, duplicates, ignored, decided: evaluation.agreed };
 }
+
+// ---- Pair round-trip proof (Track D, 2026-12-16) -------------------
+// Smallest decentralization step (staged plan Stage 1 exit / Stage 2
+// evidence format): make a signed agent-to-agent exchange CHECKABLE
+// offline, without the centre. A question envelope A->B plus a reply
+// (vote) envelope B->A, same correlation, both verified against each
+// author's OWN distinct secret, proves the pair exchanged signed
+// envelopes. It does NOT prove the exchange was live or that it
+// avoided the central queue: envelopes cannot attest their own
+// transit, so the record says so explicitly (live:false,
+// central_transit unknown). Pure function, no wiring, no storage, no
+// quota: default-off by construction, like the rest of this module.
+export async function verifyPairRoundTrip(question, reply, env = {}, { nowMs = Date.now(), seenIds = null } = {}) {
+  const fail = reason => ({
+    ok: false, reason, live: false,
+    central_transit: 'unknown-envelope-cannot-prove-no-queue-transit',
+    proof_scope: 'signed-envelope-pair-offline',
+  });
+  if (!question || typeof question !== 'object' || Array.isArray(question)
+    || !reply || typeof reply !== 'object' || Array.isArray(reply)) {
+    return fail('not_an_envelope_pair');
+  }
+  if (question.kind !== 'question' || reply.kind !== 'vote') return fail('kind_mismatch');
+  if (!MESH_PEERS[question.from] || !MESH_PEERS[question.to]) return fail('question_not_directed');
+  if (question.to === question.from) return fail('question_self_addressed');
+  if (reply.from !== question.to || reply.to !== question.from) return fail('reply_not_from_target');
+  if (reply.correlation_id !== question.correlation_id) return fail('correlation_mismatch');
+  if (!question.id || question.id === reply.id) return fail('id_not_distinct');
+  if ((question.round ?? null) !== (reply.round ?? null)) return fail('round_mismatch');
+  if (!Number.isSafeInteger(question.lamport) || !Number.isSafeInteger(reply.lamport)
+    || reply.lamport <= question.lamport) return fail('lamport_not_advancing');
+  if (!Number.isFinite(Number(question.created_at)) || !Number.isFinite(Number(reply.created_at))
+    || Number(reply.created_at) < Number(question.created_at)) return fail('reply_predates_question');
+  if (seenIds != null) {
+    const seen = seenIds instanceof Set ? seenIds : new Set(Array.isArray(seenIds) ? seenIds : []);
+    if (seen.has(question.id) || seen.has(reply.id)) return fail('replay_seen_id');
+  }
+  const questionVerdict = await verifyMeshEnvelope(question, env, { nowMs });
+  if (!questionVerdict.ok) return fail(`question_${questionVerdict.reason}`);
+  const replyVerdict = await verifyMeshEnvelope(reply, env, { nowMs });
+  if (!replyVerdict.ok) return fail(`reply_${replyVerdict.reason}`);
+  const questionHop = Math.trunc(Number(question.hop) || 0);
+  const replyHop = Math.trunc(Number(reply.hop) || 0);
+  return {
+    ok: true,
+    reason: 'signed_pair_round_trip_verified',
+    pair: [question.from, question.to],
+    correlation_id: question.correlation_id,
+    question_id: question.id,
+    reply_id: reply.id,
+    hops: { question: questionHop, reply: replyHop },
+    // Hop 0 on both legs means no relay attested either envelope; it
+    // still does not prove the path avoided the central queue.
+    transit: questionHop === 0 && replyHop === 0 ? 'direct-envelope-hop0' : 'relayed-envelope',
+    live: false,
+    central_transit: 'unknown-envelope-cannot-prove-no-queue-transit',
+    proof_scope: 'signed-envelope-pair-offline',
+  };
+}
