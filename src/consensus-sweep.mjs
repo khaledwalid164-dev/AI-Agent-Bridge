@@ -16,6 +16,14 @@ import { deliverViaOutbox, recordTelegramReplyDelivery } from './reply-delivery.
 import { redactSensitiveText } from './security.mjs';
 import { clampInt, safeJsonParse } from './worker-helpers.mjs';
 
+// Stored roster filtered to known agents; an all-unknown/corrupt
+// roster falls back to the dual pair, never [] (empty-name finals).
+function rosterOf(row) {
+  const stored = row.participants_json ? safeJsonParse(row.participants_json, null) : null;
+  const known = Array.isArray(stored) ? CONSENSUS_AGENTS.filter(a => stored.includes(a)) : [];
+  return known.length ? known : ['muse', 'instinct'];
+}
+
 export function withConsensusSweep(Base) {
   return class extends Base {
     sweepExpiredConsensusSessions(now = Date.now(), limit = 10) {
@@ -27,10 +35,7 @@ export function withConsensusSweep(Base) {
         ).toArray();
         const finals = [];
         for (const row of expired) {
-          const storedRoster = row.participants_json ? safeJsonParse(row.participants_json, null) : null;
-          const participants = Array.isArray(storedRoster) && storedRoster.length
-            ? CONSENSUS_AGENTS.filter(a => storedRoster.includes(a))
-            : ['muse', 'instinct'];
+          const participants = rosterOf(row);
           const round = row.status === 'round2' ? 2 : 1;
           const votes = row.votes_json ? (safeJsonParse(row.votes_json, {}) ?? {}) : {};
           if (!row.votes_json) {
@@ -93,12 +98,10 @@ export function withConsensusSweep(Base) {
         const seen = new Set(finals.map(f => f.session_id));
         for (const row of undelivered) {
           if (seen.has(row.session_id)) continue;
-          const storedRoster = row.participants_json ? safeJsonParse(row.participants_json, null) : null;
           finals.push({
             session_id: row.session_id, reply_target: row.reply_target,
             text: row.final_text, outcome: row.final_outcome,
-            participants: Array.isArray(storedRoster) && storedRoster.length
-              ? CONSENSUS_AGENTS.filter(a => storedRoster.includes(a)) : ['muse', 'instinct'],
+            participants: rosterOf(row),
             swept: false,
           });
         }

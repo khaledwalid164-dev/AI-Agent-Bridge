@@ -92,6 +92,21 @@ function sanitizeEntities(entities) {
   return out.length ? out : null;
 }
 
+// Keep the largest photo size AND the largest <=14MiB variant (the
+// reduced-size fallback leg), regardless of array order/count:
+// slice(-4) dropped the only <=14MiB variant when >4 larger sizes
+// existed, silently losing the 14-19.5MiB fallback on this path.
+function selectPhotoSizes(photo, max) {
+  const all = (Array.isArray(photo) ? photo : []).map(sanitizeMediaObject).filter(Boolean);
+  const bySize = [...all].sort((a, b) => (b.file_size ?? 0) - (a.file_size ?? 0));
+  const keep = [];
+  const add = item => { if (item && !keep.includes(item) && keep.length < max) keep.push(item); };
+  add(bySize[0]);
+  add(bySize.find(s => typeof s.file_size === 'number' && s.file_size > 0 && s.file_size <= 14 * 1024 * 1024));
+  for (const item of bySize) add(item);
+  return keep.sort((a, b) => (a.file_size ?? 0) - (b.file_size ?? 0));
+}
+
 // Allowlist-sanitize one album message for durable storage. Only
 // fields the aggregated dispatch actually reads survive; everything
 // else (contact phone, payment ids, forward origin, raw chat
@@ -120,7 +135,7 @@ export function sanitizeTelegramAlbumMessage(message = {}, { depth = 0 } = {}) {
     },
   };
   if (Array.isArray(message.photo)) {
-    const sizes = message.photo.slice(-4).map(sanitizeMediaObject).filter(Boolean);
+    const sizes = selectPhotoSizes(message.photo, 4);
     if (sizes.length) out.photo = sizes;
   }
   for (const field of ['animation', 'voice', 'audio', 'video', 'video_note', 'document', 'sticker']) {
@@ -132,7 +147,7 @@ export function sanitizeTelegramAlbumMessage(message = {}, { depth = 0 } = {}) {
       ? message.paid_media.paid_media.slice(0, 10).map(item => ({
         type: cleanStr(item?.type, 32),
         ...(Array.isArray(item?.photo)
-          ? { photo: item.photo.slice(-2).map(sanitizeMediaObject).filter(Boolean) } : {}),
+          ? { photo: selectPhotoSizes(item.photo, 2) } : {}),
         ...(sanitizeMediaObject(item?.video) ? { video: sanitizeMediaObject(item.video) } : {}),
       })) : [];
     out.paid_media = {
@@ -305,6 +320,8 @@ export function withTelegramAlbumBuffer(Base) {
             album_key: row.album_key,
             items: safeJsonParse(row.payload_json, []),
             attempts: row.attempts,
+            // Lease-expiry fencing token (see telegram-inbox).
+            lease_until: now + TELEGRAM_ALBUM_FLUSH_LEASE_MS,
           });
         }
       }
@@ -312,23 +329,29 @@ export function withTelegramAlbumBuffer(Base) {
     });
   }
 
-  completeTelegramAlbumFlush(albumKey) {
-    return this.ctx.storage.sql.exec(
-      "DELETE FROM telegram_album_buffer WHERE album_key=? AND status='flushing'",
-      String(albumKey ?? ''),
-    ).rowsWritten === 1;
+  completeTelegramAlbumFlush(albumKey, leaseUntil = null) {
+    return (leaseUntil == null
+      ? this.ctx.storage.sql.exec(
+        "DELETE FROM telegram_album_buffer WHERE album_key=? AND status='flushing'",
+        String(albumKey ?? ''),
+      )
+      : this.ctx.storage.sql.exec(
+        "DELETE FROM telegram_album_buffer WHERE album_key=? AND status='flushing' AND flush_at=?",
+        String(albumKey ?? ''), leaseUntil,
+      )).rowsWritten === 1;
   }
 
   // Failure never loses the album: requeue with exponential backoff
   // (flush_at moves future, so the alarm cannot 1s-loop), or retain
   // as dead_letter + audit after the attempt cap.
-  failTelegramAlbumFlush(albumKey, error, now = Date.now()) {
+  failTelegramAlbumFlush(albumKey, error, now = Date.now(), leaseUntil = null) {
     return this.tx(() => {
       const row = this.ctx.storage.sql.exec(
-        "SELECT attempts, item_count FROM telegram_album_buffer WHERE album_key=? AND status='flushing'",
+        "SELECT attempts, item_count, flush_at FROM telegram_album_buffer WHERE album_key=? AND status='flushing'",
         String(albumKey ?? ''),
       ).toArray()[0];
       if (!row) return { status: 'not_flushing' };
+      if (leaseUntil != null && row.flush_at !== leaseUntil) return { status: 'fenced' };
       const attempts = row.attempts + 1;
       const message = String(error?.message ?? error ?? 'flush_failed').slice(0, 200);
       if (attempts >= TELEGRAM_ALBUM_FLUSH_MAX_ATTEMPTS) {
@@ -369,10 +392,10 @@ export async function flushDueTelegramAlbums(env, doState, now, dispatchUpdate) 
       const built = buildAggregatedAlbumUpdate(row.items);
       if (!built) throw new Error('album_payload_empty');
       await dispatchUpdate(built.update);
-      await doState.completeTelegramAlbumFlush(row.album_key);
+      await doState.completeTelegramAlbumFlush(row.album_key, row.lease_until ?? null);
       flushed += 1;
     } catch (err) {
-      try { await doState.failTelegramAlbumFlush(row.album_key, err, Date.now()); } catch {}
+      try { await doState.failTelegramAlbumFlush(row.album_key, err, Date.now(), row.lease_until ?? null); } catch {}
     }
   }
   return flushed;

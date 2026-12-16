@@ -218,11 +218,11 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
   return bounded.length ? bounded : [''];
 }
 
-const KNOWN_AUTHORS = new Set(['Muse', 'Instinct', 'dot', 'ChatGPT', 'Gemini', 'Antigravity', 'Codex']);
+const KNOWN_AUTHORS = new Set(['Muse','Instinct','dot','ChatGPT','Gemini','Antigravity','Codex','Workers-AI','LLM Mesh']);
 
-export function formatTelegramChunks(text, { author = null, maxChars = 3500, maxChunks = 6 } = {}) {
-  let clean = stripInternalTelegramTags(text) || '(no text output)';
-  if (author && KNOWN_AUTHORS.has(author) && !new RegExp(`^\\[${author}\\]`, 'i').test(clean)) {
+export function formatTelegramChunks(text,{author=null,maxChars=3500,maxChunks=6}={}) {
+  let clean=stripInternalTelegramTags(text)||'(no text output)';
+  if(author&&KNOWN_AUTHORS.has(author)&&!new RegExp(`^\\[${author}\\]`,'i').test(clean)){
     clean = `[${author}]\n${clean}`;
   }
   return splitTelegramHtml(markdownToTelegramHtml(clean), maxChars, maxChunks);

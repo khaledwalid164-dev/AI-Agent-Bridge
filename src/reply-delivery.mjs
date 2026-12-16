@@ -317,7 +317,7 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
 // trustedAuthorAgent: ONLY from the authenticated job record
 // (target_agent), never from caller body. body.author is ignored:
 // a completion caller must not impersonate another agent (P0).
-const TRUSTED_AUTHOR_DISPLAY = { muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT', gemini: 'Gemini', antigravity: 'Antigravity', codex: 'Codex' };
+const TRUSTED_AUTHOR_DISPLAY = { muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT', gemini: 'Gemini', 'gemini-api': 'Gemini', antigravity: 'Antigravity', 'antigravity-cloud': 'Antigravity', 'workers-ai': 'Workers-AI', 'llm-mesh': 'LLM Mesh', codex: 'Codex' };
 export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null, trustedAuthorAgent = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
@@ -412,15 +412,23 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     if (!chatId || !/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
       if (ok && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
-        const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, body.media_reply.caption ?? resultSummary);
+        // Caption is provider text: strip internal tags/reasoning and
+        // lead with the trusted author tag (never body.author).
+        const authorName = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
+        const cleanCaption = stripInternalTelegramTags(body.media_reply.caption ?? resultSummary ?? '');
+        const caption = (authorName && !new RegExp(`^\\[${authorName}\\]`, 'i').test(cleanCaption)
+          ? `[${authorName}] ${cleanCaption}` : cleanCaption).slice(0, 900);
+        const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, caption);
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
+      const authorDisplay = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null; // P0: body.author never trusted
       const chunks = explicitParseMode && explicitParseMode !== 'HTML'
-        ? splitTelegramReply(stripInternalTelegramTags(safeSummary))
-        : formatTelegramChunks(safeSummary, { author: TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null }); // P0: body.author never trusted
+        ? splitTelegramReply(authorDisplay && !new RegExp(`^\\[${authorDisplay}\\]`, 'i').test(stripInternalTelegramTags(safeSummary))
+          ? `[${authorDisplay}]\n${stripInternalTelegramTags(safeSummary)}` : stripInternalTelegramTags(safeSummary))
+        : formatTelegramChunks(safeSummary, { author: authorDisplay });
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;
