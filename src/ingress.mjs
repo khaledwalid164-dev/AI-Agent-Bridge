@@ -2232,9 +2232,7 @@ export async function handleIngress(request, env, ctx = null) {
       }, { status: 409 });
     }
     const secrets = envSecrets(env);
-    // Dual-consensus vote: individual agent completions never reply
-    // directly; only the consensus decision (agree / escalate /
-    // honest disagreement / labeled single-agent) reaches Telegram.
+    // Dual-consensus: only final decision reaches Telegram.
     const consensusRef = parseConsensusJobId(body.idempotency_key);
     if (consensusRef && typeof doState.recordConsensusVote === 'function') {
       let decision2 = await doState.recordConsensusVote({
@@ -2255,27 +2253,20 @@ export async function handleIngress(request, env, ctx = null) {
             { executionPlane: `${agent}-connector` },
           );
           if (!r2 || r2.blocked || r2.queue_full || r2.load_shed || r2.conflict) {
-            const fallbackDecision = await doState.recordConsensusVote({
-              sessionId: consensusRef.sessionId, agent, round: 2, ok: false, output: '',
-            });
-            if (fallbackDecision?.action === 'final') {
-              decision2 = fallbackDecision;
-              break;
-            }
+            const fb = await doState.recordConsensusVote({ sessionId: consensusRef.sessionId, agent, round: 2, ok: false, output: '' });
+            if (fb?.action === 'final') { decision2 = fb; break; }
           }
         }
       }
       let replyStatus = { delivered: false, channel: 'telegram', reason: `consensus_${decision2.action}` };
       if (decision2.action === 'final') {
         replyStatus = await deliverViaOutbox({
-          state: doState,
-          enqueue: decision2.reply_target ? { jobKey: consensusRef.sessionId, replyTarget: decision2.reply_target, output: decision2.text } : null,
-          env, replyTarget: decision2.reply_target ?? null,
-          idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
-          resultSummary: redactSensitiveText(decision2.text, secrets, 16000),
-          ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
+          state: doState, enqueue: decision2.reply_target ? { jobKey: consensusRef.sessionId, replyTarget: decision2.reply_target, output: decision2.text } : null,
+          env, replyTarget: decision2.reply_target ?? null, idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
+          resultSummary: redactSensitiveText(decision2.text, secrets, 16000), ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
         });
         await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
+        if (replyStatus.delivered || replyStatus.ambiguous || ['sent', 'ambiguous'].includes(replyStatus.outbox_status)) await doState.markConsensusFinalDelivered?.(consensusRef.sessionId, Date.now());
       }
       const { task: _t, reply_target: _r, ...publicResult2 } = result;
       return Response.json({ ...publicResult2, consensus: { action: decision2.action, outcome: decision2.outcome ?? null }, reply_delivery: replyStatus });
