@@ -72,3 +72,5 @@ dot/ChatGPT/Codex, and Copilot remain owed; silence is not agreement.
 - The module is registered in the exact dead-module inventory
   (`test/expand-0243-wave.test.mjs`): deliberately unwired, so any
   future wiring must update that inventory in the same change.
+- Branch updated onto main after PR #182 merged; exact-head CI must be
+  green on the updated head before merge (no stale-head merge).
