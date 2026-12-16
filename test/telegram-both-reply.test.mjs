@@ -179,7 +179,7 @@ test('coordination: signatures, claim round-trip, escalation, decision table, co
 test('author tags: true author leads, idempotent, impersonation visible', () => {
   assert.equal(labelAgentReply('muse', 'done'), '[Muse] done');
   assert.equal(labelAgentReply('instinct', '[Instinct] done'), '[Instinct] done');
-  assert.equal(labelAgentReply('instinct', '[Muse] fake'), '[Instinct] [Muse] fake');
+  assert.equal(labelAgentReply('instinct', '[Muse] fake'), '[Instinct] fake'); // spoofed tag stripped
   assert.equal(labelAgentReply('dot', 'done'), '[dot] done');
   assert.equal(labelAgentReply('cohere', 'done'), 'done');
 });
