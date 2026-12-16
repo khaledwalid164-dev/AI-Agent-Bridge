@@ -118,7 +118,9 @@ test('0243 interconnect: dead-module inventory is exact, no silent accretion', a
   // Modules with zero production importers (tests only). agent-mesh /
   // providers / registry / protocol are code-only gated libraries
   // (docs state this honestly); wiring one in or adding a new dead
-  // module must update this inventory deliberately.
+  // module must update this inventory deliberately. skill-patterns
+  // added 2026-12-16 (Track B): pure offline default-off, deliberately
+  // unwired; see docs/skill-patterns.md.
   const srcDir = new URL('../src/', import.meta.url);
   const modules = (await readdir(srcDir)).filter((f) => f.endsWith('.mjs'));
   const prodDirs = ['../src/', '../local/', '../scripts/', '../deploy/', '../evals/'];
@@ -138,5 +140,5 @@ test('0243 interconnect: dead-module inventory is exact, no silent accretion', a
     const re = new RegExp(`(?:from|import\\()\\s*['"][^'"]*/${mod.replace('.', '\\.')}['"]`);
     return !prodTexts.some(([path, text]) => !path.endsWith(`/src/${mod}`) && re.test(text));
   }).sort();
-  assert.deepEqual(dead, ['agent-mesh.mjs', 'protocol.mjs', 'providers.mjs', 'registry.mjs']);
+  assert.deepEqual(dead, ['agent-mesh.mjs', 'protocol.mjs', 'providers.mjs', 'registry.mjs', 'skill-patterns.mjs']);
 });
