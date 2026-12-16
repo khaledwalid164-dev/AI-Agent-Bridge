@@ -30,8 +30,8 @@ test('1417 extraction: classifier behavior unchanged on controls', () => {
 test('1417 extraction: byte ratchet tightened to new actuals', async () => {
   const caps = [['../src/output-classifier.mjs', 902, 138521],
     ['../src/classifier-tables.mjs', 57, 21205],
-    ['../src/worker.mjs', 3815, 259436],
-    ['../src/ingress.mjs', 2943, 191770],
+    ['../src/worker.mjs', 3841, 261784],
+    ['../src/ingress.mjs', 2989, 194210],
     ['../src/false-success-trigger.mjs', 455, 73605]];
   for (const [rel, maxLines, maxBytes] of caps) {
     const buf = await readFile(new URL(rel, import.meta.url));

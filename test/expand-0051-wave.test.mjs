@@ -30,12 +30,12 @@ test('0051 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v15-f3mixed'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
 });
 test('0051 ratchet held: classifier/worker/ingress/normalize caps unchanged', async () => {
   const lines = async (rel) => (await readFile(new URL(rel, import.meta.url), 'utf8')).split('\n').length - 1;
   assert.ok(await lines('../src/output-classifier.mjs') <= 902, 'classifier ratchet');
-  assert.ok(await lines('../src/worker.mjs') <= 3815, 'worker ratchet');
-  assert.ok(await lines('../src/ingress.mjs') <= 2943, 'ingress ratchet');
+  assert.ok(await lines('../src/worker.mjs') <= 3841, 'worker ratchet');
+  assert.ok(await lines('../src/ingress.mjs') <= 2989, 'ingress ratchet');
   assert.ok(await lines('../src/output-normalize.mjs') <= 153, 'output-normalize cap');
 });

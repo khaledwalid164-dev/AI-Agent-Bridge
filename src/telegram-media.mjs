@@ -89,6 +89,17 @@ export function parseTelegramMedia(message = {}) {
     ['paid_media', paidItem],
   ];
   const [type, item] = candidates.find(([, v]) => v?.file_id) ?? [null, null];
+  // Track C 14-19.5MiB photo leg: Telegram sends several photo
+  // sizes; retain the largest variant at/under the 14MiB inline
+  // vision cap so a >14MiB original still gets read (labelled
+  // reduced-size) when the Gemini Files gate is off.
+  const photoSizes = type === 'photo' && Array.isArray(message.photo)
+    ? message.photo
+    : type === 'paid_media' && Array.isArray(paidFirst?.photo) ? paidFirst.photo : null;
+  const reduced = photoSizes
+    ? [...photoSizes].reverse().find(v => v?.file_id && v.file_id !== item?.file_id
+      && typeof v.file_size === 'number' && v.file_size > 0 && v.file_size <= 14 * 1024 * 1024) ?? null
+    : null;
   const mediaGroupId = cleanStr(message.media_group_id, 128);
   const base = {
     ...(mediaGroupId ? { media_group_id: mediaGroupId } : {}),
@@ -109,6 +120,12 @@ export function parseTelegramMedia(message = {}) {
       extension: telegramFileExtension(item.file_name, mime),
       width: cleanNum(item.width), height: cleanNum(item.height),
       duration: cleanNum(item.duration),
+      ...(reduced ? {
+        reduced_file_id: String(reduced.file_id),
+        reduced_file_size: cleanNum(reduced.file_size),
+        reduced_width: cleanNum(reduced.width),
+        reduced_height: cleanNum(reduced.height),
+      } : {}),
       thumbnail_file_id: thumb?.file_id ? String(thumb.file_id) : null,
       thumbnail_file_size: cleanNum(thumb?.file_size),
       ...(cover?.file_id ? { cover_file_id: String(cover.file_id) } : {}),
