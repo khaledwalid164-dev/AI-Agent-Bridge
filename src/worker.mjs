@@ -1692,8 +1692,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       "SELECT MIN(next_attempt_at) AS next_inbox FROM telegram_inbox WHERE status IN ('pending','processing')",
     ).toArray()[0]?.next_inbox ?? null;
     const earliestConsensus = this.ctx.storage.sql.exec(
-      "SELECT MIN(updated_at) AS oldest_open FROM consensus_sessions WHERE status<>'done'",
-    ).toArray()[0]?.oldest_open ?? null;
+      "SELECT MIN(CASE WHEN status<>'done' THEN updated_at+? ELSE updated_at+60000 END) AS wake_at FROM consensus_sessions WHERE status<>'done' OR (final_text IS NOT NULL AND final_delivered_at IS NULL AND reply_target IS NOT NULL)", CONSENSUS_DEADLINE_MS,
+    ).toArray()[0]?.wake_at ?? null; // open deadline + undelivered-final retry (60s floor below, outbox cap closes)
     const earliestLease = this.ctx.storage.sql.exec(
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
@@ -1757,7 +1757,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
     if (earliestAlbum != null) immediate.push(Math.max(now + 250, Number(earliestAlbum)));
     if (earliestInbox != null) immediate.push(Math.max(now + 250, Number(earliestInbox)));
-    if (earliestConsensus != null) immediate.push(Math.max(now + 1000, Number(earliestConsensus) + CONSENSUS_DEADLINE_MS));
+    if (earliestConsensus != null) immediate.push(Math.max(now + 60_000, Number(earliestConsensus)));
     const backoffCandidates = [];
     if (earliestTimer != null) {
       const timerAt = Number(earliestTimer);
