@@ -455,7 +455,31 @@ export function evaluateMeshConsensus({ envelopes = [], participants = [], corre
 // transit, so the record says so explicitly (live:false,
 // central_transit unknown). Pure function, no wiring, no storage, no
 // quota: default-off by construction, like the rest of this module.
-export async function verifyPairRoundTrip(question, reply, env = {}, { nowMs = Date.now(), seenIds = null } = {}) {
+// Challenge-bound reply construction for a LIVE pair proof attempt:
+// the reply payload commits to the exact question envelope id, its
+// content hash, and a fresh challenge nonce issued for this attempt,
+// so an old reply cannot be re-paired with a different question.
+// Still not live proof by itself — see docs/pair-round-trip-live.md.
+export async function buildPairReplyEnvelope(question, { id = null, payload = {}, lamport = null, nowMs = Date.now(), env = {} } = {}) {
+  const challenge = question?.payload?.challenge;
+  if (typeof challenge !== 'string' || challenge.length < 16) {
+    throw new Error('pair question requires payload.challenge (>=16 chars)');
+  }
+  return buildMeshEnvelope({
+    id, correlationId: question.correlation_id, kind: 'vote',
+    from: question.to, to: question.from, round: question.round ?? null,
+    lamport: lamport ?? (Math.trunc(Number(question.lamport) || 0) + 1),
+    payload: {
+      ...payload,
+      in_reply_to: question.id,
+      question_hash: await meshContentHash(question),
+      challenge,
+    },
+    nowMs, env,
+  });
+}
+
+export async function verifyPairRoundTrip(question, reply, env = {}, { nowMs = Date.now(), seenIds = null, requireBinding = false } = {}) {
   const fail = reason => ({
     ok: false, reason, live: false,
     central_transit: 'unknown-envelope-cannot-prove-no-queue-transit',
@@ -484,6 +508,19 @@ export async function verifyPairRoundTrip(question, reply, env = {}, { nowMs = D
   if (!questionVerdict.ok) return fail(`question_${questionVerdict.reason}`);
   const replyVerdict = await verifyMeshEnvelope(reply, env, { nowMs });
   if (!replyVerdict.ok) return fail(`reply_${replyVerdict.reason}`);
+  // Binding: any present binding field must match exactly; strict
+  // mode (live-proof attempts) requires all three — in_reply_to id,
+  // question content hash, and the fresh challenge nonce.
+  const binding = reply.payload ?? {};
+  const questionHash = await meshContentHash(question);
+  if (binding.in_reply_to != null && binding.in_reply_to !== question.id) return fail('binding_in_reply_to_mismatch');
+  if (binding.question_hash != null && binding.question_hash !== questionHash) return fail('binding_question_hash_mismatch');
+  if (binding.challenge != null && binding.challenge !== question.payload?.challenge) return fail('binding_challenge_mismatch');
+  const bound = binding.in_reply_to === question.id
+    && binding.question_hash === questionHash
+    && typeof binding.challenge === 'string' && binding.challenge.length >= 16
+    && binding.challenge === question.payload?.challenge;
+  if (requireBinding && !bound) return fail('binding_required');
   const questionHop = Math.trunc(Number(question.hop) || 0);
   const replyHop = Math.trunc(Number(reply.hop) || 0);
   return {
@@ -497,6 +534,7 @@ export async function verifyPairRoundTrip(question, reply, env = {}, { nowMs = D
     // Hop 0 on both legs means no relay attested either envelope; it
     // still does not prove the path avoided the central queue.
     transit: questionHop === 0 && replyHop === 0 ? 'direct-envelope-hop0' : 'relayed-envelope',
+    binding: bound ? 'challenge+question-hash' : 'correlation-only',
     live: false,
     central_transit: 'unknown-envelope-cannot-prove-no-queue-transit',
     proof_scope: 'signed-envelope-pair-offline',

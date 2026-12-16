@@ -193,6 +193,10 @@ export function withTelegramInbox(Base) {
             claimed.push({
               update_id: row.update_id,
               attempts: row.attempts,
+              // Lease-expiry fencing token: complete/fail must present
+              // it, so a stale drain cannot delete/requeue a row that
+              // was reclaimed after its lease expired.
+              lease_until: now + TELEGRAM_INBOX_LEASE_MS,
               update: safeJsonParse(row.payload_json, null),
             });
           }
@@ -201,19 +205,25 @@ export function withTelegramInbox(Base) {
       });
     }
 
-    completeTelegramInboxUpdate(updateId) {
-      const result = this.ctx.storage.sql.exec(
-        'DELETE FROM telegram_inbox WHERE update_id=?', updateId,
-      );
-      return { deleted: result.rowsWritten ?? 0 };
+    completeTelegramInboxUpdate(updateId, leaseUntil = null) {
+      const result = leaseUntil == null
+        ? this.ctx.storage.sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', updateId)
+        : this.ctx.storage.sql.exec(
+          "DELETE FROM telegram_inbox WHERE update_id=? AND status='processing' AND next_attempt_at=?",
+          updateId, leaseUntil,
+        );
+      return { deleted: result.rowsWritten ?? 0, fenced: leaseUntil != null && !result.rowsWritten };
     }
 
-    failTelegramInboxUpdate(updateId, error, now = Date.now()) {
+    failTelegramInboxUpdate(updateId, error, now = Date.now(), leaseUntil = null) {
       return this.tx(() => {
         const row = this.ctx.storage.sql.exec(
-          'SELECT attempts FROM telegram_inbox WHERE update_id=?', updateId,
+          'SELECT attempts, status, next_attempt_at FROM telegram_inbox WHERE update_id=?', updateId,
         ).toArray()[0];
         if (!row) return { status: 'missing' };
+        if (leaseUntil != null && (row.status !== 'processing' || row.next_attempt_at !== leaseUntil)) {
+          return { status: 'fenced' };
+        }
         const attempts = (row.attempts ?? 0) + 1;
         const message = String(error?.message ?? error ?? 'inbox_process_failed').slice(0, 200);
         if (attempts >= TELEGRAM_INBOX_MAX_ATTEMPTS) {
@@ -249,10 +259,10 @@ export async function drainTelegramInboxRows(doState, now, processUpdate, limit 
     try {
       if (!row.update) throw new Error('inbox_payload_invalid');
       await processUpdate(row.update);
-      await doState.completeTelegramInboxUpdate(row.update_id);
+      await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
       drained += 1;
     } catch (err) {
-      try { await doState.failTelegramInboxUpdate(row.update_id, err, Date.now()); } catch {}
+      try { await doState.failTelegramInboxUpdate(row.update_id, err, Date.now(), row.lease_until ?? null); } catch {}
     }
   }
   return drained;

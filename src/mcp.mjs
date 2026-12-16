@@ -371,7 +371,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             provider: deliveryPayload.provider,
             jobStatus: completeResult.status,
             body: deliveryPayload,
-            secrets,
+            secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : deliveryPayload.provider),
           });
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider);
         }
@@ -425,7 +425,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             provider: failPayload.provider,
             jobStatus: completeResult.status,
             body: failPayload,
-            secrets,
+            secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider),
           });
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);
         }
@@ -469,7 +469,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
               provider: failPayload.provider,
               jobStatus: completeResult.status,
               body: failPayload,
-              secrets,
+              secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider),
               state: doState,
             });
             await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);

@@ -79,10 +79,15 @@ function cleanSignedNum(v, min, max) {
 export function parseTelegramMedia(message = {}) {
   const paid = Array.isArray(message.paid_media?.paid_media) ? message.paid_media.paid_media : null;
   const paidFirst = paid?.find(i => i?.photo?.at?.(-1)?.file_id || i?.video?.file_id) ?? null;
-  const paidItem = paidFirst?.photo?.at?.(-1) ?? paidFirst?.video ?? null;
+  // Largest size by file_size, not array position: order is a Bot API
+  // convention, not a contract (sanitized/rebuilt arrays may differ).
+  const largestPhoto = sizes => (Array.isArray(sizes) && sizes.length
+    ? [...sizes].filter(v => v?.file_id).sort((a, b) => (b.file_size ?? 0) - (a.file_size ?? 0))[0] ?? null
+    : null);
+  const paidItem = largestPhoto(paidFirst?.photo) ?? paidFirst?.video ?? null;
   const candidates = [
     ['animation', message.animation],
-    ['photo', Array.isArray(message.photo) ? message.photo.at(-1) : null],
+    ['photo', largestPhoto(message.photo)],
     ['voice', message.voice], ['audio', message.audio],
     ['video', message.video], ['video_note', message.video_note],
     ['document', message.document], ['sticker', message.sticker],
@@ -97,8 +102,9 @@ export function parseTelegramMedia(message = {}) {
     ? message.photo
     : type === 'paid_media' && Array.isArray(paidFirst?.photo) ? paidFirst.photo : null;
   const reduced = photoSizes
-    ? [...photoSizes].reverse().find(v => v?.file_id && v.file_id !== item?.file_id
-      && typeof v.file_size === 'number' && v.file_size > 0 && v.file_size <= 14 * 1024 * 1024) ?? null
+    ? [...photoSizes].filter(v => v?.file_id && v.file_id !== item?.file_id
+      && typeof v.file_size === 'number' && v.file_size > 0 && v.file_size <= 14 * 1024 * 1024)
+      .sort((a, b) => b.file_size - a.file_size)[0] ?? null
     : null;
   const mediaGroupId = cleanStr(message.media_group_id, 128);
   const base = {
