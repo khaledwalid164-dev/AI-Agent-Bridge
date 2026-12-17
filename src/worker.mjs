@@ -580,7 +580,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
     ).toArray();
     const triggerSql = tr.find(r => r.name === 'trg_no_false_success_update')?.sql || '';
-    if (!triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) {
+    if (ctorStamp !== CTOR_SCHEMA_STAMP || !triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) {
+      for (const r of tr) {
+        if (/^trg_no_false_success_update(?:_\d+)?$/.test(r.name)) this.ctx.storage.sql.exec(`DROP TRIGGER IF EXISTS ${r.name}`);
+      }
       for (const stmt of FALSE_SUCCESS_TRIGGER_STATEMENTS) this.ctx.storage.sql.exec(stmt);
     }
     // EXPLAIN audit (ExecB): claimNextJob's OR-status select was a

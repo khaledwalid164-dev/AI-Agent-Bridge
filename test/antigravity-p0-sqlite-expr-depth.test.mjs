@@ -209,3 +209,64 @@ test('P0 migration: persisted ctor-schema-v16-tg-gaps DO upgrades cleanly to v17
     rig1.db.close();
   }
 });
+
+test('P0 migration: intact legacy v16 triggers with preserved marker are unconditionally replaced by all 72 v17 triggers', () => {
+  const rig1 = makeRig();
+  try {
+    new BridgeState(rig1.ctx, rig1.env);
+    rig1.db.prepare("INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, updated_at) VALUES ('v16-intact-job', '{}', '{}', 'running', 1234)").run();
+
+    // Simulate intact legacy v16 triggers WITH FALSE_SUCCESS_TRIGGER_MARKER preserved AND matching trigger count
+    for (let i = 1; i <= FALSE_SUCCESS_TRIGGER_COUNT; i++) {
+      const name = i === 1 ? 'trg_no_false_success_update' : `trg_no_false_success_update_${i}`;
+      rig1.db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      const body = i === 1
+        ? `NEW.result_json LIKE '%${FALSE_SUCCESS_TRIGGER_MARKER}%'`
+        : '1 = 0';
+      rig1.db.exec(
+        `CREATE TRIGGER ${name}\nBEFORE UPDATE OF status, result_json, last_error, provider, exit_code ON jobs\nWHEN NEW.status = 'succeeded' AND (${body})\nBEGIN\n  /* legacy-v16-intact-${i} */\n  SELECT RAISE(ABORT, 'FALSE_SUCCESS_REJECTED');\nEND;`,
+      );
+    }
+    rig1.db.prepare("INSERT OR REPLACE INTO bridge_meta(key, value) VALUES ('ctor_schema_stamp', 'ctor-schema-v16-tg-gaps')").run();
+
+    // Stamp upgrade from v16 -> v17 must unconditionally drop intact legacy triggers and install all 72 v17 definitions
+    const rig2 = makeRig(rig1.db);
+    new BridgeState(rig2.ctx, rig2.env);
+    assert.equal(
+      rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value,
+      'ctor-schema-v17-workerd-triggers',
+    );
+
+    const installed = rig1.db.prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
+    ).all();
+    assert.equal(installed.length, FALSE_SUCCESS_TRIGGER_COUNT);
+    const byName = new Map(installed.map(r => [r.name, r.sql]));
+    const expectedCreates = FALSE_SUCCESS_TRIGGER_STATEMENTS
+      .flatMap(stmt => stmt.split(/;\s*(?=(?:DROP|CREATE)\s+TRIGGER\b)/i).map(s => s.trim().replace(/;$/, '')).filter(s => s.startsWith('CREATE TRIGGER ')));
+    assert.equal(expectedCreates.length, FALSE_SUCCESS_TRIGGER_COUNT);
+    for (const createSql of expectedCreates) {
+      const m = /^CREATE TRIGGER\s+([a-z0-9_]+)/i.exec(createSql);
+      assert.ok(m, `unexpected trigger DDL: ${createSql.slice(0, 60)}`);
+      const actualSql = byName.get(m[1]);
+      assert.ok(actualSql, `missing installed trigger ${m[1]}`);
+      assert.ok(!actualSql.includes('legacy-v16-intact'), `legacy trigger ${m[1]} was not replaced`);
+      assert.equal(actualSql.trim(), createSql.trim(), `trigger ${m[1]} SQL drifted from FALSE_SUCCESS_TRIGGER_STATEMENTS`);
+    }
+
+    // Replaced v17 partitioned triggers enforce shapes absent from the intact legacy stub
+    assert.throws(
+      () => rig1.db.prepare(
+        "UPDATE jobs SET status='succeeded', result_json=?, provider='codex', exit_code=0 WHERE idempotency_key='v16-intact-job'",
+      ).run(JSON.stringify('tests: 5, assertions: 12, failures: 1')),
+      /FALSE_SUCCESS_REJECTED/,
+    );
+
+    // Warm 2nd construction must still do zero DDL
+    const rig3 = makeRig(rig1.db);
+    new BridgeState(rig3.ctx, rig3.env);
+    assert.equal(rig3.getDdlWrites(), 0, 'warm v17 reconstruction after intact-trigger migration must skip all DDL');
+  } finally {
+    rig1.db.close();
+  }
+});
