@@ -1129,7 +1129,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       typingHeartbeat?.stop();
       await auditFastPath('handled');
       await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
-      const doStatus = fastPath.intent === 'status' && typeof doState.status === 'function' ? await Promise.resolve().then(() => doState.status()).catch(() => null) : null;
+      const doStatus = fastPath.intent === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
       await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }), message.message_thread_id);
       return;
     }
