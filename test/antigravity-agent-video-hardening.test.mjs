@@ -1,0 +1,375 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+import {
+  createLoopCheckpointer,
+  createTraceSpanRecorder,
+  evaluateCalibrationDataset,
+  parseJsonWithSalvage,
+  propagateTraceContext,
+  salvageJsonOutput,
+} from '../src/agent-video-resilience.mjs';
+import {
+  createBatchedUsageLedger,
+  createQuotaMeter,
+  sqlLabel,
+} from '../src/metering.mjs';
+
+function createSqliteAdapter(db = new DatabaseSync(':memory:')) {
+  const sqlLog = [];
+  const exec = (query, ...params) => {
+    const sql = String(query).trim();
+    sqlLog.push(sql);
+    const stmt = db.prepare(sql);
+    if (/^(SELECT|PRAGMA|EXPLAIN)\b/i.test(sql) || /\bRETURNING\b/i.test(sql)) {
+      const rows = stmt.all(...params);
+      return { rowsRead: rows.length, rowsWritten: 0, toArray: () => rows };
+    }
+    const result = stmt.run(...params);
+    return { rowsRead: 0, rowsWritten: Number(result.changes || 0), toArray: () => [] };
+  };
+  const tx = (fn) => {
+    db.exec('SAVEPOINT av_test');
+    try {
+      const out = fn();
+      db.exec('RELEASE av_test');
+      return out;
+    } catch (err) {
+      db.exec('ROLLBACK TO av_test');
+      db.exec('RELEASE av_test');
+      throw err;
+    }
+  };
+  return { db, sql: { exec }, tx, sqlLog };
+}
+
+test('loop-checkpoint: DO SQLite persistence, resume across eviction, monotonic fence, bounds & tamper check', () => {
+  const rig = createSqliteAdapter();
+  try {
+    const secretVal = ['tok', 'runtime', 'secret999'].join('_');
+    let nowMs = 1_700_000_000_000;
+    const cp1 = createLoopCheckpointer({
+      sql: rig.sql,
+      tx: rig.tx,
+      maxBytes: 1024,
+      maxPerRun: 3,
+      maxTotal: 10,
+      secrets: [secretVal],
+      now: () => nowMs,
+    });
+
+    const traceA = '0123456789abcdef0123456789abcdef';
+    const r0 = cp1.saveCheckpoint({
+      runId: 'loop-alpha',
+      step: 0,
+      phase: 'fetch',
+      status: 'in_progress',
+      traceId: traceA,
+      fenceToken: 'fence-1',
+      state: { cursor: 10, leaked: `prefix-${secretVal}-suffix` },
+    });
+    assert.equal(r0.ok, true);
+    assert.equal(r0.persistence, 'sqlite');
+
+    // Secret redaction verified on step 0 row before any overwrite
+    const initialRows = cp1.listCheckpoints('loop-alpha');
+    assert.equal(initialRows[0].state.leaked.includes(secretVal), false);
+    assert.match(initialRows[0].state.leaked, /\[REDACTED\]/);
+
+    // Stale step rejected
+    const stale = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, fenceToken: 'fence-2', state: {} });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.reason, 'checkpoint_fence_mismatch');
+
+    const regressive = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, state: { cursor: 10 } });
+    assert.equal(regressive.ok, true); // same fence/no fence overwrite allowed at same step
+    assert.equal(cp1.saveCheckpoint({ runId: 'loop-alpha', step: 1, status: 'paused', traceId: traceA, state: { cursor: 20 } }).ok, true);
+    assert.equal(cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, status: 'in_progress', state: {} }).reason, 'stale_checkpoint_step');
+
+    // Oversized payload rejected without truncating state
+    const oversized = cp1.saveCheckpoint({
+      runId: 'loop-alpha',
+      step: 2,
+      state: { big: 'x'.repeat(2000) },
+    });
+    assert.equal(oversized.ok, false);
+    assert.equal(oversized.reason, 'checkpoint_payload_too_large');
+
+    // Simulated DO eviction: fresh checkpointer instance over same DB
+    const cp2 = createLoopCheckpointer({ sql: rig.sql, tx: rig.tx, maxPerRun: 3, maxTotal: 10 });
+    const resumed = cp2.resumeLoop('loop-alpha', { expectedTraceId: traceA });
+    assert.equal(resumed.resumable, true);
+    assert.equal(resumed.reason, 'resumed_from_checkpoint');
+    assert.equal(resumed.next_step, 2);
+    assert.deepEqual(resumed.checkpoint.state, { cursor: 20 });
+
+    // Trace mismatch fails closed
+    const badTrace = cp2.resumeLoop('loop-alpha', { expectedTraceId: 'ffffffffffffffffffffffffffffffff' });
+    assert.equal(badTrace.resumable, false);
+    assert.equal(badTrace.reason, 'trace_id_mismatch');
+
+    // Bounded retention per run (maxPerRun=3)
+    for (let s = 2; s <= 5; s += 1) {
+      nowMs += 1000;
+      assert.equal(cp2.saveCheckpoint({ runId: 'loop-alpha', step: s, status: s === 5 ? 'completed' : 'in_progress', traceId: traceA, state: { s } }).ok, true);
+    }
+    const retained = cp2.listCheckpoints('loop-alpha');
+    assert.equal(retained.length, 3);
+    assert.deepEqual(retained.map(r => r.step), [3, 4, 5]);
+
+    // Completed run is not resumable and blocks further non-completed writes
+    assert.equal(cp2.resumeLoop('loop-alpha').reason, 'already_completed');
+    assert.equal(cp2.saveCheckpoint({ runId: 'loop-alpha', step: 6, status: 'in_progress', state: {} }).reason, 'run_already_terminal');
+
+    // Tamper detection
+    rig.db.prepare('UPDATE loop_checkpoints SET state_json = ? WHERE run_id = ? AND step = ?').run('{"tampered":true}', 'loop-alpha', 5);
+    const tampered = cp2.loadLatestCheckpoint('loop-alpha');
+    assert.equal(tampered.ok, false);
+    assert.equal(tampered.corrupted, true);
+    assert.equal(tampered.reason, 'checkpoint_integrity_mismatch');
+  } finally {
+    rig.db.close();
+  }
+});
+
+test('trace persistence: W3C propagation, fail-closed malformed traceparent, batched bounded spans & zero-SQL stats', () => {
+  const rig = createSqliteAdapter();
+  try {
+    const incomingTp = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const prop = propagateTraceContext({
+      headers: { traceparent: incomingTp },
+      seed: 'job-trace-1',
+      hop: 'agent_step_1',
+    });
+    assert.equal(prop.trace_id, '4bf92f3577b34da6a3ce929d0e0e4736');
+    assert.equal(prop.parent_span_id, '00f067aa0ba902b7');
+    assert.equal(prop.origin, 'incoming');
+    assert.match(prop.headers.traceparent, /^00-4bf92f3577b34da6a3ce929d0e0e4736-[0-9a-f]{16}-01$/);
+
+    // Malformed traceparent is replaced deterministically and never echoed
+    const badProp = propagateTraceContext({ headers: { traceparent: '00-invalid-trace-01' }, seed: 'job-trace-2' });
+    assert.equal(badProp.origin, 'malformed_replaced');
+    assert.match(badProp.trace_id, /^[0-9a-f]{32}$/);
+    assert.notEqual(badProp.headers.traceparent, '00-invalid-trace-01');
+
+    let nowMs = 1_700_000_000_000;
+    const recorder = createTraceSpanRecorder({
+      sql: rig.sql,
+      tx: rig.tx,
+      maxSpans: 5,
+      batchSize: 4,
+      now: () => nowMs,
+    });
+
+    // Invalid trace_id fails closed
+    assert.equal(recorder.recordSpan({ traceId: 'not-hex', hop: 'bad' }).recorded, false);
+
+    // Secret-shaped attribute dropped; zero SQL until batch threshold
+    const sqlBefore = rig.sqlLog.length;
+    const fakeBearer = ['Bearer', 'topsecret1234567890'].join(' ');
+    const spanHandle = recorder.startSpan({
+      trace: prop,
+      runId: 'run-trace-1',
+      hop: 'llm_call',
+      attrs: { provider: 'groq', auth_header: fakeBearer },
+      startedAt: nowMs,
+    });
+    nowMs += 45;
+    const ended = spanHandle.end({ status: 'ok', attrs: { tokens: 120 }, finishedAt: nowMs });
+    assert.equal(ended.recorded, true);
+    assert.equal(ended.flushed, false);
+    assert.equal(rig.sqlLog.length, sqlBefore, 'must buffer without SQL write before batchSize');
+
+    // Pure-memory stats() issues zero SQL
+    const statsBefore = rig.sqlLog.length;
+    assert.equal(recorder.stats().pending_spans, 1);
+    assert.equal(rig.sqlLog.length, statsBefore);
+
+    // Record 6 more spans -> triggers batch flush + rolling maxSpans=5 trim
+    for (let i = 1; i <= 6; i += 1) {
+      nowMs += 10;
+      recorder.recordSpan({ traceId: prop.trace_id, runId: 'run-trace-1', hop: `step_${i}`, durationMs: i * 5 });
+    }
+    recorder.flush();
+
+    const totalRows = rig.db.prepare('SELECT COUNT(*) AS c FROM trace_spans').get().c;
+    assert.equal(totalRows, 5, 'rolling window must cap persisted spans at maxSpans=5');
+
+    const spans = recorder.getTraceSpans(prop.trace_id);
+    assert.equal(spans.length, 5);
+    assert.equal(spans.every(s => !JSON.stringify(s.attrs).includes('topsecret1234567890')), true);
+  } finally {
+    rig.db.close();
+  }
+});
+
+test('JSON salvage: strict, fenced, unclosed fence, truncated structures, quirks, proto-safety & negatives', () => {
+  // Strict JSON fast-path
+  const strict = salvageJsonOutput('{"ok":true,"count":3}');
+  assert.equal(strict.ok, true);
+  assert.equal(strict.salvaged, false);
+  assert.equal(strict.method, 'strict');
+  assert.deepEqual(strict.value, { ok: true, count: 3 });
+
+  // Fenced with trailing commas and prose
+  const fenced = parseJsonWithSalvage('Here is output:\n```json\n{"items":["a","b",],"ok":true,}\n```\nDone.');
+  assert.equal(fenced.ok, true);
+  assert.equal(fenced.salvaged, true);
+  assert.equal(fenced.truncated, false);
+  assert.deepEqual(fenced.value, { items: ['a', 'b'], ok: true });
+
+  // Unclosed fence + nested truncated array & object
+  const truncNested = salvageJsonOutput('```json\n{"plan": {"steps": ["read", "edit", "test"');
+  assert.equal(truncNested.ok, true);
+  assert.equal(truncNested.truncated, true);
+  assert.deepEqual(truncNested.value, { plan: { steps: ['read', 'edit', 'test'] } });
+
+  // Truncated mid-string with trailing escape
+  const truncEscape = salvageJsonOutput('{"msg": "hello\\');
+  assert.equal(truncEscape.ok, true);
+  assert.equal(truncEscape.truncated, true);
+  assert.deepEqual(truncEscape.value, { msg: 'hello' });
+
+  // Truncated dangling key and partial literal
+  const truncDangling = salvageJsonOutput('{"a": 1, "b": "ok", "c": tr');
+  assert.equal(truncDangling.ok, true);
+  assert.equal(truncDangling.truncated, true);
+  assert.deepEqual(truncDangling.value, { a: 1, b: 'ok' });
+
+  // Apostrophe inside double quotes + comments + single-quoted values + Python literals
+  const quirks = salvageJsonOutput(`// preamble\n{ note: "it's working", mode: 'fast', valid: True, extra: None, }`);
+  assert.equal(quirks.ok, true);
+  assert.deepEqual(quirks.value, { note: "it's working", mode: 'fast', valid: true, extra: null });
+
+  // Prototype pollution stripped
+  const protoPayload = JSON.stringify({ safe: 1 })
+    .replace('}', ',"__proto__":{"evil":true},"constructor":{"bad":1},"prototype":{"x":2}}');
+  const protoSafe = salvageJsonOutput(protoPayload);
+  assert.equal(protoSafe.ok, true);
+  assert.equal(Object.hasOwn(protoSafe.value, '__proto__'), false);
+  assert.equal(Object.hasOwn(protoSafe.value, 'constructor'), false);
+  assert.equal(Object.hasOwn(protoSafe.value, 'prototype'), false);
+  assert.equal(({}).evil, undefined);
+
+  // Negatives
+  assert.equal(salvageJsonOutput('').ok, false);
+  assert.equal(salvageJsonOutput(null).ok, false);
+  assert.equal(salvageJsonOutput('Plain prose with no JSON payload.').ok, false);
+  assert.equal(salvageJsonOutput('[WARN] timeout reached').ok, false);
+  assert.equal(salvageJsonOutput('{"a":1}', { requiredKeys: ['a', 'b'] }).ok, false);
+  assert.equal(salvageJsonOutput('['.repeat(40), { maxDepth: 8 }).ok, false);
+  assert.equal(salvageJsonOutput('x'.repeat(100), { maxInputChars: 50 }).error, 'input_too_large');
+});
+
+test('batched usage ledger: coalesces 50 increments into minimal DO SQLite writes + zero-SQL snapshot', () => {
+  const rig = createSqliteAdapter();
+  try {
+    let nowMs = Date.UTC(2026, 11, 17, 4, 0, 0);
+    const ledger = createBatchedUsageLedger({
+      sql: rig.sql,
+      tx: rig.tx,
+      now: () => nowMs,
+      maxPendingOps: 25,
+      maxPendingKeys: 16,
+      flushIntervalMs: 60_000,
+      maxRows: 100,
+    });
+
+    // 24 calls before hitting maxPendingOps=25 -> ZERO SQL writes!
+    for (let i = 0; i < 24; i += 1) {
+      const res = ledger.recordUsage({
+        provider: 'groq',
+        model: 'openai/gpt-oss-120b',
+        scope: 'cloud_exec',
+        promptTokens: 100,
+        completionTokens: 50,
+        rowsRead: 2,
+        rowsWritten: 1,
+      });
+      assert.equal(res.flushed, false);
+    }
+    assert.equal(rig.sqlLog.length, 0, 'no DO SQLite writes before batch threshold');
+
+    // Pure-memory snapshot issues zero SQL
+    const beforeSnap = rig.sqlLog.length;
+    const midSnap = ledger.snapshot();
+    assert.equal(rig.sqlLog.length, beforeSnap);
+    assert.equal(midSnap.pending_ops, 24);
+    assert.equal(midSnap.totals_since_boot.total_tokens, 24 * 150);
+
+    // 25th call triggers first batched flush (25 ops -> 1 UPSERT!)
+    const triggerRes = ledger.recordUsage({
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      scope: 'cloud_exec',
+      promptTokens: 100,
+      completionTokens: 50,
+      rowsRead: 2,
+      rowsWritten: 1,
+    });
+    assert.equal(triggerRes.flushed, true);
+    assert.equal(triggerRes.flush_result.writes, 1);
+
+    // 25 more calls across 2 providers -> 26th triggers flush or explicit flush
+    for (let i = 0; i < 25; i += 1) {
+      ledger.recordUsage({
+        provider: i % 2 === 0 ? 'groq' : 'zai',
+        model: i % 2 === 0 ? 'openai/gpt-oss-120b' : 'glm-4.7-flash',
+        scope: 'cloud_exec',
+        promptTokens: 100,
+        completionTokens: 50,
+      });
+    }
+    ledger.flush();
+
+    const snap = ledger.snapshot();
+    assert.equal(snap.total_recorded_ops, 50);
+    assert.ok(snap.total_writes <= 4, `expected <=4 SQL writes for 50 ops, got ${snap.total_writes}`);
+    assert.ok(snap.coalesced_writes_saved >= 46, `expected >=46 saved writes, got ${snap.coalesced_writes_saved}`);
+
+    const persisted = ledger.queryPersisted({ utcDay: '2026-12-17' });
+    const totalCalls = persisted.reduce((acc, r) => acc + r.calls, 0);
+    const totalTokens = persisted.reduce((acc, r) => acc + r.total_tokens, 0);
+    assert.equal(totalCalls, 50);
+    assert.equal(totalTokens, 50 * 150);
+
+    // Existing createQuotaMeter + sqlLabel remain intact
+    const meter = createQuotaMeter();
+    assert.equal(sqlLabel('SELECT * FROM usage_ledger'), 'select:usage_ledger');
+    assert.equal(meter.snapshot().persistence, 'in_memory_only_resets_on_eviction');
+  } finally {
+    rig.db.close();
+  }
+});
+
+test('calibration dataset & file size/line ratchets pass', () => {
+  const dataset = JSON.parse(readFileSync(new URL('../evals/calibration-dataset.json', import.meta.url), 'utf8'));
+  const report = evaluateCalibrationDataset(dataset);
+  assert.equal(report.ok, true, `calibration failures: ${JSON.stringify(report.failures)}`);
+  assert.ok(report.total >= 25);
+  assert.equal(report.precision, 1);
+  assert.equal(report.recall, 1);
+  assert.equal(report.f1, 1);
+  for (const kind of ['classifier', 'json_salvage', 'loop_checkpoint']) {
+    assert.ok(report.by_kind[kind].tp >= 2, `${kind} needs true positives`);
+    assert.ok(report.by_kind[kind].tn >= 2, `${kind} needs true negatives`);
+    assert.equal(report.by_kind[kind].precision, 1, `${kind} precision`);
+    assert.equal(report.by_kind[kind].recall, 1, `${kind} recall`);
+  }
+
+  const ratchets = [
+    ['../src/worker.mjs', 3841, 261784],
+    ['../src/ingress.mjs', 2989, 194210],
+    ['../src/mcp.mjs', 1020, null],
+    ['../src/output-classifier.mjs', 902, null],
+    ['../AGENTS.md', null, 8191],
+  ];
+  for (const [rel, maxLines, maxBytes] of ratchets) {
+    const buf = readFileSync(new URL(rel, import.meta.url));
+    const lines = buf.toString('utf8').split('\n').length - 1;
+    if (maxLines !== null) assert.ok(lines <= maxLines, `${rel} lines ${lines} > ${maxLines}`);
+    if (maxBytes !== null) assert.ok(buf.length <= maxBytes, `${rel} bytes ${buf.length} > ${maxBytes}`);
+  }
+});

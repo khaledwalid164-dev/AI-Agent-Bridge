@@ -299,3 +299,297 @@ export function installQuotaMeter(ctx) {
   }
   return meter;
 }
+
+// Batched usage ledger: coalesces high-frequency per-call token and
+// metering increments in memory and flushes aggregated UPSERTs to DO
+// SQLite only on batch threshold, interval, or explicit flush().
+export const USAGE_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS usage_ledger (
+  utc_day TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  rows_read INTEGER NOT NULL DEFAULT 0,
+  rows_written INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_usd REAL NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (utc_day, provider, model, scope)
+)`;
+
+export const USAGE_LEDGER_INDEX_DDL = `CREATE INDEX IF NOT EXISTS idx_usage_ledger_updated ON usage_ledger (updated_at, utc_day)`;
+
+function nonNegInt(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+function nonNegFloat(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function cleanDimension(value, fallback) {
+  const s = String(value ?? '').trim().replace(/[^\w.:/@-]/g, '_').slice(0, 64);
+  return s || fallback;
+}
+
+export function createBatchedUsageLedger({
+  sql = null,
+  tx = null,
+  now = () => Date.now(),
+  maxPendingOps = 16,
+  maxPendingKeys = 32,
+  flushIntervalMs = 30_000,
+  maxRows = 365,
+} = {}) {
+  const pending = new Map();
+  const bootAt = now();
+  const totals = {
+    calls: 0,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    cached_tokens: 0,
+    rows_read: 0,
+    rows_written: 0,
+    estimated_cost_usd: 0,
+  };
+  let ddlReady = false;
+  let pendingOps = 0;
+  let totalRecordedOps = 0;
+  let totalFlushes = 0;
+  let totalWrites = 0;
+  let coalescedWritesSaved = 0;
+  let lastFlushAt = bootAt;
+
+  function ensureSchema() {
+    if (ddlReady || !sql || typeof sql.exec !== 'function') return;
+    sql.exec(USAGE_LEDGER_DDL);
+    sql.exec(USAGE_LEDGER_INDEX_DDL);
+    ddlReady = true;
+  }
+
+  function flush(atMs = now()) {
+    if (pending.size === 0) {
+      return { flushed: false, reason: 'empty', entries: 0, ops_coalesced: 0, writes: 0, total_flushes: totalFlushes };
+    }
+    if (!sql || typeof sql.exec !== 'function') {
+      return { flushed: false, reason: 'no_sql_adapter', entries: pending.size, ops_coalesced: pendingOps, writes: 0, total_flushes: totalFlushes };
+    }
+    const batch = [...pending.values()];
+    const opsInBatch = pendingOps;
+    const runBatch = () => {
+      ensureSchema();
+      for (const entry of batch) {
+        sql.exec(
+          `INSERT INTO usage_ledger (
+            utc_day, provider, model, scope, calls, prompt_tokens, completion_tokens,
+            total_tokens, cached_tokens, rows_read, rows_written, estimated_cost_usd, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(utc_day, provider, model, scope) DO UPDATE SET
+            calls = calls + excluded.calls,
+            prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+            completion_tokens = completion_tokens + excluded.completion_tokens,
+            total_tokens = total_tokens + excluded.total_tokens,
+            cached_tokens = cached_tokens + excluded.cached_tokens,
+            rows_read = rows_read + excluded.rows_read,
+            rows_written = rows_written + excluded.rows_written,
+            estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
+            updated_at = MAX(updated_at, excluded.updated_at)`,
+          entry.utc_day,
+          entry.provider,
+          entry.model,
+          entry.scope,
+          entry.calls,
+          entry.prompt_tokens,
+          entry.completion_tokens,
+          entry.total_tokens,
+          entry.cached_tokens,
+          entry.rows_read,
+          entry.rows_written,
+          entry.estimated_cost_usd,
+          atMs,
+        );
+      }
+      if (Number.isFinite(maxRows) && maxRows > 0) {
+        sql.exec(
+          `DELETE FROM usage_ledger WHERE rowid IN (
+            SELECT rowid FROM usage_ledger ORDER BY updated_at ASC, utc_day ASC
+            LIMIT MAX(0, (SELECT COUNT(*) FROM usage_ledger) - ?)
+          )`,
+          Math.trunc(maxRows),
+        );
+      }
+    };
+    if (typeof tx === 'function') tx(runBatch);
+    else runBatch();
+
+    pending.clear();
+    pendingOps = 0;
+    totalFlushes += 1;
+    totalWrites += batch.length;
+    coalescedWritesSaved += Math.max(0, opsInBatch - batch.length);
+    lastFlushAt = atMs;
+    return {
+      flushed: true,
+      reason: 'flushed',
+      entries: batch.length,
+      ops_coalesced: opsInBatch,
+      writes: batch.length,
+      total_flushes: totalFlushes,
+    };
+  }
+
+  function recordUsage({
+    provider = 'unknown',
+    model = 'unknown',
+    scope = 'default',
+    calls = 1,
+    promptTokens = 0,
+    completionTokens = 0,
+    totalTokens = null,
+    cachedTokens = 0,
+    rowsRead = 0,
+    rowsWritten = 0,
+    estimatedCostUsd = 0,
+    atMs = now(),
+  } = {}) {
+    const utcDay = new Date(atMs).toISOString().slice(0, 10);
+    const cleanProvider = cleanDimension(provider, 'unknown');
+    const cleanModel = cleanDimension(model, 'unknown');
+    const cleanScope = cleanDimension(scope, 'default');
+    const pTok = nonNegInt(promptTokens);
+    const cTok = nonNegInt(completionTokens);
+    const tTok = totalTokens == null ? pTok + cTok : nonNegInt(totalTokens);
+    const caTok = nonNegInt(cachedTokens);
+    const rRead = nonNegInt(rowsRead);
+    const rWrite = nonNegInt(rowsWritten);
+    const nCalls = nonNegInt(calls);
+    const cost = nonNegFloat(estimatedCostUsd);
+    const key = `${utcDay}\u0000${cleanProvider}\u0000${cleanModel}\u0000${cleanScope}`;
+
+    let entry = pending.get(key);
+    if (!entry) {
+      entry = {
+        utc_day: utcDay,
+        provider: cleanProvider,
+        model: cleanModel,
+        scope: cleanScope,
+        calls: 0,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        cached_tokens: 0,
+        rows_read: 0,
+        rows_written: 0,
+        estimated_cost_usd: 0,
+      };
+      pending.set(key, entry);
+    }
+    entry.calls += nCalls;
+    entry.prompt_tokens += pTok;
+    entry.completion_tokens += cTok;
+    entry.total_tokens += tTok;
+    entry.cached_tokens += caTok;
+    entry.rows_read += rRead;
+    entry.rows_written += rWrite;
+    entry.estimated_cost_usd += cost;
+
+    totals.calls += nCalls;
+    totals.prompt_tokens += pTok;
+    totals.completion_tokens += cTok;
+    totals.total_tokens += tTok;
+    totals.cached_tokens += caTok;
+    totals.rows_read += rRead;
+    totals.rows_written += rWrite;
+    totals.estimated_cost_usd += cost;
+
+    pendingOps += 1;
+    totalRecordedOps += 1;
+
+    let flushResult = null;
+    const dueByOps = pendingOps >= Math.max(1, maxPendingOps);
+    const dueByKeys = pending.size >= Math.max(1, maxPendingKeys);
+    const dueByTime = flushIntervalMs > 0 && atMs - lastFlushAt >= flushIntervalMs;
+    if (sql && typeof sql.exec === 'function' && (dueByOps || dueByKeys || dueByTime)) {
+      flushResult = flush(atMs);
+    }
+
+    return {
+      recorded: true,
+      key: `${utcDay}:${cleanProvider}:${cleanModel}:${cleanScope}`,
+      pending_ops: pendingOps,
+      pending_keys: pending.size,
+      flushed: Boolean(flushResult?.flushed),
+      ...(flushResult ? { flush_result: flushResult } : {}),
+    };
+  }
+
+  function flushIfDue(atMs = now()) {
+    if (pendingOps > 0 && flushIntervalMs > 0 && atMs - lastFlushAt >= flushIntervalMs) {
+      return flush(atMs);
+    }
+    return { flushed: false, reason: 'not_due', entries: pending.size, ops_coalesced: pendingOps, writes: 0, total_flushes: totalFlushes };
+  }
+
+  function queryPersisted({ utcDay = null, provider = null, limit = 100 } = {}) {
+    if (!sql || typeof sql.exec !== 'function') return [];
+    ensureSchema();
+    const bounded = Math.min(500, Math.max(1, Math.trunc(Number(limit) || 100)));
+    if (utcDay && provider) {
+      return sql.exec(
+        'SELECT * FROM usage_ledger WHERE utc_day = ? AND provider = ? ORDER BY updated_at DESC LIMIT ?',
+        String(utcDay),
+        cleanDimension(provider, 'unknown'),
+        bounded,
+      ).toArray();
+    }
+    if (utcDay) {
+      return sql.exec(
+        'SELECT * FROM usage_ledger WHERE utc_day = ? ORDER BY updated_at DESC LIMIT ?',
+        String(utcDay),
+        bounded,
+      ).toArray();
+    }
+    if (provider) {
+      return sql.exec(
+        'SELECT * FROM usage_ledger WHERE provider = ? ORDER BY updated_at DESC LIMIT ?',
+        cleanDimension(provider, 'unknown'),
+        bounded,
+      ).toArray();
+    }
+    return sql.exec('SELECT * FROM usage_ledger ORDER BY updated_at DESC LIMIT ?', bounded).toArray();
+  }
+
+  // Pure in-memory reader: zero SQL, zero quota burn.
+  function snapshot() {
+    const pendingByKey = {};
+    for (const entry of pending.values()) {
+      pendingByKey[`${entry.utc_day}:${entry.provider}:${entry.model}:${entry.scope}`] = { ...entry };
+    }
+    return {
+      persistence: sql && typeof sql.exec === 'function' ? 'batched_sqlite' : 'in_memory_only',
+      pending_ops: pendingOps,
+      pending_keys: pending.size,
+      total_recorded_ops: totalRecordedOps,
+      total_flushes: totalFlushes,
+      total_writes: totalWrites,
+      coalesced_writes_saved: coalescedWritesSaved,
+      last_flush_at: lastFlushAt,
+      totals_since_boot: { ...totals },
+      pending_by_key: pendingByKey,
+    };
+  }
+
+  return {
+    recordUsage,
+    flush,
+    flushIfDue,
+    queryPersisted,
+    snapshot,
+  };
+}
