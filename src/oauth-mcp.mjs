@@ -593,7 +593,7 @@ export async function handleOAuthRequest(request, env, getState) {
     });
   }
 
-  const supportedScopes = ['mcp:read', 'mcp:private', 'mcp:write', 'bridge:control', 'offline_access'];
+  const supportedScopes = ['mcp:read', 'mcp:private', 'mcp:write', ...(env?.OAUTH_ALLOW_CONTROL_SCOPE === 'true' ? ['bridge:control'] : []), 'offline_access'];
   if (request.method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-protected-resource/a2a')) {
     return oauthJson({
       resource: `${issuer}${path.endsWith('/a2a') ? '/a2a' : '/mcp'}`,
