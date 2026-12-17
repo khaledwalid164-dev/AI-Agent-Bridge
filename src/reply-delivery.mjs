@@ -1,7 +1,7 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
-import { formatTelegramChunks, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-format.mjs';
+import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
-export { formatTelegramChunks, markdownToTelegramHtml, stripInternalTelegramTags } from './telegram-format.mjs';
+export { formatTelegramChunks, markdownToTelegramHtml, renderTelegramReply, stripInternalTelegramTags } from './telegram-renderer.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
 const TELEGRAM_RETRY_BUDGET_MS = 5000;
@@ -163,7 +163,7 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
       markup = replyMarkup.reply_markup ?? null;
       mode = replyMarkup.parse_mode ?? parseMode;
     }
-    const chunks = mode ? splitTelegramReply(text) : formatTelegramChunks(text);
+    const chunks = mode ? splitTelegramReply(sanitizeTelegramText(text)) : renderTelegramReply(text).htmlChunks;
     if (!mode) mode = 'HTML';
     const sent_message_ids = [];
     for (let index = 0; index < chunks.length; index += 1) {
@@ -425,12 +425,12 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
-      const authorDisplay = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null; // P0: body.author never trusted
-      const strippedSummary = stripForeignAuthorTags(stripInternalTelegramTags(safeSummary), authorDisplay);
+      const authorDisplay = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null); // P0: body.author never trusted
+      const strippedSummary = sanitizeTelegramText(safeSummary, { authorDisplay });
       const chunks = explicitParseMode && explicitParseMode !== 'HTML'
         ? splitTelegramReply(authorDisplay && !strippedSummary.startsWith(`[${authorDisplay}]`)
           ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
-        : formatTelegramChunks(safeSummary, { author: authorDisplay });
+        : renderTelegramReply(safeSummary, { author: authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;

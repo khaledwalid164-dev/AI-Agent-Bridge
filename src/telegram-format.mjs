@@ -15,8 +15,8 @@ export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [
   'Answer in the user language (Egyptian Arabic if Arabic), direct and specific, no generic filler.',
 ].join(' ');
 
-const INTERNAL_TAG = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*)\]\s*/i;
-const INTERNAL_LINE = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*|internal(?: reasoning)?|reasoning|chain[- ]of[- ]thought|thinking)\]\s*$/i;
+const INTERNAL_TAG = /^\s*\[(?:Bridge\s+(?:succeeded|failed|retry scheduled)|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*)\]\s*/i;
+const INTERNAL_LINE = /^\s*\[(?:Bridge\s+(?:succeeded|failed|retry scheduled)|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*|internal(?: reasoning)?|reasoning|chain[- ]of[- ]thought|thinking)\]\s*$/i;
 // Internal reasoning must never reach the user: tagged blocks anywhere,
 // plus a leading reasoning section (header line until a blank line or
 // an explicit answer marker). Bounded, deterministic, no provider call.

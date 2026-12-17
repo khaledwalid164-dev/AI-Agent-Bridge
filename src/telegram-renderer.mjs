@@ -1,0 +1,167 @@
+// Phase 5: Single Telegram rendering boundary and sanitizer.
+// Pure module: strips internal status/reasoning/job metadata, enforces
+// one truthful author tag, renders Markdown -> Telegram HTML with full
+// escaping + clean-text fallback, applies RTL marks on Arabic lines,
+// and chunks safely while preserving tags, entities, code blocks, and
+// author attribution.
+
+import {
+  collapseDegenerateRepetition,
+  formatTelegramChunks,
+  markdownToTelegramHtml,
+  splitTelegramHtml,
+  stripInternalTelegramTags,
+  telegramHtmlToPlain,
+} from './telegram-format.mjs';
+import { AUTHOR_DISPLAY_NAMES, stripForeignAuthorTags } from './telegram-agents.mjs';
+
+export {
+  collapseDegenerateRepetition,
+  formatTelegramChunks,
+  markdownToTelegramHtml,
+  splitTelegramHtml,
+  stripInternalTelegramTags,
+  telegramHtmlToPlain,
+};
+
+const EXTRA_AUTHOR_DISPLAYS = Object.freeze({
+  ...AUTHOR_DISPLAY_NAMES,
+  bridge: 'Bridge',
+  gemini: 'Gemini',
+  'gemini-api': 'Gemini',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  cloudflare: 'Workers-AI',
+  'workers-ai': 'Workers-AI',
+  cohere: 'Cohere',
+  codex: 'Codex',
+  claude: 'Claude',
+  'claude-code': 'Claude',
+  dsh: 'DeepSeek',
+  deepseek: 'DeepSeek',
+  goose: 'Goose',
+  antigravity: 'Antigravity',
+  'antigravity-cloud': 'Antigravity',
+  'antigravity-local': 'Antigravity',
+});
+
+// Raw internal job metadata patterns that must never reach Telegram users.
+const RAW_JOB_META_LINE = /^\s*(?:\[(?:job(?:_id|_key)?|correlation_id|idempotency_key|execution_plane|lease_token|dispatch_id|reply_target|handoff_ttl)\s*:[^\]]*\]|(?:job_id|job_key|correlation_id|idempotency_key|execution_plane|lease_token|dispatch_id)\s*[:=]\s*\S+)\s*$/i;
+const RAW_JOB_META_INLINE = /\[(?:job(?:_id|_key)?|correlation_id|idempotency_key|execution_plane|lease_token|dispatch_id)\s*:[^\]]*\]\s*/gi;
+
+export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null, provider = null } = {}) {
+  const norm = (v) => String(v ?? '').trim().toLowerCase();
+  const a = norm(author);
+  if (a && EXTRA_AUTHOR_DISPLAYS[a]) return EXTRA_AUTHOR_DISPLAYS[a];
+  if (a && author && /^[A-Za-z0-9 ._-]{1,32}$/.test(String(author).trim()) && !['auto', 'llm-mesh', 'router'].includes(a)) {
+    return String(author).trim();
+  }
+
+  const t = norm(targetAgent);
+  if (t && AUTHOR_DISPLAY_NAMES[t]) return AUTHOR_DISPLAY_NAMES[t];
+  if (t === 'bridge') return 'Bridge';
+
+  const p = norm(provider);
+  if (p && EXTRA_AUTHOR_DISPLAYS[p]) return EXTRA_AUTHOR_DISPLAYS[p];
+  if (p && !['auto', 'llm-mesh', 'router', 'unknown'].includes(p)) {
+    return String(provider).trim();
+  }
+  return null;
+}
+
+export function sanitizeTelegramText(text, { authorDisplay = null } = {}) {
+  let out = stripInternalTelegramTags(text);
+  out = out
+    .split('\n')
+    .filter((line) => !RAW_JOB_META_LINE.test(line))
+    .join('\n')
+    .replace(RAW_JOB_META_INLINE, '');
+  // Strip any leading [Bridge] tag if another truthful author is set,
+  // and strip any foreign/spoofed known-agent tags.
+  if (authorDisplay && authorDisplay !== 'Bridge') {
+    out = out.replace(/^\s*\[Bridge\]\s*[:\-]?\s*/i, '');
+  }
+  out = stripForeignAuthorTags(out, authorDisplay);
+  if (authorDisplay === 'Bridge') {
+    out = out.replace(/^(?:\s*\[Bridge\]\s*)+/i, '[Bridge] ');
+  }
+  return collapseDegenerateRepetition(out).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function applyRtlDirectionMarks(html) {
+  let inPre = false;
+  return String(html ?? '')
+    .split('\n')
+    .map((line) => {
+      if (line.includes('<pre>')) inPre = true;
+      const wasInPre = inPre;
+      if (line.includes('</pre>')) inPre = false;
+      if (wasInPre) return line;
+      const plain = line.replace(/<[^>]+>/g, '').trim();
+      if (!plain) return line;
+      // Add \u200F if line starts with Arabic (ignoring bullets/digits/tags)
+      // and does not already carry \u200F.
+      if (!line.startsWith('\u200F') && /^[\s•\d.)\-:*]*[\u0600-\u06FF]/.test(plain)) {
+        return `\u200F${line}`;
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+export function renderTelegramReply(text, {
+  author = null,
+  targetAgent = null,
+  provider = null,
+  maxChars = 3500,
+  maxChunks = 6,
+  repeatAuthorOnChunks = true,
+} = {}) {
+  const authorDisplay = resolveTruthfulAuthorDisplay({ author, targetAgent, provider });
+  let clean = sanitizeTelegramText(text, { authorDisplay }) || '(no text output)';
+  if (authorDisplay) {
+    const tag = `[${authorDisplay}]`;
+    if (clean.startsWith(`${tag} `)) {
+      clean = `${tag}\n${clean.slice(tag.length + 1).trimStart()}`;
+    } else if (clean !== tag && !clean.startsWith(`${tag}\n`)) {
+      clean = `${tag}\n${clean}`;
+    }
+  }
+
+  const html = applyRtlDirectionMarks(markdownToTelegramHtml(clean));
+  const rawChunks = splitTelegramHtml(html, maxChars, maxChunks);
+  const tagHtml = authorDisplay ? `<b>[${authorDisplay}]</b>` : null;
+  const tagPlain = authorDisplay ? `[${authorDisplay}]` : null;
+
+  const htmlChunks = rawChunks.map((chunk, index) => {
+    if (!repeatAuthorOnChunks || index === 0 || !tagPlain) return chunk;
+    if (chunk.startsWith(tagPlain) || chunk.startsWith(tagHtml)) return chunk;
+    const prefix = `${tagPlain}\n`;
+    if (prefix.length + chunk.length <= maxChars) return `${prefix}${chunk}`;
+    return chunk;
+  });
+
+  const plainChunks = htmlChunks.map((chunk) => telegramHtmlToPlain(chunk));
+  return {
+    author: authorDisplay,
+    html,
+    htmlChunks,
+    plainChunks,
+  };
+}
+
+export function formatTelegramErrorReply({
+  blocker,
+  nextStep = null,
+  author = 'bridge',
+  arabic = false,
+} = {}) {
+  const authorDisplay = resolveTruthfulAuthorDisplay({ author }) || 'Bridge';
+  const cleanBlocker = sanitizeTelegramText(String(blocker || (arabic ? 'حدث خطأ غير متوقع' : 'Unexpected error')), { authorDisplay })
+    .replace(/\bat\s+\S+:\d+:\d+/g, '') // strip any stack location
+    .trim();
+  const body = nextStep
+    ? (arabic ? `${cleanBlocker}\nالخطوة التالية: ${nextStep}` : `${cleanBlocker}\nNext step: ${nextStep}`)
+    : cleanBlocker;
+  return `[${authorDisplay}]\n${body}`;
+}

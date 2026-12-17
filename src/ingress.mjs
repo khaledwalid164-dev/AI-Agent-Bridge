@@ -18,6 +18,8 @@ import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './tel
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { resolveTelegramCommandPlane } from './telegram-command-plane.mjs';
+import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, formatDualPartialGateNotice } from './telegram-routing.mjs';
+import { resolveTelegramMessageLanguage } from './telegram-context.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
 import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
@@ -1045,7 +1047,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdPreferences = /^\/preferences(?:\s|$)/i.test(text);
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
   const cmdMute = /^\/mute(?:\s|$)/i.test(text);
-  const arabicUser = isArabicTelegramUser(message.from ?? {}, `${displayName} ${text}`);
+  const arabicUser = resolveTelegramMessageLanguage(text, message.from ?? {}, displayName) === 'ar';
   if (startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')))) {
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
     await doState.upsertClientProfile?.({
@@ -1161,12 +1163,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     if (dualCommand) {
       const participants = dualCommand.mode === 'dual' ? (consensusParticipants(env).length ? consensusParticipants(env) : [...CONSENSUS_MODES.dual]) : [...CONSENSUS_MODES[dualCommand.mode]];
       if (!isConsensusModeEnabled(dualCommand.mode, env)) {
-        const gateHint = dualCommand.mode === 'quad'
-          ? 'DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1, INSTINCT_ENABLED=1, DOT_CONSENSUS_ENABLED=1, DOT_ENABLED=1, CHATGPT_CONSENSUS_ENABLED=1 and CHATGPT_ENABLED=1'
-          : dualCommand.mode === 'trio'
-            ? 'DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1, INSTINCT_ENABLED=1, DOT_CONSENSUS_ENABLED=1 and DOT_ENABLED=1'
-            : 'DUAL_CONSENSUS_ENABLED=1 with MUSE_ENABLED=1 and INSTINCT_ENABLED=1';
-        await sendTelegramReply(env, chatId, `${dualCommand.mode} consensus (${participants.map(consensusDisplayName).join('+')}) is not enabled yet — operator must deploy and set ${gateHint} (only after each participant proves it completes handoffs as itself). No task was dispatched, it was not silently reduced to fewer participants, and no other model will answer in their place.`, message.message_thread_id);
+        await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }), message.message_thread_id);
         return;
       }
       if (!dualCommand.task && media.type === 'text') {
@@ -1192,8 +1189,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     const targets = bothCommand ? [...BOTH_AGENTS] : [agentCommand.agent];
     const agentTask = bothCommand ? bothCommand.task : agentCommand.task;
     if (!bothCommand && !isTelegramAgentEnabled(targets[0], env)) {
-      const entry = TELEGRAM_AGENTS[targets[0]];
-      await sendTelegramReply(env, chatId, `${entry.displayName} is not enabled yet — operator must deploy and set ${entry.enableEnv}=1. No task was dispatched and no other model will answer in its place.`, message.message_thread_id);
+      await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ target: targets[0], env, arabic: arabicUser }), message.message_thread_id);
       return;
     }
     if (!agentTask && media.type === 'text') {
@@ -1220,7 +1216,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     for (const agent of targets) {
       const entry = TELEGRAM_AGENTS[agent];
       if (!isTelegramAgentEnabled(agent, env)) {
-        ackLines.push(`${entry.displayName} is not enabled yet (${entry.enableEnv} must be exact 1 after deploy) — no task was dispatched for ${entry.displayName} and no other model will answer in its place.`);
+        ackLines.push(formatDualPartialGateNotice({ target: agent, env, arabic: arabicUser }));
         continue;
       }
       const jobKey = bothCommand ? `${eventId}:${agent}` : eventId;
@@ -1256,6 +1252,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     typingHeartbeat?.stop();
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
     await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
+    return;
+  }
+  const routingIntent = isOwner && media.type === 'text' ? classifyDeterministicRoutingIntent(text, { expectedBotUsername: env.TELEGRAM_BOT_USERNAME }) : null;
+  if (routingIntent) {
+    typingHeartbeat?.stop();
+    const doStatus = routingIntent.kind === 'status' && typeof doState.status === 'function' ? await Promise.resolve().then(() => doState.status()).catch(() => null) : null;
+    const reply = routingIntent.kind === 'enable_status' ? resolveTelegramCommandPlane('/enable status', { env, isOwner, arabic: arabicUser }).text : buildTelegramFastPathReply('status', { env, arabic: arabicUser, doStatus });
+    await sendTelegramReply(env, chatId, reply, message.message_thread_id);
     return;
   }
 
