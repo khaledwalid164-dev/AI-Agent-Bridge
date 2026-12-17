@@ -232,18 +232,24 @@ export function createQuotaMeter({ now = () => Date.now() } = {}) {
       return scopeContext.run(clean, fn);
     },
 
-    // Wrap instance methods so their SQL is attributed by name without
-    // editing method bodies (return paths stay untouched).
+    // Wrap prototype methods so workerd DO RPC still sees class-level
+    // methods while each instance routes SQL through this._quotaMeter.
     wrapMethods(instance, names) {
       for (const name of names) {
-        const original = instance[name];
+        let owner = Object.getPrototypeOf(instance);
+        while (owner && owner !== Object.prototype && !Object.prototype.hasOwnProperty.call(owner, name)) {
+          owner = Object.getPrototypeOf(owner);
+        }
+        const target = owner && owner !== Object.prototype ? owner : instance;
+        const original = target[name];
         if (typeof original !== 'function' || original.__quotaScoped) continue;
-        const meter = api;
+        const fallbackMeter = api;
         const scoped = function quotaScoped(...args) {
+          const meter = this?._quotaMeter ?? fallbackMeter;
           return meter.withScope(name, () => original.apply(this, args));
         };
         scoped.__quotaScoped = true;
-        try { instance[name] = scoped; } catch { /* frozen instance: labels still apply */ }
+        try { target[name] = scoped; } catch { /* frozen target: labels still apply */ }
       }
     },
 
