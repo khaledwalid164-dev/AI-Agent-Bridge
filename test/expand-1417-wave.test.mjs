@@ -85,7 +85,7 @@ test('1417 trigger parity: new shapes rejected, history/discussion accepted', as
   // current failure beside history still rejects at SQL layer
   assert.throws(() => succeed('{"status":"failed","history":[{"status":"passed"}]}'), /FALSE_SUCCESS_REJECTED/);
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
+  assert.match(worker, /TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
 });
 
 test('1417 expectedAgent wiring: router/shim/cloud reject mis-signed output', async () => {

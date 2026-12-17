@@ -30,7 +30,7 @@ test('0051 trigger parity: new shapes rejected, discussion accepted', async () =
   succeed('{"success":true}');
   assert.equal(db.prepare("SELECT status FROM jobs WHERE id='j1'").get().status, 'succeeded');
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
+  assert.match(worker, /TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
 });
 test('0051 ratchet held: classifier/worker/ingress/normalize caps unchanged', async () => {
   const lines = async (rel) => (await readFile(new URL(rel, import.meta.url), 'utf8')).split('\n').length - 1;

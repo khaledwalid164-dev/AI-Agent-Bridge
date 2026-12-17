@@ -36,7 +36,8 @@ import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubjec
 import { AUDIT_CHAIN_GENESIS, AUDIT_CHECKPOINTS_DDL, auditEntryHash, checkpointAuditPrune, deriveBridgeHealth, latestAuditCheckpoint, listAuditCheckpoints, verifyAuditChain, verifyAuditCheckpoints } from './resilience.mjs';
 import { CONSENSUS_AGENTS, CONSENSUS_DEADLINE_MS, consensusDeadlineExpired, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
-import { FALSE_SUCCESS_TRIGGER_COUNT, FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_STATEMENTS } from './false-success-trigger.mjs';
+import { FALSE_SUCCESS_TRIGGER_COUNT, FALSE_SUCCESS_TRIGGER_MARKER } from './false-success-trigger.mjs';
+import { ensureFalseSuccessTriggers, installFalseSuccessTriggers } from './trigger-schema.mjs';
 import { CROSS_CHANNELS, ONBOARDING_STAGES, PREFERENCE_FIELDS, PROTOTYPE_POISON_KEYS, appendAttemptSummary, clampInt, contentFingerprint, maskPhone, randomLeaseToken, safeJsonParse, sha256Hex } from './worker-helpers.mjs';
 import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEnabled, meshAttributionLabel, meshConsensusStatus, meshContentHash, meshDedupKey, meshDigest, meshParticipants, planMeshRouting, verifyMeshEnvelope } from './mesh-consensus.mjs';
 export { contentFingerprint };
@@ -67,9 +68,9 @@ export const MIGRATION_ORDER = [
 ];
 const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
-// Bump when constructor DDL below changes; warm reconstructions then
-// skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
-const CTOR_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'; // bumped for workerd expr-depth + 50B LIKE/GLOB triggers
+// Dual stamps: see trigger-schema.mjs rollback contract.
+const LEGACY_CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps';
+const TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers';
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -498,8 +499,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const streamEpoch = crypto.randomUUID();
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
     this.getStreamEpoch = () => this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch;
-    const ctorStamp = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'ctor_schema_stamp').toArray()[0]?.value;
-    if (ctorStamp !== CTOR_SCHEMA_STAMP) {
+    const stamps = Object.fromEntries(this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('ctor_schema_stamp', 'trigger_schema_stamp')").toArray().map(r => [r.key, r.value]));
+    if (stamps.ctor_schema_stamp !== LEGACY_CTOR_SCHEMA_STAMP || stamps.trigger_schema_stamp !== TRIGGER_SCHEMA_STAMP) {
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
     if (!hasTelegramColumn('display_name')) this.ctx.storage.sql.exec('ALTER TABLE telegram_users ADD COLUMN display_name TEXT');
@@ -576,16 +577,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
       this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
     }
-    const tr = this.ctx.storage.sql.exec(
-      "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
-    ).toArray();
+    const tr = this.ctx.storage.sql.exec("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'").toArray().filter(r => /^trg_no_false_success_update(?:_\d+)?$/.test(r.name));
     const triggerSql = tr.find(r => r.name === 'trg_no_false_success_update')?.sql || '';
-    if (ctorStamp !== CTOR_SCHEMA_STAMP || !triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) {
-      for (const r of tr) {
-        if (/^trg_no_false_success_update(?:_\d+)?$/.test(r.name)) this.ctx.storage.sql.exec(`DROP TRIGGER IF EXISTS ${r.name}`);
-      }
-      for (const stmt of FALSE_SUCCESS_TRIGGER_STATEMENTS) this.ctx.storage.sql.exec(stmt);
-    }
+    if (stamps.trigger_schema_stamp !== TRIGGER_SCHEMA_STAMP || !triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) installFalseSuccessTriggers(this.ctx.storage, tr.map(r => r.name));
     // EXPLAIN audit (ExecB): claimNextJob's OR-status select was a
     // full jobs SCAN + temp B-tree on every daemon poll. The wider
     // (status, updated_at, idempotency_key) index serves claim order
@@ -621,13 +615,13 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (!profileCols.some(c => c.name === 'digest_next_attempt_at')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_next_attempt_at INTEGER');
     if (!profileCols.some(c => c.name === 'digest_failures')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_failures INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS client_profiles_digest ON client_profiles (digest_enabled, last_digest_at, digest_next_attempt_at)');
-    this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'ctor_schema_stamp', CTOR_SCHEMA_STAMP);
-    } // end ctor DDL stamp gate
+    this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?), (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'ctor_schema_stamp', LEGACY_CTOR_SCHEMA_STAMP, 'trigger_schema_stamp', TRIGGER_SCHEMA_STAMP);
+    } else stamps.legacyIndex = ensureFalseSuccessTriggers(this.ctx.storage).legacyIndex;
     // Runtime reconciles stay outside the stamp gate (cheap, idempotent):
     // audit_total_ever floor vs MAX(seq), legacy index drop.
     this.ctx.storage.sql.exec(`INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
       UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever' AND value < COALESCE((SELECT MAX(seq) FROM audit_events), 0);`);
-    if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
+    if (stamps.legacyIndex ?? this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
       this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
     }
     // DOT-3 named scopes: attribute SQL by entry point without

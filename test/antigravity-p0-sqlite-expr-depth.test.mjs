@@ -165,6 +165,7 @@ test('P0 trigger parity: all depth-partitioned triggers reject false-success sha
       '{"status":"failed"}',
       'Compilation failed.',
       'tests: 5, assertions: 12, failures: 1',
+      'tests: five, assertions: many, failures: 1', // fail-closed GLOB broadening (50B limit), not split/AND
     ]) {
       assert.throws(() => succeedRaw(bad, 0), /FALSE_SUCCESS_REJECTED/, `missed shape: ${bad}`);
     }
@@ -188,11 +189,15 @@ test('P0 migration: persisted ctor-schema-v16-tg-gaps DO upgrades cleanly to v17
       rig1.db.exec(`DROP TRIGGER IF EXISTS trg_no_false_success_update_${i}`);
     }
     rig1.db.prepare("INSERT OR REPLACE INTO bridge_meta(key, value) VALUES ('ctor_schema_stamp', 'ctor-schema-v16-tg-gaps')").run();
+    rig1.db.prepare("DELETE FROM bridge_meta WHERE key='trigger_schema_stamp'").run();
 
     const rig2 = makeRig(rig1.db);
     new BridgeState(rig2.ctx, rig2.env);
-    const stamp = rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value;
-    assert.equal(stamp, 'ctor-schema-v17-workerd-triggers');
+    // Dual stamps: legacy ctor value retained for pre-#191 rollback builds
+    // (they skip their ctor gate only on it and keep partitioned triggers);
+    // trigger stamp proves the v17 partitioned set.
+    assert.equal(rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value, 'ctor-schema-v16-tg-gaps');
+    assert.equal(rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='trigger_schema_stamp'").get()?.value, 'ctor-schema-v17-workerd-triggers');
     const triggers = rig1.db.prepare(
       "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
     ).all();
@@ -228,14 +233,13 @@ test('P0 migration: intact legacy v16 triggers with preserved marker are uncondi
       );
     }
     rig1.db.prepare("INSERT OR REPLACE INTO bridge_meta(key, value) VALUES ('ctor_schema_stamp', 'ctor-schema-v16-tg-gaps')").run();
+    rig1.db.prepare("DELETE FROM bridge_meta WHERE key='trigger_schema_stamp'").run();
 
     // Stamp upgrade from v16 -> v17 must unconditionally drop intact legacy triggers and install all 72 v17 definitions
     const rig2 = makeRig(rig1.db);
     new BridgeState(rig2.ctx, rig2.env);
-    assert.equal(
-      rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value,
-      'ctor-schema-v17-workerd-triggers',
-    );
+    assert.equal(rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value, 'ctor-schema-v16-tg-gaps');
+    assert.equal(rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='trigger_schema_stamp'").get()?.value, 'ctor-schema-v17-workerd-triggers');
 
     const installed = rig1.db.prepare(
       "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
@@ -269,4 +273,56 @@ test('P0 migration: intact legacy v16 triggers with preserved marker are uncondi
   } finally {
     rig1.db.close();
   }
+});
+
+test('P0 rollback: migrated DB keeps legacy ctor stamp so pre-#191 builds skip their gate', () => {
+  const rig1 = makeRig();
+  try {
+    new BridgeState(rig1.ctx, rig1.env);
+    // Pre-#191 constructor enters its DDL gate iff ctor_schema_stamp is not
+    // the legacy v16 value, then bricks recreating wide triggers. The
+    // migrated DB must therefore present exactly that value, with the v17
+    // proof in trigger_schema_stamp and all partitioned triggers present.
+    assert.equal(rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value, 'ctor-schema-v16-tg-gaps');
+    assert.equal(rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='trigger_schema_stamp'").get()?.value, 'ctor-schema-v17-workerd-triggers');
+    assert.equal(rig1.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'").get().n, FALSE_SUCCESS_TRIGGER_COUNT);
+    const rig2 = makeRig(rig1.db);
+    new BridgeState(rig2.ctx, rig2.env);
+    assert.equal(rig2.getDdlWrites(), 0, 'roll-forward warm reconstruction must skip all DDL');
+  } finally { rig1.db.close(); }
+});
+
+test('P0 stamped repair: missing trigger reinstalled atomically; foreign trigger causes no loop', () => {
+  const rig1 = makeRig();
+  try {
+    new BridgeState(rig1.ctx, rig1.env);
+    rig1.db.exec('DROP TRIGGER trg_no_false_success_update_72');
+    rig1.db.exec("CREATE TRIGGER trg_no_false_success_update_evil BEFORE UPDATE OF status ON jobs WHEN NEW.status='succeeded' AND 1=0 BEGIN SELECT RAISE(ABORT,'x'); END;");
+    const rig2 = makeRig(rig1.db);
+    new BridgeState(rig2.ctx, rig2.env);
+    const names = rig1.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'").all().map(r => r.name);
+    assert.equal(names.filter(n => /^trg_no_false_success_update(_\d+)?$/.test(n)).length, FALSE_SUCCESS_TRIGGER_COUNT);
+    const rig3 = makeRig(rig1.db);
+    new BridgeState(rig3.ctx, rig3.env);
+    assert.equal(rig3.getDdlWrites(), 0, 'foreign evil trigger must not cause reinstall loop');
+  } finally { rig1.db.close(); }
+});
+
+test('P0 atomic swap: injected CREATE failure rolls back to previous trigger set', async () => {
+  const { installFalseSuccessTriggers } = await import('../src/trigger-schema.mjs');
+  const rig = makeRig();
+  try {
+    new BridgeState(rig.ctx, rig.env);
+    const names = rig.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger'").all().map(r => r.name);
+    const failing = {
+      transactionSync: rig.ctx.storage.transactionSync,
+      sql: { exec(q, ...p) {
+        if (String(q).includes('CREATE TRIGGER trg_no_false_success_update_10')) throw new Error('injected CREATE failure');
+        return rig.ctx.storage.sql.exec(q, ...p);
+      } },
+    };
+    assert.throws(() => installFalseSuccessTriggers(failing, names), /injected CREATE failure/);
+    assert.equal(rig.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'").get().n, FALSE_SUCCESS_TRIGGER_COUNT);
+    assert.ok(rig.db.prepare("SELECT sql FROM sqlite_master WHERE name='trg_no_false_success_update'").get()?.sql?.includes(FALSE_SUCCESS_TRIGGER_MARKER));
+  } finally { rig.db.close(); }
 });
