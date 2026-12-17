@@ -212,7 +212,7 @@ export function verifyCompletionNoSubstitution({ jobRow = null, result = null, b
   const replyTarget = result?.reply_target ?? jobRow?.reply_target ?? '';
   const source = result?.source ?? jobRow?.source ?? (/^telegram:/i.test(String(replyTarget)) ? 'telegram' : null);
   const fallback = result?.fallback ?? jobRow?.fallback ?? null;
-  if (source !== 'telegram' && fallback !== false && !NO_SUBSTITUTE_AGENT_TARGETS.includes(normalizeRoutingIdentity(target))) {
+  if (source !== 'telegram' && fallback !== false) {
     return { ok: true };
   }
   return enforceNoSubstitution({ target, provider: body?.provider, fallback, source });
