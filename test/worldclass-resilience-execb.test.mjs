@@ -249,21 +249,24 @@ test('cascade: all providers cooling still admits one half-open probe that can s
   assert.deepEqual(calls, ['api.z.ai'], 'bulkhead: cooled peers are not stampeded');
 });
 
-test('cascade: circuit-open error is honest when the probe cannot run', async () => {
-  await assert.rejects(
-    executeLlmMeshCascade({
-      task: 'Say hello briefly',
-      preferredProviders: ['groq', 'zai'],
-      // Probe (earliest expiry = zai) has no key; groq is keyed but cooled.
-      env: { GROQ_API_KEY: 'test-groq' },
-      healthMap: {
-        groq: { cooldown_until: Date.now() + 90_000 },
-        zai: { cooldown_until: Date.now() + 10_000 },
-      },
-      fetchImpl: async () => { throw new Error('must not fetch'); },
-    }),
-    /cooling down \(circuit open\): groq/,
-  );
+test('cascade: unconfigured cooled provider does not steal half-open probe from configured provider', async () => {
+  const calls = [];
+  const result = await executeLlmMeshCascade({
+    task: 'Say hello briefly',
+    preferredProviders: ['groq', 'zai'],
+    // zai has earlier cooldown expiry but no key; groq is keyed and gets the probe.
+    env: { GROQ_API_KEY: 'test-groq' },
+    healthMap: {
+      groq: { cooldown_until: Date.now() + 90_000 },
+      zai: { cooldown_until: Date.now() + 10_000 },
+    },
+    fetchImpl: async url => {
+      calls.push(new URL(url).hostname);
+      return Response.json({ choices: [{ message: { content: 'hello' } }] });
+    },
+  });
+  assert.equal(result.provider, 'groq');
+  assert.deepEqual(calls, ['api.groq.com']);
 });
 
 test('cascade: repeated failure escalates cooldown from the health streak', async () => {

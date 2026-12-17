@@ -3447,12 +3447,6 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         key,
       ).toArray()[0];
       if (!row || ['succeeded', 'dead_letter', 'blocked'].includes(row.status)) return null; // N146: cannot fail terminal/blocked jobs
-      // Track-C round2: a job already in retry_wait has consumed this
-      // attempt's failure; a duplicate failJob (same lease holder
-      // retrying the call) must not burn another attempt toward
-      // dead_letter. Next claim moves it to running, where failing
-      // counts again.
-      if (row.status === 'retry_wait') return { updated: false, already_failed: true, attempts: row.attempts, status: row.status };
       const fenced = this._checkLeaseGenerationFence(row, options?.lease_generation ?? options?.leaseGeneration);
       if (fenced) return fenced;
       // Strict-fence running jobs: lease_token is mandatory, not
@@ -3465,6 +3459,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (options?.lease_token !== undefined && options?.lease_token !== null && Number(options.lease_token) !== Number(row.lease_token)) {
         return { updated: false, stale_lease: true } // N135;
       }
+      // Track-C round2: a job already in retry_wait has consumed this
+      // attempt's failure; a duplicate failJob (same lease holder
+      // retrying the call) must not burn another attempt toward
+      // dead_letter. Next claim moves it to running, where failing
+      // counts again.
+      if (row.status === 'retry_wait') return { updated: false, already_failed: true, attempts: row.attempts, status: row.status };
       // F9: claim already incremented attempts for a running job;
       // only an unclaimed queued/retry_wait fail counts a new attempt.
       const attempts = row.status === 'running' ? row.attempts : row.attempts + 1;
