@@ -1,7 +1,9 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
-import { formatTelegramChunks, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-format.mjs';
+import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
-export { formatTelegramChunks, markdownToTelegramHtml, stripInternalTelegramTags } from './telegram-format.mjs';
+import { enforceNoSubstitution } from './telegram-routing.mjs';
+import { consensusAllowedAuthorTags, consensusLaneParticipants } from './dual-consensus.mjs';
+export { formatTelegramChunks, markdownToTelegramHtml, renderTelegramReply, stripInternalTelegramTags } from './telegram-renderer.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
 const TELEGRAM_RETRY_BUDGET_MS = 5000;
@@ -163,7 +165,7 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
       markup = replyMarkup.reply_markup ?? null;
       mode = replyMarkup.parse_mode ?? parseMode;
     }
-    const chunks = mode ? splitTelegramReply(text) : formatTelegramChunks(text);
+    const chunks = mode ? splitTelegramReply(sanitizeTelegramText(text)) : renderTelegramReply(text).htmlChunks;
     if (!mode) mode = 'HTML';
     const sent_message_ids = [];
     for (let index = 0; index < chunks.length; index += 1) {
@@ -319,7 +321,7 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
 // (target_agent), never from caller body. body.author is ignored:
 // a completion caller must not impersonate another agent (P0).
 const TRUSTED_AUTHOR_DISPLAY = { muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT', gemini: 'Gemini', 'gemini-api': 'Gemini', antigravity: 'Antigravity', 'antigravity-cloud': 'Antigravity', 'workers-ai': 'Workers-AI', 'llm-mesh': 'LLM Mesh', codex: 'Codex' };
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null, trustedAuthorAgent = null }) {
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null, trustedAuthorAgent = null, fallback = null, source = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
   if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook|gmail):/i.test(replyTarget)) {
@@ -407,30 +409,47 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   const trimmedTarget = typeof replyTarget === 'string' ? replyTarget.trim() : '';
   if (/^telegram:/i.test(trimmedTarget)) {
     if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
+    const effectiveFallback = fallback ?? body?.fallback ?? null;
+    const effectiveTarget = trustedAuthorAgent ?? body?.target_agent ?? null;
+    if (ok && effectiveTarget && (effectiveFallback === false || source === 'telegram')) {
+      const subCheck = enforceNoSubstitution({ target: effectiveTarget, provider, fallback: effectiveFallback, source: source ?? 'telegram' });
+      if (!subCheck.ok) {
+        return { delivered: false, channel: 'telegram', error: subCheck.reason, substitution_forbidden: true };
+      }
+    }
     const [, chatId, messagePart, threadPart] = trimmedTarget.match(/^telegram:(-?\d+)(?::(\d+))?(?::(\d+))?$/i) ?? [];
     const messageId = messagePart || null;
     const threadId = threadPart || null;
     if (!chatId || !/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
+      const consensusLane = consensusLaneParticipants(trustedAuthorAgent) ? trustedAuthorAgent
+        : (!trustedAuthorAgent && consensusLaneParticipants(provider)) ? provider : null;
+      const consensusTags = consensusLane ? consensusAllowedAuthorTags(consensusLaneParticipants(provider) ? provider : consensusLane) : null;
       if (ok && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
         // Caption is provider text: strip internal tags/reasoning and
         // lead with the trusted author tag (never body.author).
-        const authorName = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
+        const authorName = consensusTags ?? TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
         const cleanCaption = stripForeignAuthorTags(stripInternalTelegramTags(body.media_reply.caption ?? resultSummary ?? ''), authorName);
-        const caption = (authorName && !new RegExp(`^\\[${authorName}\\]`, 'i').test(cleanCaption)
-          ? `[${authorName}] ${cleanCaption}` : cleanCaption).slice(0, 900);
+        const hasLead = Array.isArray(authorName)
+          ? authorName.some(t => new RegExp(`^\\[${t}\\]`, 'i').test(cleanCaption))
+          : (authorName && new RegExp(`^\\[${authorName}\\]`, 'i').test(cleanCaption));
+        const leadTag = Array.isArray(authorName) ? 'Consensus' : authorName;
+        const caption = (leadTag && !hasLead ? `[${leadTag}] ${cleanCaption}` : cleanCaption).slice(0, 900);
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, caption);
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
-      const authorDisplay = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null; // P0: body.author never trusted
-      const strippedSummary = stripForeignAuthorTags(stripInternalTelegramTags(safeSummary), authorDisplay);
+      const authorDisplay = consensusLane ? 'Consensus' : (TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null)); // P0: body.author never trusted
+      const strippedSummary = sanitizeTelegramText(safeSummary, { authorDisplay, trustedAuthors: consensusTags });
+      const hasPlainLead = consensusTags
+        ? consensusTags.some(t => strippedSummary === `[${t}]` || strippedSummary.startsWith(`[${t}] `) || strippedSummary.startsWith(`[${t}]\n`))
+        : (authorDisplay && strippedSummary.startsWith(`[${authorDisplay}]`));
       const chunks = explicitParseMode && explicitParseMode !== 'HTML'
-        ? splitTelegramReply(authorDisplay && !strippedSummary.startsWith(`[${authorDisplay}]`)
+        ? splitTelegramReply(authorDisplay && !hasPlainLead
           ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
-        : formatTelegramChunks(safeSummary, { author: authorDisplay });
+        : renderTelegramReply(safeSummary, { author: consensusLane ? 'Consensus' : authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;

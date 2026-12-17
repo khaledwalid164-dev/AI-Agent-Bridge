@@ -129,6 +129,31 @@ export function parseConsensusCommand(text, expectedBotUsername) {
   return { mode: word === 'both' ? 'dual' : word, word, task: String(m[3] ?? '').trim() };
 }
 
+// Resolve effective participant roster and honest notice for a parsed
+// consensus command:
+// - `/both`: fixed 2-participant ['muse', 'instinct'] consensus; emits an
+//   explicit notice if env trio/quad consensus gates are also enabled.
+// - `/dual`: generic env-rostered consensus alias; uses
+//   consensusParticipants(env) when dual consensus is enabled so env
+//   overrides (DOT_CONSENSUS_ENABLED / CHATGPT_CONSENSUS_ENABLED) are
+//   never silently dropped.
+// - `/trio` / `/quad`: fixed 3 / 4 participants; `/trio` emits an explicit
+//   notice if quad consensus gates are also enabled.
+export function resolveConsensusCommandRoster(dualCommand, env) {
+  const mode = dualCommand?.mode;
+  const word = dualCommand?.word ?? mode;
+  const fixed = [...(CONSENSUS_MODES[mode] ?? DUAL_CONSENSUS_AGENTS)];
+  const envRoster = consensusParticipants(env);
+  if (word === 'dual') {
+    return { participants: envRoster.length >= 2 ? envRoster : fixed, note: '' };
+  }
+  const hasExtra = envRoster.some(agent => !fixed.includes(agent));
+  const note = hasExtra && (word === 'both' || word === 'trio')
+    ? `Note: /${word} fixes participants to [${fixed.join(', ')}] even though ${word === 'both' ? 'trio/quad' : 'quad'} consensus gates are enabled; use ${word === 'both' ? '/trio or /quad' : '/quad'} for expanded rosters.`
+    : '';
+  return { participants: fixed, note };
+}
+
 export function parseDualConsensusCommand(text, expectedBotUsername) {
   const parsed = parseConsensusCommand(text, expectedBotUsername);
   return parsed && parsed.mode === 'dual' ? { task: parsed.task } : null;
@@ -154,6 +179,40 @@ const ANSWER_CONTRACT = [
 
 export function consensusDisplayName(agent) {
   return CONSENSUS_DISPLAY_NAMES[agent] ?? String(agent ?? '');
+}
+
+export function consensusLaneParticipants(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === 'consensus') return [...CONSENSUS_AGENTS];
+  const parts = raw.split('+').map(s => s.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const unique = [...new Set(parts)];
+  return unique.length === parts.length && unique.every(p => CONSENSUS_AGENTS.includes(p)) ? unique : null;
+}
+
+export function consensusAllowedAuthorTags(value) {
+  const parts = consensusLaneParticipants(value);
+  return parts ? [...parts.map(a => CONSENSUS_DISPLAY_NAMES[a]), 'Consensus'] : null;
+}
+
+export function extractRound1DispatchContext(payloads = [], replyTarget = null) {
+  const ctx = {};
+  for (const p of payloads) {
+    if (!p || typeof p !== 'object') continue;
+    if (ctx.chat_id == null && p.chat_id != null) ctx.chat_id = p.chat_id;
+    if (ctx.user_id == null && p.user_id != null) ctx.user_id = p.user_id;
+    if (ctx.message_id == null && p.message_id != null) ctx.message_id = p.message_id;
+    if (!ctx.media && p.media && typeof p.media === 'object') ctx.media = p.media;
+  }
+  if ((ctx.chat_id == null || ctx.message_id == null) && typeof replyTarget === 'string') {
+    const m = replyTarget.match(/^telegram:(-?\d+)(?::(\d+))?/i);
+    if (m) {
+      if (ctx.chat_id == null) ctx.chat_id = m[1];
+      if (ctx.message_id == null && m[2]) ctx.message_id = Number(m[2]);
+    }
+  }
+  return ctx;
 }
 
 export function buildConsensusTask({ agent, question, round = 1, peerAnswer = null, peerAnswers = null, ownAnswer = null, participants = DUAL_CONSENSUS_AGENTS }) {
@@ -192,7 +251,8 @@ export function parseConsensusVote(output) {
   try {
     const parsed = JSON.parse(unfenced);
     if (parsed && typeof parsed === 'object' && typeof parsed.answer === 'string' && parsed.answer.trim()) {
-      const confidence = Number(parsed.confidence);
+      const rawConf = parsed.confidence;
+      const confidence = (typeof rawConf === 'number' || (typeof rawConf === 'string' && rawConf.trim() !== '')) ? Number(rawConf) : NaN;
       return {
         ok: true, structured: true,
         answer: parsed.answer.trim().slice(0, 8000),
@@ -380,7 +440,8 @@ export function evaluateConsensus(aVote, bVote) {
   const bothStructured = aVote.structured && bVote.structured;
   const bar = bothStructured ? CONSENSUS_AGREEMENT_THRESHOLD : 0.8;
   if (similarity < bar) return { agreed: false, reason: 'low_similarity', similarity };
-  const confidences = [aVote.confidence, bVote.confidence].filter(c => c != null);
+  const effConf = v => (Number.isFinite(v?.confidence) ? v.confidence : (v?.structured ? 0 : null));
+  const confidences = [effConf(aVote), effConf(bVote)].filter(c => c != null);
   if (confidences.length && Math.min(...confidences) < 0.4) {
     return { agreed: false, reason: 'low_confidence', similarity };
   }

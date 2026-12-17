@@ -15,8 +15,9 @@ export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [
   'Answer in the user language (Egyptian Arabic if Arabic), direct and specific, no generic filler.',
 ].join(' ');
 
-const INTERNAL_TAG = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*)\]\s*/i;
-const INTERNAL_LINE = /^\s*\[(?:Bridge(?:\s+(?:succeeded|failed|retry scheduled))?|Cloud fallback:[^\]]*|media_unreadable:[^\]]*|link_unreadable:[^\]]*|internal(?: reasoning)?|reasoning|chain[- ]of[- ]thought|thinking)\]\s*$/i;
+const TAG_CORE = 'Bridge\\s+(?:succeeded|failed|retry scheduled)|(?:Cloud fallback|media_unreadable|link_unreadable):[^\\]]*';
+const INTERNAL_TAG = new RegExp(`([ \\t]*)\\[(?:${TAG_CORE})\\]([ \\t]*)`, 'gi');
+const INTERNAL_LINE = new RegExp(`^\\s*\\[(?:${TAG_CORE}|internal(?: reasoning)?|reasoning|chain[- ]of[- ]thought|thinking)\\]\\s*$`, 'i');
 // Internal reasoning must never reach the user: tagged blocks anywhere,
 // plus a leading reasoning section (header line until a blank line or
 // an explicit answer marker). Bounded, deterministic, no provider call.
@@ -46,7 +47,7 @@ export function stripInternalTelegramTags(text) {
   let out = String(text ?? '').replace(/\r\n?/g, '\n');
   out = out.replace(REASONING_BLOCK, '\n').replace(REASONING_OPEN, '');
   out = out.split('\n').filter((line) => !INTERNAL_LINE.test(line)).join('\n');
-  for (let i = 0; i < 4 && INTERNAL_TAG.test(out); i += 1) out = out.replace(INTERNAL_TAG, '');
+  out = out.replace(INTERNAL_TAG, (m, a, b, i, s) => (i && s[i - 1] !== '\n' && s[i + m.length] && s[i + m.length] !== '\n' && a && b ? ' ' : ''));
   // Leading reasoning section: drop until blank line / answer marker.
   out = out.replace(/^\s*(?:internal reasoning|reasoning|chain[- ]of[- ]thought|thinking|analysis)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:|$)/i, '');
   out = out.replace(/^\s*(?:answer|final answer)\s*:\s*/i, '');

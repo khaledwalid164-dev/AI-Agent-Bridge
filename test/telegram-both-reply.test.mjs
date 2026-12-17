@@ -35,9 +35,11 @@ const { BridgeState } = await import('../src/worker.mjs');
 
 const WEBHOOK_SECRET = 'fixture-webhook-secret';
 function stubState() {
-  const dispatched = []; const audits = []; const seen = new Set();
+  const dispatched = []; const audits = []; const seen = new Set(); const sessions = [];
   return {
-    dispatched, audits,
+    dispatched, audits, sessions,
+    async createConsensusSession(s) { sessions.push(s); return { created: true, ...s }; },
+    async recordConsensusVote() { return { action: 'wait' }; },
     async recordTelegramUserActivity() {},
     async recordCrossChannelActivity() {},
     async upsertClientProfile() {},
@@ -87,68 +89,66 @@ test('parser: /both exact slash-only; /both2/@both/mid-text never match', () => 
   }
 });
 
-test('/both both enabled: two jobs, shared correlation, fallback:false, claims', async () => {
+test('/both both enabled: two fixed dual consensus jobs, fallback:false, never expands to trio/quad', async () => {
   const state = stubState();
-  const sent = await sendTelegram(state, { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' }, ownerMsg('/both compare options'), 42);
+  const sent = await sendTelegram(state, {
+    DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1',
+    DOT_CONSENSUS_ENABLED: '1', DOT_ENABLED: '1',
+    CHATGPT_CONSENSUS_ENABLED: '1', CHATGPT_ENABLED: '1',
+  }, ownerMsg('/both compare options'), 42);
   assert.equal(state.dispatched.length, 2);
   const [m, i] = state.dispatched;
-  assert.equal(m.key, 'tg-42:muse'); assert.equal(i.key, 'tg-42:instinct');
+  assert.equal(m.key, 'tg-42:dual:muse:r1'); assert.equal(i.key, 'tg-42:dual:instinct:r1');
   for (const [d, agent] of [[m, 'muse'], [i, 'instinct']]) {
     assert.equal(d.decision.target_agent, agent);
     assert.equal(d.decision.fallback, false);
-    assert.equal(d.decision.correlation_id, 'tg-42');
-    assert.equal(d.payload.correlation_id, 'tg-42');
-    assert.equal(d.payload.reply_target, 'telegram:12345:7');
-    assert.equal(d.decision.reply_target, 'telegram:12345:7');
-    assert.equal(d.payload.task, 'compare options');
+    assert.deepEqual(d.payload.consensus.participants, ['muse', 'instinct']);
     assert.equal(d.options.executionPlane, `${agent}-connector`);
-    assert.equal(d.payload.coordination.mode, 'both');
-    assert.equal(d.payload.coordination.dedup_key, `tg-42+${agent}`);
-    const claim = parseCoordinationClaim(d.payload.coordination.claim);
-    assert.deepEqual([claim.agent, claim.correlationId, claim.jobId, claim.mode], [agent, 'tg-42', `tg-42:${agent}`, 'both']);
   }
-  assert.match(sent.join('\n'), /Both reply \(correlation tg-42\)/);
-  assert.match(sent.join('\n'), /Queued for Muse \(job tg-42:muse\)/);
-  assert.match(sent.join('\n'), /Queued for Instinct \(job tg-42:instinct\)/);
+  assert.match(sent.join('\n'), /بالتوازي/);
+  assert.match(sent.join('\n'), /\(2: muse\+instinct\)/);
+  assert.match(sent.join('\n'), /Note: \/both fixes participants to \[muse, instinct\]/);
 });
 
-test('/both one disabled: enabled leg dispatched, disabled named, no substitute', async () => {
-  const state = stubState();
-  const sent = await sendTelegram(state, { MUSE_ENABLED: '1' }, ownerMsg('/both hello'), 43);
-  assert.equal(state.dispatched.length, 1);
-  assert.equal(state.dispatched[0].key, 'tg-43:muse');
-  assert.match(sent.join('\n'), /Instinct is not enabled yet \(INSTINCT_ENABLED must be exact 1/);
-  assert.match(sent.join('\n'), /no other model will answer in its place/);
-  assert.match(sent.join('\n'), /Queued for Muse/);
+test('/both gated off or partial: refuses naming DUAL_CONSENSUS_ENABLED, zero jobs, no single-leg bypass', async () => {
+  const partial = stubState();
+  const sentPartial = await sendTelegram(partial, { MUSE_ENABLED: '1' }, ownerMsg('/both hello'), 43);
+  assert.equal(partial.dispatched.length, 0);
+  assert.match(sentPartial.join('\n'), /DUAL_CONSENSUS_ENABLED=1/);
+  assert.match(sentPartial.join('\n'), /No task was dispatched/);
+
+  const bothOnNoConsensus = stubState();
+  const sentNoGate = await sendTelegram(bothOnNoConsensus, { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' }, ownerMsg('/both hello'), 48);
+  assert.equal(bothOnNoConsensus.dispatched.length, 0);
+  assert.match(sentNoGate.join('\n'), /DUAL_CONSENSUS_ENABLED=1/);
 });
 
-test('/both both disabled: zero jobs, both named; empty task usage; non-owner refused', async () => {
+test('/both both disabled: zero jobs, DUAL_CONSENSUS_ENABLED named; empty task usage; non-owner refused', async () => {
   const off = stubState();
   const sentOff = await sendTelegram(off, {}, ownerMsg('/both hello'), 44);
   assert.equal(off.dispatched.length, 0);
-  assert.match(sentOff.join('\n'), /Muse is not enabled yet/);
-  assert.match(sentOff.join('\n'), /Instinct is not enabled yet/);
+  assert.match(sentOff.join('\n'), /DUAL_CONSENSUS_ENABLED=1/);
+  assert.match(sentOff.join('\n'), /MUSE_ENABLED=1/);
+  assert.match(sentOff.join('\n'), /INSTINCT_ENABLED=1/);
 
   const empty = stubState();
-  const sentEmpty = await sendTelegram(empty, { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' }, ownerMsg('/both'), 45);
+  const sentEmpty = await sendTelegram(empty, { DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' }, ownerMsg('/both'), 45);
   assert.equal(empty.dispatched.length, 0);
-  assert.match(sentEmpty.join('\n'), /Usage: \/both &lt;task&gt;/);
+  assert.match(sentEmpty.join('\n'), /Usage: \/both &lt;question&gt;/);
 
   const pub = stubState();
-  const sentPub = await sendTelegram(pub, { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1', TELEGRAM_ALLOW_PUBLIC_USERS: '1' },
+  const sentPub = await sendTelegram(pub, { DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1', TELEGRAM_ALLOW_PUBLIC_USERS: '1' },
     { message_id: 8, chat: { id: 999 }, from: { id: 777, first_name: 'Pub' }, text: '/both secret' }, 46);
   assert.equal(pub.dispatched.length, 0);
   assert.match(sentPub.join('\n'), /owner-only/);
 });
 
-test('/both replay: same update deduplicates both legs by key', async () => {
+test('/both replay: same update deduplicates consensus legs by key', async () => {
   const state = stubState();
-  const env = { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' };
+  const env = { DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' };
   await sendTelegram(state, env, ownerMsg('/both again'), 47);
-  const sent = await sendTelegram(state, env, ownerMsg('/both again'), 47);
-  assert.deepEqual(state.dispatched.map(d => d.key), ['tg-47:muse', 'tg-47:instinct', 'tg-47:muse', 'tg-47:instinct']);
-  assert.match(sent.join('\n'), /Already queued for Muse \(job tg-47:muse\); duplicate ignored/);
-  assert.match(sent.join('\n'), /Already queued for Instinct \(job tg-47:instinct\); duplicate ignored/);
+  await sendTelegram(state, env, ownerMsg('/both again'), 47);
+  assert.deepEqual(state.dispatched.map(d => d.key), ['tg-47:dual:muse:r1', 'tg-47:dual:instinct:r1', 'tg-47:dual:muse:r1', 'tg-47:dual:instinct:r1']);
 });
 
 test('coordination: signatures, claim round-trip, escalation, decision table, consensus', () => {
@@ -228,8 +228,8 @@ function fixture(envExtra = {}) {
   return { db, ctx, env, state };
 }
 
-test('worker E2E: /both legs queue; mismatch rejected; completions author-tagged', async () => {
-  const f = fixture();
+test('worker E2E: /both consensus legs queue; mismatch rejected; agreed reply preserves author tag', async () => {
+  const f = fixture({ DUAL_CONSENSUS_ENABLED: '1' });
   f.state.setControlMode('RUNNING');
   const sent = [];
   const originalFetch = globalThis.fetch;
@@ -244,10 +244,10 @@ test('worker E2E: /both legs queue; mismatch rejected; completions author-tagged
       body: JSON.stringify({ update_id: 60, message: ownerMsg('/both give your verdict') }),
     }), f.env, null);
     assert.equal(res.status, 200);
-    const rows = f.db.prepare('SELECT idempotency_key,target_agent,correlation_id,reply_target,status FROM jobs ORDER BY idempotency_key').all();
-    assert.deepEqual(rows.map(r => [r.idempotency_key, r.target_agent, r.correlation_id, r.reply_target, r.status]), [
-      ['tg-60:instinct', 'instinct', 'tg-60', 'telegram:12345:7', 'queued'],
-      ['tg-60:muse', 'muse', 'tg-60', 'telegram:12345:7', 'queued'],
+    const rows = f.db.prepare('SELECT idempotency_key,target_agent,reply_target,status FROM jobs ORDER BY idempotency_key').all();
+    assert.deepEqual(rows.map(r => [r.idempotency_key, r.target_agent, r.reply_target, r.status]), [
+      ['tg-60:dual:instinct:r1', 'instinct', null, 'queued'],
+      ['tg-60:dual:muse:r1', 'muse', null, 'queued'],
     ]);
 
     const callback = body => handleIngress(new Request('https://bridge.example/jobs/cloud-callback', {
@@ -257,21 +257,21 @@ test('worker E2E: /both legs queue; mismatch rejected; completions author-tagged
     }), f.env, null);
 
     // Instinct leg cannot be completed as muse (impersonation).
-    const wrong = await callback({ idempotency_key: 'tg-60:instinct', ok: true, provider: 'muse', output: 'Muse pretending to be Instinct with detail.' });
+    const wrong = await callback({ idempotency_key: 'tg-60:dual:instinct:r1', ok: true, provider: 'muse', output: 'Muse pretending to be Instinct with detail.' });
     assert.equal(wrong.status, 409);
-    assert.equal(f.db.prepare("SELECT status FROM jobs WHERE idempotency_key='tg-60:instinct'").get().status, 'queued');
+    assert.equal(f.db.prepare("SELECT status FROM jobs WHERE idempotency_key='tg-60:dual:instinct:r1'").get().status, 'queued');
 
-    const museDone = await callback({ idempotency_key: 'tg-60:muse', ok: true, provider: 'muse', output: 'Muse verdict with full supporting detail here.' });
+    const voteJson = (answer, confidence = 0.9) => JSON.stringify({ answer, confidence, claims: [], uncertainties: [] });
+    const museDone = await callback({ idempotency_key: 'tg-60:dual:muse:r1', ok: true, provider: 'muse', output: voteJson('Cairo is the capital and largest city of Egypt.') });
     assert.equal(museDone.status, 200);
-    const instinctDone = await callback({ idempotency_key: 'tg-60:instinct', ok: true, provider: 'instinct', output: 'Instinct verdict with full supporting detail here.' });
+    const instinctDone = await callback({ idempotency_key: 'tg-60:dual:instinct:r1', ok: true, provider: 'instinct', output: voteJson('The capital of Egypt is Cairo, its largest city.') });
     assert.equal(instinctDone.status, 200);
 
-    assert.ok(sent.some(t => t.startsWith('[Muse] Muse verdict')), sent.join('\n---\n'));
-    assert.ok(sent.some(t => t.startsWith('[Instinct] Instinct verdict')), sent.join('\n---\n'));
+    assert.ok(sent.some(t => t.startsWith('[Muse] Cairo is the capital')), sent.join('\n---\n'));
     const done = f.db.prepare('SELECT idempotency_key,status,provider FROM jobs ORDER BY idempotency_key').all();
     assert.deepEqual(done.map(r => [r.idempotency_key, r.status, r.provider]), [
-      ['tg-60:instinct', 'succeeded', 'instinct'],
-      ['tg-60:muse', 'succeeded', 'muse'],
+      ['tg-60:dual:instinct:r1', 'succeeded', 'instinct'],
+      ['tg-60:dual:muse:r1', 'succeeded', 'muse'],
     ]);
   } finally { globalThis.fetch = originalFetch; }
 });

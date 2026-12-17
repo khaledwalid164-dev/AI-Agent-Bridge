@@ -8,12 +8,13 @@
 // (sent/ambiguous never resent, failed retried, bounded attempts).
 // Separate module to hold the worker.mjs monolith ratchet.
 import {
-  CONSENSUS_AGENTS, CONSENSUS_DEADLINE_MS, consensusDisagreementText,
-  consensusFailedText, consensusFinalText, consensusSingleAgentText,
-  evaluateMultiConsensus,
+  CONSENSUS_AGENTS, CONSENSUS_DEADLINE_MS, buildConsensusTask, consensusDisagreementText,
+  consensusFailedText, consensusFinalText, consensusJobId, consensusSingleAgentText,
+  evaluateMultiConsensus, extractRound1DispatchContext, parseConsensusJobId,
 } from './dual-consensus.mjs';
 import { deliverViaOutbox, recordTelegramReplyDelivery } from './reply-delivery.mjs';
 import { redactSensitiveText } from './security.mjs';
+import { EXTERNAL_HANDOFF_AGENTS, TELEGRAM_AGENTS } from './telegram-agents.mjs';
 import { clampInt, safeJsonParse } from './worker-helpers.mjs';
 
 // Stored roster filtered to known agents; an all-unknown/corrupt
@@ -26,6 +27,62 @@ function rosterOf(row) {
 
 export function withConsensusSweep(Base) {
   return class extends Base {
+    failConsensusJobVote(jobKey) {
+      const ref = parseConsensusJobId(jobKey);
+      if (!ref || typeof this.recordConsensusVote !== 'function') return null;
+      const res = this.recordConsensusVote({ sessionId: ref.sessionId, agent: ref.agent, round: ref.round, ok: false, output: '' });
+      if (res?.action === 'escalate') (this._pendingConsensusEscalations ??= []).push(res);
+      return res;
+    }
+
+    extractConsensusRound1Context(sessionId, participants = [], replyTarget = null) {
+      const payloads = [];
+      for (const agent of participants) {
+        const row = this.ctx.storage.sql.exec(
+          'SELECT payload_json FROM jobs WHERE idempotency_key=?',
+          consensusJobId(sessionId, agent, 1),
+        ).toArray()[0];
+        if (row?.payload_json) payloads.push(safeJsonParse(row.payload_json, null));
+      }
+      return extractRound1DispatchContext(payloads, replyTarget);
+    }
+
+    sweepExpiredExternalHandoffs(now = Date.now()) {
+      let museExpired = 0;
+      const handoffAgents = EXTERNAL_HANDOFF_AGENTS.filter(a => /^[a-z0-9-]+$/.test(a));
+      const handoffPlaceholders = handoffAgents.map(() => '?').join(',');
+      const expired = handoffAgents.length
+        ? this.ctx.storage.sql.exec(
+            `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
+            ...handoffAgents, now,
+          ).toArray()
+        : [];
+      for (const row of expired) {
+        const agent = row.target_agent;
+        const label = agent === 'chatgpt' ? 'ChatGPT' : (TELEGRAM_AGENTS[agent]?.displayName ?? agent);
+        this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} external handoff expired without connector callback/completion`, now, row.idempotency_key);
+        this.recordHopTelemetry(row.idempotency_key, `${agent}_handoff_expired`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
+        this.failConsensusJobVote(row.idempotency_key);
+        museExpired += 1;
+      }
+      this.invalidateJobsStatusCounts();
+      const legacy = handoffAgents.length
+        ? this.ctx.storage.sql.exec(
+            `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
+            ...handoffAgents,
+          ).toArray()
+        : [];
+      for (const row of legacy) {
+        const agent = row.target_agent;
+        const label = agent === 'chatgpt' ? 'ChatGPT' : (TELEGRAM_AGENTS[agent]?.displayName ?? agent);
+        this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error=?,updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} target has no configured executor; legacy handoff reconciled`, now, row.idempotency_key);
+        this.recordHopTelemetry(row.idempotency_key, `${agent}_legacy_handoff_reconciled`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
+        this.failConsensusJobVote(row.idempotency_key);
+        museExpired += 1;
+      }
+      return museExpired;
+    }
+
     sweepExpiredConsensusSessions(now = Date.now(), limit = 10) {
       const safeLimit = clampInt(limit, 10, 1, 50);
       return this.tx(() => {
@@ -122,6 +179,33 @@ export function withConsensusSweep(Base) {
     // is never resent); failed stays open for the next alarm until
     // the outbox attempt cap, then closes audited (no infinite loop).
     async deliverSweptConsensusFinals(now = Date.now()) {
+      const escalations = this._pendingConsensusEscalations?.splice(0) ?? [];
+      for (const esc of escalations) {
+        for (const agent of esc.participants ?? []) {
+          const task2 = buildConsensusTask({
+            agent, question: esc.question, round: 2, participants: esc.participants,
+            ownAnswer: esc.answers?.[agent] ?? null, peerAnswers: esc.answers ?? {},
+          });
+          const r2 = await this.dispatchEvent?.(
+            consensusJobId(esc.session_id, agent, 2), 'telegram',
+            {
+              task: task2,
+              ...(esc.chat_id != null ? { chat_id: esc.chat_id } : {}),
+              ...(esc.user_id != null ? { user_id: esc.user_id } : {}),
+              ...(esc.message_id != null ? { message_id: esc.message_id } : {}),
+              ...(esc.media ? { media: esc.media } : {}),
+              target_agent: agent, execution_plane: `${agent}-connector`,
+              consensus: { session_id: esc.session_id, round: 2, participants: esc.participants },
+            },
+            { mode: 'router', source: 'telegram', task: task2, target_agent: agent, fallback: false, untrusted_source: false },
+            { executionPlane: `${agent}-connector` },
+          ).catch(() => null);
+          if (!r2 || r2.blocked || r2.queue_full || r2.load_shed || r2.conflict) {
+            const fb = this.recordConsensusVote({ sessionId: esc.session_id, agent, round: 2, ok: false, output: '' });
+            if (fb?.action === 'final') break;
+          }
+        }
+      }
       const finals = this.sweepExpiredConsensusSessions(now);
       let delivered = 0;
       for (const fin of finals) {
@@ -140,7 +224,7 @@ export function withConsensusSweep(Base) {
           env: this.env, replyTarget: fin.reply_target,
           idempotencyKey: fin.session_id, taskSummary: 'consensus',
           resultSummary: redactSensitiveText(fin.text, this.sensitiveValues ?? [], 16000),
-          ok: true, provider: (fin.participants ?? []).join('+'),
+          ok: true, trustedAuthorAgent: 'consensus', provider: (fin.participants ?? []).join('+'),
           jobStatus: 'succeeded', body: {}, secrets: this.sensitiveValues ?? [],
         }).catch(err => ({ delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) }));
         await recordTelegramReplyDelivery(this, fin.session_id, fin.reply_target, replyStatus, (fin.participants ?? []).join('+'));
