@@ -7,7 +7,7 @@
 import { HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE } from '../../src/output-classifier.mjs';
 export { HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE };
 
-export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 5, goose: 2, 'claude-code': 5, muse: 3, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
+export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 5, goose: 2, claude: 5, 'claude-code': 5, muse: 3, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
 
 // Must mirror src/cloud-executor.mjs CLOUD_ONLY_TARGET_AGENTS minus
 // 'muse' (local/daemon.mjs special-cases muse before this guard).

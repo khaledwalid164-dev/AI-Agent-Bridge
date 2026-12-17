@@ -1,4 +1,4 @@
-import { CLOUD_ONLY_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
+import { CLOUD_ONLY_TARGET_AGENTS, VALID_TARGET_AGENTS, executeOnCloud, isCloudEligible } from './cloud-executor.mjs';
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { agentMeshRoutingStatus } from './agent-mesh-routing.mjs';
 import { allToAllSummary } from './ecosystem-lanes.mjs'; // expand-2203 interconnect runtime wiring (was dead code)
@@ -144,7 +144,11 @@ async function deliverReplyWithOutbox(doState, completeResult, deliverArgs) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-const VALID_TARGET_AGENTS = Object.freeze([...new Set(['auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt', ...CLOUD_ONLY_TARGET_AGENTS])]);
+export const KNOWN_CHAT_HARNESSES = new Set([
+  'antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'claude',
+  'muse', 'openclaw', 'dot', 'copilot', 'github-copilot', 'chatgpt', 'gemini',
+  'instinct', 'cli', 'ci', 'mcp-client',
+]);
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   if (!value || !isExternalHandoffAgent(targetAgent)) return value;
@@ -190,6 +194,9 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       return null;
     }
     const fallback = isForcedCloudFallback ? decision?.fallback !== false : Boolean(decision?.fallback);
+    const jobFallbackFlag = isForcedCloudFallback
+      ? decision?.fallback !== false
+      : (decision?.fallback === undefined ? undefined : Boolean(decision.fallback));
     const effectiveDaemonsConnected = isForcedCloudFallback ? 0 : connected;
     if (!isCloudEligible({ targetAgent, daemonsConnected: effectiveDaemonsConnected, env, fallback, forceCloudFallback: isForcedCloudFallback })) return null;
     if (typeof doState.claimJobForCloud !== 'function') return null;
@@ -271,7 +278,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           target_agent: targetAgent,
           source: claimed.source ?? claimedPayload?.source ?? decision?.source ?? null,
           reply_target: replyTargetForContext || null,
-          fallback,
+          fallback: jobFallbackFlag,
           untrusted_source: Boolean(decision?.untrusted_source), // N148 propagate
           task,
           ...(payload.media !== null ? { media: payload.media } : {}),
@@ -923,7 +930,6 @@ export async function handleMcpRequest({
         // still self-asserted; it is therefore restricted to the known
         // harness allowlist (anything else records 'mcp-client') until
         // per-harness credentials are issued.
-        const KNOWN_CHAT_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'claude', 'muse', 'copilot', 'github-copilot', 'chatgpt', 'gemini', 'instinct', 'cli', 'ci', 'mcp-client']);
         const claimedHarness = (typeof args.harness === 'string' && args.harness.trim()) ? args.harness.trim().toLowerCase() : '';
         const harness = auth.method === 'oauth' && auth.client_id
           ? `oauth:${String(auth.client_id).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 56)}`
