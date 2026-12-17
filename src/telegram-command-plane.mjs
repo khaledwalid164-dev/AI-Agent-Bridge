@@ -19,11 +19,13 @@ import { workerVersionMetadata } from './reply-delivery.mjs';
 import { isScopedTokensStrict, purposeTokenStatus } from './scoped-tokens.mjs';
 import {
   BOTH_AGENTS,
+  STAGED_ENABLEMENT_ORDER,
   TELEGRAM_AGENTS,
   commandSuffixAllowed,
   isTelegramAgentEnabled,
   telegramAgentStatus,
 } from './telegram-agents.mjs';
+export { STAGED_ENABLEMENT_ORDER };
 
 export const AGENT_ALIASES = Object.freeze({
   deepseek: 'dsh',
@@ -37,15 +39,6 @@ export const GATE_CONSTANTS = Object.freeze([
   DUAL_CONSENSUS_GATE_ENV,
   'DOT_CONSENSUS_ENABLED',
   'CHATGPT_CONSENSUS_ENABLED',
-]);
-
-export const STAGED_ENABLEMENT_ORDER = Object.freeze([
-  Object.freeze({ stage: 1, gate: 'MUSE_ENABLED', target: 'muse', command: '/muse', requirement: 'live signed round-trip proof' }),
-  Object.freeze({ stage: 2, gate: 'INSTINCT_ENABLED', target: 'instinct', command: '/instinct', requirement: 'deploy + canary round-trip proof' }),
-  Object.freeze({ stage: 3, gate: 'DOT_ENABLED', target: 'dot', command: '/dot', requirement: 'live signed round-trip proof' }),
-  Object.freeze({ stage: 4, gate: DUAL_CONSENSUS_GATE_ENV, target: 'muse+instinct', command: '/both, /dual', requirement: 'MUSE_ENABLED=1 + INSTINCT_ENABLED=1' }),
-  Object.freeze({ stage: 5, gate: 'DOT_CONSENSUS_ENABLED', target: 'muse+instinct+dot', command: '/trio', requirement: 'DUAL_CONSENSUS_ENABLED=1 + DOT_ENABLED=1' }),
-  Object.freeze({ stage: 6, gate: 'CHATGPT_ENABLED + CHATGPT_CONSENSUS_ENABLED', target: 'chatgpt', command: '/quad (consensus-only)', requirement: 'DUAL_CONSENSUS_ENABLED=1 + live proof (unproven)' }),
 ]);
 
 const EXTERNAL_DISPLAY_NAMES = Object.freeze({

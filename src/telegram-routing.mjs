@@ -11,8 +11,7 @@
 import agentsRegistry from '../registry/agents.json' with { type: 'json' };
 import { CONSENSUS_AGENTS, CONSENSUS_MODES, DUAL_CONSENSUS_GATE_ENV, consensusDisplayName, isConsensusModeEnabled } from './dual-consensus.mjs';
 import { ECOSYSTEM_LANES } from './ecosystem-lanes.mjs';
-import { STAGED_ENABLEMENT_ORDER } from './telegram-command-plane.mjs';
-import { TELEGRAM_AGENTS, commandSuffixAllowed, isTelegramAgentEnabled } from './telegram-agents.mjs';
+import { STAGED_ENABLEMENT_ORDER, TELEGRAM_AGENTS, commandSuffixAllowed, isTelegramAgentEnabled } from './telegram-agents.mjs';
 
 export const NO_SUBSTITUTE_AGENT_TARGETS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
 export const ROUTER_TARGETS = Object.freeze(['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router']);
@@ -204,6 +203,29 @@ export function enforceNoSubstitution({ target, provider, fallback = null, sourc
   }
 
   return { ok: true, disclosed_provider: provider, target: normTarget };
+}
+
+export function verifyCompletionNoSubstitution({ jobRow = null, result = null, body = {} } = {}) {
+  if (body?.ok !== true) return { ok: true };
+  const target = result?.target_agent ?? jobRow?.target_agent ?? null;
+  if (!target) return { ok: true };
+  const replyTarget = result?.reply_target ?? jobRow?.reply_target ?? '';
+  const source = result?.source ?? jobRow?.source ?? (/^telegram:/i.test(String(replyTarget)) ? 'telegram' : null);
+  const fallback = result?.fallback ?? jobRow?.fallback ?? null;
+  if (source !== 'telegram' && fallback !== false && !NO_SUBSTITUTE_AGENT_TARGETS.includes(normalizeRoutingIdentity(target))) {
+    return { ok: true };
+  }
+  return enforceNoSubstitution({ target, provider: body?.provider, fallback, source });
+}
+
+export function isExplicitTelegramLocalTask(effectiveText, modeResolution, prefix, { isMultimodal = false, isOwner = false } = {}) {
+  return !isMultimodal && isOwner && (
+    ['code', 'ops', 'review', 'builder-reviewer'].includes(modeResolution?.mode) ||
+    ['code', 'ops', 'review'].includes(prefix) ||
+    (/\b(run|execute|edit|write|read|open|check|fix|commit|push|pull|deploy|شغّل|شغل|نفّذ|نفذ|عدّل|عدل|اصلح|إصلاح)\b/i.test(effectiveText)
+      && /\b(git|repo|repository|commit|branch|worktree|worktrees|stash|daemon|localhost|powershell|bash|terminal|run command|run tests|npm test|cargo test|edit file|write file|read file|local files)\b/i.test(effectiveText)
+      && !/^\s*(what|why|how|explain|define|يعني|اشرح|ما\s|ليه|ازاي|إزاي)\b/i.test(effectiveText))
+  );
 }
 
 function stagedOrderSummaryLines({ arabic = false } = {}) {

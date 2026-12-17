@@ -1,6 +1,7 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
 import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
+import { enforceNoSubstitution } from './telegram-routing.mjs';
 export { formatTelegramChunks, markdownToTelegramHtml, renderTelegramReply, stripInternalTelegramTags } from './telegram-renderer.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
@@ -319,7 +320,7 @@ export async function deliverEmailDigestWebhook({ env, replyTarget = null, idemp
 // (target_agent), never from caller body. body.author is ignored:
 // a completion caller must not impersonate another agent (P0).
 const TRUSTED_AUTHOR_DISPLAY = { muse: 'Muse', instinct: 'Instinct', dot: 'dot', chatgpt: 'ChatGPT', gemini: 'Gemini', 'gemini-api': 'Gemini', antigravity: 'Antigravity', 'antigravity-cloud': 'Antigravity', 'workers-ai': 'Workers-AI', 'llm-mesh': 'LLM Mesh', codex: 'Codex' };
-export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null, trustedAuthorAgent = null }) {
+export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, taskSummary, resultSummary, ok, provider, jobStatus = null, body = {}, secrets = [], state = null, trustedAuthorAgent = null, fallback = null, source = null }) {
   const statusTag = jobStatus === 'retry_wait' ? 'retry scheduled' : ok ? 'succeeded' : 'failed';
 
   if (env.EMAIL_OUTBOUND_WEBHOOK_URL && replyTarget != null && /^(?:email|outlook|gmail):/i.test(replyTarget)) {
@@ -407,6 +408,14 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   const trimmedTarget = typeof replyTarget === 'string' ? replyTarget.trim() : '';
   if (/^telegram:/i.test(trimmedTarget)) {
     if (!env.TELEGRAM_BOT_TOKEN) return { delivered: false, channel: 'telegram', error: 'missing_token' };
+    const effectiveFallback = fallback ?? body?.fallback ?? null;
+    const effectiveTarget = trustedAuthorAgent ?? body?.target_agent ?? null;
+    if (ok && effectiveTarget && (effectiveFallback === false || source === 'telegram')) {
+      const subCheck = enforceNoSubstitution({ target: effectiveTarget, provider, fallback: effectiveFallback, source: source ?? 'telegram' });
+      if (!subCheck.ok) {
+        return { delivered: false, channel: 'telegram', error: subCheck.reason, substitution_forbidden: true };
+      }
+    }
     const [, chatId, messagePart, threadPart] = trimmedTarget.match(/^telegram:(-?\d+)(?::(\d+))?(?::(\d+))?$/i) ?? [];
     const messageId = messagePart || null;
     const threadId = threadPart || null;

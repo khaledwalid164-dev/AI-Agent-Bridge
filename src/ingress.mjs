@@ -18,8 +18,9 @@ import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './tel
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { resolveTelegramCommandPlane } from './telegram-command-plane.mjs';
-import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, formatDualPartialGateNotice } from './telegram-routing.mjs';
-import { resolveTelegramMessageLanguage } from './telegram-context.mjs';
+import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, formatDualPartialGateNotice, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
+import { applyTelegramChatContext, assessTelegramMediaHonesty, buildTelegramDispatchUserText, buildTelegramVoicePrompt, formatTelegramChatContextMedia, resolveTelegramMessageLanguage } from './telegram-context.mjs';
+import { formatTelegramErrorReply } from './telegram-renderer.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
 import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
@@ -1048,6 +1049,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
   const cmdMute = /^\/mute(?:\s|$)/i.test(text);
   const arabicUser = resolveTelegramMessageLanguage(text, message.from ?? {}, displayName) === 'ar';
+  const resetMediaCtx = () => applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text, messageId: message.message_id, isStatusOrCommand: true });
   if (startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')))) {
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
     await doState.upsertClientProfile?.({
@@ -1129,6 +1131,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await auditFastPath('denied_non_owner');
     } else {
       typingHeartbeat?.stop();
+      resetMediaCtx();
       await auditFastPath('handled');
       await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
       const doStatus = fastPath.intent === 'status' && typeof doState.status === 'function' ? await Promise.resolve().then(() => doState.status()).catch(() => null) : null;
@@ -1157,12 +1160,13 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       return;
     }
     if (agentsCommand) {
+      resetMediaCtx();
       await sendTelegramReply(env, chatId, resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }).text, message.message_thread_id);
       return;
     }
     if (dualCommand) {
       const participants = dualCommand.mode === 'dual' ? (consensusParticipants(env).length ? consensusParticipants(env) : [...CONSENSUS_MODES.dual]) : [...CONSENSUS_MODES[dualCommand.mode]];
-      if (!isConsensusModeEnabled(dualCommand.mode, env)) {
+      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
         await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }), message.message_thread_id);
         return;
       }
@@ -1177,7 +1181,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
         dualUnderstood.image_description && `Image description: ${dualUnderstood.image_description}`,
         dualUnderstood.document_excerpt && `Document excerpt: ${dualUnderstood.document_excerpt}`,
         dualUnderstood.thumbnail_description && `Thumbnail description (full file not read): ${dualUnderstood.thumbnail_description}`,
-        dualUnderstood.media_unreadable && `[media_unreadable: ${dualUnderstood.media_unreadable_reason || 'unreadable'}] Do not invent its contents.`,
+        assessTelegramMediaHonesty({ media, understood: dualUnderstood, arabic: arabicUser, capBytes: telegramMediaCapBytes(media.type) }).promptInstruction,
         ...dualLinks.map(item => item.text),
       ].filter(Boolean).join('\n\n');
       const dualMediaPayload = { ...dualUnderstood, type: media.type, ...(dualLinks.length ? { url_excerpts: dualLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) };
@@ -1208,14 +1212,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       agentUnderstood.image_description && `Image description: ${agentUnderstood.image_description}`,
       agentUnderstood.document_excerpt && `Document excerpt: ${agentUnderstood.document_excerpt}`,
       agentUnderstood.thumbnail_description && `Thumbnail description (full file not read): ${agentUnderstood.thumbnail_description}`,
-      agentUnderstood.media_unreadable && `[media_unreadable: ${agentUnderstood.media_unreadable_reason || 'unreadable'}] The attached ${media.type} could not be read${agentUnderstood.media_reference_queued ? '; it is queued_unread as a reference (file_id in payload) for the owner laptop Local Bot API consumer/local daemon and has NOT been read yet' : ''}; tell the user honestly and do not invent its contents.`,
+      assessTelegramMediaHonesty({ media, understood: agentUnderstood, arabic: arabicUser, capBytes: telegramMediaCapBytes(media.type) }).promptInstruction,
       ...agentLinks.map(item => item.text),
     ].filter(Boolean).join('\n\n');
     const agentReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
     const ackLines = [];
     for (const agent of targets) {
       const entry = TELEGRAM_AGENTS[agent];
-      if (!isTelegramAgentEnabled(agent, env)) {
+      if (!isTelegramAgentEnabled(agent, env) || !validateTelegramRoutingTarget({ target: agent, env, fallback: false, source: 'telegram' }).ok) {
         ackLines.push(formatDualPartialGateNotice({ target: agent, env, arabic: arabicUser }));
         continue;
       }
@@ -1250,6 +1254,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdPlane = media.type === 'text' ? resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }) : null;
   if (cmdPlane?.handled) {
     typingHeartbeat?.stop();
+    resetMediaCtx();
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
     await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
     return;
@@ -1257,6 +1262,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const routingIntent = isOwner && media.type === 'text' ? classifyDeterministicRoutingIntent(text, { expectedBotUsername: env.TELEGRAM_BOT_USERNAME }) : null;
   if (routingIntent) {
     typingHeartbeat?.stop();
+    resetMediaCtx();
     const doStatus = routingIntent.kind === 'status' && typeof doState.status === 'function' ? await Promise.resolve().then(() => doState.status()).catch(() => null) : null;
     const reply = routingIntent.kind === 'enable_status' ? resolveTelegramCommandPlane('/enable status', { env, isOwner, arabic: arabicUser }).text : buildTelegramFastPathReply('status', { env, arabic: arabicUser, doStatus });
     await sendTelegramReply(env, chatId, reply, message.message_thread_id);
@@ -1392,23 +1398,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     ? await processTelegramMedia(replyContext.media, env, effectiveText, message.from ?? {})
     : null;
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
-  const mediaCapMb = (telegramMediaCapBytes(media.type) / (1024 * 1024)).toFixed(1);
-  const oversizeNotice = understood.media_unreadable_reason === 'over_reference_limit'
-    ? `[media_unreadable: over_reference_limit] [Note: The attached ${media.type} exceeds the 100MiB reference-acceptance limit. It was not downloaded or read. Ask the user to split or compress it. Do not invent its contents.]`
-    : understood.media_oversized
-    ? (arabicUser
-        ? `[media_unreadable: oversized] [ملاحظة: حجم الملف المرفق يتجاوز حد ${mediaCapMb} ميغابايت — وهو سقف تنزيل Telegram Bot API السحابي (20 ميغابايت)، فلا يمكن للبوت تنزيل ملفات أكبر مثل 100 ميغابايت أصلاً. يرجى ضغطه/تقسيمه أو إرسال رابط HTTPS مباشر. لا تخترع محتواه.]`
-        : `[media_unreadable: oversized] [Note: The attached ${media.type} exceeds the ${mediaCapMb}MB limit — the cloud Telegram Bot API download ceiling is 20MB, so larger files cannot be downloaded by the cloud bot at all; this file (up to 100MiB) is accepted and queued as a reference for the local daemon/named agent and has not been read yet. Tell the user honestly, or ask for a compressed copy/direct HTTPS link for immediate analysis. Do not invent its contents.]`)
-    : (understood.media_unreadable && media.type !== 'text'
-        ? (arabicUser
-            ? `[media_unreadable: ${understood.media_unreadable_reason || 'unreadable'}] [ملاحظة: تعذّرت قراءة الملف المرفق (${media.type}). أخبر المستخدم بصراحة واطلب إعادة إرساله عبر تيليجرام مباشرة. لا تصف أو تخترع محتواه.]`
-            : `[media_unreadable: ${understood.media_unreadable_reason || 'unreadable'}] [Note: The attached ${media.type} could not be read. Tell the user honestly and ask them to re-send it directly in Telegram. Do not describe or invent its contents.]`)
-        : null);
+  const oversizeNotice = assessTelegramMediaHonesty({ media, understood, arabic: arabicUser, capBytes: telegramMediaCapBytes(media.type) }).promptInstruction;
+  const chatContext = applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text: effectiveText, media, understood, messageId: message.message_id });
 
-  const isAudio = ['voice', 'audio'].includes(media.type);
-  const voiceDirectPrompt = isAudio && understood.transcript ? (arabicUser
-    ? `[رسالة صوتية من المستخدم: "${understood.transcript}"]\nهام جداً: أجب عن سؤال أو طلب المستخدم المذكور في الرسالة الصوتية أعلاه مباشرة وبشكل كامل ومفيد، ولا تكتفِ بتكرار التفريغ الصوتي فقط.`
-    : `[Voice message from user: "${understood.transcript}"]\nCRITICAL: Directly answer the question, request, or topic spoken by the user above thoroughly and intelligently. Do NOT just repeat or echo the transcript back to the user without answering their request.`) : null;
+  const voiceDirectPrompt = buildTelegramVoicePrompt(media, understood, arabicUser);
 
   const rawTask = [
     !effectiveText && media.type !== 'text' && naturalMediaPrompt(media.type, telegramPromptName(message.from ?? {}), message.from ?? {}),
@@ -1423,6 +1416,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     replyUnderstood?.document_excerpt && `Replied-to media document excerpt: ${replyUnderstood.document_excerpt}`,
     replyUnderstood?.media_unreadable && `[reply_media_unreadable: ${replyUnderstood.media_unreadable_reason || 'unreadable'}] [Note: the replied-to ${replyContext.media.type} could not be read; do not invent its contents.]`,
     oversizeNotice,
+    media.type === 'text' && !replyContext?.media && formatTelegramChatContextMedia(chatContext),
     albumAnalysis?.context,
     TELEGRAM_CHANNEL_INSTRUCTION,
     ...urlExcerpts.map(item => item.text),
@@ -1435,13 +1429,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const safePromptDisplayName = nameIntent?.name || existingProfile?.preferred_name || (realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128)));
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
   const isMultimodal = media.type !== 'text';
-  const isExplicitLocalTask = !isMultimodal && isOwner && (
-    ['code', 'ops', 'review', 'builder-reviewer'].includes(modeResolution.mode) ||
-    ['code', 'ops', 'review'].includes(prefix) ||
-    (/\b(run|execute|edit|write|read|open|check|fix|commit|push|pull|deploy|شغّل|شغل|نفّذ|نفذ|عدّل|عدل|اصلح|إصلاح)\b/i.test(effectiveText)
-      && /\b(git|repo|repository|commit|branch|worktree|worktrees|stash|daemon|localhost|powershell|bash|terminal|run command|run tests|npm test|cargo test|edit file|write file|read file|local files)\b/i.test(effectiveText)
-      && !/^\s*(what|why|how|explain|define|يعني|اشرح|ما\s|ليه|ازاي|إزاي)\b/i.test(effectiveText))
-  );
+  const isExplicitLocalTask = isExplicitTelegramLocalTask(effectiveText, modeResolution, prefix, { isMultimodal, isOwner });
   const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
   const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
   const targetAgent = referenceQueuedForDaemon ? 'auto' : isMultimodal
@@ -1471,15 +1459,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     channel_instruction: TELEGRAM_CHANNEL_INSTRUCTION,
   };
 
-  const user_text = [
-    text && (media.type !== 'text' ? `[Caption/Message]: ${text}` : text),
-    media.type !== 'text' && `[Attached ${media.type}${media.file_name ? `: ${media.file_name}` : ''}${media.media_group_id ? ` (media_group_id: ${media.media_group_id})` : ''}]`,
-    understood.transcript && `[Transcript]: ${understood.transcript}`,
-    understood.image_description && `[Image Description]: ${understood.image_description}`,
-    understood.document_excerpt && `[Document Excerpt]: ${understood.document_excerpt}`,
-    message.__album && `[Album: ${message.__album.item_count} item(s) aggregated]`,
-    replyContext?.media && `[Replying to ${replyContext.media.type}${replyContext.media.file_name ? `: ${replyContext.media.file_name}` : ''}]`,
-  ].filter(Boolean).join('\n') || (media.type !== 'text' ? `[Attached ${media.type}]` : '');
+  const user_text = buildTelegramDispatchUserText({ text, media, understood, album: message.__album, replyContext });
 
   await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, event_id: eventId });
   await doState.recordCrossChannelActivity?.({
@@ -1512,6 +1492,12 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
     reply_target: replyTarget,
   };
+  const routeCheck = validateTelegramRoutingTarget({ target: targetAgent, env, fallback: decision.fallback, source: 'telegram' });
+  if (!routeCheck.ok) {
+    typingHeartbeat?.stop();
+    await sendTelegramReply(env, chatId, formatTelegramErrorReply({ blocker: `Routing blocked (${routeCheck.reason})`, nextStep: 'Use /agents all or /enable status.', arabic: arabicUser }), message.message_thread_id);
+    return;
+  }
   const dispatched = await doState.dispatchEvent(
     eventId,
     'telegram',
@@ -1522,6 +1508,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       message_id: message.message_id,
       message_thread_id: threadId,
       media: mediaPayload,
+      ...(chatContext.media.length ? { chat_context_media: chatContext.media } : {}),
       ...(understood.transcript ? { transcript: understood.transcript } : {}),
       ...(understood.image_description ? { image_description: understood.image_description } : {}),
       ...(understood.document_excerpt ? { document_excerpt: understood.document_excerpt } : {}),
@@ -2132,6 +2119,9 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json({ error: 'idempotency_key and boolean ok are required' }, { status: 400 });
     }
     const doState = state();
+    const jobRow = typeof doState.jobStatus === 'function' ? await doState.jobStatus(body.idempotency_key) : null;
+    const preSub = verifyCompletionNoSubstitution({ jobRow, body });
+    if (!preSub.ok) return Response.json({ error: `Substitution forbidden: ${preSub.reason}`, substitution_forbidden: true, reason: preSub.reason }, { status: 409 });
     const result = await doState.completeJob(body.idempotency_key, {
       ok: body.ok,
       blocked: body.blocked === true,
@@ -2167,12 +2157,16 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = result.reply_target && AUTHOR_AGENTS.includes(result.target_agent)
       ? labelAgentReply(result.target_agent, rawSummary)
       : rawSummary;
+    const postSub = verifyCompletionNoSubstitution({ jobRow, result, body });
+    if (!postSub.ok) return Response.json({ error: `Substitution forbidden: ${postSub.reason}`, substitution_forbidden: true, reason: postSub.reason }, { status: 409 });
     const replyStatus = await deliverViaOutbox({
       state: doState, intent: result.delivery_outbox?.[0] ?? null,
       env, replyTarget: result.reply_target ?? null,
       idempotencyKey: body.idempotency_key, taskSummary, resultSummary,
       ok: body.ok, provider: body.provider ?? null,
       jobStatus: result.status, body, secrets, trustedAuthorAgent: result.target_agent ?? null,
+      fallback: result.fallback ?? jobRow?.fallback ?? null,
+      source: result.source ?? jobRow?.source ?? null,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, body.provider ?? null);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;
@@ -2226,6 +2220,8 @@ export async function handleIngress(request, env, ctx = null) {
       if (body.provider == null) completionOpts.provider = jobRow.target_agent;
       if (body.execution_plane == null) completionOpts.execution_plane = `${jobRow.target_agent}-connector`;
     }
+    const cbSub = verifyCompletionNoSubstitution({ jobRow, body: { ...body, provider: completionOpts.provider } });
+    if (!cbSub.ok) return Response.json({ error: `Substitution forbidden: ${cbSub.reason}`, substitution_forbidden: true, reason: cbSub.reason }, { status: 409 });
     const result = isHandoff
       ? await doState.completeExternalHandoff(body.idempotency_key, completionOpts)
       : await doState.completeJob(body.idempotency_key, completionOpts);
@@ -2298,6 +2294,8 @@ export async function handleIngress(request, env, ctx = null) {
       jobStatus: result.status,
       body,
       secrets, trustedAuthorAgent: jobRow?.target_agent ?? result.target_agent ?? null,
+      fallback: result.fallback ?? jobRow?.fallback ?? null,
+      source: result.source ?? jobRow?.source ?? null,
     });
     await recordTelegramReplyDelivery(doState, body.idempotency_key, result.reply_target ?? null, replyStatus, completionOpts.provider);
     const { task: _storedTask, reply_target: _replyTarget, ...publicResult } = result;

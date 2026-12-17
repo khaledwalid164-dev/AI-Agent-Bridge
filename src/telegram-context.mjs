@@ -174,6 +174,65 @@ export function createTelegramChatContextStore({
   };
 }
 
+export const telegramChatContextStore = createTelegramChatContextStore();
+
+export function applyTelegramChatContext({
+  store = telegramChatContextStore,
+  chatId,
+  messageType = 'text',
+  text = '',
+  media = null,
+  understood = null,
+  messageId = null,
+  isStatusOrCommand = false,
+  now = Date.now(),
+} = {}) {
+  const ctx = store.getContextForDispatch({ chatId, messageType, text, isStatusOrCommand, now });
+  if (!isStatusOrCommand) {
+    store.recordTurn({
+      chatId,
+      type: messageType,
+      text,
+      media: messageType !== 'text'
+        ? {
+          ...(media || {}),
+          type: messageType,
+          media_unreadable: Boolean(understood?.media_unreadable),
+          media_unreadable_reason: understood?.media_unreadable_reason ?? null,
+        }
+        : null,
+      messageId,
+      now,
+    });
+  }
+  return ctx;
+}
+
+export function formatTelegramChatContextMedia(ctx) {
+  if (!ctx?.media?.length) return null;
+  const items = ctx.media.map((m) => `${m.media_type}${m.file_name ? ` (${m.file_name})` : ''}${m.readable ? '' : ` [${m.unreadable_reason || 'unreadable'}]`}`);
+  return `[Recent chat media referenced: ${items.join(', ')}]`;
+}
+
+export function buildTelegramVoicePrompt(media, understood, arabic) {
+  if (!['voice', 'audio'].includes(media?.type) || !understood?.transcript) return null;
+  return arabic
+    ? `[رسالة صوتية من المستخدم: "${understood.transcript}"]\nهام جداً: أجب عن سؤال أو طلب المستخدم المذكور في الرسالة الصوتية أعلاه مباشرة وبشكل كامل ومفيد، ولا تكتفِ بتكرار التفريغ الصوتي فقط.`
+    : `[Voice message from user: "${understood.transcript}"]\nCRITICAL: Directly answer the question, request, or topic spoken by the user above thoroughly and intelligently. Do NOT just repeat or echo the transcript back to the user without answering their request.`;
+}
+
+export function buildTelegramDispatchUserText({ text, media, understood, album = null, replyContext = null }) {
+  return [
+    text && (media.type !== 'text' ? `[Caption/Message]: ${text}` : text),
+    media.type !== 'text' && `[Attached ${media.type}${media.file_name ? `: ${media.file_name}` : ''}${media.media_group_id ? ` (media_group_id: ${media.media_group_id})` : ''}]`,
+    understood.transcript && `[Transcript]: ${understood.transcript}`,
+    understood.image_description && `[Image Description]: ${understood.image_description}`,
+    understood.document_excerpt && `[Document Excerpt]: ${understood.document_excerpt}`,
+    album && `[Album: ${album.item_count} item(s) aggregated]`,
+    replyContext?.media && `[Replying to ${replyContext.media.type}${replyContext.media.file_name ? `: ${replyContext.media.file_name}` : ''}]`,
+  ].filter(Boolean).join('\n') || (media.type !== 'text' ? `[Attached ${media.type}]` : '');
+}
+
 export function classifyTelegramMediaTier(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return 'direct';
   if (bytes > TELEGRAM_REFERENCE_MAX_BYTES) return 'rejected';
@@ -181,10 +240,14 @@ export function classifyTelegramMediaTier(bytes) {
   return 'direct';
 }
 
-export function assessTelegramMediaHonesty({ media = {}, understood = {}, arabic = false } = {}) {
+export function assessTelegramMediaHonesty({ media = {}, understood = {}, arabic = false, capBytes = null } = {}) {
   const type = media?.type || 'file';
+  if (type === 'text') {
+    return { ok: true, tier: 'direct', reason: null, userMessage: null, promptInstruction: null };
+  }
   const size = Number(media?.file_size);
   const tier = Number.isFinite(size) ? classifyTelegramMediaTier(size) : (understood?.media_unreadable_reason === 'over_reference_limit' ? 'rejected' : understood?.media_oversized ? 'queued_unread' : 'direct');
+  const capMb = ((Number.isFinite(capBytes) && capBytes > 0 ? capBytes : TELEGRAM_DIRECT_MEDIA_MAX_BYTES) / (1024 * 1024)).toFixed(1);
 
   if (tier === 'rejected' || understood?.media_unreadable_reason === 'over_reference_limit') {
     const reason = 'over_reference_limit';
@@ -195,12 +258,12 @@ export function assessTelegramMediaHonesty({ media = {}, understood = {}, arabic
       userMessage: arabic
         ? `الملف المرفق (${type}) أكبر من حد 100 ميغابايت، لذلك تم رفضه صراحةً ولم يتم تنزيله أو قراءته. يرجى ضغطه أو تقسيمه وإعادة إرساله.`
         : `The attached ${type} exceeds the 100 MiB limit and was explicitly rejected without downloading or reading. Please compress or split it and resend.`,
-      promptInstruction: `[media_unreadable: ${reason}] Do not invent its contents.`,
+      promptInstruction: `[media_unreadable: ${reason}] [Note: The attached ${type} exceeds the 100MiB reference-acceptance limit. It was not downloaded or read. Ask the user to split or compress it. Do not invent its contents.]`,
     };
   }
 
   if (tier === 'queued_unread' || understood?.media_oversized || understood?.media_reference_queued) {
-    const reason = understood?.media_unreadable_reason || 'oversized_queued_unread';
+    const reason = understood?.media_unreadable_reason || 'oversized';
     return {
       ok: false,
       tier: 'queued_unread',
@@ -208,7 +271,9 @@ export function assessTelegramMediaHonesty({ media = {}, understood = {}, arabic
       userMessage: arabic
         ? `حجم الملف المرفق (${type}) بين 19.5 و100 ميغابايت، لذلك تم وضعه في قائمة الانتظار كمرجع غير مقروء (queued unread) ولم يُقرأ بعد. أرسل نسخة أصغر (<=19.5 ميغابايت) للقراءة الفورية.`
         : `The attached ${type} is between 19.5 MiB and 100 MiB, so it was queued unread as a reference and has NOT been read yet. Send a <=19.5 MiB copy for immediate analysis.`,
-      promptInstruction: `[media_unreadable: ${reason}] Queued unread; do not invent its contents.`,
+      promptInstruction: arabic
+        ? `[media_unreadable: ${reason}] [ملاحظة: حجم الملف المرفق يتجاوز حد ${capMb} ميغابايت — وهو سقف تنزيل Telegram Bot API السحابي (20 ميغابايت)، فلا يمكن للبوت تنزيل ملفات أكبر مثل 100 ميغابايت أصلاً. يرجى ضغطه/تقسيمه أو إرسال رابط HTTPS مباشر. لا تخترع محتواه.]`
+        : `[media_unreadable: ${reason}] [Note: The attached ${type} exceeds the ${capMb}MB limit — the cloud Telegram Bot API download ceiling is 20MB, so larger files cannot be downloaded by the cloud bot at all; this file (up to 100MiB) is accepted and queued as a reference (queued_unread, NOT been read) for the local daemon/named agent and has not been read yet. Tell the user honestly, or ask for a compressed copy/direct HTTPS link for immediate analysis. Do not invent its contents.]`,
     };
   }
 
@@ -221,7 +286,9 @@ export function assessTelegramMediaHonesty({ media = {}, understood = {}, arabic
       userMessage: arabic
         ? `تعذّرت قراءة ${type} المرفق (السبب: ${reason}). يرجى إعادة إرساله بصيغة واضحة أو كملف مباشر عبر تيليجرام — لن أخمن أو أخترع محتواه.`
         : `Could not read the attached ${type} (reason: ${reason}). Please resend a clear copy directly in Telegram — no numbers or labels will be invented.`,
-      promptInstruction: `[media_unreadable: ${reason}] State the exact failure (${reason}) and what to resend; never invent numbers or labels.`,
+      promptInstruction: arabic
+        ? `[media_unreadable: ${reason}] [ملاحظة: تعذّرت قراءة الملف المرفق (${type}). أخبر المستخدم بصراحة واطلب إعادة إرساله عبر تيليجرام مباشرة. لا تصف أو تخترع محتواه.]`
+        : `[media_unreadable: ${reason}] [Note: The attached ${type} could not be read. Tell the user honestly and ask them to re-send it directly in Telegram. Do not describe or invent its contents.]`,
     };
   }
 

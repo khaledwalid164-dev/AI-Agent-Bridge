@@ -372,7 +372,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             provider: deliveryPayload.provider,
             jobStatus: completeResult.status,
             body: deliveryPayload,
-            secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : deliveryPayload.provider),
+            secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : deliveryPayload.provider), fallback: completeResult.fallback ?? decision?.fallback ?? null, source: completeResult.source ?? decision?.source ?? null,
           });
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider);
         }
@@ -426,7 +426,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             provider: failPayload.provider,
             jobStatus: completeResult.status,
             body: failPayload,
-            secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider),
+            secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider), fallback: completeResult.fallback ?? decision?.fallback ?? null, source: completeResult.source ?? decision?.source ?? null,
           });
           await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);
         }
@@ -471,7 +471,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
               jobStatus: completeResult.status,
               body: failPayload,
               secrets,
-              trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider),
+              trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider), fallback: completeResult.fallback ?? decision?.fallback ?? null, source: completeResult.source ?? decision?.source ?? null,
               state: doState,
             });
             await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);

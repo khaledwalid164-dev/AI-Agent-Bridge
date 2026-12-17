@@ -3,6 +3,7 @@ import { buildCacheStablePrompt, classifyTaskRoute, executeLlmMeshCascade, fetch
 import { redactSensitiveText } from './security.mjs';
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
+import { enforceNoSubstitution, validateTelegramRoutingTarget } from './telegram-routing.mjs';
 
 const MAX_ERROR_CHARS = 2048;
 export const TELEGRAM_OFFLINE_DEADLINE_MS = 10 * 60 * 1000;
@@ -383,6 +384,35 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
 export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null }) {
   if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const target = job.target_agent || 'auto';
+  const isTelegramScoped = job?.source === 'telegram' || /^telegram:/i.test(String(job?.reply_target || ''));
+  if (isTelegramScoped) {
+    const routeCheck = validateTelegramRoutingTarget({
+      target,
+      env,
+      fallback: job.fallback ?? null,
+      consensus: Boolean(job?.consensus),
+      source: 'telegram',
+    });
+    if (!routeCheck.ok) {
+      throw new Error(`routing_rejected: ${routeCheck.reason} (${target})`);
+    }
+  }
+  const res = await executeOnCloudCore({ env, job, leaseToken, daemonsConnected, fetchImpl, healthMap, onProviderAttempt, target });
+  if (res && res.provider && !res.asyncDispatched && (job?.fallback === false || isTelegramScoped)) {
+    const subCheck = enforceNoSubstitution({
+      target,
+      provider: res.provider,
+      fallback: job.fallback ?? null,
+      source: job?.source ?? (isTelegramScoped ? 'telegram' : null),
+    });
+    if (!subCheck.ok) {
+      throw new Error(`substitution_forbidden: ${subCheck.reason} (target=${target}, provider=${res.provider})`);
+    }
+  }
+  return res;
+}
+
+async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, target }) {
   // No mesh impersonation of external-handoff agents (terminal class).
   const isChatgptConsensusJob = target === 'chatgpt'
     && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');

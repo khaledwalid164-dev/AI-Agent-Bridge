@@ -20,6 +20,15 @@ export const TELEGRAM_AGENTS = Object.freeze({
   }),
 });
 
+export const STAGED_ENABLEMENT_ORDER = Object.freeze([
+  Object.freeze({ stage: 1, gate: 'MUSE_ENABLED', target: 'muse', command: '/muse', requirement: 'live signed round-trip proof' }),
+  Object.freeze({ stage: 2, gate: 'INSTINCT_ENABLED', target: 'instinct', command: '/instinct', requirement: 'deploy + canary round-trip proof' }),
+  Object.freeze({ stage: 3, gate: 'DOT_ENABLED', target: 'dot', command: '/dot', requirement: 'live signed round-trip proof' }),
+  Object.freeze({ stage: 4, gate: 'DUAL_CONSENSUS_ENABLED', target: 'muse+instinct', command: '/both, /dual', requirement: 'MUSE_ENABLED=1 + INSTINCT_ENABLED=1' }),
+  Object.freeze({ stage: 5, gate: 'DOT_CONSENSUS_ENABLED', target: 'muse+instinct+dot', command: '/trio', requirement: 'DUAL_CONSENSUS_ENABLED=1 + DOT_ENABLED=1' }),
+  Object.freeze({ stage: 6, gate: 'CHATGPT_ENABLED + CHATGPT_CONSENSUS_ENABLED', target: 'chatgpt', command: '/quad (consensus-only)', requirement: 'DUAL_CONSENSUS_ENABLED=1 + live proof (unproven)' }),
+]);
+
 // Own bot username (docs/CLAIMS.md, docs/telegram-agents.md). A slash
 // command explicitly addressed to a DIFFERENT bot (/muse@other_bot in a
 // group) must never dispatch here. Bare commands always work; a suffix

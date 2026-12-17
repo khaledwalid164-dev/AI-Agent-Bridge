@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { handleIngress } from '../src/ingress.mjs';
+import { executeOnCloud } from '../src/cloud-executor.mjs';
+import { deliverReplyTarget } from '../src/reply-delivery.mjs';
+import { stripInternalTelegramTags } from '../src/telegram-format.mjs';
 import {
   NO_SUBSTITUTE_AGENT_TARGETS,
   ROUTER_TARGETS,
@@ -385,4 +388,145 @@ test('TD-01 & Phase 5: single rendering boundary strips internal markers/reasoni
   assert.match(err, /^\[Bridge\]\n/);
   assert.doesNotMatch(err, /file\.mjs:10:5/);
   assert.match(err, /Next step: Operator must set MUSE_ENABLED=1\./);
+
+  // Inline [Bridge succeeded] is stripped anywhere (beginning, middle, end)
+  assert.equal(stripInternalTelegramTags('[Bridge succeeded] Beginning'), 'Beginning');
+  assert.equal(stripInternalTelegramTags('Hello [Bridge succeeded] world'), 'Hello world');
+  assert.equal(stripInternalTelegramTags('Answer complete [Bridge succeeded]'), 'Answer complete');
+  const inlineRendered = renderTelegramReply('Line one [Bridge succeeded] continues\nDone [Bridge failed]', { author: 'bridge' });
+  assert.doesNotMatch(inlineRendered.plainChunks.join('\n'), /Bridge\s+(?:succeeded|failed)/i);
+  assert.match(inlineRendered.plainChunks[0], /Line one continues\nDone/);
+});
+
+test('P1 live wiring 1: handleIngress wires chat context isolation + assessTelegramMediaHonesty for >19.5MiB, >100MiB, and unreadable media', async () => {
+  const { state, dispatched } = makeMockState();
+  const store = createTelegramChatContextStore();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('api.telegram.org')) {
+      return Response.json({ ok: true, result: { message_id: 77 } });
+    }
+    throw new Error(`Unexpected external fetch: ${url}`);
+  };
+  try {
+    const env = makeEnv({
+      BRIDGE_STATE: { getByName: () => state },
+      __telegramChatContextStore: store,
+    });
+    const postUpdate = (update) => handleIngress(new Request('https://bridge.example/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify(update),
+    }), env, { waitUntil() {} });
+
+    // 1. >19.5 MiB document -> queued_unread honesty notice
+    const bigDocUpdate = {
+      update_id: 9501,
+      message: {
+        message_id: 9501,
+        chat: { id: 1001, type: 'private' },
+        from: { id: 1001, first_name: 'Khaled', language_code: 'en' },
+        document: { file_id: 'doc-25mb', file_name: 'report.pdf', mime_type: 'application/pdf', file_size: 25 * 1024 * 1024 },
+        caption: 'Summarize this report',
+      },
+    };
+    assert.equal((await postUpdate(bigDocUpdate)).status, 200);
+    assert.match(dispatched[0].payload.task, /queued_unread/);
+
+    // 2. Unrelated text message does NOT receive stale media context
+    assert.equal((await postUpdate(makeTelegramUpdate('What is the capital of Egypt?', { updateId: 9502, languageCode: 'en' }))).status, 200);
+    assert.equal(dispatched[1].payload.chat_context_media, undefined);
+    assert.doesNotMatch(dispatched[1].payload.task, /Recent chat media referenced/);
+
+    // 3. /status resets prior media context so even a media-referencing follow-up cannot read wiped media
+    assert.equal((await postUpdate(makeTelegramUpdate('/status', { updateId: 9503, languageCode: 'en' }))).status, 200);
+    assert.equal((await postUpdate(makeTelegramUpdate('What total is shown in the image?', { updateId: 9504, languageCode: 'en' }))).status, 200);
+    assert.equal(dispatched[2].payload.chat_context_media, undefined);
+
+    // 4. >100 MiB document -> over_reference_limit honesty notice
+    const over100Update = {
+      update_id: 9505,
+      message: {
+        message_id: 9505,
+        chat: { id: 1001, type: 'private' },
+        from: { id: 1001, first_name: 'Khaled', language_code: 'en' },
+        document: { file_id: 'doc-120mb', file_name: 'huge.zip', mime_type: 'application/zip', file_size: 120 * 1024 * 1024 },
+        caption: 'Check huge zip',
+      },
+    };
+    assert.equal((await postUpdate(over100Update)).status, 200);
+    assert.match(dispatched[3].payload.task, /\[media_unreadable: over_reference_limit\][\s\S]*100MiB/);
+
+    // 5. Explicit media back-reference within TTL carries active media context
+    assert.equal((await postUpdate(makeTelegramUpdate('What was inside the document?', { updateId: 9506, languageCode: 'en' }))).status, 200);
+    assert.equal(dispatched[4].payload.chat_context_media?.length, 1);
+    assert.equal(dispatched[4].payload.chat_context_media[0].file_id, 'doc-120mb');
+    assert.match(dispatched[4].payload.task, /Recent chat media referenced/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('P1 live wiring 2: routing validation and enforceNoSubstitution fail closed across /jobs/complete, executeOnCloud, and deliverReplyTarget', async () => {
+  // 1. /jobs/complete rejects provider/target mismatch on fallback:false or named-agent Telegram job
+  const env = makeEnv({
+    BRIDGE_STATE: {
+      getByName: () => ({
+        jobStatus: async () => ({
+          idempotency_key: 'tg-sub-1',
+          target_agent: 'codex',
+          fallback: false,
+          source: 'telegram',
+          reply_target: 'telegram:1001:1',
+        }),
+        completeJob: async () => {
+          throw new Error('completeJob must not be called when substitution is rejected');
+        },
+      }),
+    },
+  });
+  const completeRes = await handleIngress(new Request('https://bridge.example/jobs/complete', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.CF_WEBHOOK_SHARED_SECRET}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ idempotency_key: 'tg-sub-1', ok: true, provider: 'gemini', output: 'impersonated' }),
+  }), env, null);
+  assert.equal(completeRes.status, 409);
+  const completeBody = await completeRes.json();
+  assert.equal(completeBody.substitution_forbidden, true);
+  assert.equal(completeBody.reason, 'provider_target_mismatch_substitution_forbidden');
+
+  // 2. executeOnCloud fails closed when Telegram routing target is disabled or non-dispatchable
+  await assert.rejects(
+    executeOnCloud({ env: makeEnv(), job: { idempotency_key: 'tg-ext', source: 'telegram', reply_target: 'telegram:1001', target_agent: 'copilot', task: 'hi' } }),
+    /routing_rejected: external_lane_not_dispatchable/,
+  );
+  await assert.rejects(
+    executeOnCloud({ env: makeEnv(), job: { idempotency_key: 'tg-muse-off', source: 'telegram', reply_target: 'telegram:1001', target_agent: 'muse', fallback: false, task: 'hi' } }),
+    /routing_rejected: agent_gate_disabled/,
+  );
+
+  // 3. deliverReplyTarget refuses to send Telegram message when fallback:false provider mismatches target
+  let telegramCalled = false;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { telegramCalled = true; return Response.json({ ok: true }); };
+  try {
+    const delivered = await deliverReplyTarget({
+      env: makeEnv(),
+      replyTarget: 'telegram:1001:1',
+      idempotencyKey: 'tg-sub-2',
+      taskSummary: 'run local check',
+      resultSummary: 'ok',
+      ok: true,
+      provider: 'gemini',
+      trustedAuthorAgent: 'codex',
+      fallback: false,
+      source: 'telegram',
+    });
+    assert.equal(delivered.delivered, false);
+    assert.equal(delivered.substitution_forbidden, true);
+    assert.equal(delivered.error, 'provider_target_mismatch_substitution_forbidden');
+    assert.equal(telegramCalled, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
