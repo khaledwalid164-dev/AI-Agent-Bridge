@@ -97,12 +97,12 @@ export function isEmailSenderAuthorized(payload, env) {
   return { configured: true, authorized: ok, sender: rawSender };
 }
 
-export function doProxyHeader(env) {
-  // N110 + scoped tokens: internal DO calls carry only the
-  // internal-do purpose token (legacy shared secret until
-  // BRIDGE_INTERNAL_DO_TOKEN is issued), never master/daemon tokens.
+export function doProxyHeader(env, req = null) { // N110+scoped: internal-do only
   const { token } = resolvePurposeToken(env, 'internal-do');
-  return token ? { authorization: `Bearer ${token}` } : {};
+  if (!req) return token ? { authorization: `Bearer ${token}` } : {};
+  const headers = new Headers(req.headers);
+  if (token) headers.set('authorization', `Bearer ${token}`); else headers.delete('authorization');
+  return new Request(req, { headers });
 }
 
 export function truncateUtf8(value, maxByteLength = maxBytes) {
