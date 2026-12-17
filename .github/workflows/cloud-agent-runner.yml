@@ -33,6 +33,8 @@ jobs:
 
       - name: Validate credentials and job contract before provisioning
         env:
+          BRIDGE_JOB_CALLBACK_TOKEN: ${{ secrets.BRIDGE_JOB_CALLBACK_TOKEN }}
+          CLOUD_CALLBACK_SECRET: ${{ secrets.CLOUD_CALLBACK_SECRET }}
           CF_WEBHOOK_SHARED_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           JOB_KEY: ${{ github.event.client_payload.idempotency_key }}
@@ -82,6 +84,8 @@ jobs:
       - name: Execute cloud task & report back to Bridge Worker
         env:
           BRIDGE_WORKER_URL: ${{ vars.BRIDGE_WORKER_URL }}
+          BRIDGE_JOB_CALLBACK_TOKEN: ${{ secrets.BRIDGE_JOB_CALLBACK_TOKEN }}
+          CLOUD_CALLBACK_SECRET: ${{ secrets.CLOUD_CALLBACK_SECRET }}
           CF_WEBHOOK_SHARED_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -99,7 +103,7 @@ jobs:
           const { promisify } = await import('node:util');
           const runFile = promisify(execFile);
           const { sanitizeProviderError } = await import('./local/lib/resilience.mjs');
-          const { validateRunnerEnvironment, postBridgeHeartbeat, postBridgeResult, boundRunnerResultBody } = await import('./deploy/cloud-runner-contract.mjs');
+          const { validateRunnerEnvironment, resolveRunnerCallbackSecret, postBridgeHeartbeat, postBridgeResult, boundRunnerResultBody } = await import('./deploy/cloud-runner-contract.mjs');
           validateRunnerEnvironment(process.env);
           const { appendFileSync } = await import('node:fs');
           let ok = false;
@@ -109,12 +113,13 @@ jobs:
           let provider = process.env.TARGET_AGENT || 'github-runner';
           const requestedTarget = provider;
           const bridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch';
+          const callbackSecret = resolveRunnerCallbackSecret(process.env);
           if (!process.env.TASK_TEXT) throw new Error('Task text is required');
-          if (bridgeJob && (!process.env.CF_WEBHOOK_SHARED_SECRET || !process.env.JOB_KEY || !process.env.LEASE_TOKEN)) {
+          if (bridgeJob && (!callbackSecret || !process.env.JOB_KEY || !process.env.LEASE_TOKEN)) {
             throw new Error('Bridge credentials or job lease are missing');
           }
           let heartbeatBusy = false;
-          const bridgeOptions = { secret: process.env.CF_WEBHOOK_SHARED_SECRET, endpoint: process.env.BRIDGE_WORKER_URL || undefined };
+          const bridgeOptions = { secret: callbackSecret, endpoint: process.env.BRIDGE_WORKER_URL || undefined };
           const heartbeat = setInterval(async () => {
             if (!bridgeJob || heartbeatBusy) return;
             heartbeatBusy = true;
@@ -128,7 +133,7 @@ jobs:
           try {
             if (provider === 'goose') {
               if (!process.env.GOOGLE_API_KEY) throw new Error('GEMINI_API_KEY GitHub Secret is not configured');
-              const { CF_WEBHOOK_SHARED_SECRET, JOB_KEY, LEASE_TOKEN, ...gooseEnv } = process.env;
+              const { BRIDGE_JOB_CALLBACK_TOKEN, CLOUD_CALLBACK_SECRET, CF_WEBHOOK_SHARED_SECRET, JOB_KEY, LEASE_TOKEN, ...gooseEnv } = process.env;
               output = (await runFile('goose', [
                 'run', '--no-session', '--provider', process.env.GOOSE_PROVIDER || 'google',
                 '--model', process.env.GOOSE_MODEL || 'gemini-3.1-flash-lite', '--text', process.env.TASK_TEXT,
@@ -176,7 +181,7 @@ jobs:
                   error = `Gemini HTTP ${res.status} for unstructured chemeng-cloud task`;
                 }
               } else {
-                const { CF_WEBHOOK_SHARED_SECRET, GEMINI_API_KEY, GOOGLE_API_KEY, JOB_KEY, LEASE_TOKEN, ...chemEnv } = process.env;
+                const { BRIDGE_JOB_CALLBACK_TOKEN, CLOUD_CALLBACK_SECRET, CF_WEBHOOK_SHARED_SECRET, GEMINI_API_KEY, GOOGLE_API_KEY, JOB_KEY, LEASE_TOKEN, ...chemEnv } = process.env;
                 output = (await runFile('python3', ['-c', chemPy], { env: chemEnv, encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
                 ok = Boolean(output);
               }
@@ -214,11 +219,12 @@ jobs:
           } catch (err) {
             const numericCode = Number(err?.code);
             exitCode = Number.isSafeInteger(numericCode) ? numericCode : 1;
-            error = sanitizeProviderError(err.message || err, [process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY]);
+            error = sanitizeProviderError(err.message || err, [process.env.BRIDGE_JOB_CALLBACK_TOKEN, process.env.CLOUD_CALLBACK_SECRET, process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY]);
           }
           clearInterval(heartbeat);
-          output = sanitizeProviderError(output, [process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY], Number.MAX_SAFE_INTEGER);
-          error = error ? sanitizeProviderError(error, [process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY]) : null;
+          const secretsToRedact = [process.env.BRIDGE_JOB_CALLBACK_TOKEN, process.env.CLOUD_CALLBACK_SECRET, process.env.CF_WEBHOOK_SHARED_SECRET, process.env.GEMINI_API_KEY];
+          output = sanitizeProviderError(output, secretsToRedact, Number.MAX_SAFE_INTEGER);
+          error = error ? sanitizeProviderError(error, secretsToRedact) : null;
 
           if (!bridgeJob) {
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;

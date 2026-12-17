@@ -1,5 +1,13 @@
 // Validate credentials before installers or fetch construct HTTP headers. Never echo values.
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
+export function resolveRunnerCallbackSecret(env = {}) {
+  for (const key of ['BRIDGE_JOB_CALLBACK_TOKEN', 'CLOUD_CALLBACK_SECRET', 'CF_WEBHOOK_SHARED_SECRET']) {
+    const value = typeof env?.[key] === 'string' ? env[key].trim() : '';
+    if (value) return value;
+  }
+  return '';
+}
+
 export function validateRunnerEnvironment(env) {
   const target = env.TARGET_AGENT || 'gemini';
   if (!['goose', 'gemini', 'github-runner', 'antigravity-runner', 'chemeng-cloud'].includes(target)) throw new Error('Unsupported cloud runner target');
@@ -11,8 +19,9 @@ export function validateRunnerEnvironment(env) {
   const bridgeJob = env.GITHUB_EVENT_NAME === 'repository_dispatch'
     || (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && Boolean(env.JOB_KEY?.trim()) && Number(env.LEASE_TOKEN) >= 1);
   if (bridgeJob) {
-    if (!env.CF_WEBHOOK_SHARED_SECRET || !/^[A-Za-z0-9._~+\/-]+=*$/.test(env.CF_WEBHOOK_SHARED_SECRET)) {
-      throw new Error('CF_WEBHOOK_SHARED_SECRET must contain a valid ASCII bearer credential; securely rebind the Actions secret from the vault');
+    const callbackSecret = resolveRunnerCallbackSecret(env);
+    if (!callbackSecret || !/^[A-Za-z0-9._~+\/-]+=*$/.test(callbackSecret)) {
+      throw new Error('BRIDGE_JOB_CALLBACK_TOKEN, CLOUD_CALLBACK_SECRET, or CF_WEBHOOK_SHARED_SECRET must contain a valid ASCII bearer credential; securely rebind the Actions secret from the vault');
     }
     if (!env.JOB_KEY?.trim() || !Number.isSafeInteger(Number(env.LEASE_TOKEN)) || Number(env.LEASE_TOKEN) < 1) throw new Error('Bridge job key or positive lease token is missing');
   }
