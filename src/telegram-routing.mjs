@@ -13,6 +13,21 @@ import { CONSENSUS_AGENTS, CONSENSUS_MODES, DUAL_CONSENSUS_GATE_ENV, consensusDi
 import { ECOSYSTEM_LANES } from './ecosystem-lanes.mjs';
 import { STAGED_ENABLEMENT_ORDER, TELEGRAM_AGENTS, commandSuffixAllowed, isTelegramAgentEnabled } from './telegram-agents.mjs';
 
+function normalizeRoutingText(text) {
+  return String(text ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\u0640/g, '')
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[!?.؟،,;:~]+$/u, '')
+    .trim();
+}
+
 export const NO_SUBSTITUTE_AGENT_TARGETS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
 export const ROUTER_TARGETS = Object.freeze(['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router']);
 
@@ -302,22 +317,24 @@ export function classifyDeterministicRoutingIntent(text, { expectedBotUsername =
     if (!m || !commandSuffixAllowed(m[2], expectedBotUsername)) return null;
     return { kind: m[1].toLowerCase() === 'enable' ? 'enable_status' : 'status' };
   }
+  const norm = normalizeRoutingText(raw);
 
   // Exclude specific job diagnostics, writing/code tasks, or debugging requests.
   if (/\b(?:job|tg-\d+|idempotency|write|draft|report|code|debug|why did|failed|fail|error|deploy|script)\b/i.test(raw)) {
     return null;
   }
-  if (/(كود|اكتب|تقرير|مهمة|ليه\s+فشل|سبب\s+الخطأ|تصلّح|صلّح|تصحيح|برمجة)/.test(raw)) {
+  if (/(كود|اكتب|تقرير|مهمه|ليه\s+فشل|سبب\s+الخطا|تصلح|صلح|تصحيح|برمجه)/.test(norm)) {
     return null;
   }
 
   const asksEnablement = /\b(?:how\s+(?:do\s+i|to|can\s+i)\s+enable|does\s+\/(?:muse|instinct|dot|both|dual|trio|quad)\s+enable|can\s+i\s+enable|enable\s+(?:muse|instinct|dot|chatgpt|quad|trio|dual|agents))\b/i.test(raw)
-    || /(?:ازاي|إزاي|كيف)\s+(?:أفعّل|افعل|تفعيل)|هل\s+(?:\/?(?:muse|instinct|dot|quad)|الأوامر)\s+(?:بتفعّل|تفعل|بتشغل)/.test(raw);
+    || /(?:ازاي|كيف)\s+(?:افعل|تفعيل)|هل\s+(?:\/?(?:muse|instinct|dot|quad)|الاوامر)\s+(?:بتفعل|تفعل|بتشغل)/.test(norm);
   if (asksEnablement) return { kind: 'enable_status' };
 
   const asksLiveStatus = /^(?:what(?:'s|\s+is)\s+(?:the\s+)?(?:current\s+|live\s+)?(?:system|bridge|agent|agents|daemon|daemons)\s+status|show\s+(?:me\s+)?(?:the\s+)?(?:current\s+|live\s+)?(?:system|bridge)\s+status|check\s+(?:the\s+)?(?:system|bridge)\s+status|(?:give\s+me|tell\s+me)\s+(?:the\s+)?(?:current\s+|live\s+)?(?:system|bridge)\s+status|(?:are|which)\s+(?:any\s+)?(?:agents|muse|instinct|dot)\s+(?:are\s+)?(?:enabled|active|online|running)\b|are\s+muse\b.*enabled)/i.test(raw)
-    || /^(?:إيه|ايه|ما\s+هي|ما)\s+حالة\s+(?:النظام|البريدج|الوكلاء)(?:\s+(?:دلوقتي|الآن|الحالية))?[؟?]?$/.test(raw)
-    || /^(?:أي|اي|هل)\s+(?:الوكلاء|الأدوات)\s+(?:شغالين|مفعّلين|مفعلين)[؟?]?$/.test(raw);
+    || /^(?:(?:ايه|ما\s+هي|ما)\s+)?حاله\s+(?:النظام|البريدج|الوكلاء)(?:\s+(?:دلوقتي|الان|الحاليه))?$/.test(norm)
+    || /^(?:هل\s+)?النظام\s+شغال(?:\s+(?:دلوقتي|الان))?$/.test(norm)
+    || /^(?:اي|هل)\s+(?:الوكلاء|الادوات)\s+(?:شغالين|مفعلين)$/.test(norm);
   if (asksLiveStatus) return { kind: 'status' };
 
   return null;

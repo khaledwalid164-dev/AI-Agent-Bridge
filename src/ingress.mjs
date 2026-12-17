@@ -29,8 +29,8 @@ export { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrin
 export { completionReplySummary, deliverReplyTarget, envSecrets, recordTelegramReplyDelivery, sendTelegramReply, splitTelegramReply, validateReplyTarget, workerVersionMetadata };
 import { GEMINI_INLINE_MIME_TYPES, buildTelegramMediaExtractionPrompt, isArabicTelegramUser, naturalMediaPrompt, normalizeGeminiMimeType, sniffTelegramMediaMime, telegramStructuredText } from './telegram-media-prompt.mjs';
 export { GEMINI_INLINE_MIME_TYPES, buildTelegramMediaExtractionPrompt, normalizeGeminiMimeType, sniffTelegramMediaMime, telegramStructuredText };
-import { TELEGRAM_CHANNEL_INSTRUCTION, maskTelegramHandle, sharedTelegramPhone, telegramContactSavedReply, telegramDisplayName, telegramFirstUseNotice, telegramPromptName, telegramWelcome, telegramWelcomeKeyboard } from './telegram-identity.mjs';
-export { TELEGRAM_CHANNEL_INSTRUCTION };
+import { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION, maskTelegramHandle, sharedTelegramPhone, telegramContactSavedReply, telegramDisplayName, telegramFirstUseNotice, telegramPromptName, telegramWelcome, telegramWelcomeKeyboard } from './telegram-identity.mjs';
+export { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION };
 const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its ingress callers
 
 import { authMisconfiguredResponse, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
@@ -1439,7 +1439,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     oversizeNotice,
     media.type === 'text' && !replyContext?.media && formatTelegramChatContextMedia(chatContext),
     albumAnalysis?.context,
-    TELEGRAM_CHANNEL_INSTRUCTION,
+    (media.type !== 'text' || replyContext?.media || albumAnalysis || understood.media_reference_queued) ? TELEGRAM_CHANNEL_INSTRUCTION : TELEGRAM_TEXT_CHANNEL_INSTRUCTION,
     ...urlExcerpts.map(item => item.text),
   ].filter(Boolean).join('\n\n') || `Telegram ${media.type} received`;
   const task = truncateUtf8(rawTask, maxBytes);
@@ -1477,7 +1477,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     chat_id: chatId,
     handle_masked: maskTelegramHandle(message.from?.username),
     message_thread_id: threadId,
-    channel_instruction: TELEGRAM_CHANNEL_INSTRUCTION,
+    channel_instruction: (media.type !== 'text' || replyContext?.media || albumAnalysis || understood.media_reference_queued) ? TELEGRAM_CHANNEL_INSTRUCTION : TELEGRAM_TEXT_CHANNEL_INSTRUCTION,
   };
 
   const user_text = buildTelegramDispatchUserText({ text, media, understood, album: message.__album, replyContext });

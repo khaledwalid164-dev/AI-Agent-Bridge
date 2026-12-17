@@ -35,7 +35,10 @@ const FAST_PATH_PHRASES = Object.freeze({
   ]),
   help: new Set(['/help', 'help', 'مساعده', 'المساعده', '/مساعده']),
   agents: new Set(['/agents']),
-  status: new Set(['/status', 'status', 'الحاله', 'حاله', 'حاله البريدج', 'ايه الحاله', 'bridge status']),
+  status: new Set([
+    '/status', 'status', 'الحاله', 'حاله', 'حاله البريدج', 'ايه الحاله', 'bridge status',
+    'ما حاله النظام', 'ما هي حاله النظام', 'ايه حاله النظام', 'حاله النظام', 'النظام شغال', 'هل النظام شغال',
+  ]),
   time: new Set([
     '/time', 'time', 'الوقت', 'الوقت دلوقتي', 'الساعه', 'الساعه كام',
     'كم الساعه', 'دلوقتي الساعه كام', 'what time is it',
