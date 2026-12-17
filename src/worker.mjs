@@ -1696,10 +1696,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const offlineEligibleEarly = this.controlMode() === 'RUNNING' && connected === 0;
     const earliestOffline = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL").toArray()[0]?.next_deadline ?? null : null;
     const earliestNotice = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(next_run_at) AS next_notice FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3").toArray()[0]?.next_notice ?? null : null;
-    const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
-    const agentFilter = connected === 0
-      ? `(target_agent IS NULL OR target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')}))`
-      : `target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')})`;
+    const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
+    const retryIn = `target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')})`;
+    const agentFilter = connected === 0 ? `(target_agent IS NULL OR ${retryIn})` : retryIn;
     const earliestCloudRetry = this.controlMode() === 'RUNNING'
       ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND ${agentFilter} AND attempts<3`).toArray()[0]?.next_retry ?? null
       : null;

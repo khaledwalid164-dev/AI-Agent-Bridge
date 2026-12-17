@@ -596,7 +596,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   }
 
   const offlineLocalTarget = target === 'codex' || target === 'auto' || target === 'chatgpt';
-  const canAutoGithubDispatch = target === 'auto' && daemonsConnected === 0 && Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO && Number.isSafeInteger(leaseToken) && leaseToken >= 1);
+  const canAutoGithubDispatch = target === 'auto' && job.fallback !== false && daemonsConnected === 0 && Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO && Number.isSafeInteger(leaseToken) && leaseToken >= 1);
   const promptText = enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task;
   const errors = [];
 
@@ -616,6 +616,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       };
     } catch (geminiErr) {
       errors.push(geminiErr);
+      if (target === 'auto' && job.fallback === false) throw geminiErr;
       try {
         const geminiRes = await executeAntigravityCloud({
           prompt: promptText,
@@ -677,13 +678,15 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   } else {
     if (offlineLocalTarget && hasAnyMeshKey(env)) {
       try {
-        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
+        const noAutoFallback = target === 'auto' && job.fallback === false;
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, allowFallbackProviders: !noAutoFallback, singleAttempt: noAutoFallback, messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
         return {
           ...res,
           output: `[Cloud fallback: local ${target} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,
         };
       } catch (mErr) {
         errors.push(mErr);
+        if (target === 'auto' && job.fallback === false) throw mErr;
       }
     }
 
