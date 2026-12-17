@@ -373,3 +373,122 @@ test('calibration dataset & file size/line ratchets pass', () => {
     if (maxBytes !== null) assert.ok(buf.length <= maxBytes, `${rel} bytes ${buf.length} > ${maxBytes}`);
   }
 });
+
+test('trace persistence: transient SQLite failure restores spans in chronological order, bounds buffer, and retries cleanly', () => {
+  const rig = createSqliteAdapter();
+  try {
+    let failWrites = true;
+    const traceId = '0123456789abcdef0123456789abcdef';
+    let recorder;
+    const flakySql = {
+      exec(query, ...params) {
+        if (failWrites && /^\s*INSERT\b/i.test(query)) {
+          // Simulate a new span arriving while flush is executing before SQLite fails
+          recorder.recordSpan({ traceId, hop: 'mid_tx_arrival', startedAt: 1003 });
+          throw new Error('SQLITE_BUSY: transient write failure');
+        }
+        return rig.sql.exec(query, ...params);
+      },
+    };
+    recorder = createTraceSpanRecorder({
+      sql: flakySql,
+      tx: rig.tx,
+      maxSpans: 10,
+      batchSize: 8,
+      maxPending: 3,
+    });
+
+    recorder.recordSpan({ traceId, hop: 'step_0', startedAt: 1000 });
+    recorder.recordSpan({ traceId, hop: 'step_1', startedAt: 1001 });
+    recorder.recordSpan({ traceId, hop: 'step_2', startedAt: 1002 });
+
+    assert.throws(() => recorder.flush(), /SQLITE_BUSY/);
+    // 3 original + 1 mid-tx arrival = 4, bounded by maxPending=3 (oldest step_0 dropped, step_1, step_2, mid_tx_arrival kept in order)
+    const afterFailStats = recorder.stats();
+    assert.equal(afterFailStats.pending_spans, 3);
+    assert.equal(afterFailStats.total_flushed, 0);
+    assert.equal(afterFailStats.total_dropped_on_overflow, 1);
+
+    failWrites = false;
+    const retryRes = recorder.flush();
+    assert.equal(retryRes.flushed, true);
+    assert.equal(retryRes.count, 3);
+    assert.equal(recorder.stats().pending_spans, 0);
+    assert.equal(recorder.stats().total_flushed, 3);
+
+    const spans = recorder.getTraceSpans(traceId);
+    assert.deepEqual(spans.map(s => s.hop), ['step_1', 'step_2', 'mid_tx_arrival']);
+  } finally {
+    rig.db.close();
+  }
+});
+
+test('batched usage ledger: transient SQLite failure retains coalesced deltas, merges mid-tx arrivals, and retries cleanly', () => {
+  const rig = createSqliteAdapter();
+  try {
+    let failWrites = true;
+    let ledger;
+    const flakySql = {
+      exec(query, ...params) {
+        if (failWrites && /^\s*INSERT\b/i.test(query)) {
+          // Simulate a new increment arriving mid-tx before the SQLite write throws
+          ledger.recordUsage({
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            scope: 'retry_test',
+            calls: 1,
+            promptTokens: 30,
+            completionTokens: 20,
+          });
+          throw new Error('SQLITE_BUSY: transient ledger write failure');
+        }
+        return rig.sql.exec(query, ...params);
+      },
+    };
+    const fixedNow = Date.UTC(2026, 11, 17, 4, 15, 0);
+    ledger = createBatchedUsageLedger({
+      sql: flakySql,
+      tx: rig.tx,
+      now: () => fixedNow,
+      maxPendingOps: 16,
+      maxPendingKeys: 16,
+    });
+
+    ledger.recordUsage({
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      scope: 'retry_test',
+      calls: 2,
+      promptTokens: 100,
+      completionTokens: 50,
+      rowsRead: 4,
+      rowsWritten: 1,
+    });
+
+    assert.throws(() => ledger.flush(), /SQLITE_BUSY/);
+    const failSnap = ledger.snapshot();
+    assert.equal(failSnap.total_flushes, 0);
+    assert.equal(failSnap.total_writes, 0);
+    assert.equal(failSnap.pending_ops, 2);
+    assert.equal(failSnap.totals_since_boot.calls, 3);
+    assert.equal(failSnap.totals_since_boot.total_tokens, 200);
+
+    failWrites = false;
+    const retryRes = ledger.flush();
+    assert.equal(retryRes.flushed, true);
+    assert.equal(retryRes.ops_coalesced, 2);
+    assert.equal(retryRes.writes, 1);
+
+    const okSnap = ledger.snapshot();
+    assert.equal(okSnap.pending_ops, 0);
+    assert.equal(okSnap.total_flushes, 1);
+    const rows = ledger.queryPersisted({ utcDay: '2026-12-17', provider: 'groq' });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].calls, 3);
+    assert.equal(rows[0].total_tokens, 200);
+    assert.equal(rows[0].rows_read, 4);
+    assert.equal(rows[0].rows_written, 1);
+  } finally {
+    rig.db.close();
+  }
+});

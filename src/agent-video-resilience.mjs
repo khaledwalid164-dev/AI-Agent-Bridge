@@ -485,24 +485,38 @@ export function createTraceSpanRecorder({
   tx = null,
   maxSpans = DEFAULT_MAX_TRACE_SPANS,
   batchSize = 8,
+  maxPending = null,
   maxAttrBytes = DEFAULT_MAX_SPAN_ATTR_BYTES,
   secrets = [],
   now = () => Date.now(),
 } = {}) {
   const pending = [];
   const memorySpans = [];
+  const maxPendingSpans = Math.max(1, Math.trunc(Number(maxPending) || Math.max(maxSpans, batchSize, 1)));
   let ddlReady = false;
   let seq = 0;
   let totalRecorded = 0;
   let totalFlushed = 0;
   let totalTrimmed = 0;
+  let totalDroppedOnOverflow = 0;
 
   function ensureSchema() {
-    if (ddlReady || !sql || typeof sql.exec !== 'function') return;
+    if (ddlReady || !sql || typeof sql.exec !== 'function') return false;
     sql.exec(TRACE_SPANS_DDL);
     sql.exec(TRACE_SPANS_TRACE_INDEX_DDL);
     sql.exec(TRACE_SPANS_STARTED_INDEX_DDL);
-    ddlReady = true;
+    return true;
+  }
+
+  function restorePending(batch) {
+    const newlyArrived = pending.splice(0, pending.length);
+    const restored = [...batch, ...newlyArrived];
+    const overflow = restored.length - maxPendingSpans;
+    if (overflow > 0) {
+      restored.splice(0, overflow);
+      totalDroppedOnOverflow += overflow;
+    }
+    pending.push(...restored);
   }
 
   function flush() {
@@ -518,8 +532,10 @@ export function createTraceSpanRecorder({
       totalFlushed += batch.length;
       return { flushed: true, count: batch.length, persistence: 'in_memory' };
     }
+    let ranSchema = false;
+    let trimmedInTx = 0;
     const runBatch = () => {
-      ensureSchema();
+      ranSchema = ensureSchema();
       for (const s of batch) {
         sql.exec(
           `INSERT OR REPLACE INTO trace_spans (
@@ -544,12 +560,19 @@ export function createTraceSpanRecorder({
           )`,
           Math.trunc(maxSpans),
         );
-        totalTrimmed += Number(del?.rowsWritten ?? 0);
+        trimmedInTx = Number(del?.rowsWritten ?? 0);
       }
     };
-    if (typeof tx === 'function') tx(runBatch);
-    else runBatch();
+    try {
+      if (typeof tx === 'function') tx(runBatch);
+      else runBatch();
+    } catch (err) {
+      restorePending(batch);
+      throw err;
+    }
+    if (ranSchema) ddlReady = true;
     totalFlushed += batch.length;
+    totalTrimmed += trimmedInTx;
     return { flushed: true, count: batch.length, persistence: 'sqlite' };
   }
 
@@ -643,7 +666,9 @@ export function createTraceSpanRecorder({
       total_recorded: totalRecorded,
       total_flushed: totalFlushed,
       total_trimmed: totalTrimmed,
+      total_dropped_on_overflow: totalDroppedOnOverflow,
       max_spans: maxSpans,
+      max_pending: maxPendingSpans,
     };
   }
 

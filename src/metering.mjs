@@ -367,10 +367,38 @@ export function createBatchedUsageLedger({
   let lastFlushAt = bootAt;
 
   function ensureSchema() {
-    if (ddlReady || !sql || typeof sql.exec !== 'function') return;
+    if (ddlReady || !sql || typeof sql.exec !== 'function') return false;
     sql.exec(USAGE_LEDGER_DDL);
     sql.exec(USAGE_LEDGER_INDEX_DDL);
-    ddlReady = true;
+    return true;
+  }
+
+  function restorePending(batchEntries, opsInBatch) {
+    const newlyArrived = [...pending.entries()];
+    pending.clear();
+    const mergeEntry = (key, src) => {
+      const cur = pending.get(key);
+      if (!cur) {
+        pending.set(key, { ...src });
+        return;
+      }
+      cur.calls += src.calls;
+      cur.prompt_tokens += src.prompt_tokens;
+      cur.completion_tokens += src.completion_tokens;
+      cur.total_tokens += src.total_tokens;
+      cur.cached_tokens += src.cached_tokens;
+      cur.rows_read += src.rows_read;
+      cur.rows_written += src.rows_written;
+      cur.estimated_cost_usd += src.estimated_cost_usd;
+    };
+    for (const [key, entry] of batchEntries) mergeEntry(key, entry);
+    for (const [key, entry] of newlyArrived) mergeEntry(key, entry);
+    const maxBufferKeys = Math.max(maxPendingKeys * 4, 256);
+    while (pending.size > maxBufferKeys) {
+      const oldestKey = pending.keys().next().value;
+      pending.delete(oldestKey);
+    }
+    pendingOps += opsInBatch;
   }
 
   function flush(atMs = now()) {
@@ -380,10 +408,14 @@ export function createBatchedUsageLedger({
     if (!sql || typeof sql.exec !== 'function') {
       return { flushed: false, reason: 'no_sql_adapter', entries: pending.size, ops_coalesced: pendingOps, writes: 0, total_flushes: totalFlushes };
     }
-    const batch = [...pending.values()];
+    const batchEntries = [...pending.entries()].map(([k, v]) => [k, { ...v }]);
+    const batch = batchEntries.map(([, v]) => v);
     const opsInBatch = pendingOps;
+    pending.clear();
+    pendingOps = 0;
+    let ranSchema = false;
     const runBatch = () => {
-      ensureSchema();
+      ranSchema = ensureSchema();
       for (const entry of batch) {
         sql.exec(
           `INSERT INTO usage_ledger (
@@ -425,11 +457,15 @@ export function createBatchedUsageLedger({
         );
       }
     };
-    if (typeof tx === 'function') tx(runBatch);
-    else runBatch();
+    try {
+      if (typeof tx === 'function') tx(runBatch);
+      else runBatch();
+    } catch (err) {
+      restorePending(batchEntries, opsInBatch);
+      throw err;
+    }
 
-    pending.clear();
-    pendingOps = 0;
+    if (ranSchema) ddlReady = true;
     totalFlushes += 1;
     totalWrites += batch.length;
     coalescedWritesSaved += Math.max(0, opsInBatch - batch.length);
