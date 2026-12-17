@@ -263,7 +263,7 @@ export function formatDualPartialGateNotice({ target, env = {}, arabic = false }
   if (arabic) {
     return `${entry.displayName} غير مفعّل بعد (${entry.enableEnv}=${env?.[entry.enableEnv] === '1' ? '1' : 'off'}، المطلوب ${entry.enableEnv}=1 بعد النشر) — لم يتم إرسال مهمة لـ ${entry.displayName} ولن يجاوب أي نموذج بديل مكانه.`;
   }
-  return `${entry.displayName} is not enabled yet (${entry.enableEnv}=off, must be exact 1 after deploy) — no task was dispatched for ${entry.displayName} and no other model will answer in its place.`;
+  return `${entry.displayName} is not enabled yet (${entry.enableEnv} must be exact 1 after deploy) — no task was dispatched for ${entry.displayName} and no other model will answer in its place.`;
 }
 
 // Deterministic classifier for natural-language live system-status and

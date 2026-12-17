@@ -61,10 +61,12 @@ export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null
   if (t && AUTHOR_DISPLAY_NAMES[t]) return AUTHOR_DISPLAY_NAMES[t];
   if (t === 'bridge') return 'Bridge';
 
-  const p = norm(provider);
-  if (p && EXTRA_AUTHOR_DISPLAYS[p]) return EXTRA_AUTHOR_DISPLAYS[p];
-  if (p && !['auto', 'llm-mesh', 'router', 'unknown'].includes(p)) {
-    return String(provider).trim();
+  if (['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router'].includes(t) || ['auto', 'llm-mesh'].includes(a)) {
+    const p = norm(provider);
+    if (p && EXTRA_AUTHOR_DISPLAYS[p]) return EXTRA_AUTHOR_DISPLAYS[p];
+    if (p && !['auto', 'llm-mesh', 'router', 'unknown', 'cloud-callback'].includes(p)) {
+      return String(provider).trim();
+    }
   }
   return null;
 }
@@ -121,9 +123,7 @@ export function renderTelegramReply(text, {
   let clean = sanitizeTelegramText(text, { authorDisplay }) || '(no text output)';
   if (authorDisplay) {
     const tag = `[${authorDisplay}]`;
-    if (clean.startsWith(`${tag} `)) {
-      clean = `${tag}\n${clean.slice(tag.length + 1).trimStart()}`;
-    } else if (clean !== tag && !clean.startsWith(`${tag}\n`)) {
+    if (clean !== tag && !clean.startsWith(`${tag} `) && !clean.startsWith(`${tag}\n`)) {
       clean = `${tag}\n${clean}`;
     }
   }
