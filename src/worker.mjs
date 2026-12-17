@@ -2206,7 +2206,15 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         source === 'telegram' && !isHandoffTarget && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null,
       );
       this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: { trace_id: trace.trace_id, span_id: trace.span_id, ...(trace.parent_span_id ? { parent_span_id: trace.parent_span_id } : {}), ...(isHandoffTarget ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } }, timestamp);
-      if (mediaUnreadable) this.recordHopTelemetry(key, 'media_unreadable', { agent: targetAgent ?? 'auto', status: 'unreadable', source, extra: { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null } }, timestamp);
+      const rawMediaAttempts = Array.isArray(payload?.media?.media_understanding_attempts)
+        ? payload.media.media_understanding_attempts
+        : (Array.isArray(payload?.media_understanding_attempts) ? payload.media_understanding_attempts : []);
+      const mediaAttempts = rawMediaAttempts.slice(0, 5).map(a => ({
+        provider: typeof a?.provider === 'string' ? a.provider.slice(0, 40) : 'unknown',
+        status: typeof a?.status === 'string' ? a.status.slice(0, 24) : 'unknown',
+        reason: typeof a?.reason === 'string' ? a.reason.slice(0, 64) : null,
+      }));
+      if (mediaUnreadable) this.recordHopTelemetry(key, 'media_unreadable', { agent: targetAgent ?? 'auto', status: 'unreadable', source, extra: { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null, ...(mediaAttempts.length ? { media_understanding_attempts: mediaAttempts } : {}) } }, timestamp);
       if (mediaReferenceQueued) this.recordHopTelemetry(key, 'media_reference_queued', { agent: targetAgent ?? 'auto', status: 'reference_queued', source, extra: { media_reference_queued: true, media_type: typeof payload?.media?.type === 'string' ? payload.media.type.slice(0, 32) : null, file_size: Number(payload?.media_reference?.file_size ?? payload?.media?.file_size) || null, extension: typeof (payload?.media_reference?.extension ?? payload?.media?.extension) === 'string' ? String(payload?.media_reference?.extension ?? payload?.media?.extension).slice(0, 16) : null } }, timestamp);
       return {
         deduplicated: false,
@@ -2530,9 +2538,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       // chatgpt-connector handoffs are never locally claimable, in
       // BOTH the general and explicit-target branches (external
       // review: explicit target='chatgpt' used to match them).
+      const connectorPlanesSql = ['chatgpt', ...EXTERNAL_HANDOFF_AGENTS].filter(a => /^[a-z0-9-]+$/.test(a)).map(a => `'${a}-connector'`).join(',');
+      const planeFilter = `(execution_plane IS NULL OR execution_plane NOT IN (${connectorPlanesSql}))`;
       const targetFilter = targetAgent
-        ? "((target_agent IS NULL OR target_agent='auto' OR target_agent=?) AND NOT (target_agent='chatgpt' AND execution_plane='chatgpt-connector'))"
-        : `(target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) AND NOT (target_agent='chatgpt' AND execution_plane='chatgpt-connector')`;
+        ? `((target_agent IS NULL OR target_agent='auto' OR target_agent=?) AND ${planeFilter})`
+        : `((target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) AND ${planeFilter})`;
       const branch = statusClause => `SELECT idempotency_key, updated_at FROM (SELECT idempotency_key, updated_at FROM jobs INDEXED BY jobs_status_updated_key WHERE ${statusClause} AND attempts<3 AND ${targetFilter} ORDER BY updated_at, idempotency_key LIMIT 1)`;
       const selectSql = `SELECT idempotency_key FROM (${branch("status='queued'")} UNION ALL ${branch("status='retry_wait' AND next_run_at<=?")}) ORDER BY updated_at, idempotency_key LIMIT 1`;
       const selectParams = targetAgent ? [targetAgent, now, targetAgent] : [now];
