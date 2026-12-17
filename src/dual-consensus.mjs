@@ -129,6 +129,31 @@ export function parseConsensusCommand(text, expectedBotUsername) {
   return { mode: word === 'both' ? 'dual' : word, word, task: String(m[3] ?? '').trim() };
 }
 
+// Resolve effective participant roster and honest notice for a parsed
+// consensus command:
+// - `/both`: fixed 2-participant ['muse', 'instinct'] consensus; emits an
+//   explicit notice if env trio/quad consensus gates are also enabled.
+// - `/dual`: generic env-rostered consensus alias; uses
+//   consensusParticipants(env) when dual consensus is enabled so env
+//   overrides (DOT_CONSENSUS_ENABLED / CHATGPT_CONSENSUS_ENABLED) are
+//   never silently dropped.
+// - `/trio` / `/quad`: fixed 3 / 4 participants; `/trio` emits an explicit
+//   notice if quad consensus gates are also enabled.
+export function resolveConsensusCommandRoster(dualCommand, env) {
+  const mode = dualCommand?.mode;
+  const word = dualCommand?.word ?? mode;
+  const fixed = [...(CONSENSUS_MODES[mode] ?? DUAL_CONSENSUS_AGENTS)];
+  const envRoster = consensusParticipants(env);
+  if (word === 'dual') {
+    return { participants: envRoster.length >= 2 ? envRoster : fixed, note: '' };
+  }
+  const hasExtra = envRoster.some(agent => !fixed.includes(agent));
+  const note = hasExtra && (word === 'both' || word === 'trio')
+    ? `Note: /${word} fixes participants to [${fixed.join(', ')}] even though ${word === 'both' ? 'trio/quad' : 'quad'} consensus gates are enabled; use ${word === 'both' ? '/trio or /quad' : '/quad'} for expanded rosters.`
+    : '';
+  return { participants: fixed, note };
+}
+
 export function parseDualConsensusCommand(text, expectedBotUsername) {
   const parsed = parseConsensusCommand(text, expectedBotUsername);
   return parsed && parsed.mode === 'dual' ? { task: parsed.task } : null;

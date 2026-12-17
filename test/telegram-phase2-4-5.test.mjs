@@ -667,54 +667,63 @@ test('Instinct review 2: exhaustive approved author tags preserved while interna
   assert.doesNotMatch(unknownRendered.plainChunks[0], /\[Muse\]|\[Consensus\]|\[Bridge\]/);
 });
 
-test('P8-01: /both and /dual stay fixed to 2 participants even when trio/quad enabled, and refuse when DUAL_CONSENSUS_ENABLED is off', async () => {
-  // 1. Both/dual with ALL quad gates enabled still dispatch ONLY ['muse', 'instinct']
-  for (const cmd of ['/both What is 2+2?', '/dual What is 2+2?']) {
+test('P8-01: /both stays fixed to 2 with honest note when trio/quad enabled; /dual honors consensusParticipants(env); gated off refuses', async () => {
+  const quadGates = {
+    DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1',
+    DOT_CONSENSUS_ENABLED: '1', DOT_ENABLED: '1',
+    CHATGPT_CONSENSUS_ENABLED: '1', CHATGPT_ENABLED: '1',
+  };
+  const sendCmd = async (cmd, envExtra, updateId) => {
     const { state, dispatched } = makeMockState();
+    const sent = [];
     const origFetch = globalThis.fetch;
-    globalThis.fetch = async () => Response.json({ ok: true, result: { message_id: 1 } });
+    globalThis.fetch = async (u, init) => {
+      if (String(u).endsWith('/sendMessage')) sent.push(JSON.parse(init.body).text);
+      return Response.json({ ok: true, result: { message_id: 1 } });
+    };
     try {
-      const env = makeEnv({
-        BRIDGE_STATE: { getByName: () => state },
-        DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1',
-        DOT_CONSENSUS_ENABLED: '1', DOT_ENABLED: '1',
-        CHATGPT_CONSENSUS_ENABLED: '1', CHATGPT_ENABLED: '1',
-      });
+      const env = makeEnv({ BRIDGE_STATE: { getByName: () => state }, ...envExtra });
       const res = await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET },
-        body: JSON.stringify(makeTelegramUpdate(cmd, { updateId: 9601, languageCode: 'en' })),
+        body: JSON.stringify(makeTelegramUpdate(cmd, { updateId, languageCode: 'en' })),
       }), env, { waitUntil() {} });
       assert.equal(res.status, 200);
-      assert.equal(dispatched.length, 2, `${cmd} must dispatch exactly 2 participants`);
-      assert.deepEqual(dispatched.map(d => d.decision.target_agent).sort(), ['instinct', 'muse']);
-      assert.deepEqual(dispatched[0].payload.consensus.participants, ['muse', 'instinct']);
+      return { dispatched, sent };
     } finally { globalThis.fetch = origFetch; }
-  }
-
-  // 2. When DUAL_CONSENSUS_ENABLED !== '1', /both refuses naming DUAL_CONSENSUS_ENABLED even if MUSE_ENABLED=1 & INSTINCT_ENABLED=1
-  const { state, dispatched } = makeMockState();
-  const sent = [];
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async (u, init) => {
-    if (String(u).endsWith('/sendMessage')) sent.push(JSON.parse(init.body).text);
-    return Response.json({ ok: true, result: { message_id: 2 } });
   };
-  try {
-    const env = makeEnv({
-      BRIDGE_STATE: { getByName: () => state },
-      MUSE_ENABLED: '1', INSTINCT_ENABLED: '1', DUAL_CONSENSUS_ENABLED: '0',
-    });
-    const res = await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET },
-      body: JSON.stringify(makeTelegramUpdate('/both test refusal', { updateId: 9602, languageCode: 'en' })),
-    }), env, { waitUntil() {} });
-    assert.equal(res.status, 200);
-    assert.equal(dispatched.length, 0);
-    assert.match(sent[0], /DUAL_CONSENSUS_ENABLED=1/);
-    assert.match(sent[0], /No task was dispatched/);
-  } finally { globalThis.fetch = origFetch; }
+
+  // 1. /both with ALL quad gates enabled dispatches ONLY ['muse', 'instinct'] AND emits honest fixed-roster note
+  const bothRes = await sendCmd('/both What is 2+2?', quadGates, 9601);
+  assert.equal(bothRes.dispatched.length, 2, '/both must dispatch exactly 2 participants');
+  assert.deepEqual(bothRes.dispatched.map(d => d.decision.target_agent).sort(), ['instinct', 'muse']);
+  assert.deepEqual(bothRes.dispatched[0].payload.consensus.participants, ['muse', 'instinct']);
+  assert.match(bothRes.sent[0], /\(2: muse\+instinct\)/);
+  assert.match(bothRes.sent[0], /Note: \/both fixes participants to \[muse, instinct\]/);
+
+  // 2. /dual with ALL quad gates enabled honors consensusParticipants(env) -> 4 participants with explicit count
+  const dualQuadRes = await sendCmd('/dual What is 2+2?', quadGates, 9603);
+  assert.equal(dualQuadRes.dispatched.length, 4, '/dual must honor consensusParticipants(env) quad override');
+  assert.deepEqual(dualQuadRes.dispatched.map(d => d.decision.target_agent).sort(), ['chatgpt', 'dot', 'instinct', 'muse']);
+  assert.deepEqual(dualQuadRes.dispatched[0].payload.consensus.participants, ['muse', 'instinct', 'dot', 'chatgpt']);
+  assert.match(dualQuadRes.sent[0], /\(4: muse\+instinct\+dot\+chatgpt\)/);
+
+  // 3. /dual with dual-only gates dispatches 2 participants with explicit count
+  const dualOnlyRes = await sendCmd('/dual What is 2+2?', { DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' }, 9604);
+  assert.equal(dualOnlyRes.dispatched.length, 2);
+  assert.match(dualOnlyRes.sent[0], /\(2: muse\+instinct\)/);
+
+  // 4. /trio with quad gates enabled stays 3 and emits honest fixed-roster note
+  const trioRes = await sendCmd('/trio What is 2+2?', quadGates, 9605);
+  assert.equal(trioRes.dispatched.length, 3);
+  assert.deepEqual(trioRes.dispatched[0].payload.consensus.participants, ['muse', 'instinct', 'dot']);
+  assert.match(trioRes.sent[0], /Note: \/trio fixes participants to \[muse, instinct, dot\]/);
+
+  // 5. When DUAL_CONSENSUS_ENABLED !== '1', /both refuses naming DUAL_CONSENSUS_ENABLED even if MUSE_ENABLED=1 & INSTINCT_ENABLED=1
+  const refused = await sendCmd('/both test refusal', { MUSE_ENABLED: '1', INSTINCT_ENABLED: '1', DUAL_CONSENSUS_ENABLED: '0' }, 9602);
+  assert.equal(refused.dispatched.length, 0);
+  assert.match(refused.sent[0], /DUAL_CONSENSUS_ENABLED=1/);
+  assert.match(refused.sent[0], /No task was dispatched/);
 });
 
 test('P8-02: expired consensus handoff and schema-rejected callback record fail-closed vote immediately', async () => {
@@ -895,4 +904,30 @@ test('P8-04: omitted numeric confidence fails <0.4 gate and Round-2 escalation p
     assert.equal(p2.message_id, 9801);
     assert.equal(p2.media?.type, 'document');
   } finally { globalThis.fetch = origFetch; }
+});
+
+test('PR195-P2: sweepExpiredExternalHandoffs uses parameterized SQL and guarded displayName fallback', () => {
+  const rig = createConsensusWorkerRig();
+  const now = Date.now();
+  rig.db.prepare(
+    `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, target_agent, execution_plane, handoff_expires_at, updated_at)
+     VALUES (?, '{}', '{}', 'queued', ?, ?, ?, ?)`,
+  ).run('tg-exp-dot', 'dot', 'dot-connector', now - 1000, now - 5000);
+  rig.db.prepare(
+    `INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, target_agent, execution_plane, handoff_expires_at, updated_at)
+     VALUES (?, '{}', '{}', 'queued', ?, ?, NULL, ?)`,
+  ).run('tg-leg-chatgpt', 'chatgpt', 'chatgpt-connector', now - 5000);
+
+  const count = rig.state.sweepExpiredExternalHandoffs(now);
+  assert.equal(count, 2);
+  const dotRow = rig.db.prepare("SELECT status, last_error FROM jobs WHERE idempotency_key='tg-exp-dot'").get();
+  assert.equal(dotRow.status, 'blocked');
+  assert.match(dotRow.last_error, /^dot external handoff expired/);
+  const gptRow = rig.db.prepare("SELECT status, last_error FROM jobs WHERE idempotency_key='tg-leg-chatgpt'").get();
+  assert.equal(gptRow.status, 'blocked');
+  assert.match(gptRow.last_error, /^ChatGPT target has no configured executor/);
+
+  const sweepSrc = readFileSync(new URL('../src/consensus-sweep.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(sweepSrc, /TELEGRAM_AGENTS\[agent\]\.displayName/);
+  assert.doesNotMatch(sweepSrc, /\$\{handoffSql\}/);
 });

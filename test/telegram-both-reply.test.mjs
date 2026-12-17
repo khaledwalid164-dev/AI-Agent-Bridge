@@ -106,6 +106,8 @@ test('/both both enabled: two fixed dual consensus jobs, fallback:false, never e
     assert.equal(d.options.executionPlane, `${agent}-connector`);
   }
   assert.match(sent.join('\n'), /بالتوازي/);
+  assert.match(sent.join('\n'), /\(2: muse\+instinct\)/);
+  assert.match(sent.join('\n'), /Note: \/both fixes participants to \[muse, instinct\]/);
 });
 
 test('/both gated off or partial: refuses naming DUAL_CONSENSUS_ENABLED, zero jobs, no single-leg bypass', async () => {

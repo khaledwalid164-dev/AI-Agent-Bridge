@@ -1687,9 +1687,14 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const earliestLease = this.ctx.storage.sql.exec(
       "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
     ).toArray()[0]?.next_lease ?? null;
-    const earliestMuse = this.ctx.storage.sql.exec(
-      `SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE (target_agent IN (${EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',')}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL`,
-    ).toArray()[0]?.next_handoff ?? null;
+    const handoffAgents = EXTERNAL_HANDOFF_AGENTS.filter(a => /^[a-z0-9-]+$/.test(a));
+    const handoffIn = handoffAgents.map(() => '?').join(',');
+    const earliestMuse = handoffAgents.length
+      ? this.ctx.storage.sql.exec(
+          `SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE (target_agent IN (${handoffIn}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL`,
+          ...handoffAgents,
+        ).toArray()[0]?.next_handoff ?? null
+      : null;
     const connected = this.activeDaemonSockets(now).length;
     // dot checklist 1: offline/notice MINs only when eligible (RUNNING +
     // no daemon) — avoidable rows-read otherwise; rows stay durable.
@@ -1895,7 +1900,13 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   async expireOfflineTelegramJobs(now = Date.now()) {
     if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: 0, notified: 0 };
     this.invalidateJobsStatusCounts();
-    const expired = this.ctx.storage.sql.exec(`SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? AND (target_agent IS NULL OR target_agent NOT IN (${EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',')})) LIMIT 50`, now).toArray();
+    const handoffAgents = EXTERNAL_HANDOFF_AGENTS.filter(a => /^[a-z0-9-]+$/.test(a));
+    const expired = this.ctx.storage.sql.exec(
+      handoffAgents.length
+        ? `SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? AND (target_agent IS NULL OR target_agent NOT IN (${handoffAgents.map(() => '?').join(',')})) LIMIT 50`
+        : "SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? LIMIT 50",
+      now, ...(handoffAgents.length ? handoffAgents : []),
+    ).toArray();
     for (const row of expired) {
       const changed = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=?,last_error='No local daemon or free cloud provider completed this task before its offline deadline',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, now, row.idempotency_key);
       if (changed.rowsWritten) this.recordHopTelemetry(row.idempotency_key, 'offline_deadline', { agent: 'bridge', status: 'blocked', source: 'bridge-maintenance' }, now);
@@ -3011,7 +3022,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         code: errorCode,
         status: nextStatus,
       });
-      const sanitized = sanitizeDiagnosticError(error || `${row.target_agent === 'chatgpt' ? 'ChatGPT' : (row.target_agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[row.target_agent].displayName)} external handoff failed`, error_details, this.sensitiveValues);
+      const sanitized = sanitizeDiagnosticError(error || `${row.target_agent === 'chatgpt' ? 'ChatGPT' : (TELEGRAM_AGENTS[row.target_agent]?.displayName ?? row.target_agent)} external handoff failed`, error_details, this.sensitiveValues);
       this.invalidateJobsStatusCounts();
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,updated_at=? WHERE idempotency_key=?',

@@ -15,7 +15,7 @@ import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramA
 import { callGeminiFilesDetailed, isGeminiFilesApiEnabled } from './gemini-files.mjs';
 import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegram-inbox.mjs';
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
-import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
+import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId, resolveConsensusCommandRoster } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { resolveTelegramCommandPlane } from './telegram-command-plane.mjs';
 import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
@@ -886,12 +886,14 @@ async function settleConsensusCallback(doState, env, secrets, consensusRef, deci
   return { decision2, replyStatus };
 }
 
-function consensusAdmissionText({ admitted, rejected, finalText }, participants) {
+function consensusAdmissionText({ admitted, rejected, finalText }, participants, note = '') {
   if (finalText) return finalText;
   const names = list => list.map(consensusDisplayName).join(' و');
-  if (!admitted.length) return `مقدرتش أبعت السؤال لأي حد من ${names(participants)} دلوقتي (الطابور/التحكم رفض الإرسال)، فمفيش إجابة هتتخترع باسمهم. جرّب تاني بعد شوية.`;
-  return `${names(admitted)} بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`
-    + (rejected.length ? ` ملحوظة: ${names(rejected)} مقدرش يستلم السؤال أصلًا (رفض إرسال)، فالنتيجة هتتسمى باسمه غايب مش مشارك.` : '');
+  const roster = `${participants.length}: ${participants.join('+')}`;
+  if (!admitted.length) return `مقدرتش أبعت السؤال لأي حد من ${names(participants)} (${roster}) دلوقتي (الطابور/التحكم رفض الإرسال)، فمفيش إجابة هتتخترع باسمهم. جرّب تاني بعد شوية.`;
+  return `${names(admitted)} (${roster}) بيجاوبوا بالتوازي دلوقتي وبيتفقوا قبل الرد…`
+    + (rejected.length ? ` ملحوظة: ${names(rejected)} مقدرش يستلم السؤال أصلًا (رفض إرسال)، فالنتيجة هتتسمى باسمه غايب مش مشارك.` : '')
+    + (note ? `\n${note}` : '');
 }
 
 // Album aggregation (expand-next, default OFF): with
@@ -1183,9 +1185,9 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   // Direct agent routing (/muse /instinct /dot, @agent, /agents) and
   // consensus (/both, /dual, /trio, /quad): owner-allowlist only,
-  // exact-'1' gates per leg, fallback:false mandatory. /both and /dual
-  // always use the fixed dual roster ['muse', 'instinct'] and refuse
-  // honestly naming DUAL_CONSENSUS_ENABLED when gated off (no partial bypass).
+  // exact-'1' gates per leg, fallback:false mandatory. /both is now
+  // 2-participant consensus (['muse', 'instinct'], explicit note if
+  // trio/quad enabled) or gate refusal; /dual uses consensusParticipants(env).
   const dualCommand = parseConsensusCommand(text, env.TELEGRAM_BOT_USERNAME);
   const agentCommand = dualCommand ? null : parseTelegramAgentCommand(text, env.TELEGRAM_BOT_USERNAME);
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text, env.TELEGRAM_BOT_USERNAME);
@@ -1202,7 +1204,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       return;
     }
     if (dualCommand) {
-      const participants = [...CONSENSUS_MODES[dualCommand.mode]];
+      const { participants, note: rosterNote } = resolveConsensusCommandRoster(dualCommand, env);
       if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
         await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }), message.message_thread_id);
         return;
@@ -1224,7 +1226,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       const dualMediaPayload = { ...dualUnderstood, type: media.type, ...(dualLinks.length ? { url_excerpts: dualLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) };
       const dualReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
       const admission = await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, mediaPayload: dualMediaPayload, participants });
-      await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants), message.message_thread_id);
+      await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants, rosterNote), message.message_thread_id);
       return;
     }
     const agent = agentCommand.agent;
