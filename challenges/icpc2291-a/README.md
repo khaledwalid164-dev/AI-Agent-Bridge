@@ -1,19 +1,23 @@
-# ICPC / Codeforces 2291 Problem A — Solver v2
+# ICPC / Codeforces 2291 Problem A — Solvers v2 & v3
 
-Self-contained C++20 solver (`solver_2291_a_v2.cpp`) and benchmark artifact (`v2-benchmark.json`) for Problem A.
+Self-contained C++20 solvers (`solver_2291_a_v2.cpp`, `solver_2291_a_v3.cpp`) and benchmark artifacts (`v2-benchmark.json`, `v3-benchmark.json`) for Problem A.
 
 ## Target & Verification
 
 - **Compiler target:** `GNU G++20 13.2` (`g++ -std=gnu++20 -O2`)
-- **Source size & SHA-256:** `41,405` bytes (`27a1297d77388e1b9db4fdf27a18f3527d49a8246e9b3ba4624fcc90617e426c`, recorded in `SHA256.txt`)
-- **`local_scorer` results (`v2-benchmark.json`):**
-  - `30/30` valid cases (`status: OK`)
-  - Total points: `775.964055` (`avg_points: 25.865468`) vs v1 `755.360923` (`+2.73%`, `21` wins / `8` ties / `1` loss)
-  - Max time: `3808.64` ms (`avg_time_ms: 3591.15` ms), peak RSS: `7.727` MB
+- **Live Codeforces submission (`v2`):** `#402556943` — `826.129` points
+- **Source sizes & SHA-256s** (recorded in `SHA256.txt`):
+  - `solver_2291_a_v2.cpp`: `41,405` bytes (`27a1297d77388e1b9db4fdf27a18f3527d49a8246e9b3ba4624fcc90617e426c`)
+  - `solver_2291_a_v3.cpp`: `47,631` bytes (`a99d8ba4092f8b75f4aa9bdf5f658e22e72f7b63d39995610870545921ad686a`)
+- **`local_scorer` results (`30/30` valid cases):**
+  - `v2` (`v2-benchmark.json`): `775.964055` total points (`avg_points: 25.865468`), max time `3808.64` ms (`avg_time_ms: 3591.15` ms), peak RSS `7.727` MB (`+2.73%` vs v1 `755.360923`, `21` wins / `8` ties / `1` loss)
+  - `v3` (`v3-benchmark.json`): `790.962586` total points (`avg_points: 26.36542`), max time `3991.05` ms (`avg_time_ms: 3781.65` ms), peak RSS `7.867` MB (`+14.998531` points / `+1.93%` over `v2`, `13` wins / `7` ties / `10` losses)
 
 ## Files
 
-- `solver_2291_a_v2.cpp` — C++20 solver source
+- `solver_2291_a_v2.cpp` — C++20 solver v2 source
+- `solver_2291_a_v3.cpp` — C++20 solver v3 source
 - `v2-benchmark.json` — 30-case `local_scorer` benchmark comparison (`v2` vs `v1`)
-- `SHA256.txt` — SHA-256 checksum for `solver_2291_a_v2.cpp`
+- `v3-benchmark.json` — 30-case `local_scorer` benchmark comparison (`v3` vs `v2`)
+- `SHA256.txt` — SHA-256 checksums for `solver_2291_a_v2.cpp` and `solver_2291_a_v3.cpp`
 - `README.md` — Summary and verification notes
