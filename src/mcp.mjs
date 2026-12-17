@@ -459,7 +459,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
             const resultSummary = completionReplySummary(failPayload, replyTarget, secrets);
             const replyStatus = await deliverViaOutbox({
-            state: doState, intent: completeResult.delivery_outbox?.[0] ?? null,
+              intent: completeResult.delivery_outbox?.[0] ?? null,
               env,
               replyTarget,
               idempotencyKey: key,
@@ -469,7 +469,8 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
               provider: failPayload.provider,
               jobStatus: completeResult.status,
               body: failPayload,
-              secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider),
+              secrets,
+              trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : failPayload.provider),
               state: doState,
             });
             await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, failPayload.provider);
