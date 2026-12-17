@@ -86,7 +86,7 @@ export function resolveBridgeMcpSecret({
   env = process.env,
   platform = process.platform,
   readVaultSecretImpl = readVaultSecret,
-  readDaemonSecretImpl = readDaemonSecret,
+  readDaemonSecretImpl,
 } = {}) {
   for (const name of SELF_HEAL_MCP_TOKEN_NAMES) {
     const configured = env?.[name];
@@ -100,7 +100,7 @@ export function resolveBridgeMcpSecret({
       } catch {}
     }
   }
-  return readDaemonSecretImpl({ env, platform });
+  return readDaemonSecretImpl ? readDaemonSecretImpl({ env, platform }) : readDaemonSecret({ env, platform });
 }
 
 export async function probeBridgeDaemonStatus({
@@ -108,7 +108,7 @@ export async function probeBridgeDaemonStatus({
   env = process.env,
   fetchImpl = globalThis.fetch,
   readVaultSecretImpl = readVaultSecret,
-  readDaemonSecretImpl = readDaemonSecret,
+  readDaemonSecretImpl,
 } = {}) {
   if (platform !== 'win32') return { ok: true, skipped: true };
   let secret;
