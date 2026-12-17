@@ -2590,11 +2590,11 @@ export async function handleIngress(request, env, ctx = null) {
     const rawRes = await readRawBodySafely(request);
     if (!rawRes.ok) return rawRes.response;
     const raw = rawRes.raw;
+    const expectedSig = await hmacSha256Hex(env.LINEAR_WEBHOOK_SECRET, raw);
+    if (!timingSafeEqual(expectedSig, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     let payload;
     try { payload = JSON.parse(raw); } catch { return new Response('Invalid JSON', { status: 400 }); }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
-    const expectedSig = await hmacSha256Hex(env.LINEAR_WEBHOOK_SECRET, raw);
-    if (!timingSafeEqual(expectedSig, request.headers.get('linear-signature') || '')) return new Response('Invalid signature', { status: 401 });
     const timestamp = payload.webhookTimestamp;
     const nowSeconds = Math.floor(Date.now() / 1000);
     if ((typeof timestamp !== 'number' && typeof timestamp !== 'string') ||
@@ -2680,8 +2680,8 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (path === '/webhooks/email' || path === '/webhooks/notion') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
-    const isEmail = path.endsWith('/email');
-    if (isEmail && !getWebhookHmacSecret(env)) return authMisconfiguredResponse();
+    const isEmail = path.endsWith('/email'), secret = isEmail ? getWebhookHmacSecret(env) : env.NOTION_WEBHOOK_SECRET;
+    if (isEmail && !secret) return authMisconfiguredResponse();
     const rawRes = await readRawBodySafely(request);
     if (!rawRes.ok) return rawRes.response;
     const rawBody = rawRes.raw;
@@ -2703,15 +2703,16 @@ export async function handleIngress(request, env, ctx = null) {
       }
       return new Response('Notion webhook secret is not configured', { status: 503 });
     }
+    const verifyNotion = ts => verifyNotionSignature({ rawBody, signature: request.headers.get('x-notion-signature'), secret, timestamp: ts });
+    const badSig = () => new Response('Invalid webhook signature', { status: 401 });
+    const valid = isEmail
+      ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret })
+      : await verifyNotion();
+    if (!valid) return badSig();
     let payload;
     try { payload = JSON.parse(rawBody); } catch { return new Response('Invalid JSON', { status: 400 }); }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return new Response('Expected JSON object', { status: 400 });
-    const secret = isEmail ? getWebhookHmacSecret(env) : env.NOTION_WEBHOOK_SECRET;
-    if (isEmail && !secret) return authMisconfiguredResponse();
-    const valid = isEmail
-      ? await verifyBridgeHmac({ rawBody, timestamp: request.headers.get('x-bridge-timestamp'), signature: request.headers.get('x-bridge-signature'), secret })
-      : payload.timestamp != null && payload.timestamp !== '' && await verifyNotionSignature({ rawBody, signature: request.headers.get('x-notion-signature'), secret, timestamp: payload.timestamp });
-    if (!valid) return new Response('Invalid webhook signature', { status: 401 });
+    if (!isEmail && (!payload.timestamp || !await verifyNotion(payload.timestamp))) return badSig();
     const eventId = isEmail ? payload.message_id : payload.id;
     if (typeof eventId !== 'string' || !eventId) return new Response('Missing event ID', { status: 400 });
     if (!isEmail) {

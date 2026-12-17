@@ -99,7 +99,7 @@ const TERMINAL_FALSE_SUCCESS_REASONS = new Set([
   'verdict_canceled',
   'missing_test_file',
   'fatal_provider_error',
-  'schema_rejected',
+  'schema_rejected', 'structured_verdict_partial',
 ]);
 
 function redactPublicValue(value, secrets = []) {

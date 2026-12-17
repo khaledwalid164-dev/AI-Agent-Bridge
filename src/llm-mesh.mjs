@@ -704,14 +704,14 @@ export async function executeLlmMeshCascade({
       failures.push(`${providerId}: blocked by $0 budget policy`);
       continue;
     }
+    const cfg = MESH_PROVIDER_CONFIGS[providerId];
+    const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
+    const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
+    if (!cfg || (!hasKey && !hasKeyless)) {
+      continue;
+    }
     if (!isMeshProviderCostAllowed(providerId, env)) {
-      // Only keyed/keyless providers are reported (old in-loop order:
-      // key check preceded cost check), so a no-keys cascade still
-      // reports 'no configured keys', not a wall of cost exclusions.
-      const cfg = MESH_PROVIDER_CONFIGS[providerId];
-      const hasKey = Boolean(cfg && typeof env[cfg.envKey] === 'string' && env[cfg.envKey].trim());
-      const hasKeyless = Boolean(cfg?.allowKeyless && cfg?.keylessFlag && String(env[cfg.keylessFlag] || '') === '1');
-      if (hasKey || hasKeyless) failures.push(`${providerId}: unknown cost tier, excluded by $0 policy`);
+      failures.push(`${providerId}: unknown cost tier, excluded by $0 policy`);
       continue;
     }
     eligibleOrder.push(providerId);

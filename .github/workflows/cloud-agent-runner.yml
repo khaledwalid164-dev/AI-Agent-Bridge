@@ -186,7 +186,11 @@ jobs:
                   error = `Gemini HTTP ${res.status} for unstructured chemeng-cloud task`;
                 }
               } else {
-                const { BRIDGE_JOB_CALLBACK_TOKEN, CLOUD_CALLBACK_SECRET, CF_HMAC_SECRET, CF_WEBHOOK_SHARED_SECRET, GEMINI_API_KEY, GOOGLE_API_KEY, JOB_KEY, LEASE_TOKEN, ...chemEnv } = process.env;
+                const chemEnv = Object.fromEntries(
+                  ['PATH', 'HOME', 'LANG', 'PYTHONPATH', 'TASK_TEXT', 'CHEM_TOOL', 'CHEM_ARGS_JSON']
+                    .filter(k => process.env[k] !== undefined)
+                    .map(k => [k, process.env[k]])
+                );
                 output = (await runFile('python3', ['-c', chemPy], { env: chemEnv, encoding: 'utf8', timeout: 120_000, shell: false })).stdout.trim();
                 ok = Boolean(output);
               }

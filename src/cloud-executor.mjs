@@ -96,8 +96,8 @@ export function classifyDeterministicFailure({ error = '', error_details = null,
   // Schema/verdict rejections — shared classifier verdict table (N131),
   // so every shape family counts, not only quoted false/rejected.
   const verdict = output ? detectFalseSuccessOutput(output, { expectedAgent }) : { invalid: false }; // expand-1417 parity
-  if (/schema validation failed|verdict rejected|rejected by schema|schema violation|invalid schema|FALSE_SUCCESS_REJECTED/i.test(combined)
-    || (verdict.invalid && ['rejected_or_not_ok', 'review_rejected'].includes(verdict.reason))
+  if (/schema validation failed|verdict rejected|rejected by schema|schema violation|invalid schema|FALSE_SUCCESS_REJECTED|structured_verdict_partial/i.test(combined)
+    || (verdict.invalid && ['rejected_or_not_ok', 'review_rejected', 'structured_verdict_partial'].includes(verdict.reason))
     || (verdict.invalid && String(verdict.reason).startsWith('verdict_'))) {
     return { deterministic: true, code: 'SCHEMA_REJECTION' };
   }

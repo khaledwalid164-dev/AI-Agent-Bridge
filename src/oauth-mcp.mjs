@@ -799,7 +799,7 @@ export async function handleOAuthRequest(request, env, getState) {
     }
 
     if (typeof doState.checkOAuthPinRateLimit === 'function') {
-      const rateCheck = await doState.checkOAuthPinRateLimit(bucket);
+      const rateCheck = await doState.checkOAuthPinRateLimit(['global:owner_pin', bucket]);
       if (rateCheck && !rateCheck.allowed) {
         const retryNonce = randomBase64Url(24);
         await doState.recordOAuthConsent?.({
@@ -835,7 +835,7 @@ export async function handleOAuthRequest(request, env, getState) {
 
     const suppliedPin = String(params.pin ?? '');
     if (!timingSafeEqual(suppliedPin, expectedPin)) {
-      await doState.recordOAuthPinFailure?.(bucket);
+      await doState.recordOAuthPinFailure?.(['global:owner_pin', bucket]);
       const retryNonce = randomBase64Url(24);
       await doState.recordOAuthConsent?.({
         challengeKey,
@@ -864,7 +864,7 @@ export async function handleOAuthRequest(request, env, getState) {
       }), { status: 403, headers: CONSENT_SECURITY_HEADERS });
     }
 
-    await doState.resetOAuthPinFailures?.(bucket);
+    await doState.resetOAuthPinFailures?.(['global:owner_pin', bucket]);
     await doState.consumeOAuthConsent?.(challengeKey);
 
     const code = randomBase64Url(32);

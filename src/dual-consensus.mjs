@@ -290,11 +290,15 @@ export function normalizeArabic(text) {
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي');
 }
-const NEGATION_RE = /(?:^|[^\p{L}])(لا|لم|لن|ليس|ليست|ليسوا|غير|مش|موش|مفيش|مافيش|بدون|بلا|ممنوع|مستحيل|ابدا|كلا|not|no|never|cannot|can't|won't|doesn't|don't|isn't|aren't|without)(?=$|[^\p{L}])/giu;
+const ARABIC_NEG_STEMS = ['لا','لم','لن','ليس','ليست','ليسوا','غير','مش','موش','مفيش','مافيش','بدون','بلا','ممنوع','مستحيل','ابدا','كلا'];
+const NEGATION_RE = /(?:^|[^\p{L}])([وفبل]?(?:لا|لم|لن|ليس|ليست|ليسوا|غير|مش|موش|مفيش|مافيش|بدون|بلا|ممنوع|مستحيل|ابدا|كلا)|not|no|never|cannot|can't|won't|doesn't|don't|isn't|aren't|without)(?=$|[^\p{L}])/giu;
 export function negationCount(text) {
   return [...normalizeArabic(normalizeDigits(text)).toLowerCase().matchAll(NEGATION_RE)].length;
 }
-const NEGATION_WORDS = new Set(['لا','لم','لن','ليس','ليست','ليسوا','غير','مش','موش','مفيش','مافيش','بدون','بلا','ممنوع','مستحيل','ابدا','كلا','not','no','never','cannot',"can't","won't","doesn't","don't","isn't","aren't",'without']);
+const NEGATION_WORDS = new Set([...ARABIC_NEG_STEMS,'not','no','never','cannot',"can't","won't","doesn't","don't","isn't","aren't",'without']);
+function isNegationWord(w) {
+  return NEGATION_WORDS.has(w) || (w.length >= 3 && /^[وفبل]/.test(w) && ARABIC_NEG_STEMS.includes(w.slice(1)));
+}
 // Scoped negation (residual of presence-only veto): a conflict is a
 // token one side negates (within 3 words after a negation word, same
 // clause) that the other side asserts un-negated — or vice versa.
@@ -308,7 +312,7 @@ export function negationScopes(text) {
   const negated = new Set(); const asserted = new Set();
   let scope = 0;
   for (const w of words) {
-    if (NEGATION_WORDS.has(w)) { scope = 2; continue; }
+    if (isNegationWord(w)) { scope = 2; continue; }
     if (['and','or','but','و','لكن','ثم'].includes(w)) { scope = 0; continue; } // clause break ends negation scope
     if (STOP.has(w)) continue;
     if (scope > 0) { negated.add(w); scope--; } else asserted.add(w);
@@ -342,7 +346,7 @@ const ANTONYM_PAIRS = [
   ['يرتفع', 'ينخفض'], ['أعلى', 'أدنى'],
 ];
 function wordSet(text) {
-  return new Set(normalizeDigits(text).toLowerCase()
+  return new Set(normalizeArabic(normalizeDigits(text)).toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ').split(/\s+/).filter(Boolean));
 }
 export function antonymConflict(a, b) {
@@ -352,9 +356,9 @@ export function antonymConflict(a, b) {
     (wa.has(y) && !wa.has(x) && wb.has(x) && !wb.has(y)));
 }
 function tokens(text) {
-  return new Set(normalizeDigits(text).toLowerCase()
+  return new Set(normalizeArabic(normalizeDigits(text)).toLowerCase()
     .replace(/[^\p{L}\p{N}.%+-]+/gu, ' ').split(/\s+/)
-    .filter(t => t.length > 2 || ['لا', 'لم', 'لن', 'no'].includes(t)));
+    .filter(t => t.length > 2 || isNegationWord(t) || ['لا', 'لم', 'لن', 'no'].includes(t)));
 }
 
 export function answerSimilarity(a, b) {
@@ -393,8 +397,20 @@ const UNIT_TABLE = [
   [/^(?:%|٪|percent|بالمئة|في\s*المئة)$/i, 'percent', v => v],
   [/^(?:mg\/l|ملغم\/لتر)$/i, 'concentration', v => v],
   [/^(?:g\/l)$/i, 'concentration', v => v * 1000],
+  [/^(?:kj\/mol)$/i, 'molar_energy', v => v * 1000],
+  [/^(?:j\/mol)$/i, 'molar_energy', v => v],
+  [/^(?:kcal\/mol)$/i, 'molar_energy', v => v * 4184],
+  [/^(?:cal\/mol)$/i, 'molar_energy', v => v * 4.184],
+  [/^(?:kg\/h)$/i, 'mass_flow', v => v * 1000 / 3600],
+  [/^(?:g\/h)$/i, 'mass_flow', v => v / 3600],
+  [/^(?:kg\/s)$/i, 'mass_flow', v => v * 1000],
+  [/^(?:g\/s)$/i, 'mass_flow', v => v],
+  [/^(?:m3\/h|m³\/h)$/i, 'volumetric_flow', v => v * 1000 / 3600],
+  [/^(?:l\/h)$/i, 'volumetric_flow', v => v / 3600],
+  [/^(?:l\/min)$/i, 'volumetric_flow', v => v / 60],
+  [/^(?:l\/s)$/i, 'volumetric_flow', v => v],
 ];
-const NUMBER_RE = /([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(°[CF]|mg\/l|g\/l|m3|m³|kpa|mpa|bar|psi|atm|pa|kg|mg|ml|km|cm|mm|celsius|fahrenheit|kelvin|percent|درجة\s*مئوية|كيلوباسكال|كيلوغرام|كيلوجرام|مليغرام|ملغم\/لتر|بالمئة|في\s*المئة|باسكال|مئوية|كلفن|غرام|جرام|لتر|متر|كيلومتر|سنتيمتر|مليمتر|ملغم|مل|سم|مم|بار|٪|%|[a-zA-Z])?/gi;
+const NUMBER_RE = /([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:(kcal\/mol|kj\/mol|cal\/mol|j\/mol|m3\/h|m³\/h|kg\/h|kg\/s|l\/min|g\/h|g\/s|l\/h|l\/s|mg\/l|g\/l|°[CF]|m3|m³|kpa|mpa|bar|psi|atm|pa|kg|mg|ml|km|cm|mm|celsius|fahrenheit|kelvin|percent|درجة\s*مئوية|كيلوباسكال|كيلوغرام|كيلوجرام|مليغرام|ملغم\/لتر|بالمئة|في\s*المئة|باسكال|مئوية|كلفن|غرام|جرام|لتر|متر|كيلومتر|سنتيمتر|مليمتر|ملغم|مل|سم|مم|بار|٪|%|[a-zA-Z]+(?:\/[a-zA-Z0-9³]+)?)(?=$|[^\p{L}\p{N}\/]))?/giu;
 export function numericClaims(text) {
   const out = [];
   for (const m of normalizeDigits(text).matchAll(NUMBER_RE)) {
