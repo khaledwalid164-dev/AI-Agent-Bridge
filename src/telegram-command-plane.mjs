@@ -109,13 +109,20 @@ function computeGateInfo(name, entry, lane, env = {}) {
     return { gate: 'CHATGPT_ENABLED+CHATGPT_CONSENSUS_ENABLED', gate_on: on };
   }
   const gateEnv = entry?.enable_env ?? lane?.gate_env ?? null;
-  if (gateEnv) {
-    return { gate: gateEnv, gate_on: env[gateEnv] === '1' };
-  }
   const secrets = entry?.secret_env_names ?? [];
+  const hasSecret = secrets.length === 0 || secrets.some(k => typeof env[k] === 'string' && env[k].trim().length > 0);
+  if (gateEnv) {
+    const gateOn = env[gateEnv] === '1';
+    if (secrets.length > 0) {
+      return { gate: `${gateEnv}+${secrets.join('+')}`, gate_on: gateOn && hasSecret };
+    }
+    if (name === 'workers-ai') {
+      return { gate: `${gateEnv}+AI_BINDING`, gate_on: gateOn && Boolean(env.AI) };
+    }
+    return { gate: gateEnv, gate_on: gateOn };
+  }
   if (secrets.length > 0) {
-    const configured = secrets.some(k => typeof env[k] === 'string' && env[k].trim().length > 0);
-    return { gate: secrets.join('+'), gate_on: configured };
+    return { gate: secrets.join('+'), gate_on: hasSecret };
   }
   if (name === 'workers-ai') {
     return { gate: 'AI_BINDING', gate_on: Boolean(env.AI) };
@@ -132,7 +139,15 @@ export function projectCommandPlaneTargets(env = {}) {
     const { gate, gate_on } = computeGateInfo(name, entry, lane, env);
     const isChatGpt = name === 'chatgpt';
     const proof = isChatGpt ? 'unproven (consensus-only)' : (lane?.proof ?? PROOF.UNPROVEN);
-    const dispatchTarget = !isChatGpt;
+    const dispatchTarget = !isChatGpt && gate_on;
+    const dispatchLabel = isChatGpt
+      ? 'no (consensus-only)'
+      : gate_on
+        ? 'yes'
+        : 'no (gated_off)';
+    const availability = isChatGpt
+      ? (gate_on ? 'consensus-only' : 'unavailable (gated_off)')
+      : (gate_on ? 'available' : 'unavailable');
     rows.push(Object.freeze({
       name,
       display_name: entry?.display_name ?? name,
@@ -143,7 +158,8 @@ export function projectCommandPlaneTargets(env = {}) {
       gate_on,
       proof,
       dispatch_target: dispatchTarget,
-      dispatch_label: isChatGpt ? 'no (consensus-only)' : 'yes',
+      dispatch_label: dispatchLabel,
+      availability,
       channel: entry?.channels?.join('+') || lane?.channel || 'worker',
       fallback: entry?.fallback ?? false,
       independence_group: entry?.independence_group ?? name,
@@ -163,6 +179,7 @@ export function projectCommandPlaneTargets(env = {}) {
       proof: lane.proof,
       dispatch_target: false,
       dispatch_label: 'no',
+      availability: 'external-only',
       channel: lane.channel,
       fallback: false,
       independence_group: lane.entity,
@@ -237,7 +254,7 @@ export function buildTelegramAgentsSummaryReply({ env = {} } = {}) {
 
 function formatAgentRow(target, index) {
   const aliasNote = target.aliases.length ? ` (alias:${target.aliases.join(',')})` : '';
-  return `${index}. ${target.name}${aliasNote} | cmd:${target.command} | gate:${target.gate}=${target.gate_on ? 'on' : 'off'} | proof:${target.proof} | dispatch:${target.dispatch_label} | ch:${target.channel}`;
+  return `${index}. ${target.name}${aliasNote} | cmd:${target.command} | gate:${target.gate}=${target.gate_on ? 'on' : 'off'} | proof:${target.proof} | dispatch:${target.dispatch_label} | status:${target.availability} | ch:${target.channel}`;
 }
 
 export function buildTelegramAgentsAllReply({ env = {}, page = null } = {}) {
@@ -289,6 +306,7 @@ export function buildTelegramAgentCardReply(rawName, { env = {} } = {}) {
     `Gate: ${target.gate} (${target.gate_on ? 'on' : 'off'})`,
     `Proof status: ${target.proof}`,
     `Dispatch target: ${target.dispatch_label}`,
+    `Availability: ${target.availability}`,
     `Fallback: ${target.fallback}`,
     `Channel: ${target.channel}`,
     `Independence group: ${target.independence_group}`,

@@ -294,3 +294,36 @@ test('ingress determinism: commands never reach LLM Mesh and make zero non-Teleg
   assert.equal(resolveTelegramCommandPlane('plain hello text', { isOwner: true }), null);
   assert.ok(ECOSYSTEM_LANES.some(l => l.entity === 'antigravity-local'));
 });
+
+test('gated-off and missing-API targets are explicitly marked dispatch:no (gated_off) and unavailable until enabled', () => {
+  const disabledAll = projectCommandPlaneTargets({});
+  const museOff = disabledAll.find(t => t.name === 'muse');
+  assert.equal(museOff.gate_on, false);
+  assert.equal(museOff.dispatch_target, false);
+  assert.equal(museOff.dispatch_label, 'no (gated_off)');
+  assert.equal(museOff.availability, 'unavailable');
+
+  const geminiMissingKey = projectCommandPlaneTargets({ GEMINI_ENABLED: '1' }).find(t => t.name === 'gemini');
+  assert.equal(geminiMissingKey.gate_on, false);
+  assert.equal(geminiMissingKey.dispatch_target, false);
+  assert.equal(geminiMissingKey.dispatch_label, 'no (gated_off)');
+  assert.equal(geminiMissingKey.availability, 'unavailable');
+
+  const geminiReady = projectCommandPlaneTargets({ GEMINI_ENABLED: '1', GEMINI_API_KEY: 'fixture-key' }).find(t => t.name === 'gemini');
+  assert.equal(geminiReady.gate_on, true);
+  assert.equal(geminiReady.dispatch_target, true);
+  assert.equal(geminiReady.dispatch_label, 'yes');
+  assert.equal(geminiReady.availability, 'available');
+
+  const allOffText = buildTelegramAgentsAllReply({ env: {} });
+  assert.match(allOffText, /\binstinct\b[^\n]*dispatch:no \(gated_off\)[^\n]*status:unavailable/);
+  assert.match(allOffText, /\bgemini\b[^\n]*dispatch:no \(gated_off\)[^\n]*status:unavailable/);
+
+  const instinctOffCard = buildTelegramAgentCardReply('instinct', { env: {} });
+  assert.match(instinctOffCard, /Dispatch target: no \(gated_off\)/);
+  assert.match(instinctOffCard, /Availability: unavailable/);
+
+  const instinctOnCard = buildTelegramAgentCardReply('instinct', { env: { INSTINCT_ENABLED: '1' } });
+  assert.match(instinctOnCard, /Dispatch target: yes/);
+  assert.match(instinctOnCard, /Availability: available/);
+});
