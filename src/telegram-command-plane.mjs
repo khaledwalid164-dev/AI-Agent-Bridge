@@ -17,6 +17,7 @@ import { ECOSYSTEM_LANES, PROOF, laneFor } from './ecosystem-lanes.mjs';
 import { inboxModeMap } from './ingress-helpers.mjs';
 import { workerVersionMetadata } from './reply-delivery.mjs';
 import { isScopedTokensStrict, purposeTokenStatus } from './scoped-tokens.mjs';
+import { isMediaGenEnabled, mediaGenReply } from './telegram-media-gen.mjs';
 import {
   BOTH_AGENTS,
   STAGED_ENABLEMENT_ORDER,
@@ -66,6 +67,8 @@ const SYSTEM_COMMANDS = Object.freeze({
   mute: 'system:mute',
   plan: 'system:plan',
   schedule: 'system:schedule',
+  image: 'system:image',
+  video: 'system:video',
 });
 
 export const KNOWN_TELEGRAM_COMMANDS = Object.freeze(Object.fromEntries([
@@ -439,6 +442,11 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
 
   if (cmd === 'start' || cmd === 'interests' || cmd === 'preferences' || cmd === 'recommend' || cmd === 'mute') {
     return null;
+  }
+
+  if (cmd === 'image' || cmd === 'video') {
+    if (isMediaGenEnabled(env)) return null;
+    return { handled: true, command: cmd, text: mediaGenReply(cmd, { arabic, reason: 'gate_off' }) };
   }
 
   if (Object.hasOwn(TELEGRAM_AGENTS, cmd) || cmd === 'both' || Object.hasOwn(CONSENSUS_MODES, cmd)) {

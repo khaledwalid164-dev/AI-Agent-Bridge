@@ -14,12 +14,15 @@ import deliveryOutbox from '../migrations/0012-delivery-outbox.sql';
 import dropDeadTables from '../migrations/0013-drop-dead-tables.sql';
 import telegramAlbumBuffer from '../migrations/0014-telegram-album-buffer.sql';
 import telegramInbox from '../migrations/0015-telegram-inbox.sql';
+import telegramChatContext from '../migrations/0016-telegram-chat-context.sql';
 import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
 import { TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, withTelegramAlbumBuffer } from './telegram-album-buffer.mjs';
 import { TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, withTelegramInbox } from './telegram-inbox.mjs';
 import { withConsensusSweep } from './consensus-sweep.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
+import { loadDurableChatContext, pruneExpiredDurableChatContext, recordDurableChatTurn } from './telegram-context-durable.mjs';
+import { createDoQuotaGuard, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics } from './do-quota-guard.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
@@ -65,8 +68,9 @@ export const MIGRATION_ORDER = [
   '0013-drop-dead-tables.sql',
   '0014-telegram-album-buffer.sql',
   '0015-telegram-inbox.sql',
+  '0016-telegram-chat-context.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox, telegramChatContext];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Dual stamps: see trigger-schema.mjs rollback contract.
 const LEGACY_CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps';
@@ -107,6 +111,7 @@ export class OAuthState extends DurableObject {
     // DOT-3 metering: wrap sql.exec before any schema work so cold
     // start DDL is attributed too. Zero-SQL aggregation (metering.mjs).
     this._quotaMeter = installQuotaMeter(this.ctx);
+    this._quotaGuard = createDoQuotaGuard();
     this._quotaMeter.withScope('constructor', () => initOAuthSchema(this.ctx.storage.sql));
     this.scheduleOAuthPrune();
   }
@@ -685,6 +690,13 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       const eligibleBefore = Boolean(existing && digestBefore
         && Number(digestBefore.digest_enabled) === 1 && Number(digestBefore.recent_interest) === 1);
       const newDay = !existing || existing.last_active_day !== day;
+      const isEmptyText = !text.trim();
+      if (existing && this._quotaGuard.shouldCoalesceUserStats({ userId, chatId, now, isEmptyText, hasMedia: mediaType !== 'text', hasNameOrPhone: Boolean(phoneNumber || activity.preferred_name), isNewDay: newDay, isNewUser: false })) {
+        return {
+          activity_status: existing.activity_status, message_count: Number(existing.message_count ?? 0), active_days_count: Number(existing.active_days_count ?? 0),
+          digest_eligible_before: eligibleBefore, digest_eligible_after: eligibleBefore, digest_deadline: null, coalesced: true,
+        };
+      }
       const activeDays = Number(existing?.active_days_count ?? 0) + (newDay ? 1 : 0);
       const streak = newDay && existing?.last_active_day === new Date(now - 86400000).toISOString().slice(0, 10)
         ? Number(existing.streak_days ?? 0) + 1
@@ -711,22 +723,27 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         );
       }
       if (activity.language_code) {
-        this.ctx.storage.sql.exec(
-          `INSERT INTO user_preferences(channel,user_id,language,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(user_preferences.language,excluded.language),updated_at=excluded.updated_at`,
+        const langChanged = this.ctx.storage.sql.exec(
+          `INSERT INTO user_preferences(channel,user_id,language,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(user_preferences.language,excluded.language),updated_at=excluded.updated_at WHERE user_preferences.language IS NULL AND excluded.language IS NOT NULL`,
           'telegram', userId, String(activity.language_code).slice(0, 16), new Date(now).toISOString(),
         );
+        if (!langChanged.rowsWritten) this._quotaGuard.recordPrefNoop();
       }
-      this.recordCrossChannelActivity({ channel: 'telegram', source: 'telegram', user_id: userId, text, topics, language_code: activity.language_code }, { inTransaction: true, nowMs: now });
+      this.recordCrossChannelActivity({ channel: 'telegram', source: 'telegram', user_id: userId, text, topics, language_code: activity.language_code, event_id: eventId }, { inTransaction: true, nowMs: now });
       const profile = this.ctx.storage.sql.exec('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', userId, chatId).toArray()[0];
       const recommendation = recommendModelForUser({ ...profile, display_name: displayName, preferred_lang: activity.language ?? activity.language_code }, categories);
       const extractedName = String(activity.preferred_name ?? '').trim().slice(0, 80) || null;
-      this.ctx.storage.sql.exec(`INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,updated_at)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET
-        preferred_name=COALESCE(client_profiles.preferred_name,excluded.preferred_name),
-        preferred_model=COALESCE(client_profiles.preferred_model,excluded.preferred_model),
-        first_use_notified_at=COALESCE(client_profiles.first_use_notified_at,excluded.first_use_notified_at),
-        onboarding_stage=CASE WHEN client_profiles.onboarding_stage='new' THEN excluded.onboarding_stage ELSE client_profiles.onboarding_stage END,
-        updated_at=excluded.updated_at`, userId, chatId, extractedName, recommendation.model, now, 'active', now);
+      if (isProfileWriteNoop(profile, { extractedName, recommendedModel: recommendation.model })) {
+        this._quotaGuard.recordProfileNoop();
+      } else {
+        this.ctx.storage.sql.exec(`INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,updated_at)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET
+          preferred_name=COALESCE(client_profiles.preferred_name,excluded.preferred_name),
+          preferred_model=COALESCE(client_profiles.preferred_model,excluded.preferred_model),
+          first_use_notified_at=COALESCE(client_profiles.first_use_notified_at,excluded.first_use_notified_at),
+          onboarding_stage=CASE WHEN client_profiles.onboarding_stage='new' THEN excluded.onboarding_stage ELSE client_profiles.onboarding_stage END,
+          updated_at=excluded.updated_at`, userId, chatId, extractedName, recommendation.model, now, 'active', now);
+      }
       const memoryText = sanitizeExtractedMemory(text, 1000);
       if (memoryText && text.length <= 1000 && isExplicitMemoryPreference(memoryText)) { // N140 + C29 Arabic triggers
         const note = createClientMemoryNote({ user_id: userId, chat_id: chatId, content: memoryText, memory_type: 'semantic', created_at: now });
@@ -736,18 +753,22 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       const isInternalPlaceholder = !trimmedTurn
         || /^\/(?:start|interests|preferences|recommend|mute)\b/i.test(trimmedTurn)
         || /^\[(?:media|voice|audio|photo|video|document|sticker|internal)\]$/i.test(trimmedTurn);
-      if (!isInternalPlaceholder) {
+      if (!isInternalPlaceholder || activity.media_ref) {
         this.recordConversationTurn({
           id: `${eventId}-user`,
           user_id: userId,
           chat_id: chatId,
           role: 'user',
-          content: trimmedTurn,
+          content: isInternalPlaceholder ? (activity.task_text || '') : trimmedTurn,
+          task_text: activity.task_text ?? null,
+          media_ref: activity.media_ref ?? null,
+          message_id: activity.message_id ?? null,
           provider: 'telegram',
           execution_plane: 'telegram-ingress',
           created_at: now,
         }, { inTransaction: true });
       }
+      this._quotaGuard.markUserStatsWritten(userId, chatId, now);
       // After-state: user+profile rows now exist (digest_enabled keeps
       // its stored value, default 1 for a fresh profile); a recent
       // interest exists iff one already did or this message minted one.
@@ -784,7 +805,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 
   recordConversationTurn(
-    { id = null, user_id, chat_id, role, content, provider = null, execution_plane = null, created_at = Date.now() } = {},
+    { id = null, user_id, chat_id, role, content, task_text = null, media_ref = null, message_id = null, provider = null, execution_plane = null, created_at = Date.now() } = {},
     { inTransaction = false } = {},
   ) {
     const userId = String(user_id ?? '').trim().slice(0, 128);
@@ -792,28 +813,28 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (!userId || !chatId) return { recorded: false, reason: 'missing_identity' };
     if (role !== 'user' && role !== 'assistant') return { recorded: false, reason: 'invalid_role' };
     const cleanContent = sanitizeConversationContent(content, this.sensitiveValues, 4000);
-    if (!cleanContent) return { recorded: false, reason: 'empty_content' };
+    if (!cleanContent && !media_ref && !task_text) return { recorded: false, reason: 'empty_content' };
     const turnId = String(id || crypto.randomUUID()).slice(0, 160);
     const safeProvider = provider ? String(provider).trim().slice(0, 80) : null;
     const safePlane = execution_plane ? String(execution_plane).trim().slice(0, 80) : null;
     const createdAt = Number.isFinite(Number(created_at)) ? Math.trunc(Number(created_at)) : Date.now();
     const apply = () => {
-      const inserted = this.ctx.storage.sql.exec(
-        'INSERT OR IGNORE INTO conversation_turns(id,user_id,chat_id,role,content,provider,execution_plane,created_at) VALUES(?,?,?,?,?,?,?,?)',
-        turnId, userId, chatId, role, cleanContent, safeProvider, safePlane, createdAt,
-      );
-      this.ctx.storage.sql.exec(
-        `DELETE FROM conversation_turns
-         WHERE user_id=? AND chat_id=?
-           AND id NOT IN (
-             SELECT id FROM conversation_turns
-             WHERE user_id=? AND chat_id=?
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT ?
-           )`,
-        userId, chatId, userId, chatId, MAX_CONVERSATION_TURNS_PER_CHAT,
-      );
-      return { recorded: inserted.rowsWritten > 0, id: turnId, user_id: userId, chat_id: chatId, role };
+      let insertedRows = 0;
+      if (cleanContent) {
+        const inserted = this.ctx.storage.sql.exec(
+          'INSERT OR IGNORE INTO conversation_turns(id,user_id,chat_id,role,content,provider,execution_plane,created_at) VALUES(?,?,?,?,?,?,?,?)',
+          turnId, userId, chatId, role, cleanContent, safeProvider, safePlane, createdAt,
+        );
+        insertedRows = inserted.rowsWritten;
+        if (insertedRows > 0) {
+          this.ctx.storage.sql.exec(
+            `DELETE FROM conversation_turns WHERE user_id=? AND chat_id=? AND id NOT IN (SELECT id FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
+            userId, chatId, userId, chatId, MAX_CONVERSATION_TURNS_PER_CHAT,
+          );
+        }
+      }
+      recordDurableChatTurn(this.ctx.storage.sql, { userId, chatId, role, text: cleanContent, task: task_text, media: media_ref, messageId: message_id, now: createdAt, sensitiveValues: this.sensitiveValues });
+      return { recorded: insertedRows > 0 || Boolean(media_ref || task_text), id: turnId, user_id: userId, chat_id: chatId, role };
     };
     return inTransaction ? apply() : this.tx(apply);
   }
@@ -874,15 +895,20 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           preferred_name: clientProfile?.preferred_name ? scrubSensitiveUserContext(redactSensitiveText(clientProfile.preferred_name, this.sensitiveValues, 80)) : null,
           display_name: telegramUser?.display_name ? scrubSensitiveUserContext(redactSensitiveText(telegramUser.display_name, this.sensitiveValues, 160)) : null,
           preferred_model: clientProfile?.preferred_model ?? null,
+          ...(telegramUser?.activity_status ? { activity_status: telegramUser.activity_status } : {}),
           ...(userPref?.language ? { language: userPref.language } : {}),
           ...(userPref?.preferred_format ? { preferred_format: userPref.preferred_format } : {}),
         }
       : null;
+    const durable = loadDurableChatContext(this.ctx.storage.sql, { userId, chatId, currentText: task, now });
     return {
       profile,
       interests,
       memory_notes: memoryNotes,
-      recent_turns: recentTurns,
+      recent_turns: recentTurns.length ? recentTurns : durable.recent_turns,
+      conversation_summary: durable.summary,
+      active_tasks: durable.active_tasks,
+      durable_media_refs: durable.media_refs,
     };
   }
 
@@ -890,6 +916,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const channel = String(activity.channel ?? activity.source ?? 'telegram').toLowerCase().trim();
     const userId = String(activity.user_id ?? '').trim().slice(0, 128);
     if (!userId || !CROSS_CHANNELS.has(channel)) return { recorded: false, reason: 'invalid_user_or_channel' };
+    if (this._quotaGuard.shouldCoalesceCrossChannel(channel, userId, activity.event_id, nowMs)) {
+      return { recorded: true, channel, user_id: userId, coalesced: true };
+    }
+    this._quotaGuard.markCrossChannelWritten(channel, userId, activity.event_id, nowMs);
     const source = String(activity.source ?? channel).trim().slice(0, 80);
     const sentiment = String(activity.sentiment ?? 'like').trim().slice(0, 24);
     const confidence = Number.isFinite(Number(activity.confidence)) ? Number(activity.confidence) : 0.6;
@@ -901,10 +931,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         : extractPersonalizationInterests(scrubSensitiveUserContext(String(activity.text ?? '').slice(0, 12000)).replace(/\[(?:EMAIL|PHONE)_\d+\]|\[REDACTED\]/g, ' '));
     const apply = () => {
       if (activity.language_code) {
-        this.ctx.storage.sql.exec(
-          `INSERT INTO user_preferences(channel,user_id,language,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(user_preferences.language,excluded.language),updated_at=excluded.updated_at`,
+        const langUpd = this.ctx.storage.sql.exec(
+          `INSERT INTO user_preferences(channel,user_id,language,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET language=COALESCE(user_preferences.language,excluded.language),updated_at=excluded.updated_at WHERE user_preferences.language IS NULL AND excluded.language IS NOT NULL`,
           channel, userId, String(activity.language_code).slice(0, 16), nowIso,
         );
+        if (!langUpd.rowsWritten) this._quotaGuard.recordPrefNoop();
       }
       const saved = [];
       for (const item of [...rawTopics].sort((a,b)=>Number(b?.score||0)-Number(a?.score||0)).slice(0, 8)) { // N140 cap
@@ -912,6 +943,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         if (!topic) continue;
         const category = String(item?.category || classifyTopic(topic)).slice(0, 64);
         const existing = this.ctx.storage.sql.exec('SELECT score,last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? AND topic=?', channel, userId, topic).toArray()[0];
+        if (this._quotaGuard.shouldSkipCappedInterest({ score: existing?.score ?? 0, lastSeenAt: existing?.last_seen_at, now: nowMs })) {
+          saved.push({ topic, category, score: Number(existing.score) });
+          continue;
+        }
         const daysInactive = existing ? Math.max(0, (nowMs - Date.parse(existing.last_seen_at || nowIso)) / 86400000) : 0;
         const score = decayAndBoostScore({ score: Number(existing?.score || 0), daysInactive, boost: Number(item?.score ?? 1), cap: 5 });
         this.ctx.storage.sql.exec(
@@ -926,26 +961,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     return inTransaction ? apply() : this.tx(apply);
   }
 
-  getTelegramUserAnalytics({ activity_status = null, topic = null, limit = 100 } = {}) {
-    const safeLimit = clampInt(limit, 100, 1, 500);
-    const clauses = [];
-    const args = [];
-    if (activity_status && ['always_active', 'regular', 'occasional', 'dormant'].includes(activity_status)) { clauses.push('u.activity_status=?'); args.push(activity_status); }
-    if (topic) { clauses.push('EXISTS (SELECT 1 FROM telegram_user_interests i WHERE i.user_id=u.user_id AND i.chat_id=u.chat_id AND i.topic=?)'); args.push(String(topic).slice(0, 80).toLowerCase()); }
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    // N140: limit users BEFORE grouping interests (was grouping all users).
-    return this.ctx.storage.sql.exec(
-      `SELECT u.user_id,u.chat_id,u.handle_masked,u.display_name,u.telegram_number,u.phone_number,u.first_seen_at,u.last_seen_at,u.message_count,u.active_days_count,u.streak_days,u.activity_status,u.preferred_formats_json,COALESCE(agg.interests_json, '[]') AS interests_json
-       FROM (SELECT * FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?) u
-       LEFT JOIN (
-         SELECT i.user_id, i.chat_id, json_group_array(json_object('topic', i.topic, 'category', i.category, 'score', i.score, 'hit_count', i.hit_count)) AS interests_json
-         FROM telegram_user_interests i
-         WHERE (i.user_id, i.chat_id) IN (SELECT user_id, chat_id FROM telegram_users u ${where} ORDER BY u.last_seen_at DESC LIMIT ?)
-         GROUP BY i.user_id, i.chat_id
-       ) agg ON agg.user_id=u.user_id AND agg.chat_id=u.chat_id
-       ORDER BY u.last_seen_at DESC`,
-      ...args, safeLimit, ...args, safeLimit,
-    ).toArray().map(row => ({ ...row, has_phone: Boolean(row.phone_number), phone_number: maskPhone(row.phone_number), preferred_formats: safeJsonParse(row.preferred_formats_json, {}), interests: safeJsonParse(row.interests_json, []) }));
+  getTelegramUserAnalytics(opts = {}) {
+    return queryTelegramUserAnalytics(this.ctx.storage.sql, opts);
   }
 
   getTelegramUserProfile(userId) {
@@ -1550,7 +1567,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   latestAuditCheckpoint() { return latestAuditCheckpoint(this.ctx.storage.sql); }
 
   recordHopTelemetry(jobId, event, { agent = 'auto', status = 'ok', latencyMs = null, source = 'bridge', extra = null } = {}, now = Date.now()) {
-    const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }, this.sensitiveValues ?? []);
+    if (this._quotaGuard?.shouldCoalesceTelemetry({ event, jobId, status, source, now })) return;
+    const cleanExtra = this._quotaGuard ? this._quotaGuard.pruneAuditExtra(extra) : extra;
+    const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(cleanExtra ?? {}) }, this.sensitiveValues ?? []);
     if (this._auditRowCount == null) {
       this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
     }
@@ -1832,12 +1851,16 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (futureCandidates.length) desired = Math.min(desired, Math.min(...futureCandidates));
       const earliestBackoff = Math.min(...backoffCandidates);
       if (earliestBackoff > now) {
-        this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')");
+        if (this._alarmBackoffPresent !== false) {
+          this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')");
+          this._alarmBackoffPresent = false;
+        }
       } else {
         const meta = Object.fromEntries(this.ctx.storage.sql.exec(
           "SELECT key, value FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')",
         ).toArray().map(row => [row.key, Number(row.value) || 0]));
         if (meta.alarm_backoff_until > now) {
+          this._alarmBackoffPresent = true;
           desired = Math.min(desired, meta.alarm_backoff_until);
         } else {
           const streak = (meta.alarm_backoff_streak || 0) + 1;
@@ -1847,6 +1870,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             "INSERT INTO bridge_meta(key, value) VALUES ('alarm_backoff_streak', ?), ('alarm_backoff_until', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             String(streak), String(until),
           );
+          this._alarmBackoffPresent = true;
           desired = Math.min(desired, until);
         }
       }
@@ -1899,7 +1923,6 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   async expireOfflineTelegramJobs(now = Date.now()) {
     if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: 0, notified: 0 };
-    this.invalidateJobsStatusCounts();
     const handoffAgents = EXTERNAL_HANDOFF_AGENTS.filter(a => /^[a-z0-9-]+$/.test(a));
     const expired = this.ctx.storage.sql.exec(
       handoffAgents.length
@@ -1907,6 +1930,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         : "SELECT idempotency_key,reply_target FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL AND offline_deadline_at<=? LIMIT 50",
       now, ...(handoffAgents.length ? handoffAgents : []),
     ).toArray();
+    if (expired.length) this.invalidateJobsStatusCounts();
     for (const row of expired) {
       const changed = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=?,last_error='No local daemon or free cloud provider completed this task before its offline deadline',updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", now, now, row.idempotency_key);
       if (changed.rowsWritten) this.recordHopTelemetry(row.idempotency_key, 'offline_deadline', { agent: 'bridge', status: 'blocked', source: 'bridge-maintenance' }, now);
@@ -3393,6 +3417,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       // DOT-3 named reader: aggregated rowsRead/rowsWritten by scope
       // and SQL label. In-memory snapshot, zero extra SQL per poll.
       quota_metering: this.quotaMeteringSnapshot(),
+      quota_guard: this._quotaGuard?.snapshot() ?? null,
       // SLO/error-budget (G5) from already-read counters only.
       slo_budget: computeSloBudget({ jobs: jobCounts, quotaMetering: this.quotaMeteringSnapshot(), now }),
       admission: { enabled: isAdmissionEnabled(this.env), ...this._admission.snapshot() },
@@ -3534,47 +3559,14 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 
   pruneExpired(now = Date.now(), retentionMs = DEFAULT_RETENTION_MS) {
-    const cutoff = now - retentionMs;
-    const nowIso = new Date(now).toISOString();
     return this.tx(() => {
-      this.syncEmailInflight(now);
-      this.ctx.storage.sql.exec('DELETE FROM notion_verification WHERE expires_at <= ?', now);
-      const inbound = this.ctx.storage.sql.exec('DELETE FROM inbound_events WHERE received_at < ?', cutoff).rowsWritten;
-      // Dead-letter albums are retained for review, then pruned;
-      // buffered/flushing rows are never pruned (no silent loss).
-      this.ctx.storage.sql.exec(
-        "DELETE FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ?",
-        now - TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS,
-      );
-      this.ctx.storage.sql.exec(
-        "DELETE FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ?",
-        now - TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS,
-      );
-      const slack = this.ctx.storage.sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
-      this.invalidateJobsStatusCounts();
-      const emailLogs = this.ctx.storage.sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
-      const jobs = this.ctx.storage.sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
-      this.ctx.storage.sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
-      // EXPLAIN audit (ExecB): NOT IN (SELECT ... LIMIT 1000) scanned
-      // every retained row; deleting seq below the retained window's
-      // floor (1000th-newest seq) is a PK range delete after a
-      // bounded reverse-PK walk of at most MAX_AUDIT_ROWS entries.
-      // Equivalent: seq is unique, newest MAX_AUDIT_ROWS survive;
-      // with fewer rows the subquery is NULL and nothing deletes.
-      const auditFloor = this.ctx.storage.sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', MAX_AUDIT_ROWS - 1).toArray()[0]?.seq;
-      if (auditFloor != null) this.checkpointAuditPrune(this.ctx.storage.sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC', auditFloor).toArray(), now);
-      const audits = this.ctx.storage.sql.exec('DELETE FROM audit_events WHERE seq < (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?)', MAX_AUDIT_ROWS - 1).rowsWritten;
-      // N146 retention for previously unbounded tables.
-      for (const [table, col] of [['telegram_user_events','created_at'],['sent_digests','sent_at'],['proactive_recommendations','created_at'],['conversation_turns','created_at']]) {
-        try { this.ctx.storage.sql.exec(`DELETE FROM ${table} WHERE ${col} < ?`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff); } catch {}
-      }
-      try { this.ctx.storage.sql.exec('DELETE FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ?', now); } catch {}
-      try { this.ctx.storage.sql.exec('DELETE FROM provider_health WHERE updated_at < ?', cutoff); } catch {}
-      try { this.ctx.storage.sql.exec('DELETE FROM scheduled_timers WHERE due_ms < ?', now - retentionMs); } catch {}
-      const { oauthCodes, oauthTokens } = pruneOAuthStorage(this.ctx.storage.sql, now, nowIso);
+      const out = executePruneExpired(this.ctx.storage.sql, {
+        now, retentionMs, albumDeadLetterRetentionMs: TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, inboxDeadLetterRetentionMs: TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, maxAuditRows: MAX_AUDIT_ROWS,
+        syncEmailInflight: t => this.syncEmailInflight(t), invalidateJobsStatusCounts: () => this.invalidateJobsStatusCounts(), checkpointAuditPrune: (r, t) => this.checkpointAuditPrune(r, t), pruneOAuthStorage, pruneDurableChatContext: pruneExpiredDurableChatContext,
+      });
       this._auditRowCount = null;
       this._oauthAuditRowCount = null;
-      return { inbound, slack, emailLogs, jobs, audits, oauthCodes, oauthTokens };
+      return out;
     });
   }
 
@@ -3583,16 +3575,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   // so the throttle survives Durable Object eviction. First run after
   // deploy always executes (no meta row yet).
   shouldRunThrottled(key, intervalMs, now = Date.now()) {
-    // N141: check only; stamp AFTER handler success (markThrottled) so a
-    // failure does not skip the whole interval.
-    const last = Number(this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', key).toArray()[0]?.value) || 0;
-    return now - last >= intervalMs;
+    const dbLast = Number(this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', key).toArray()[0]?.value) || 0;
+    return this._quotaGuard ? this._quotaGuard.shouldRunIdleThrottled(key, dbLast, intervalMs, now) : (now - dbLast >= intervalMs);
   }
-  markThrottled(key, now = Date.now()) {
-    this.ctx.storage.sql.exec(
-      'INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-      key, String(now),
-    );
+  markThrottled(key, now = Date.now(), { didWork = true } = {}) {
+    const persistFn = () => this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(now));
+    return this._quotaGuard ? this._quotaGuard.markIdleThrottled(key, now, { didWork, persistFn }) : persistFn();
   }
 
   async alarm() {
@@ -3628,11 +3616,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       }
       if (this.shouldRunThrottled('last_recommendations_at', RECOMMENDATIONS_INTERVAL_MS, now)) {
         const r = await runIsolated('generateDueRecommendations', () => this.generateDueRecommendations(now));
-        if (r !== null) this.markThrottled('last_recommendations_at', now);
+        if (r !== null) this.markThrottled('last_recommendations_at', now, { didWork: Number(r) > 0 });
       }
       if (this.shouldRunThrottled('last_client_alarms_at', CLIENT_ALARMS_INTERVAL_MS, now)) {
         const r = await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
-        if (r !== null) this.markThrottled('last_client_alarms_at', now);
+        if (r !== null) this.markThrottled('last_client_alarms_at', now, { didWork: Boolean(r && (r.plans > 0 || r.plans_missed > 0 || r.digests > 0)) });
       }
       await runIsolated('flushDueTelegramAlbums', () => flushDueTelegramAlbums(this.env, this, now));
       await runIsolated('scheduledTimers', async () => {
@@ -3674,7 +3662,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       });
       if (this.shouldRunThrottled('last_prune_at', PRUNE_INTERVAL_MS, now)) {
         const r = await runIsolated('pruneExpired', () => this.pruneExpired(now));
-        if (r !== null) this.markThrottled('last_prune_at', now);
+        if (r !== null) this.markThrottled('last_prune_at', now, { didWork: Boolean(r && Object.values(r).some(v => Number(v) > 0)) });
       }
     } catch (err) {
       try {
@@ -3819,4 +3807,4 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 }
 
-export default { fetch: handleIngress };
+export default { fetch: handleIngress, scheduled: handleScheduled };

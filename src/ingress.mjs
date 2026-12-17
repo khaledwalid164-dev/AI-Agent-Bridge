@@ -5,6 +5,7 @@ import { approvalFingerprintInput, approvalScopeCardLines, approvalScopeIsValid,
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { answerTelegramCallback, completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, sendTelegramChatAction, sendTelegramText, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
+import { handleGatedMediaGen } from './telegram-media-gen.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
@@ -470,7 +471,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
   } else if (media.type === 'video' || media.type === 'video_note' || media.type === 'animation' || media.type === 'paid_media') {
     if (env.GEMINI_API_KEY) {
       const declaredVideoMime = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
-      const videoMime = normalizeGeminiMimeType((!declaredVideoMime || declaredVideoMime === 'application/octet-stream') && sniffedMime ? sniffedMime : media.mime_type, media.type);
+      const videoMime = normalizeGeminiMimeType(declaredVideoMime === 'application/octet-stream' ? sniffedMime : media.mime_type, media.type) || (sniffedMime ? normalizeGeminiMimeType(sniffedMime, media.type) : null);
       const gemini = videoMime ? await callGeminiInlineDetailed(env, bytes, videoMime, effectivePrompt) : { text: null, status: 'unsupported', reason: 'unsupported_mime' };
       attempts.push(mediaAttempt('gemini-video', gemini.status, gemini.reason));
       if (gemini.text) result.image_description = gemini.text;
@@ -567,9 +568,10 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       else markMediaUnreadable(result, 'transcription_failed');
     } else if (/^video\//.test(type) || /\.(mp4|mov|webm|mkv|avi|m4v|3gp|wmv|flv)$/i.test(fileName)) {
       const mime = type.startsWith('video/') ? type : (/\.webm$/i.test(fileName) ? 'video/webm' : /\.mov$/i.test(fileName) ? 'video/quicktime' : /\.mp4|m4v$/i.test(fileName) ? 'video/mp4' : '');
-      const geminiMime = mime ? normalizeGeminiMimeType(mime, 'video') : null;
-      const d = env.GEMINI_API_KEY && geminiMime ? await callGeminiInline(env, bytes, geminiMime, effectivePrompt) : null;
-      if (d) result.image_description = d;
+      const geminiMime = (mime ? normalizeGeminiMimeType(mime, 'video') : null) || (sniffedMime ? normalizeGeminiMimeType(sniffedMime, 'video') : null);
+      const gv = env.GEMINI_API_KEY && geminiMime ? await callGeminiInlineDetailed(env, bytes, geminiMime, effectivePrompt) : null;
+      if (gv) attempts.push(mediaAttempt('gemini-video', gv.status, gv.reason));
+      if (gv?.text) result.image_description = gv.text;
       else if (media.thumbnail_file_id) {
         const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
         if (thumbBytes) {
@@ -733,7 +735,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const sample = String(text || '').trim();
   if (!sample || (media?.type && media.type !== 'text')) return { handled: false };
   const arabic = isArabicTelegramUser(from, `${displayName} ${sample}`);
-
+  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } }); if (g.handled) return g; }
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
     try {
@@ -1482,7 +1484,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   const user_text = buildTelegramDispatchUserText({ text, media, understood, album: message.__album, replyContext });
 
-  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, event_id: eventId });
+  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, task_text: effectiveText, media_ref: media.type !== 'text' ? { ...media, media_unreadable: understood.media_unreadable, media_unreadable_reason: understood.media_unreadable_reason } : null, message_id: message.message_id, event_id: eventId });
   await doState.recordCrossChannelActivity?.({
     source: 'telegram',
     user_id: userId,

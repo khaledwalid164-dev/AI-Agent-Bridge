@@ -3,6 +3,11 @@
 // TELEGRAM_CHANNEL_INSTRUCTION; behaviour unchanged.
 import { TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { isArabicTelegramUser } from './telegram-media-prompt.mjs';
+import { buildPersonalizationPromptContext } from './personalization.mjs';
+
+export function buildTelegramPersonalizationHint(userContext = {}) {
+  return buildPersonalizationPromptContext(userContext);
+}
 
 export function maskTelegramHandle(username) {
   if (typeof username !== 'string' || !username) return 'unknown';
