@@ -32,6 +32,8 @@ export const ECOSYSTEM_LANES = Object.freeze([
   // Existing external surfaces: lanes for research, NOT dispatch targets.
   lane('copilot', 'external', ['github-oss-research', 'instruction-library'], 'github/local script', 'COPILOT_ENABLED', LATENCY.MINUTES, PROOF.UNPROVEN, false),
   lane('openclaw', 'external', ['external-client-canary'], 'http worker', 'OPENCLAW_ENABLED', LATENCY.SECONDS, PROOF.CODE, false),
+  lane('antigravity-local', 'external', ['local-ide-coordination', 'verification'], 'local workstation', 'ANTIGRAVITY_LOCAL_ENABLED', LATENCY.LAPTOP, PROOF.UNPROVEN, false),
+  lane('muse-coordinator', 'external', ['orchestration-control', 'handoff-review'], 'slack+whatsapp coordinator', 'MUSE_COORDINATOR_ENABLED', LATENCY.SECONDS, PROOF.UNPROVEN, false),
   lane('google-search', 'external', ['fact-grounding-cited'], 'muse connectors', 'GOOGLE_SEARCH_ENABLED', LATENCY.SECONDS, PROOF.CODE, false),
   lane('meta-social', 'external', ['social-research-cited'], 'muse connectors', 'META_SOCIAL_ENABLED', LATENCY.SECONDS, PROOF.CODE, false),
 ]);

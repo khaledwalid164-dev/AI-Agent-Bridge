@@ -8,7 +8,7 @@ import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './opencl
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
-import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand, telegramAgentStatus } from './telegram-agents.mjs';
+import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand } from './telegram-agents.mjs';
 import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
 import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
@@ -17,6 +17,7 @@ import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegra
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
+import { resolveTelegramCommandPlane } from './telegram-command-plane.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { PURPOSE_TOKENS, authorizePurpose, purposeTokenStatus, resolvePurposeToken, verifyBearerPurpose } from './scoped-tokens.mjs';
 import { MESH_AUTHOR_TOKEN_ENV, createMeshSeenSet, decideMeshRelay, isMeshProtocolEnabled, meshDigest, selectRelayPeers, validateMeshEnvelope, verifyMeshEnvelope } from './mesh-protocol.mjs';
@@ -1043,7 +1044,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdInterests = /^\/interests(?:\s|$)/i.test(text);
   const cmdPreferences = /^\/preferences(?:\s|$)/i.test(text);
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
-  const cmdMute = /^\/mute\s+/i.test(text);
+  const cmdMute = /^\/mute(?:\s|$)/i.test(text);
   const arabicUser = isArabicTelegramUser(message.from ?? {}, `${displayName} ${text}`);
   if (startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')))) {
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
@@ -1128,7 +1129,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       typingHeartbeat?.stop();
       await auditFastPath('handled');
       await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
-      await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser }), message.message_thread_id);
+      const doStatus = fastPath.intent === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
+      await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }), message.message_thread_id);
       return;
     }
   }
@@ -1153,12 +1155,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       return;
     }
     if (agentsCommand) {
-      const lines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
-      lines.push(`/both Muse+Instinct: ${BOTH_AGENTS.map(a => `${TELEGRAM_AGENTS[a].displayName} ${isTelegramAgentEnabled(a, env) ? 'enabled' : 'disabled'}`).join(', ')}`);
-      lines.push(`/dual consensus (${consensusParticipants(env).map(consensusDisplayName).join('+') || 'Muse+Instinct'}): ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
-      lines.push(`/trio Muse+Instinct+dot consensus: ${isConsensusModeEnabled('trio', env) ? 'enabled' : 'disabled'}`);
-      lines.push(`/quad Muse+Instinct+dot+ChatGPT consensus: ${isConsensusModeEnabled('quad', env) ? 'enabled' : 'disabled'}`);
-      await sendTelegramReply(env, chatId, `Bridge agents:\n${lines.join('\n')}`, message.message_thread_id);
+      await sendTelegramReply(env, chatId, resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }).text, message.message_thread_id);
       return;
     }
     if (dualCommand) {
@@ -1251,6 +1248,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ? `Both reply (correlation ${eventId}):\n${ackLines.join('\n')}\nEach enabled agent replies separately, author-tagged, as it completes — neither waits for or substitutes the other.`
       : ackLines.join('\n');
     await sendTelegramReply(env, chatId, ack, message.message_thread_id);
+    return;
+  }
+
+  const cmdPlane = media.type === 'text' ? resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }) : null;
+  if (cmdPlane?.handled) {
+    typingHeartbeat?.stop();
+    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
+    await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
     return;
   }
 

@@ -1,0 +1,482 @@
+// Deterministic Telegram command plane projected from registry/agents.json
+// and src/ecosystem-lanes.mjs. Zero LLM calls, zero network fetches, zero
+// secret values. Chat commands inspect truth and route deterministically;
+// they never enable agents or leak unknown slash commands to LLM Mesh.
+
+import agentsRegistry from '../registry/agents.json' with { type: 'json' };
+import { VALID_TARGET_AGENTS } from './cloud-executor.mjs';
+import {
+  CONSENSUS_MODES,
+  DUAL_CONSENSUS_GATE_ENV,
+  consensusDisplayName,
+  consensusParticipants,
+  isConsensusModeEnabled,
+  isDualConsensusEnabled,
+} from './dual-consensus.mjs';
+import { ECOSYSTEM_LANES, PROOF, laneFor } from './ecosystem-lanes.mjs';
+import { inboxModeMap } from './ingress-helpers.mjs';
+import { workerVersionMetadata } from './reply-delivery.mjs';
+import { isScopedTokensStrict, purposeTokenStatus } from './scoped-tokens.mjs';
+import {
+  BOTH_AGENTS,
+  TELEGRAM_AGENTS,
+  commandSuffixAllowed,
+  isTelegramAgentEnabled,
+  telegramAgentStatus,
+} from './telegram-agents.mjs';
+
+export const AGENT_ALIASES = Object.freeze({
+  deepseek: 'dsh',
+});
+
+export const GATE_CONSTANTS = Object.freeze([
+  'MUSE_ENABLED',
+  'INSTINCT_ENABLED',
+  'DOT_ENABLED',
+  'CHATGPT_ENABLED',
+  DUAL_CONSENSUS_GATE_ENV,
+  'DOT_CONSENSUS_ENABLED',
+  'CHATGPT_CONSENSUS_ENABLED',
+]);
+
+export const STAGED_ENABLEMENT_ORDER = Object.freeze([
+  Object.freeze({ stage: 1, gate: 'MUSE_ENABLED', target: 'muse', command: '/muse', requirement: 'live signed round-trip proof' }),
+  Object.freeze({ stage: 2, gate: 'INSTINCT_ENABLED', target: 'instinct', command: '/instinct', requirement: 'deploy + canary round-trip proof' }),
+  Object.freeze({ stage: 3, gate: 'DOT_ENABLED', target: 'dot', command: '/dot', requirement: 'live signed round-trip proof' }),
+  Object.freeze({ stage: 4, gate: DUAL_CONSENSUS_GATE_ENV, target: 'muse+instinct', command: '/both, /dual', requirement: 'MUSE_ENABLED=1 + INSTINCT_ENABLED=1' }),
+  Object.freeze({ stage: 5, gate: 'DOT_CONSENSUS_ENABLED', target: 'muse+instinct+dot', command: '/trio', requirement: 'DUAL_CONSENSUS_ENABLED=1 + DOT_ENABLED=1' }),
+  Object.freeze({ stage: 6, gate: 'CHATGPT_ENABLED + CHATGPT_CONSENSUS_ENABLED', target: 'chatgpt', command: '/quad (consensus-only)', requirement: 'DUAL_CONSENSUS_ENABLED=1 + live proof (unproven)' }),
+]);
+
+const EXTERNAL_DISPLAY_NAMES = Object.freeze({
+  copilot: 'Copilot',
+  openclaw: 'OpenClaw',
+  'antigravity-local': 'Antigravity Local',
+  'muse-coordinator': 'Muse Coordinator',
+  'google-search': 'Google Search',
+  'meta-social': 'Meta Social',
+});
+
+const SYSTEM_COMMANDS = Object.freeze({
+  start: 'system:onboarding',
+  help: 'system:help',
+  'مساعدة': 'system:help',
+  agents: 'system:agents',
+  agent: 'system:agent_card',
+  enable: 'system:enable_status',
+  status: 'system:status',
+  time: 'system:time',
+  interests: 'system:interests',
+  preferences: 'system:preferences',
+  recommend: 'system:recommend',
+  mute: 'system:mute',
+  plan: 'system:plan',
+  schedule: 'system:schedule',
+});
+
+export const KNOWN_TELEGRAM_COMMANDS = Object.freeze(Object.fromEntries([
+  ...Object.entries(SYSTEM_COMMANDS).map(([cmd, target]) => [cmd, Object.freeze({ category: 'system', target })]),
+  ...Object.keys(TELEGRAM_AGENTS).map(cmd => [cmd, Object.freeze({ category: 'registry_agent', target: cmd })]),
+  ['both', Object.freeze({ category: 'consensus', target: BOTH_AGENTS.join('+') })],
+  ...Object.entries(CONSENSUS_MODES).map(([cmd, agents]) => [cmd, Object.freeze({ category: 'consensus', target: agents.join('+') })]),
+  ...Object.keys(inboxModeMap).map(cmd => [cmd, Object.freeze({ category: 'task_mode', target: inboxModeMap[cmd] })]),
+]));
+
+const AGENTS_ALL_PAGE_SIZE = 25;
+
+function normalizeCmdText(text) {
+  return String(text ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .trimStart()
+    .replace(/^\uFF0F/, '/');
+}
+
+function commandLabelForRegistryAgent(entry) {
+  if (TELEGRAM_AGENTS[entry.name]) return `/${TELEGRAM_AGENTS[entry.name].command}`;
+  if (entry.name === 'chatgpt') return 'consensus-only (/quad)';
+  if (entry.name === 'dsh') return 'daemon (alias: deepseek)';
+  if (entry.name === 'auto') return 'default task route';
+  if (entry.name === 'llm-mesh') return 'default cloud mesh';
+  if (entry.name === 'multimodal') return 'default media route';
+  if (entry.plane === 'local') return 'daemon target';
+  if (entry.channels?.includes('github-actions')) return 'runner target';
+  return 'mesh/cloud target';
+}
+
+function computeGateInfo(name, entry, lane, env = {}) {
+  if (name === 'chatgpt') {
+    const on = env.CHATGPT_ENABLED === '1' && env.CHATGPT_CONSENSUS_ENABLED === '1';
+    return { gate: 'CHATGPT_ENABLED+CHATGPT_CONSENSUS_ENABLED', gate_on: on };
+  }
+  const gateEnv = entry?.enable_env ?? lane?.gate_env ?? null;
+  const secrets = entry?.secret_env_names ?? [];
+  const hasSecret = secrets.length === 0 || secrets.some(k => typeof env[k] === 'string' && env[k].trim().length > 0);
+  if (gateEnv) {
+    const gateOn = env[gateEnv] === '1';
+    if (secrets.length > 0) {
+      return { gate: `${gateEnv}+${secrets.join('+')}`, gate_on: gateOn && hasSecret };
+    }
+    if (name === 'workers-ai') {
+      return { gate: `${gateEnv}+AI_BINDING`, gate_on: gateOn && Boolean(env.AI) };
+    }
+    return { gate: gateEnv, gate_on: gateOn };
+  }
+  if (secrets.length > 0) {
+    return { gate: secrets.join('+'), gate_on: hasSecret };
+  }
+  if (name === 'workers-ai') {
+    return { gate: 'AI_BINDING', gate_on: Boolean(env.AI) };
+  }
+  return { gate: 'none', gate_on: false };
+}
+
+export function projectCommandPlaneTargets(env = {}) {
+  const byName = new Map(agentsRegistry.agents.map(a => [a.name, a]));
+  const rows = [];
+  for (const name of VALID_TARGET_AGENTS) {
+    const entry = byName.get(name);
+    const lane = laneFor(name);
+    const { gate, gate_on } = computeGateInfo(name, entry, lane, env);
+    const isChatGpt = name === 'chatgpt';
+    const proof = isChatGpt ? 'unproven (consensus-only)' : (lane?.proof ?? PROOF.UNPROVEN);
+    const dispatchTarget = !isChatGpt && gate_on;
+    const dispatchLabel = isChatGpt
+      ? 'no (consensus-only)'
+      : gate_on
+        ? 'yes'
+        : 'no (gated_off)';
+    const availability = isChatGpt
+      ? (gate_on ? 'consensus-only' : 'unavailable (gated_off)')
+      : (gate_on ? 'available' : 'unavailable');
+    rows.push(Object.freeze({
+      name,
+      display_name: entry?.display_name ?? name,
+      plane: entry?.plane ?? lane?.plane ?? 'cloud',
+      source: 'registry',
+      command: commandLabelForRegistryAgent(entry ?? { name, plane: 'cloud', channels: ['worker'] }),
+      gate,
+      gate_on,
+      proof,
+      dispatch_target: dispatchTarget,
+      dispatch_label: dispatchLabel,
+      availability,
+      channel: entry?.channels?.join('+') || lane?.channel || 'worker',
+      fallback: entry?.fallback ?? false,
+      independence_group: entry?.independence_group ?? name,
+      aliases: Object.freeze(Object.entries(AGENT_ALIASES).filter(([, target]) => target === name).map(([alias]) => alias)),
+    }));
+  }
+  for (const lane of ECOSYSTEM_LANES.filter(l => l.dispatch_target === false)) {
+    const { gate, gate_on } = computeGateInfo(lane.entity, null, lane, env);
+    rows.push(Object.freeze({
+      name: lane.entity,
+      display_name: EXTERNAL_DISPLAY_NAMES[lane.entity] ?? lane.entity,
+      plane: lane.plane,
+      source: 'external_lane',
+      command: 'external-only (no /cmd)',
+      gate,
+      gate_on,
+      proof: lane.proof,
+      dispatch_target: false,
+      dispatch_label: 'no',
+      availability: 'external-only',
+      channel: lane.channel,
+      fallback: false,
+      independence_group: lane.entity,
+      aliases: Object.freeze([]),
+    }));
+  }
+  return Object.freeze(rows);
+}
+
+export function resolveCommandPlaneTarget(rawName, env = {}) {
+  const cleaned = String(rawName ?? '').trim().replace(/^[/ @]+/, '').toLowerCase().replace(/[\s_]+/g, '-');
+  if (!cleaned) return null;
+  const canonical = AGENT_ALIASES[cleaned] ?? cleaned;
+  const target = projectCommandPlaneTargets(env).find(t => t.name === canonical);
+  if (!target) return null;
+  return { target, resolvedFromAlias: canonical !== cleaned ? cleaned : null };
+}
+
+export function buildTelegramHelpReply({ arabic = false } = {}) {
+  if (arabic) {
+    return [
+      'أوامر الـ bridge (Tier-0، للمالك بس):',
+      '/help — المساعدة دي',
+      '/agents — ملخص كل الوكلاء (39 هدف مسجل + المسارات الخارجية)',
+      '/agents all [page] — الجدول الكامل لكل الأهداف والـ gates',
+      '/agent <name> — بطاقة الحقيقة لأي وكيل (يدعم alias: deepseek -> dsh)',
+      '/enable status — أسماء الـ gates والحالة والترتيب المرحلي (أوامر الشات لا تفعّل الوكلاء)',
+      '/status — حالة البوابات والنسخة والـ daemons والـ quota (بدون أسرار)',
+      '/time — الوقت الحالي (القاهرة + UTC)',
+      '/muse <مهمة> · /instinct <مهمة> · /dot <مهمة> — توجيه مباشر لوكيل مسمّى (لازم يكون مفعّل، وبدون بديل)',
+      '/both <سؤال> · /dual <سؤال> · /trio <سؤال> · /quad <سؤال> — أوضاع الإجماع (لازم تكون مفعّلة)',
+      '/start · /interests · /preferences · /recommend · /mute <topic> · /plan <task>',
+      '/code · /research · /review · /ops <task> — توجيه مهام محدد النوع',
+      'أي حاجة تانية بتروح للمسار العادي زي ما هي. الميديا: لحد 19.5MiB قراءة مباشرة، 19.5-100MiB بتتخزن كمرجع queued_unread، وأكبر من 100MiB بتترفض صراحة.',
+    ].join('\n');
+  }
+  return [
+    'Bridge commands (Tier-0, owner-only):',
+    '/help — this help',
+    '/agents — grouped summary of all 39 registry targets + external lanes',
+    '/agents all [page] — full list of all targets, gates, proof status, and channels',
+    '/agent <name> — truth card for any target (supports alias deepseek -> dsh)',
+    '/enable status — exact gate names, states, staged order (chat never enables agents)',
+    '/status — worker build, gate status, daemons, quota summary (no secrets)',
+    '/time — current time (Cairo + UTC)',
+    '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
+    '/both <question> · /dual <question> · /trio <question> · /quad <question> — consensus modes (must be enabled)',
+    '/start · /interests · /preferences · /recommend · /mute <topic> · /plan <task>',
+    '/code · /research · /review · /ops <task> — typed task prefixes',
+    'Anything else goes through normal dispatch unchanged. Media: up to 19.5MiB read directly, 19.5-100MiB queued as a queued_unread reference, over 100MiB refused explicitly.',
+  ].join('\n');
+}
+
+export function buildTelegramAgentsSummaryReply({ env = {} } = {}) {
+  const lines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
+  lines.push(`/both Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
+  lines.push(`/trio Muse+Instinct+dot consensus: ${isConsensusModeEnabled('trio', env) ? 'enabled' : 'disabled'}`);
+  lines.push(`/quad Muse+Instinct+dot+ChatGPT consensus: ${isConsensusModeEnabled('quad', env) ? 'enabled' : 'disabled'}`);
+  const all = projectCommandPlaneTargets(env);
+  const byPlane = {};
+  for (const t of all) (byPlane[t.plane] ??= []).push(t.name);
+  lines.push('');
+  lines.push(`Registry & lanes (${all.length} total: 39 registry + ${all.length - 39} external):`);
+  lines.push(`- Trio (${byPlane.trio.length}): muse, instinct, dot, chatgpt (consensus-only/unproven)`);
+  lines.push(`- Local (${byPlane.local.length}): codex, claude, claude-code, goose, dsh (alias: deepseek -> dsh)`);
+  lines.push(`- Cloud (${byPlane.cloud.length}): ${byPlane.cloud.join(', ')}`);
+  lines.push(`- Providers (${byPlane.provider.length}): workers-ai, gemini, gemini-api, multimodal + ${byPlane.provider.length - 4} mesh providers`);
+  lines.push(`- External (${byPlane.external.length}, dispatch=no): ${byPlane.external.join(', ')}`);
+  lines.push('Commands: /agents all [page] | /agent <name> | /enable status');
+  return `Bridge agents:\n${lines.join('\n')}`;
+}
+
+function formatAgentRow(target, index) {
+  const aliasNote = target.aliases.length ? ` (alias:${target.aliases.join(',')})` : '';
+  return `${index}. ${target.name}${aliasNote} | cmd:${target.command} | gate:${target.gate}=${target.gate_on ? 'on' : 'off'} | proof:${target.proof} | dispatch:${target.dispatch_label} | status:${target.availability} | ch:${target.channel}`;
+}
+
+export function buildTelegramAgentsAllReply({ env = {}, page = null } = {}) {
+  const all = projectCommandPlaneTargets(env);
+  const totalPages = Math.max(1, Math.ceil(all.length / AGENTS_ALL_PAGE_SIZE));
+  if (page !== null && page !== undefined && String(page).trim() !== '') {
+    const pageNum = Number(page);
+    if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > totalPages) {
+      return `Page ${page} out of range (valid: 1-${totalPages}, or /agents all for all ${all.length} targets).`;
+    }
+    const start = (pageNum - 1) * AGENTS_ALL_PAGE_SIZE;
+    const slice = all.slice(start, start + AGENTS_ALL_PAGE_SIZE);
+    const rows = slice.map((t, i) => formatAgentRow(t, start + i + 1));
+    return [
+      `Registry & external lanes — Page ${pageNum}/${totalPages} (${start + 1}-${start + slice.length} of ${all.length}):`,
+      'Alias: deepseek -> dsh | ChatGPT: consensus-only/unproven',
+      ...rows,
+      pageNum < totalPages ? `Next: /agents all ${pageNum + 1}` : 'End of list. Inspect any target with /agent <name>.',
+    ].join('\n');
+  }
+  const rows = all.map((t, i) => formatAgentRow(t, i + 1));
+  return [
+    `All registry targets & external lanes (${all.length} total: 39 registry + ${all.length - 39} external):`,
+    'Alias: deepseek -> dsh | ChatGPT: consensus-only/unproven',
+    ...rows,
+    `Paginate: /agents all 1..${totalPages} | Inspect: /agent <name> | Gates: /enable status`,
+  ].join('\n');
+}
+
+export function buildTelegramAgentCardReply(rawName, { env = {} } = {}) {
+  const query = String(rawName ?? '').trim();
+  if (!query) {
+    return [
+      'Usage: /agent <name>',
+      'Inspect any of the 39 registry targets or 6 external lanes (for example: /agent muse, /agent dsh, /agent deepseek, /agent chatgpt, /agent copilot).',
+      'Use /agents all to list all targets.',
+    ].join('\n');
+  }
+  const resolved = resolveCommandPlaneTarget(query, env);
+  if (!resolved) {
+    return `Unknown agent "${query}". Use /agents all to list all 39 registry targets + 6 external lanes (alias: deepseek -> dsh).`;
+  }
+  const { target, resolvedFromAlias } = resolved;
+  const lines = [
+    `Agent: ${target.name} (${target.display_name})`,
+    ...(resolvedFromAlias ? [`Alias: ${resolvedFromAlias} -> ${target.name} (canonical target)`] : []),
+    `Plane: ${target.plane} (${target.source})`,
+    `Command: ${target.command}`,
+    `Gate: ${target.gate} (${target.gate_on ? 'on' : 'off'})`,
+    `Proof status: ${target.proof}`,
+    `Dispatch target: ${target.dispatch_label}`,
+    `Availability: ${target.availability}`,
+    `Fallback: ${target.fallback}`,
+    `Channel: ${target.channel}`,
+    `Independence group: ${target.independence_group}`,
+    'Note: Chat commands do NOT enable agents; operator deploy + env configuration required (/enable status).',
+  ];
+  return lines.join('\n');
+}
+
+export function buildTelegramEnableStatusReply({ env = {}, attemptedArg = null } = {}) {
+  const lines = [];
+  if (attemptedArg && String(attemptedArg).trim().toLowerCase() !== 'status') {
+    lines.push(`Chat commands do NOT enable or disable agents (nothing changed for "${String(attemptedArg).trim()}").`);
+  }
+  lines.push('Agent & consensus gate status (exact "1" required, default off):');
+  for (const gate of GATE_CONSTANTS) {
+    const val = env?.[gate] === '1' ? '1 (enabled)' : 'off';
+    const note = gate === 'CHATGPT_ENABLED' ? ' [consensus-only; no /chatgpt command]' : '';
+    lines.push(`- ${gate}: ${val}${note}`);
+  }
+  lines.push('');
+  lines.push('Staged enablement order:');
+  for (const step of STAGED_ENABLEMENT_ORDER) {
+    lines.push(`${step.stage}. ${step.gate}=1 -> ${step.command} (${step.requirement})`);
+  }
+  lines.push('');
+  lines.push('Important: Chat commands in Telegram do NOT enable agents. Only an operator deploy with exact "1" Worker env/secrets after live round-trip proof changes gate state.');
+  return lines.join('\n');
+}
+
+export function buildTelegramStatusReply({ env = {}, doStatus = null, arabic = false } = {}) {
+  const gateLines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
+  const ver = workerVersionMetadata(env);
+  const versionStr = ver?.id
+    ? `${ver.id}${ver.tag ? ` (${ver.tag})` : ''}${ver.timestamp ? ` @ ${ver.timestamp}` : ''}`
+    : 'unreported (local/test)';
+  const consensusStr = `/both=${isDualConsensusEnabled(env) ? 'on' : 'off'}, /trio=${isConsensusModeEnabled('trio', env) ? 'on' : 'off'}, /quad=${isConsensusModeEnabled('quad', env) ? 'on' : 'off'}`;
+  const daemonsStr = typeof doStatus?.daemons_connected === 'number' ? String(doStatus.daemons_connected) : 'unavailable';
+  const controlStr = doStatus?.control_mode ?? 'unavailable';
+  const jobsStr = doStatus?.jobs ? `${JSON.stringify(doStatus.jobs)} (dead_letter=${doStatus.dead_letter ?? 0})` : 'unavailable';
+  const qm = doStatus?.quota_metering;
+  const quotaStr = qm?.totals_since_boot
+    ? `boot(read=${qm.totals_since_boot.rows_read ?? 0}, write=${qm.totals_since_boot.rows_written ?? 0}), utc_today(read=${qm.totals_utc_today?.rows_read ?? 0}, write=${qm.totals_utc_today?.rows_written ?? 0})`
+    : 'unavailable without DO state';
+  const tokens = purposeTokenStatus(env);
+  const dedicatedCount = tokens.filter(t => t.configured).length;
+  const clashCount = tokens.filter(t => t.configured && !t.distinct).length;
+  const authStr = `${dedicatedCount}/${tokens.length} dedicated, strict=${isScopedTokensStrict(env) ? 'on' : 'off'}${clashCount ? `, clashes=${clashCount}` : ''}`;
+
+  if (arabic) {
+    return [
+      'حالة بوابات الوكلاء (Tier-0):',
+      ...gateLines,
+      `الإجماع: ${consensusStr}`,
+      `Worker build: ${versionStr}`,
+      `Control mode: ${controlStr} | Daemons connected: ${daemonsStr}`,
+      `Jobs: ${jobsStr}`,
+      `Quota: ${quotaStr}`,
+      `Scoped auth: ${authStr}`,
+      'أي مهمة حقيقية بتروح للمسار العادي؛ الرد ده من الـ bridge نفسه ومش بيستخدم أي أدوات.',
+    ].join('\n');
+  }
+  return [
+    'Agent gate status (Tier-0):',
+    ...gateLines,
+    `Consensus modes: ${consensusStr}`,
+    `Worker build: ${versionStr}`,
+    `Control mode: ${controlStr} | Daemons connected: ${daemonsStr}`,
+    `Jobs: ${jobsStr}`,
+    `Quota: ${quotaStr}`,
+    `Scoped auth: ${authStr}`,
+    'Real tasks go through normal dispatch; this reply is the bridge itself and uses no tools.',
+  ].join('\n');
+}
+
+export function buildTelegramTimeReply({ now = Date.now(), arabic = false } = {}) {
+  const date = new Date(now);
+  const cairo = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo', dateStyle: 'full', timeStyle: 'medium', hour12: false,
+  }).format(date);
+  return arabic
+    ? `الوقت دلوقتي — القاهرة: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`
+    : `Current time — Cairo: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`;
+}
+
+export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, expectedBotUsername, arabic = false, doStatus = null, now = Date.now() } = {}) {
+  const normalized = normalizeCmdText(text);
+  const match = normalized.match(/^\/([^\s@]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/);
+  if (!match) return null;
+  if (!commandSuffixAllowed(match[2], expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME)) return null;
+
+  const cmd = match[1].toLowerCase();
+  const arg = String(match[3] ?? '').trim();
+
+  if (cmd === 'agents') {
+    if (!isOwner) {
+      return { handled: true, command: 'agents', text: 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.' };
+    }
+    const allMatch = arg.match(/^all(?:\s+(\S+))?$/i);
+    if (allMatch) {
+      return { handled: true, command: 'agents_all', text: buildTelegramAgentsAllReply({ env, page: allMatch[1] ?? null }) };
+    }
+    return { handled: true, command: 'agents', text: buildTelegramAgentsSummaryReply({ env, arabic }) };
+  }
+
+  if (cmd === 'agent') {
+    if (!isOwner) {
+      return { handled: true, command: 'agent', text: 'Named agents and registry commands are owner-only. No task was dispatched.' };
+    }
+    return { handled: true, command: 'agent', text: buildTelegramAgentCardReply(arg, { env }) };
+  }
+
+  if (cmd === 'enable') {
+    if (!isOwner) {
+      return { handled: true, command: 'enable', text: 'Named agents and registry commands are owner-only. No task was dispatched.' };
+    }
+    return { handled: true, command: 'enable', text: buildTelegramEnableStatusReply({ env, attemptedArg: arg || null }) };
+  }
+
+  if (cmd === 'help' || cmd === 'مساعدة') {
+    if (!isOwner && !arg) return null;
+    if (!isOwner) return { handled: true, command: 'help', text: 'Bridge commands are owner-only. Send /start to begin. No task was dispatched.' };
+    return { handled: true, command: 'help', text: buildTelegramHelpReply({ arabic }) };
+  }
+
+  if (cmd === 'status') {
+    if (!isOwner && !arg) return null;
+    if (!isOwner) return { handled: true, command: 'status', text: 'Bridge status is owner-only. No task was dispatched.' };
+    return { handled: true, command: 'status', text: buildTelegramStatusReply({ env, doStatus, arabic }) };
+  }
+
+  if (cmd === 'time') {
+    if (!isOwner && !arg) return null;
+    if (!isOwner) return { handled: true, command: 'time', text: 'Bridge commands are owner-only. Send /start to begin. No task was dispatched.' };
+    return { handled: true, command: 'time', text: buildTelegramTimeReply({ now, arabic }) };
+  }
+
+  if (cmd === 'start' || cmd === 'interests' || cmd === 'preferences' || cmd === 'recommend' || cmd === 'mute') {
+    return null;
+  }
+
+  if (Object.hasOwn(TELEGRAM_AGENTS, cmd) || cmd === 'both' || Object.hasOwn(CONSENSUS_MODES, cmd)) {
+    return null;
+  }
+
+  if (cmd === 'plan' || cmd === 'schedule') {
+    if (arg) return null;
+    return { handled: true, command: cmd, text: `Usage: /${cmd} <task>` };
+  }
+
+  if (Object.hasOwn(inboxModeMap, cmd)) {
+    if (arg) return null;
+    return { handled: true, command: cmd, text: `Usage: /${cmd} <task>` };
+  }
+
+  if (isOwner) {
+    const resolved = resolveCommandPlaneTarget(cmd, env);
+    if (resolved) {
+      const t = resolved.target;
+      const aliasHint = resolved.resolvedFromAlias ? ` (alias for ${t.name})` : '';
+      return {
+        handled: true,
+        command: 'unknown',
+        text: `/${cmd}${aliasHint} is not a direct Telegram slash command (${t.command}; dispatch=${t.dispatch_label}). Use /agent ${t.name} for details or /help for available commands. No task was dispatched.`,
+      };
+    }
+  }
+
+  return {
+    handled: true,
+    command: 'unknown',
+    text: `Unknown command "/${cmd}". Send /help for available commands, /agents for summary, /agents all for all targets, /agent <name> for a target card, or /enable status for gate status. No task was dispatched.`,
+  };
+}

@@ -13,8 +13,13 @@
 // secret names or values. Named-agent gates (/muse|/instinct|/dot,
 // exact-'1', default-off, fallback:false) and media/link rules
 // (19.5MiB direct, 19.5-100MiB queue, >100MiB refuse) are untouched.
-import { commandSuffixAllowed, telegramAgentStatus } from './telegram-agents.mjs';
-import { isConsensusModeEnabled, isDualConsensusEnabled } from './dual-consensus.mjs';
+import { commandSuffixAllowed } from './telegram-agents.mjs';
+import {
+  buildTelegramAgentsSummaryReply,
+  buildTelegramHelpReply,
+  buildTelegramStatusReply,
+  buildTelegramTimeReply,
+} from './telegram-command-plane.mjs';
 
 export const TELEGRAM_FAST_PATH_INTENTS = Object.freeze(['greeting', 'help', 'agents', 'status', 'time']);
 
@@ -70,62 +75,23 @@ export function classifyTelegramFastPath(text, expectedBotUsername) {
   return null;
 }
 
-function agentLines(env) {
-  return telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
-}
-
 // Deterministic reply builder. `now` is injectable for proof tests.
 // Owner-only by caller contract; contains no secret names/values, no
 // tool/action claims, and identifies as the bridge fast-path itself.
-export function buildTelegramFastPathReply(intent, { env = {}, now = Date.now(), arabic = false } = {}) {
+export function buildTelegramFastPathReply(intent, { env = {}, now = Date.now(), arabic = false, doStatus = null } = {}) {
   switch (intent) {
     case 'greeting':
       return arabic
         ? 'أهلاً بيك! أنا الـ bridge نفسه (رد Tier-0 سريع — مش Muse ولا Instinct ولا dot). ابعت /help للأوامر، أو اكتب مهمتك على طول وهتتوجّه للمسار العادي.'
         : 'Hello! This is the bridge itself (Tier-0 fast-path reply — not Muse, Instinct, or dot). Send /help for commands, or just write your task and it routes through normal dispatch.';
     case 'help':
-      return arabic
-        ? [
-          'أوامر الـ bridge (Tier-0، للمالك بس):',
-          '/help — المساعدة دي',
-          '/agents — حالة Muse / Instinct / dot (مفعّل/معطّل)',
-          '/status — حالة بوابات الوكلاء',
-          '/time — الوقت الحالي (القاهرة + UTC)',
-          '/muse <مهمة> · /instinct <مهمة> · /dot <مهمة> — توجيه مباشر لوكيل مسمّى (لازم يكون مفعّل، وبدون بديل)',
-          '/both <سؤال> — إجماع Muse+Instinct (لازم يكون مفعّل)',
-          'أي حاجة تانية بتروح للمسار العادي زي ما هي. الميديا: لحد 19.5MiB قراءة مباشرة، 19.5-100MiB بتتخزن كمرجع queued_unread، وأكبر من 100MiB بتترفض صراحة.',
-        ].join('\n')
-        : [
-          'Bridge commands (Tier-0, owner-only):',
-          '/help — this help',
-          '/agents — Muse / Instinct / dot gate state (enabled/disabled)',
-          '/status — agent gate status',
-          '/time — current time (Cairo + UTC)',
-          '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
-          '/both <question> — Muse+Instinct consensus (must be enabled)',
-          '/trio <question> — Muse+Instinct+dot consensus · /quad <question> — +ChatGPT (must be enabled)',
-          'Anything else goes through normal dispatch unchanged. Media: up to 19.5MiB read directly, 19.5-100MiB queued as a queued_unread reference, over 100MiB refused explicitly.',
-        ].join('\n');
-    case 'agents': {
-      const lines = agentLines(env);
-      lines.push(`/both Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
-      lines.push(`/trio Muse+Instinct+dot consensus: ${isConsensusModeEnabled('trio', env) ? 'enabled' : 'disabled'}`);
-      lines.push(`/quad Muse+Instinct+dot+ChatGPT consensus: ${isConsensusModeEnabled('quad', env) ? 'enabled' : 'disabled'}`);
-      return `Bridge agents:\n${lines.join('\n')}`;
-    }
+      return buildTelegramHelpReply({ arabic });
+    case 'agents':
+      return buildTelegramAgentsSummaryReply({ env, arabic });
     case 'status':
-      return arabic
-        ? `حالة بوابات الوكلاء (Tier-0):\n${agentLines(env).join('\n')}\nأي مهمة حقيقية بتروح للمسار العادي؛ الرد ده من الـ bridge نفسه ومش بيستخدم أي أدوات.`
-        : `Agent gate status (Tier-0):\n${agentLines(env).join('\n')}\nReal tasks go through normal dispatch; this reply is the bridge itself and uses no tools.`;
-    case 'time': {
-      const date = new Date(now);
-      const cairo = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'Africa/Cairo', dateStyle: 'full', timeStyle: 'medium', hour12: false,
-      }).format(date);
-      return arabic
-        ? `الوقت دلوقتي — القاهرة: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`
-        : `Current time — Cairo: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`;
-    }
+      return buildTelegramStatusReply({ env, doStatus, arabic });
+    case 'time':
+      return buildTelegramTimeReply({ now, arabic });
     default:
       return null;
   }
