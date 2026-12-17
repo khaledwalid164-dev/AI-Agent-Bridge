@@ -138,7 +138,7 @@ export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
   }
   const configured = typeof env.GEMINI_VISION_MODEL === 'string' && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
     ? env.GEMINI_VISION_MODEL.trim() : null;
-  const models = [...new Set([configured, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+  const models = [...new Set([configured, 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-3.1-flash-lite-preview', 'gemini-2.0-flash'].filter(Boolean))];
   let lastReason = 'request_failed';
   for (const model of models) {
     try {
@@ -478,8 +478,8 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
     if (!result.image_description && media.thumbnail_file_id) {
       const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
-        const geminiCooling = attempts.some(a => a.provider === 'gemini-video' && a.status === 'failed');
-          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, geminiCooling ? { ...env, GEMINI_API_KEY: undefined } : env, effectivePrompt, attempts);
+        const geminiCooling = attempts.some(a => a.provider === 'gemini-video' && a.status === 'failed' && /429|quota|cooling/i.test(String(a.reason ?? '')));
+        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, geminiCooling ? { ...env, GEMINI_API_KEY: undefined } : env, effectivePrompt, attempts);
         if (desc) result.image_description = `[thumbnail only] ${desc}`;
       }
     }

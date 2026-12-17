@@ -68,7 +68,7 @@ export function telegramFirstUseNotice(from, displayName, { hasRealName = true }
   return `Hi ${displayName}! Your personal profile was created automatically using your Telegram ID/number and name (no login or password needed) to personalize recommendations and tasks.${namePrompt}`;
 }
 
-const TELEGRAM_AGENT_GUARDRAIL = 'Never claim you can enable, disable, or toggle agents or /enable status, and never mention /muse, /instinct, /dot, or /quad enablement unless the user explicitly asks about them.';
+export const TELEGRAM_AGENT_GUARDRAIL = 'Never claim you can enable, disable, or toggle agents or /enable status, and never mention /muse, /instinct, /dot, or /quad enablement unless the user explicitly asks about them.';
 
 export const TELEGRAM_TEXT_CHANNEL_INSTRUCTION = `Telegram channel context: The user is messaging from mobile (Android/iOS) or desktop. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives). Fully OS-agnostic. ${TELEGRAM_AGENT_GUARDRAIL} No media is attached to this message: do not ask for, offer to analyze, or reference photos, videos, or files. Keep replies fast, natural, concise, and tailored to the user’s language (Arabic/English) and interests. ${TELEGRAM_QUALITY_INSTRUCTION}`;
 
