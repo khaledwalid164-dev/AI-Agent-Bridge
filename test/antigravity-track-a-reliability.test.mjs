@@ -259,3 +259,48 @@ test('Track A.7: target agent registries, worker retryAgents, resilience limits,
     assert.ok(KNOWN_CHAT_HARNESSES.has(harness), `KNOWN_CHAT_HARNESSES missing ${harness}`);
   }
 });
+
+test('Track A.8: auto + fallback:false without GEMINI_API_KEY stops after 1 mesh provider attempt; omitted/true fallback cascades', async () => {
+  const noFallbackCalls = [];
+  let aiCalled = false;
+  const multiMeshEnv = {
+    ZAI_API_KEY: 'test-zai-key',
+    GROQ_API_KEY: 'test-groq-key',
+    COHERE_API_KEY: 'test-cohere-key',
+    GITHUB_DISPATCH_TOKEN: 'test-gh-token',
+    GITHUB_REPO: 'owner/repo',
+    AI: { run: async () => { aiCalled = true; return { response: 'workers-ai-fallback' }; } },
+  };
+  await assert.rejects(
+    executeOnCloud({
+      env: multiMeshEnv,
+      job: { idempotency_key: 'auto-mesh-single', target_agent: 'auto', fallback: false, task: 'single mesh attempt only' },
+      leaseToken: 1,
+      daemonsConnected: 0,
+      fetchImpl: async url => {
+        noFallbackCalls.push(String(url));
+        return new Response('mesh provider error', { status: 500 });
+      },
+    }),
+  );
+  assert.equal(noFallbackCalls.length, 1, 'auto + fallback:false without GEMINI_API_KEY must attempt only 1 provider once');
+  assert.equal(aiCalled, false, 'Workers AI fallback must not run when auto has fallback:false');
+
+  // Omitted fallback (undefined) and fallback:true keep cascade intact across mesh providers
+  for (const fb of [undefined, true]) {
+    const cascadeCalls = [];
+    const okRes = await executeOnCloud({
+      env: multiMeshEnv,
+      job: { idempotency_key: `auto-mesh-cascade-${String(fb)}`, target_agent: 'auto', ...(fb !== undefined ? { fallback: fb } : {}), task: 'cascade allowed' },
+      leaseToken: 1,
+      daemonsConnected: 0,
+      fetchImpl: async url => {
+        cascadeCalls.push(String(url));
+        if (cascadeCalls.length === 1) return new Response('first provider error', { status: 500 });
+        return Response.json({ choices: [{ message: { content: 'second provider ok' } }] });
+      },
+    });
+    assert.equal(cascadeCalls.length, 2, `fallback=${String(fb)} must cascade to second mesh provider`);
+    assert.match(okRes.output, /second provider ok/);
+  }
+});

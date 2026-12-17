@@ -678,7 +678,8 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   } else {
     if (offlineLocalTarget && hasAnyMeshKey(env)) {
       try {
-        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, allowFallbackProviders: !(target === 'auto' && job.fallback === false), messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
+        const noAutoFallback = target === 'auto' && job.fallback === false;
+        const res = await executeLlmMeshCascade({ task: job.task, mode: job.mode || 'router', env, allowFallbackProviders: !noAutoFallback, singleAttempt: noAutoFallback, messages: enrichedMessages, healthMap, onProviderAttempt, fetchImpl });
         return {
           ...res,
           output: `[Cloud fallback: local ${target} runtime was offline; ${res.provider} handled this task.]\n\n${res.output}`,

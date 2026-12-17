@@ -672,6 +672,7 @@ export async function executeLlmMeshCascade({
   healthMap = {},
   onProviderAttempt = null,
   allowFallbackProviders = false,
+  singleAttempt = false,
 } = {}) {
   const route = classifyTaskRoute(task, hasImages ? { type: 'image' } : null);
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
@@ -749,8 +750,8 @@ export async function executeLlmMeshCascade({
         fetchImpl,
         timeoutMs: cascadeProviderTimeoutMs({ timeoutMs, providerTimeoutMs: MESH_PROVIDER_CONFIGS[providerId]?.timeoutMs, remainingMs: deadline - Date.now() - 50 }),
         deadline,
-        max429Retries: isHalfOpenProbe ? 0 : max429Retries,
-        maxModels: isHalfOpenProbe ? 1 : null,
+        max429Retries: (isHalfOpenProbe || singleAttempt) ? 0 : max429Retries,
+        maxModels: (isHalfOpenProbe || singleAttempt) ? 1 : null,
         signal,
         sleep,
         random,
@@ -765,6 +766,7 @@ export async function executeLlmMeshCascade({
       const consecutiveFailures = (Math.trunc(Number(healthFor(providerId)?.consecutive_failures) || 0)) + 1;
       try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + providerCooldownMs(consecutiveFailures), last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch {}
       failures.push(redactSensitiveText(err?.message ?? String(err), secrets, 240));
+      if (singleAttempt) break;
     }
   }
 
