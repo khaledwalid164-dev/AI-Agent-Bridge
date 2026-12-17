@@ -80,20 +80,24 @@ async function getDaemonTaskState() {
   return state || 'UNKNOWN';
 }
 
-const SELF_HEAL_MCP_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_MASTER_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
+const SELF_HEAL_MCP_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
 
 export function resolveBridgeMcpSecret({
   env = process.env,
   platform = process.platform,
   readVaultSecretImpl = readVaultSecret,
   readDaemonSecretImpl,
+  allowMasterFallback = env?.BRIDGE_ALLOW_MASTER_MCP === '1',
 } = {}) {
-  for (const name of SELF_HEAL_MCP_TOKEN_NAMES) {
+  // N133: BRIDGE_INTERNAL_MCP_TOKEN strictly first, then BRIDGE_DAEMON_TOKEN.
+  // BRIDGE_MASTER_TOKEN is never used by read-only self-heal unless explicitly opted in.
+  const tokenNames = allowMasterFallback ? [...SELF_HEAL_MCP_TOKEN_NAMES, 'BRIDGE_MASTER_TOKEN'] : SELF_HEAL_MCP_TOKEN_NAMES;
+  for (const name of tokenNames) {
     const configured = env?.[name];
     if (typeof configured === 'string' && configured.trim()) return configured.trim();
   }
   if (env?.BRIDGE_AUTO_DPAPI !== '0') {
-    for (const name of SELF_HEAL_MCP_TOKEN_NAMES) {
+    for (const name of tokenNames) {
       try {
         const val = readVaultSecretImpl(name, { env, platform });
         if (typeof val === 'string' && val.trim()) return val.trim();

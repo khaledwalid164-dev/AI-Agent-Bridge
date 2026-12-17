@@ -14,7 +14,7 @@ const DEFAULT_CHEMENG_SERVER = path.join(REPO_ROOT, 'plugins', 'chemeng-core-mcp
 
 const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? process.env.BRIDGE_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
-const GATEWAY_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_MASTER_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
+const GATEWAY_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? (process.platform === 'win32'
   ? 'E:\\AI-Workspace\\state\\mcp-registry.json'
   : path.join(os.tmpdir(), 'ai-agent-bridge', 'mcp-registry.json'));
@@ -156,14 +156,18 @@ export async function readBridgeSecret({
   readVaultSecretImpl = readVaultSecret,
   readDaemonSecretImpl,
   vaultExists = () => existsSync(DEFAULT_DPAPI_VAULT_PATH),
+  allowMasterFallback = env?.BRIDGE_GATEWAY_ALLOW_CONTROL === '1' || env?.BRIDGE_ALLOW_MASTER_MCP === '1',
 } = {}) {
-  for (const name of GATEWAY_TOKEN_NAMES) {
+  // N133: BRIDGE_INTERNAL_MCP_TOKEN is strictly first, then BRIDGE_DAEMON_TOKEN.
+  // BRIDGE_MASTER_TOKEN (operator/bridge:control) is only consulted on explicit opt-in.
+  const tokenNames = allowMasterFallback ? [...GATEWAY_TOKEN_NAMES, 'BRIDGE_MASTER_TOKEN'] : GATEWAY_TOKEN_NAMES;
+  for (const name of tokenNames) {
     const configured = env[name];
     if (typeof configured === 'string' && configured.trim()) return configured.trim();
   }
   const useDpapi = env.BRIDGE_AUTO_DPAPI !== '0' && (env.BRIDGE_AUTO_DPAPI === '1' || (platform === 'win32' && vaultExists()));
   if (useDpapi) {
-    for (const name of GATEWAY_TOKEN_NAMES) {
+    for (const name of tokenNames) {
       try {
         const val = readVaultSecretImpl(name, { env, platform });
         if (typeof val === 'string' && val.trim()) return val.trim();
