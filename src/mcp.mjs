@@ -144,11 +144,7 @@ async function deliverReplyWithOutbox(doState, completeResult, deliverArgs) {
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
-export const KNOWN_CHAT_HARNESSES = new Set([
-  'antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'claude',
-  'muse', 'openclaw', 'dot', 'copilot', 'github-copilot', 'chatgpt', 'gemini',
-  'instinct', 'cli', 'ci', 'mcp-client',
-]);
+export const KNOWN_CHAT_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'claude', 'muse', 'openclaw', 'dot', 'copilot', 'github-copilot', 'chatgpt', 'gemini', 'instinct', 'cli', 'ci', 'mcp-client']);
 
 function addMuseHandoffMetadata(value, targetAgent = value?.target_agent) {
   if (!value || !isExternalHandoffAgent(targetAgent)) return value;
@@ -194,9 +190,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       return null;
     }
     const fallback = isForcedCloudFallback ? decision?.fallback !== false : Boolean(decision?.fallback);
-    const jobFallbackFlag = isForcedCloudFallback
-      ? decision?.fallback !== false
-      : (decision?.fallback === undefined ? undefined : Boolean(decision.fallback));
+    const jobFallbackFlag = isForcedCloudFallback ? decision?.fallback !== false : (decision?.fallback === undefined ? undefined : Boolean(decision.fallback));
     const effectiveDaemonsConnected = isForcedCloudFallback ? 0 : connected;
     if (!isCloudEligible({ targetAgent, daemonsConnected: effectiveDaemonsConnected, env, fallback, forceCloudFallback: isForcedCloudFallback })) return null;
     if (typeof doState.claimJobForCloud !== 'function') return null;
