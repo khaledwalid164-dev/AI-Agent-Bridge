@@ -19,7 +19,7 @@ Self-contained C++20 solvers (`solver_2291_a_v2.cpp` through `solver_2291_a_v5.c
   - `solver_2291_a_v5.cpp`: `58,264` bytes (`ddf2d6e2f0436e595e45aa0d9dc41737d7845166461dc670c1d3c4b896bb78ca`)
   - `solver_2291_a_v7.cpp`: `62,903` bytes (`1c20b7f2e5ac3cf0a7ad1c5e109827aa5f92bb64718711c954a0f702b29798a9`)
   - `solver_2291_a_v8.cpp`: `64,319` bytes (`e6d0bbc1e9aa050bec1acf2f10b287eb941557b165215d7f8f2ac492b4ce29b6`)
-  - `solver_2291_a_v9.cpp`: `64,584` bytes (`6939af14bdb886509db00a27f0e2c42d3b2f64326c74020896acbd782647a9e3`)
+  - `solver_2291_a_v9.cpp`: `64,963` bytes (`a6d11bc5c499c5a5a6978130d6eb314ecf6fe119e44938d88fa9541168821a39`; line-wrapped to `391` lines, `max_line = 305`)
 - **`local_scorer` results:**
   - `v2` (`v2-benchmark.json`, `30/30` valid): `775.964055` total points (`avg_points: 25.865468`), max time `3808.64` ms (`avg_time_ms: 3591.15` ms), peak RSS `7.727` MB (`+2.73%` vs v1 `755.360923`, `21` wins / `8` ties / `1` loss)
   - `v3` (`v3-benchmark.json`, `30/30` valid): `790.962586` total points (`avg_points: 26.36542`), max time `3991.05` ms (`avg_time_ms: 3781.65` ms), peak RSS `7.867` MB (`+14.998531` points / `+1.93%` over `v2`, `13` wins / `7` ties / `10` losses)
