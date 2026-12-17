@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { readDaemonSecret } from './lib/vault-secret.mjs';
+import { readDaemonSecret, readVaultSecret } from './lib/vault-secret.mjs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const DEFAULT_CHEMENG_PYTHON = process.platform === 'win32' ? 'E:\\AI-Workspace\\venvs\\chemeng\\Scripts\\python.exe' : 'python3';
 const DEFAULT_CHEMENG_SERVER = path.join(REPO_ROOT, 'plugins', 'chemeng-core-mcp', 'server.py');
 
-const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? process.env.BRIDGE_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
+const GATEWAY_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? (process.platform === 'win32'
   ? 'E:\\AI-Workspace\\state\\mcp-registry.json'
   : path.join(os.tmpdir(), 'ai-agent-bridge', 'mcp-registry.json'));
@@ -148,8 +150,31 @@ export function searchCatalog(catalog, query = '', limit = 5) {
     .slice(0, safeLimit);
 }
 
-async function readBridgeSecret() {
-  return readDaemonSecret(); // N133: /mcp accepts daemon/shared or OAuth, never master
+export async function readBridgeSecret({
+  env = process.env,
+  platform = process.platform,
+  readVaultSecretImpl = readVaultSecret,
+  readDaemonSecretImpl,
+  vaultExists = () => existsSync(DEFAULT_DPAPI_VAULT_PATH),
+  allowMasterFallback = env?.BRIDGE_GATEWAY_ALLOW_CONTROL === '1' || env?.BRIDGE_ALLOW_MASTER_MCP === '1',
+} = {}) {
+  // N133: BRIDGE_INTERNAL_MCP_TOKEN is strictly first, then BRIDGE_DAEMON_TOKEN.
+  // BRIDGE_MASTER_TOKEN (operator/bridge:control) is only consulted on explicit opt-in.
+  const tokenNames = allowMasterFallback ? [...GATEWAY_TOKEN_NAMES, 'BRIDGE_MASTER_TOKEN'] : GATEWAY_TOKEN_NAMES;
+  for (const name of tokenNames) {
+    const configured = env[name];
+    if (typeof configured === 'string' && configured.trim()) return configured.trim();
+  }
+  const useDpapi = env.BRIDGE_AUTO_DPAPI !== '0' && (env.BRIDGE_AUTO_DPAPI === '1' || (platform === 'win32' && vaultExists()));
+  if (useDpapi) {
+    for (const name of tokenNames) {
+      try {
+        const val = readVaultSecretImpl(name, { env, platform });
+        if (typeof val === 'string' && val.trim()) return val.trim();
+      } catch {}
+    }
+  }
+  return readDaemonSecretImpl ? readDaemonSecretImpl({ env, platform }) : readDaemonSecret({ env, platform });
 }
 
 export const GATEWAY_BRIDGE_ALLOWLIST = new Set([
@@ -181,9 +206,15 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     throw new Error(`Tool "${toolName}" is not in the mcp-dynamic-gateway allowlist`);
   }
   if (toolName.startsWith('bridge_') || toolName === 'search' || toolName === 'fetch') {
-    const secret = options.secret ?? await readBridgeSecret();
+    const secret = options.secret ?? await readBridgeSecret({
+      env: options.env ?? process.env,
+      platform: options.platform ?? process.platform,
+      readVaultSecretImpl: options.readVaultSecret,
+      readDaemonSecretImpl: options.readDaemonSecret,
+      vaultExists: options.vaultExists,
+    });
     const requestFn = options.fetch ?? fetch;
-    const endpoint = String(options.endpoint ?? DEFAULT_ENDPOINT).replace(/\/+$/, '');
+    const endpoint = String(options.endpoint ?? process.env.BRIDGE_WORKER_URL ?? process.env.BRIDGE_URL ?? DEFAULT_ENDPOINT).replace(/\/+$/, '');
     const parsedEndpoint = new URL(endpoint);
     if (parsedEndpoint.username || parsedEndpoint.password) {
       throw new Error('Gateway bridge endpoint must not embed credentials');
