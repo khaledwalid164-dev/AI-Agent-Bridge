@@ -68,7 +68,7 @@ test('2203 trigger parity: new shapes rejected in SQLite, prose accepted', () =>
   // Marker/stamp coupling: trigger check lives inside the ctor stamp
   // gate, so a marker rotation without a stamp bump never applies.
   return readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8').then((worker) => {
-    assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
+    assert.match(worker, /TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
   });
 });
 
