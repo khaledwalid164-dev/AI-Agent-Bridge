@@ -2266,7 +2266,7 @@ export async function handleIngress(request, env, ctx = null) {
           resultSummary: redactSensitiveText(decision2.text, secrets, 16000), ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
         });
         await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
-        if (replyStatus.delivered || replyStatus.ambiguous || ['sent', 'ambiguous'].includes(replyStatus.outbox_status)) await doState.markConsensusFinalDelivered?.(consensusRef.sessionId, Date.now());
+        if (replyStatus?.delivered === true && !replyStatus?.partial && replyStatus?.unknown_ambiguous_index == null) await doState.markConsensusFinalDelivered?.(consensusRef.sessionId, Date.now());
       }
       const { task: _t, reply_target: _r, ...publicResult2 } = result;
       return Response.json({ ...publicResult2, consensus: { action: decision2.action, outcome: decision2.outcome ?? null }, reply_delivery: replyStatus });

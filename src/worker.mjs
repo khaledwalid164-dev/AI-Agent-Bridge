@@ -36,7 +36,7 @@ import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubjec
 import { AUDIT_CHAIN_GENESIS, AUDIT_CHECKPOINTS_DDL, auditEntryHash, checkpointAuditPrune, deriveBridgeHealth, latestAuditCheckpoint, listAuditCheckpoints, verifyAuditChain, verifyAuditCheckpoints } from './resilience.mjs';
 import { CONSENSUS_AGENTS, CONSENSUS_DEADLINE_MS, consensusDeadlineExpired, consensusDisagreementText, consensusFailedText, consensusFinalText, consensusSingleAgentText, evaluateMultiConsensus, parseConsensusVote } from './dual-consensus.mjs';
 import { verifyBearerPurpose } from './scoped-tokens.mjs';
-import { FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_SQL } from './false-success-trigger.mjs';
+import { FALSE_SUCCESS_TRIGGER_COUNT, FALSE_SUCCESS_TRIGGER_MARKER, FALSE_SUCCESS_TRIGGER_STATEMENTS } from './false-success-trigger.mjs';
 import { CROSS_CHANNELS, ONBOARDING_STAGES, PREFERENCE_FIELDS, PROTOTYPE_POISON_KEYS, appendAttemptSummary, clampInt, contentFingerprint, maskPhone, randomLeaseToken, safeJsonParse, sha256Hex } from './worker-helpers.mjs';
 import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEnabled, meshAttributionLabel, meshConsensusStatus, meshContentHash, meshDedupKey, meshDigest, meshParticipants, planMeshRouting, verifyMeshEnvelope } from './mesh-consensus.mjs';
 export { contentFingerprint };
@@ -615,13 +615,13 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     // construction is a rows-written cost per cold start. Recreate
     // only when the stored definition lacks the round2 marker
     // pattern (first construction after deploy, or fresh DB).
-    const triggerSql = this.ctx.storage.sql.exec(
-      "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_no_false_success_update'",
-    ).toArray()[0]?.sql || '';
-    // Round12 marker: recreate once for system_ok json_tree parity
-    // (marker rotated json_tree -> 'system_ok' so existing DBs pick it up).
-    // round12 marker rotated system_ok -> pipeline_ok
-    if (!triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER)) this.ctx.storage.sql.exec(FALSE_SUCCESS_TRIGGER_SQL);
+    const tr = this.ctx.storage.sql.exec(
+      "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
+    ).toArray();
+    const triggerSql = tr.find(r => r.name === 'trg_no_false_success_update')?.sql || '';
+    if (!triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) {
+      for (const stmt of FALSE_SUCCESS_TRIGGER_STATEMENTS) this.ctx.storage.sql.exec(stmt);
+    }
     this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'ctor_schema_stamp', CTOR_SCHEMA_STAMP);
     } // end ctor DDL stamp gate
     // Runtime reconciles stay outside the stamp gate (cheap, idempotent):
