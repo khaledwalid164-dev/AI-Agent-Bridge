@@ -150,9 +150,23 @@ export function createLoopCheckpointer({
     if (!VALID_CHECKPOINT_STATUSES.has(status)) {
       return { ok: false, reason: 'invalid_status' };
     }
+    if (traceId !== null && traceId !== undefined) {
+      if (typeof traceId !== 'string') return { ok: false, reason: 'invalid_trace_id' };
+      const normalizedTrace = traceId.trim().toLowerCase();
+      if (!TRACE_ID_RE.test(normalizedTrace) || normalizedTrace === '0'.repeat(32)) {
+        return { ok: false, reason: 'invalid_trace_id' };
+      }
+    }
+    if (fenceToken !== null && fenceToken !== undefined) {
+      if (typeof fenceToken !== 'string') return { ok: false, reason: 'invalid_fence_token' };
+      const trimmedFence = fenceToken.trim();
+      if (!trimmedFence || trimmedFence.length > 128 || /[\x00-\x1f\x7f]/.test(trimmedFence)) {
+        return { ok: false, reason: 'invalid_fence_token' };
+      }
+    }
     const cleanPhase = String(phase || 'step').trim().slice(0, 64) || 'step';
-    const cleanTraceId = typeof traceId === 'string' && traceId.trim() ? traceId.trim().slice(0, 128) : null;
-    const cleanFence = typeof fenceToken === 'string' && fenceToken.trim() ? fenceToken.trim().slice(0, 128) : null;
+    const cleanTraceId = traceId == null ? null : traceId.trim().toLowerCase();
+    const cleanFence = fenceToken == null ? null : fenceToken.trim();
 
     const sanitized = sanitizeJsonValue(state ?? {}, { secrets });
     let stateJson;
@@ -191,7 +205,7 @@ export function createLoopCheckpointer({
             attempted_step: stepInt,
           };
         }
-        if (stepInt === Number(latest.step) && latest.fence_token && cleanFence && latest.fence_token !== cleanFence) {
+        if (latest.fence_token && cleanFence !== latest.fence_token) {
           return { ok: false, reason: 'checkpoint_fence_mismatch', latest_step: Number(latest.step) };
         }
         if (['completed', 'aborted'].includes(latest.status) && status !== latest.status) {
@@ -355,6 +369,16 @@ export function createLoopCheckpointer({
   }
 
   function resumeLoop(runId, { expectedTraceId = null, maxStep = null } = {}) {
+    if (expectedTraceId !== null && expectedTraceId !== undefined) {
+      if (typeof expectedTraceId !== 'string') {
+        return { resumable: false, reason: 'invalid_trace_id', next_step: null, checkpoint: null };
+      }
+      const normExpected = expectedTraceId.trim().toLowerCase();
+      if (!TRACE_ID_RE.test(normExpected) || normExpected === '0'.repeat(32)) {
+        return { resumable: false, reason: 'invalid_trace_id', next_step: null, checkpoint: null };
+      }
+      expectedTraceId = normExpected;
+    }
     const loaded = loadLatestCheckpoint(runId);
     if (!loaded.ok) {
       return { resumable: false, reason: loaded.reason, next_step: null, checkpoint: null };
@@ -363,7 +387,7 @@ export function createLoopCheckpointer({
       return { resumable: true, reason: 'fresh_run', next_step: 0, checkpoint: null };
     }
     const cp = loaded.checkpoint;
-    if (expectedTraceId && cp.trace_id && cp.trace_id !== expectedTraceId) {
+    if (expectedTraceId && cp.trace_id !== expectedTraceId) {
       return { resumable: false, reason: 'trace_id_mismatch', next_step: null, checkpoint: cp };
     }
     if (cp.status === 'completed') {
@@ -500,11 +524,12 @@ export function createTraceSpanRecorder({
   let totalTrimmed = 0;
   let totalDroppedOnOverflow = 0;
 
-  function ensureSchema() {
+  function ensureSchema({ commitDdl = true } = {}) {
     if (ddlReady || !sql || typeof sql.exec !== 'function') return false;
     sql.exec(TRACE_SPANS_DDL);
     sql.exec(TRACE_SPANS_TRACE_INDEX_DDL);
     sql.exec(TRACE_SPANS_STARTED_INDEX_DDL);
+    if (commitDdl) ddlReady = true;
     return true;
   }
 
@@ -535,7 +560,7 @@ export function createTraceSpanRecorder({
     let ranSchema = false;
     let trimmedInTx = 0;
     const runBatch = () => {
-      ranSchema = ensureSchema();
+      ranSchema = ensureSchema({ commitDdl: false });
       for (const s of batch) {
         sql.exec(
           `INSERT OR REPLACE INTO trace_spans (

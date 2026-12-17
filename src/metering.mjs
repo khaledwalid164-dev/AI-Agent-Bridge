@@ -343,10 +343,12 @@ export function createBatchedUsageLedger({
   now = () => Date.now(),
   maxPendingOps = 16,
   maxPendingKeys = 32,
+  maxBufferKeys = null,
   flushIntervalMs = 30_000,
   maxRows = 365,
 } = {}) {
   const pending = new Map();
+  const effectiveMaxBufferKeys = Math.max(1, Math.trunc(Number(maxBufferKeys) || Math.max(maxPendingKeys * 4, 256)));
   const bootAt = now();
   const totals = {
     calls: 0,
@@ -364,16 +366,25 @@ export function createBatchedUsageLedger({
   let totalFlushes = 0;
   let totalWrites = 0;
   let coalescedWritesSaved = 0;
+  let droppedOverflowKeys = 0;
+  let droppedOverflowOps = 0;
   let lastFlushAt = bootAt;
 
-  function ensureSchema() {
+  function ensureSchema({ commitDdl = true } = {}) {
     if (ddlReady || !sql || typeof sql.exec !== 'function') return false;
     sql.exec(USAGE_LEDGER_DDL);
     sql.exec(USAGE_LEDGER_INDEX_DDL);
+    if (commitDdl) ddlReady = true;
     return true;
   }
 
-  function restorePending(batchEntries, opsInBatch) {
+  function recomputePendingOps() {
+    let sum = 0;
+    for (const entry of pending.values()) sum += entry.ops;
+    pendingOps = sum;
+  }
+
+  function restorePending(batchEntries) {
     const newlyArrived = [...pending.entries()];
     pending.clear();
     const mergeEntry = (key, src) => {
@@ -382,6 +393,7 @@ export function createBatchedUsageLedger({
         pending.set(key, { ...src });
         return;
       }
+      cur.ops += src.ops;
       cur.calls += src.calls;
       cur.prompt_tokens += src.prompt_tokens;
       cur.completion_tokens += src.completion_tokens;
@@ -393,12 +405,14 @@ export function createBatchedUsageLedger({
     };
     for (const [key, entry] of batchEntries) mergeEntry(key, entry);
     for (const [key, entry] of newlyArrived) mergeEntry(key, entry);
-    const maxBufferKeys = Math.max(maxPendingKeys * 4, 256);
-    while (pending.size > maxBufferKeys) {
+    while (pending.size > effectiveMaxBufferKeys) {
       const oldestKey = pending.keys().next().value;
+      const evicted = pending.get(oldestKey);
       pending.delete(oldestKey);
+      droppedOverflowKeys += 1;
+      droppedOverflowOps += evicted?.ops ?? 0;
     }
-    pendingOps += opsInBatch;
+    recomputePendingOps();
   }
 
   function flush(atMs = now()) {
@@ -415,7 +429,7 @@ export function createBatchedUsageLedger({
     pendingOps = 0;
     let ranSchema = false;
     const runBatch = () => {
-      ranSchema = ensureSchema();
+      ranSchema = ensureSchema({ commitDdl: false });
       for (const entry of batch) {
         sql.exec(
           `INSERT INTO usage_ledger (
@@ -458,10 +472,24 @@ export function createBatchedUsageLedger({
       }
     };
     try {
-      if (typeof tx === 'function') tx(runBatch);
-      else runBatch();
+      if (typeof tx === 'function') {
+        tx(runBatch);
+      } else {
+        try {
+          sql.exec('BEGIN IMMEDIATE');
+        } catch (beginErr) {
+          throw new Error(`usage_ledger_transaction_required: ${beginErr?.message || 'provide tx or SQLite BEGIN/COMMIT support'}`);
+        }
+        try {
+          runBatch();
+          sql.exec('COMMIT');
+        } catch (innerErr) {
+          try { sql.exec('ROLLBACK'); } catch { /* rollback best-effort */ }
+          throw innerErr;
+        }
+      }
     } catch (err) {
-      restorePending(batchEntries, opsInBatch);
+      restorePending(batchEntries);
       throw err;
     }
 
@@ -510,11 +538,22 @@ export function createBatchedUsageLedger({
 
     let entry = pending.get(key);
     if (!entry) {
+      if (pending.size >= effectiveMaxBufferKeys) {
+        return {
+          recorded: false,
+          reason: 'pending_buffer_full',
+          key: `${utcDay}:${cleanProvider}:${cleanModel}:${cleanScope}`,
+          pending_ops: pendingOps,
+          pending_keys: pending.size,
+          flushed: false,
+        };
+      }
       entry = {
         utc_day: utcDay,
         provider: cleanProvider,
         model: cleanModel,
         scope: cleanScope,
+        ops: 0,
         calls: 0,
         prompt_tokens: 0,
         completion_tokens: 0,
@@ -526,6 +565,7 @@ export function createBatchedUsageLedger({
       };
       pending.set(key, entry);
     }
+    entry.ops += 1;
     entry.calls += nCalls;
     entry.prompt_tokens += pTok;
     entry.completion_tokens += cTok;
@@ -615,6 +655,9 @@ export function createBatchedUsageLedger({
       total_flushes: totalFlushes,
       total_writes: totalWrites,
       coalesced_writes_saved: coalescedWritesSaved,
+      dropped_overflow_keys: droppedOverflowKeys,
+      dropped_overflow_ops: droppedOverflowOps,
+      max_buffer_keys: effectiveMaxBufferKeys,
       last_flush_at: lastFlushAt,
       totals_since_boot: { ...totals },
       pending_by_key: pendingByKey,

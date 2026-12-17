@@ -78,20 +78,33 @@ test('loop-checkpoint: DO SQLite persistence, resume across eviction, monotonic 
     assert.equal(initialRows[0].state.leaked.includes(secretVal), false);
     assert.match(initialRows[0].state.leaked, /\[REDACTED\]/);
 
-    // Stale step rejected
+    // Fence mismatch / omitted fence rejected at same step and higher steps
     const stale = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, fenceToken: 'fence-2', state: {} });
     assert.equal(stale.ok, false);
     assert.equal(stale.reason, 'checkpoint_fence_mismatch');
 
-    const regressive = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, state: { cursor: 10 } });
-    assert.equal(regressive.ok, true); // same fence/no fence overwrite allowed at same step
-    assert.equal(cp1.saveCheckpoint({ runId: 'loop-alpha', step: 1, status: 'paused', traceId: traceA, state: { cursor: 20 } }).ok, true);
-    assert.equal(cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, status: 'in_progress', state: {} }).reason, 'stale_checkpoint_step');
+    const omittedFenceSameStep = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, state: { cursor: 10 } });
+    assert.equal(omittedFenceSameStep.ok, false);
+    assert.equal(omittedFenceSameStep.reason, 'checkpoint_fence_mismatch');
+
+    const omittedFenceHigherStep = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 1, state: { cursor: 20 } });
+    assert.equal(omittedFenceHigherStep.ok, false);
+    assert.equal(omittedFenceHigherStep.reason, 'checkpoint_fence_mismatch');
+
+    const wrongFenceHigherStep = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 1, fenceToken: 'fence-wrong', state: { cursor: 20 } });
+    assert.equal(wrongFenceHigherStep.ok, false);
+    assert.equal(wrongFenceHigherStep.reason, 'checkpoint_fence_mismatch');
+
+    const sameFence = cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, fenceToken: 'fence-1', state: { cursor: 10 } });
+    assert.equal(sameFence.ok, true);
+    assert.equal(cp1.saveCheckpoint({ runId: 'loop-alpha', step: 1, status: 'paused', traceId: traceA, fenceToken: 'fence-1', state: { cursor: 20 } }).ok, true);
+    assert.equal(cp1.saveCheckpoint({ runId: 'loop-alpha', step: 0, status: 'in_progress', fenceToken: 'fence-1', state: {} }).reason, 'stale_checkpoint_step');
 
     // Oversized payload rejected without truncating state
     const oversized = cp1.saveCheckpoint({
       runId: 'loop-alpha',
       step: 2,
+      fenceToken: 'fence-1',
       state: { big: 'x'.repeat(2000) },
     });
     assert.equal(oversized.ok, false);
@@ -113,7 +126,7 @@ test('loop-checkpoint: DO SQLite persistence, resume across eviction, monotonic 
     // Bounded retention per run (maxPerRun=3)
     for (let s = 2; s <= 5; s += 1) {
       nowMs += 1000;
-      assert.equal(cp2.saveCheckpoint({ runId: 'loop-alpha', step: s, status: s === 5 ? 'completed' : 'in_progress', traceId: traceA, state: { s } }).ok, true);
+      assert.equal(cp2.saveCheckpoint({ runId: 'loop-alpha', step: s, status: s === 5 ? 'completed' : 'in_progress', traceId: traceA, fenceToken: 'fence-1', state: { s } }).ok, true);
     }
     const retained = cp2.listCheckpoints('loop-alpha');
     assert.equal(retained.length, 3);
@@ -121,7 +134,7 @@ test('loop-checkpoint: DO SQLite persistence, resume across eviction, monotonic 
 
     // Completed run is not resumable and blocks further non-completed writes
     assert.equal(cp2.resumeLoop('loop-alpha').reason, 'already_completed');
-    assert.equal(cp2.saveCheckpoint({ runId: 'loop-alpha', step: 6, status: 'in_progress', state: {} }).reason, 'run_already_terminal');
+    assert.equal(cp2.saveCheckpoint({ runId: 'loop-alpha', step: 6, status: 'in_progress', fenceToken: 'fence-1', state: {} }).reason, 'run_already_terminal');
 
     // Tamper detection
     rig.db.prepare('UPDATE loop_checkpoints SET state_json = ? WHERE run_id = ? AND step = ?').run('{"tampered":true}', 'loop-alpha', 5);
@@ -490,5 +503,146 @@ test('batched usage ledger: transient SQLite failure retains coalesced deltas, m
     assert.equal(rows[0].rows_written, 1);
   } finally {
     rig.db.close();
+  }
+});
+
+test('trace persistence: ensureSchema sets ddlReady after getTraceSpans so repeated reads do not re-run DDL', () => {
+  const rig = createSqliteAdapter();
+  try {
+    const recorder = createTraceSpanRecorder({ sql: rig.sql, tx: rig.tx });
+    const traceId = '0123456789abcdef0123456789abcdef';
+    recorder.getTraceSpans(traceId);
+    const ddlAfterFirstRead = rig.sqlLog.filter(q => /^CREATE\s+(?:TABLE|INDEX)/i.test(q)).length;
+    assert.equal(ddlAfterFirstRead, 3, 'first read initializes table + 2 indexes');
+
+    recorder.getTraceSpans(traceId);
+    recorder.getTraceSpans(traceId);
+    const ddlAfterRepeatedReads = rig.sqlLog.filter(q => /^CREATE\s+(?:TABLE|INDEX)/i.test(q)).length;
+    assert.equal(ddlAfterRepeatedReads, 3, 'repeated reads must not re-run schema DDL');
+  } finally {
+    rig.db.close();
+  }
+});
+
+test('loop-checkpoint: invalid/overlong traceId & fenceToken rejected, and resumeLoop fails closed on missing trace_id', () => {
+  const cp = createLoopCheckpointer();
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, traceId: 'not-hex', state: {} }).reason, 'invalid_trace_id');
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, traceId: '0'.repeat(32), state: {} }).reason, 'invalid_trace_id');
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, traceId: 'a'.repeat(33), state: {} }).reason, 'invalid_trace_id');
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, traceId: 12345, state: {} }).reason, 'invalid_trace_id');
+
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, fenceToken: '   ', state: {} }).reason, 'invalid_fence_token');
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, fenceToken: 'f'.repeat(129), state: {} }).reason, 'invalid_fence_token');
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, fenceToken: 'bad\nfence', state: {} }).reason, 'invalid_fence_token');
+  assert.equal(cp.saveCheckpoint({ runId: 'r-val', step: 0, fenceToken: 99, state: {} }).reason, 'invalid_fence_token');
+
+  // Stored checkpoint without trace_id must fail closed when expectedTraceId is required at resume
+  assert.equal(cp.saveCheckpoint({ runId: 'r-notrace', step: 0, status: 'paused', state: { x: 1 } }).ok, true);
+  const res = cp.resumeLoop('r-notrace', { expectedTraceId: '0123456789abcdef0123456789abcdef' });
+  assert.equal(res.resumable, false);
+  assert.equal(res.reason, 'trace_id_mismatch');
+
+  assert.equal(cp.resumeLoop('r-notrace', { expectedTraceId: 'bad' }).reason, 'invalid_trace_id');
+});
+
+test('batched usage ledger: non-atomic rollback prevents double-counting without tx and overflow preserves exact pendingOps', () => {
+  // 1. Multi-key batch without tx uses BEGIN IMMEDIATE / ROLLBACK on partial failure -> zero double-counting on retry
+  const rig = createSqliteAdapter();
+  try {
+    let insertCount = 0;
+    let failSecondInsert = true;
+    const flakyNoTxSql = {
+      exec(query, ...params) {
+        if (/^\s*INSERT\s+INTO\s+usage_ledger/i.test(query)) {
+          insertCount += 1;
+          if (failSecondInsert && insertCount === 2) {
+            throw new Error('SQLITE_IOERR: mid-batch failure on second key');
+          }
+        }
+        return rig.sql.exec(query, ...params);
+      },
+    };
+    const fixedNow = Date.UTC(2026, 11, 17, 4, 30, 0);
+    const ledger = createBatchedUsageLedger({
+      sql: flakyNoTxSql,
+      now: () => fixedNow,
+      maxPendingOps: 16,
+      maxPendingKeys: 16,
+      maxBufferKeys: 2,
+    });
+
+    assert.equal(ledger.recordUsage({ provider: 'groq', model: 'm1', scope: 's1', calls: 2, promptTokens: 10, completionTokens: 5 }).recorded, true);
+    assert.equal(ledger.recordUsage({ provider: 'zai', model: 'm2', scope: 's2', calls: 3, promptTokens: 20, completionTokens: 10 }).recorded, true);
+
+    // 3rd distinct key exceeds maxBufferKeys=2 -> cleanly refused without incrementing totals or dropping existing keys
+    const overflowRefused = ledger.recordUsage({ provider: 'cohere', model: 'm3', scope: 's3', calls: 1, promptTokens: 99, completionTokens: 1 });
+    assert.equal(overflowRefused.recorded, false);
+    assert.equal(overflowRefused.reason, 'pending_buffer_full');
+    assert.equal(ledger.snapshot().pending_ops, 2);
+    assert.equal(ledger.snapshot().totals_since_boot.calls, 5);
+
+    // Partial failure on 2nd INSERT rolls back 1st INSERT atomically
+    assert.throws(() => ledger.flush(), /SQLITE_IOERR/);
+    assert.equal(ledger.snapshot().pending_ops, 2);
+    assert.equal(ledger.snapshot().pending_keys, 2);
+
+    // Retry succeeds cleanly with EXACT 1x totals (zero double-counting!)
+    failSecondInsert = false;
+    const retryRes = ledger.flush();
+    assert.equal(retryRes.flushed, true);
+    assert.equal(retryRes.writes, 2);
+    const persisted = ledger.queryPersisted({ utcDay: '2026-12-17' });
+    assert.equal(persisted.length, 2);
+    const byProv = Object.fromEntries(persisted.map(r => [r.provider, r]));
+    assert.equal(byProv.groq.calls, 2);
+    assert.equal(byProv.groq.total_tokens, 15);
+    assert.equal(byProv.zai.calls, 3);
+    assert.equal(byProv.zai.total_tokens, 30);
+  } finally {
+    rig.db.close();
+  }
+
+  // 2. Without tx AND without BEGIN/COMMIT support, flush fails closed before any INSERT
+  let attemptedInsert = false;
+  const noTxNoBeginSql = {
+    exec(query) {
+      if (/^\s*BEGIN\b/i.test(query)) throw new Error('cannot start a transaction within a transaction');
+      if (/^\s*INSERT\b/i.test(query)) attemptedInsert = true;
+      return { toArray: () => [] };
+    },
+  };
+  const strictLedger = createBatchedUsageLedger({ sql: noTxNoBeginSql, maxPendingOps: 16 });
+  strictLedger.recordUsage({ provider: 'groq', model: 'm1', scope: 's1', calls: 1, promptTokens: 5, completionTokens: 5 });
+  assert.throws(() => strictLedger.flush(), /usage_ledger_transaction_required/);
+  assert.equal(attemptedInsert, false);
+  assert.equal(strictLedger.snapshot().pending_ops, 1);
+
+  // 3. Overflow during restorePending (mid-tx new key arrival beyond maxBufferKeys) recomputes pendingOps accurately
+  const rig3 = createSqliteAdapter();
+  try {
+    let fail = true;
+    let l3;
+    const midTxOverflowSql = {
+      exec(query, ...params) {
+        if (fail && /^\s*INSERT\s+INTO\s+usage_ledger/i.test(query)) {
+          l3.recordUsage({ provider: 'new_p', model: 'm_new', scope: 's', calls: 1, promptTokens: 5, completionTokens: 5 });
+          throw new Error('SQLITE_BUSY');
+        }
+        return rig3.sql.exec(query, ...params);
+      },
+    };
+    l3 = createBatchedUsageLedger({ sql: midTxOverflowSql, tx: rig3.tx, maxPendingOps: 16, maxPendingKeys: 16, maxBufferKeys: 2 });
+    l3.recordUsage({ provider: 'p1', model: 'm1', scope: 's', calls: 1, promptTokens: 1, completionTokens: 1 });
+    l3.recordUsage({ provider: 'p1', model: 'm1', scope: 's', calls: 1, promptTokens: 1, completionTokens: 1 });
+    l3.recordUsage({ provider: 'p2', model: 'm2', scope: 's', calls: 1, promptTokens: 2, completionTokens: 2 });
+    assert.throws(() => l3.flush(), /SQLITE_BUSY/);
+    const snap = l3.snapshot();
+    // p1 had 2 ops (evicted oldest), p2 had 1 op, new_p had 1 op -> retained pending_ops === 2, dropped_overflow_ops === 2
+    assert.equal(snap.pending_keys, 2);
+    assert.equal(snap.pending_ops, 2);
+    assert.equal(snap.dropped_overflow_keys, 1);
+    assert.equal(snap.dropped_overflow_ops, 2);
+  } finally {
+    rig3.db.close();
   }
 });
