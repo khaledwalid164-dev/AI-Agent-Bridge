@@ -102,7 +102,7 @@ test('residual trigger parity: residual + parity shapes SQL-rejected, controls a
     db.prepare("UPDATE jobs SET status='running' WHERE id='j1'").run();
   }
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
+  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
 });
 
 test('residual generated parity sweep: every verdict value agrees JS/SQL', () => {

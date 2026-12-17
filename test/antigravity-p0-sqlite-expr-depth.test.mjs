@@ -36,12 +36,16 @@ const [
   import('../src/worker.mjs'),
 ]);
 
-function makeRig() {
-  const db = new DatabaseSync(':memory:');
+function makeRig(existingDb = null) {
+  const db = existingDb ?? new DatabaseSync(':memory:');
   let txDepth = 0;
   let alarmAt = null;
+  let ddlWrites = 0;
   const exec = (query, ...params) => {
     const sql = String(query).trim();
+    if (/^(?:CREATE|DROP|ALTER)\s+(?:TRIGGER|INDEX|TABLE)\b/i.test(sql) && !/CREATE TABLE IF NOT EXISTS bridge_meta\b/i.test(sql)) {
+      ddlWrites += 1;
+    }
     if (sql.includes(';') && sql.split(';').filter(x => x.trim()).length > 1 && params.length === 0) {
       db.exec(sql);
       return { rowsWritten: 0, toArray: () => [] };
@@ -71,7 +75,11 @@ function makeRig() {
       async setAlarm(value) { alarmAt = value; },
     },
   };
-  return { db, ctx, env: { CF_WEBHOOK_SHARED_SECRET: 'fixture-shared', BRIDGE_MASTER_TOKEN: 'fixture-master' } };
+  return {
+    db, ctx,
+    env: { CF_WEBHOOK_SHARED_SECRET: 'fixture-shared', BRIDGE_MASTER_TOKEN: 'fixture-master' },
+    getDdlWrites: () => ddlWrites,
+  };
 }
 
 test('P0 expr depth: every trigger partition stays well below SQLITE_MAX_EXPR_DEPTH=100 and 45KB', () => {
@@ -163,7 +171,41 @@ test('P0 trigger parity: all depth-partitioned triggers reject false-success sha
 
     succeedRaw('{"success":true,"summary":"All tests green."}', 0);
     assert.equal(rig.db.prepare("SELECT status FROM jobs WHERE idempotency_key='p0-depth-1'").get().status, 'succeeded');
+    rig.db.prepare("UPDATE jobs SET status='running' WHERE idempotency_key='p0-depth-1'").run();
+    succeedRaw('tests: 5 passed; note on assertions: none; failures: 0', 0);
+    assert.equal(rig.db.prepare("SELECT status FROM jobs WHERE idempotency_key='p0-depth-1'").get().status, 'succeeded');
   } finally {
     rig.db.close();
+  }
+});
+
+test('P0 migration: persisted ctor-schema-v16-tg-gaps DO upgrades cleanly to v17 with zero warm repeat DDL', () => {
+  const rig1 = makeRig();
+  try {
+    new BridgeState(rig1.ctx, rig1.env);
+    rig1.db.prepare("INSERT INTO jobs (idempotency_key, payload_json, decision_json, status, result_json, provider, exit_code, updated_at) VALUES ('v16-preserved-job', '{}', '{}', 'succeeded', '\"ok\"', 'codex', 0, 1234)").run();
+    for (let i = 2; i <= FALSE_SUCCESS_TRIGGER_COUNT; i++) {
+      rig1.db.exec(`DROP TRIGGER IF EXISTS trg_no_false_success_update_${i}`);
+    }
+    rig1.db.prepare("INSERT OR REPLACE INTO bridge_meta(key, value) VALUES ('ctor_schema_stamp', 'ctor-schema-v16-tg-gaps')").run();
+
+    const rig2 = makeRig(rig1.db);
+    new BridgeState(rig2.ctx, rig2.env);
+    const stamp = rig1.db.prepare("SELECT value FROM bridge_meta WHERE key='ctor_schema_stamp'").get()?.value;
+    assert.equal(stamp, 'ctor-schema-v17-workerd-triggers');
+    const triggers = rig1.db.prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
+    ).all();
+    assert.equal(triggers.length, FALSE_SUCCESS_TRIGGER_COUNT);
+    assert.ok(triggers.find(r => r.name === 'trg_no_false_success_update')?.sql?.includes(FALSE_SUCCESS_TRIGGER_MARKER));
+    const preserved = rig1.db.prepare("SELECT status, result_json FROM jobs WHERE idempotency_key='v16-preserved-job'").get();
+    assert.equal(preserved?.status, 'succeeded');
+    assert.equal(preserved?.result_json, '"ok"');
+
+    const rig3 = makeRig(rig1.db);
+    new BridgeState(rig3.ctx, rig3.env);
+    assert.equal(rig3.getDdlWrites(), 0, 'warm v17 reconstruction must skip all schema/trigger DDL');
+  } finally {
+    rig1.db.close();
   }
 });

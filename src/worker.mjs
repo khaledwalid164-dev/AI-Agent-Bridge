@@ -69,7 +69,7 @@ const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSe
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Bump when constructor DDL below changes; warm reconstructions then
 // skip ~59 DDL/PRAGMA execs (one indexed stamp read instead).
-const CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'; // bumped with trigger marker rotation: trigger check is inside this gate
+const CTOR_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'; // bumped for workerd expr-depth + 50B LIKE/GLOB triggers
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
