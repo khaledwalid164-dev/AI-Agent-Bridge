@@ -8,7 +8,7 @@ import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './opencl
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
-import { AUTHOR_AGENTS, BOTH_AGENTS, TELEGRAM_AGENTS, formatCoordinationClaim, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand, parseTelegramBothCommand } from './telegram-agents.mjs';
+import { AUTHOR_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand } from './telegram-agents.mjs';
 import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
 import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
@@ -18,7 +18,7 @@ import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './tel
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
 import { resolveTelegramCommandPlane } from './telegram-command-plane.mjs';
-import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, formatDualPartialGateNotice, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
+import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
 import { applyTelegramChatContext, assessTelegramMediaHonesty, buildTelegramDispatchUserText, buildTelegramVoicePrompt, formatTelegramChatContextMedia, resolveTelegramMessageLanguage } from './telegram-context.mjs';
 import { formatTelegramErrorReply } from './telegram-renderer.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT, TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
@@ -845,6 +845,47 @@ async function dispatchDualConsensus(doState, { eventId, question, replyTarget, 
   }
   return { results, admitted, rejected, finalText };
 }
+async function settleConsensusCallback(doState, env, secrets, consensusRef, decision2) {
+  if (decision2.action === 'escalate') {
+    for (const agent of decision2.participants) {
+      const task2 = buildConsensusTask({
+        agent, question: decision2.question, round: 2, participants: decision2.participants,
+        ownAnswer: decision2.answers?.[agent] ?? null,
+        peerAnswers: decision2.answers ?? {},
+      });
+      const r2 = await doState.dispatchEvent(
+        consensusJobId(consensusRef.sessionId, agent, 2), 'telegram',
+        {
+          task: task2,
+          ...(decision2.chat_id != null ? { chat_id: decision2.chat_id } : {}),
+          ...(decision2.user_id != null ? { user_id: decision2.user_id } : {}),
+          ...(decision2.message_id != null ? { message_id: decision2.message_id } : {}),
+          ...(decision2.media ? { media: decision2.media } : {}),
+          target_agent: agent, execution_plane: `${agent}-connector`,
+          consensus: { session_id: consensusRef.sessionId, round: 2, participants: decision2.participants },
+        },
+        { mode: 'router', source: 'telegram', task: task2, target_agent: agent, fallback: false, untrusted_source: false },
+        { executionPlane: `${agent}-connector` },
+      );
+      if (!r2 || r2.blocked || r2.queue_full || r2.load_shed || r2.conflict) {
+        const fb = await doState.recordConsensusVote({ sessionId: consensusRef.sessionId, agent, round: 2, ok: false, output: '' });
+        if (fb?.action === 'final') { decision2 = fb; break; }
+      }
+    }
+  }
+  let replyStatus = { delivered: false, channel: 'telegram', reason: `consensus_${decision2.action}` };
+  if (decision2.action === 'final') {
+    replyStatus = await deliverViaOutbox({
+      state: doState, enqueue: decision2.reply_target ? { jobKey: consensusRef.sessionId, replyTarget: decision2.reply_target, output: decision2.text } : null,
+      env, replyTarget: decision2.reply_target ?? null, idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
+      resultSummary: redactSensitiveText(decision2.text, secrets, 16000), ok: true, trustedAuthorAgent: 'consensus', provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
+    });
+    await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
+    if (replyStatus?.delivered === true && !replyStatus?.partial && replyStatus?.unknown_ambiguous_index == null) await doState.markConsensusFinalDelivered?.(consensusRef.sessionId, Date.now());
+  }
+  return { decision2, replyStatus };
+}
+
 function consensusAdmissionText({ admitted, rejected, finalText }, participants) {
   if (finalText) return finalText;
   const names = list => list.map(consensusDisplayName).join(' و');
@@ -1140,19 +1181,15 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
   }
 
-  // Direct agent routing (/muse /instinct /dot, @agent, /agents),
-  // /both dual reply (Muse+Instinct fan-out, per-leg honesty) and
-  // dual consensus: owner-allowlist only, exact-'1' gates per leg,
-  // fallback:false mandatory. Precedence: /dual always means
-  // consensus; /both means consensus only when the operator set
-  // DUAL_CONSENSUS_ENABLED=1, otherwise both agents reply separately
-  // author-tagged and a disabled leg never blocks the enabled leg.
-  const consensusRaw = parseConsensusCommand(text, env.TELEGRAM_BOT_USERNAME);
-  const dualCommand = consensusRaw && (consensusRaw.word !== 'both' || env.DUAL_CONSENSUS_ENABLED === '1') ? consensusRaw : null;
-  const bothCommand = dualCommand ? null : parseTelegramBothCommand(text, env.TELEGRAM_BOT_USERNAME);
-  const agentCommand = (dualCommand || bothCommand) ? null : parseTelegramAgentCommand(text, env.TELEGRAM_BOT_USERNAME);
+  // Direct agent routing (/muse /instinct /dot, @agent, /agents) and
+  // consensus (/both, /dual, /trio, /quad): owner-allowlist only,
+  // exact-'1' gates per leg, fallback:false mandatory. /both and /dual
+  // always use the fixed dual roster ['muse', 'instinct'] and refuse
+  // honestly naming DUAL_CONSENSUS_ENABLED when gated off (no partial bypass).
+  const dualCommand = parseConsensusCommand(text, env.TELEGRAM_BOT_USERNAME);
+  const agentCommand = dualCommand ? null : parseTelegramAgentCommand(text, env.TELEGRAM_BOT_USERNAME);
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text, env.TELEGRAM_BOT_USERNAME);
-  if (agentsCommand || agentCommand || bothCommand || dualCommand) {
+  if (agentsCommand || agentCommand || dualCommand) {
     typingHeartbeat?.stop();
     await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
     if (!isOwner) {
@@ -1165,7 +1202,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       return;
     }
     if (dualCommand) {
-      const participants = dualCommand.mode === 'dual' ? (consensusParticipants(env).length ? consensusParticipants(env) : [...CONSENSUS_MODES.dual]) : [...CONSENSUS_MODES[dualCommand.mode]];
+      const participants = [...CONSENSUS_MODES[dualCommand.mode]];
       if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
         await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }), message.message_thread_id);
         return;
@@ -1190,20 +1227,17 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants), message.message_thread_id);
       return;
     }
-    const targets = bothCommand ? [...BOTH_AGENTS] : [agentCommand.agent];
-    const agentTask = bothCommand ? bothCommand.task : agentCommand.task;
-    if (!bothCommand && !isTelegramAgentEnabled(targets[0], env)) {
-      await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ target: targets[0], env, arabic: arabicUser }), message.message_thread_id);
+    const agent = agentCommand.agent;
+    const entry = TELEGRAM_AGENTS[agent];
+    const agentTask = agentCommand.task;
+    if (!isTelegramAgentEnabled(agent, env) || !validateTelegramRoutingTarget({ target: agent, env, fallback: false, source: 'telegram' }).ok) {
+      await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ target: agent, env, arabic: arabicUser }), message.message_thread_id);
       return;
     }
     if (!agentTask && media.type === 'text') {
-      await sendTelegramReply(env, chatId, bothCommand ? 'Usage: /both <task>' : `Usage: /${TELEGRAM_AGENTS[targets[0]].command} <task>`, message.message_thread_id);
+      await sendTelegramReply(env, chatId, `Usage: /${entry.command} <task>`, message.message_thread_id);
       return;
     }
-    // Media caption + links bind to the named agent(s): derived media
-    // text / explicit unreadable marker / link excerpts travel with
-    // the handoff task (raw bytes never enter the job payload).
-    // Processed once, shared by both /both legs.
     const agentUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
     const agentLinks = agentTask ? await extractTelegramUrlExcerpts(agentTask, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], agentTask, message.from ?? {}) : [];
     const agentFullTask = [
@@ -1216,37 +1250,22 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ...agentLinks.map(item => item.text),
     ].filter(Boolean).join('\n\n');
     const agentReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
-    const ackLines = [];
-    for (const agent of targets) {
-      const entry = TELEGRAM_AGENTS[agent];
-      if (!isTelegramAgentEnabled(agent, env) || !validateTelegramRoutingTarget({ target: agent, env, fallback: false, source: 'telegram' }).ok) {
-        ackLines.push(formatDualPartialGateNotice({ target: agent, env, arabic: arabicUser }));
-        continue;
-      }
-      const jobKey = bothCommand ? `${eventId}:${agent}` : eventId;
-      const coordination = bothCommand
-        ? { mode: 'both', correlation_id: eventId, peers: [...BOTH_AGENTS], claim: formatCoordinationClaim({ agent, correlationId: eventId, jobId: jobKey, mode: 'both' }), dedup_key: `${eventId}+${agent}` }
-        : { mode: 'single', correlation_id: eventId, dedup_key: `${eventId}+${agent}` };
-      const dispatchedAgent = await doState.dispatchEvent(
-        jobKey,
-        'telegram',
-        { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, correlation_id: eventId, coordination, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: agentUnderstood.media_queue_entry } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) },
-        { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget, correlation_id: eventId, coordination },
-        { executionPlane: `${agent}-connector` },
-      );
-      ackLines.push(dispatchedAgent?.queue_full
-        ? `Queue is full — your task was NOT queued for ${entry.displayName}. Please try again later.`
-        : dispatchedAgent?.blocked
-          ? `Bridge is not accepting tasks right now — your task was NOT queued for ${entry.displayName}.`
-          : dispatchedAgent?.conflict
-            ? `A conflicting task with this id already exists — nothing new was queued for ${entry.displayName}.`
-            : dispatchedAgent?.deduplicated
-              ? `Already queued for ${entry.displayName} (job ${jobKey}); duplicate ignored.`
-              : `Queued for ${entry.displayName} (job ${jobKey}). [${entry.displayName}] replies here on completion; if it does not complete within the handoff TTL the job is marked blocked — it is never answered by another model.`);
-    }
-    const ack = bothCommand
-      ? `Both reply (correlation ${eventId}):\n${ackLines.join('\n')}\nEach enabled agent replies separately, author-tagged, as it completes — neither waits for or substitutes the other.`
-      : ackLines.join('\n');
+    const coordination = { mode: 'single', correlation_id: eventId, dedup_key: `${eventId}+${agent}` };
+    const dispatchedAgent = await doState.dispatchEvent(
+      eventId, 'telegram',
+      { task: agentFullTask, chat_id: chatId, user_id: userId, message_id: message.message_id, message_thread_id: threadId, reply_target: agentReplyTarget, target_agent: agent, execution_plane: `${agent}-connector`, correlation_id: eventId, coordination, media: { ...agentUnderstood, type: media.type }, ...(agentUnderstood.media_reference ? { media_reference: agentUnderstood.media_reference, media_status: agentUnderstood.media_status } : {}), ...(agentUnderstood.media_reference_queued ? { media_reference_queued: true, media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: agentUnderstood.media_queue_entry } : {}), ...(agentUnderstood.media_unreadable ? { media_unreadable: true, media_unreadable_reason: agentUnderstood.media_unreadable_reason || 'unreadable' } : {}), ...(agentLinks.length ? { url_excerpts: agentLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) },
+      { mode: 'router', source: 'telegram', task: agentFullTask, target_agent: agent, fallback: false, untrusted_source: false, reply_target: agentReplyTarget, correlation_id: eventId, coordination },
+      { executionPlane: `${agent}-connector` },
+    );
+    const ack = dispatchedAgent?.queue_full
+      ? `Queue is full — your task was NOT queued for ${entry.displayName}. Please try again later.`
+      : dispatchedAgent?.blocked
+        ? `Bridge is not accepting tasks right now — your task was NOT queued for ${entry.displayName}.`
+        : dispatchedAgent?.conflict
+          ? `A conflicting task with this id already exists — nothing new was queued for ${entry.displayName}.`
+          : dispatchedAgent?.deduplicated
+            ? `Already queued for ${entry.displayName} (job ${eventId}); duplicate ignored.`
+            : `Queued for ${entry.displayName} (job ${eventId}). [${entry.displayName}] replies here on completion; if it does not complete within the handoff TTL the job is marked blocked — it is never answered by another model.`;
     await sendTelegramReply(env, chatId, ack, message.message_thread_id);
     return;
   }
@@ -2225,7 +2244,14 @@ export async function handleIngress(request, env, ctx = null) {
     const result = isHandoff
       ? await doState.completeExternalHandoff(body.idempotency_key, completionOpts)
       : await doState.completeJob(body.idempotency_key, completionOpts);
+    const consensusRef = parseConsensusJobId(body.idempotency_key);
+    const secrets = envSecrets(env);
     if (!result?.updated) {
+      let rejectedConsensus = result?.consensus ?? null;
+      if (!rejectedConsensus && consensusRef && (result?.reason === 'schema_validation_failed' || result?.reason === 'sql_trigger_rejected') && typeof doState.recordConsensusVote === 'function') {
+        rejectedConsensus = await doState.recordConsensusVote({ sessionId: consensusRef.sessionId, agent: consensusRef.agent, round: consensusRef.round, ok: false, output: '' });
+      }
+      const settledReject = rejectedConsensus ? await settleConsensusCallback(doState, env, secrets, consensusRef, rejectedConsensus) : null;
       return Response.json({
         error: result?.stale_lease
           ? 'Stale lease token; job was reclaimed'
@@ -2234,45 +2260,16 @@ export async function handleIngress(request, env, ctx = null) {
             : 'Job is missing or not eligible for callback completion',
         stale_lease: Boolean(result?.stale_lease),
         invalid_success: Boolean(result?.invalid_success),
+        ...(settledReject ? { consensus: { action: settledReject.decision2.action, outcome: settledReject.decision2.outcome ?? null }, reply_delivery: settledReject.replyStatus } : {}),
       }, { status: 409 });
     }
-    const secrets = envSecrets(env);
     // Dual-consensus: only final decision reaches Telegram.
-    const consensusRef = parseConsensusJobId(body.idempotency_key);
     if (consensusRef && typeof doState.recordConsensusVote === 'function') {
-      let decision2 = await doState.recordConsensusVote({
+      const voteDecision = await doState.recordConsensusVote({
         sessionId: consensusRef.sessionId, agent: consensusRef.agent, round: consensusRef.round,
         ok: body.ok, output: body.output ?? '',
       });
-      if (decision2.action === 'escalate') {
-        for (const agent of decision2.participants) {
-          const task2 = buildConsensusTask({
-            agent, question: decision2.question, round: 2, participants: decision2.participants,
-            ownAnswer: decision2.answers?.[agent] ?? null,
-            peerAnswers: decision2.answers ?? {},
-          });
-          const r2 = await doState.dispatchEvent(
-            consensusJobId(consensusRef.sessionId, agent, 2), 'telegram',
-            { task: task2, target_agent: agent, execution_plane: `${agent}-connector`, consensus: { session_id: consensusRef.sessionId, round: 2, participants: decision2.participants } },
-            { mode: 'router', source: 'telegram', task: task2, target_agent: agent, fallback: false, untrusted_source: false },
-            { executionPlane: `${agent}-connector` },
-          );
-          if (!r2 || r2.blocked || r2.queue_full || r2.load_shed || r2.conflict) {
-            const fb = await doState.recordConsensusVote({ sessionId: consensusRef.sessionId, agent, round: 2, ok: false, output: '' });
-            if (fb?.action === 'final') { decision2 = fb; break; }
-          }
-        }
-      }
-      let replyStatus = { delivered: false, channel: 'telegram', reason: `consensus_${decision2.action}` };
-      if (decision2.action === 'final') {
-        replyStatus = await deliverViaOutbox({
-          state: doState, enqueue: decision2.reply_target ? { jobKey: consensusRef.sessionId, replyTarget: decision2.reply_target, output: decision2.text } : null,
-          env, replyTarget: decision2.reply_target ?? null, idempotencyKey: consensusRef.sessionId, taskSummary: 'consensus',
-          resultSummary: redactSensitiveText(decision2.text, secrets, 16000), ok: true, provider: (decision2.participants ?? []).join('+'), jobStatus: 'succeeded', body: {}, secrets,
-        });
-        await recordTelegramReplyDelivery(doState, consensusRef.sessionId, decision2.reply_target ?? null, replyStatus, (decision2.participants ?? []).join('+'));
-        if (replyStatus?.delivered === true && !replyStatus?.partial && replyStatus?.unknown_ambiguous_index == null) await doState.markConsensusFinalDelivered?.(consensusRef.sessionId, Date.now());
-      }
+      const { decision2, replyStatus } = await settleConsensusCallback(doState, env, secrets, consensusRef, voteDecision);
       const { task: _t, reply_target: _r, ...publicResult2 } = result;
       return Response.json({ ...publicResult2, consensus: { action: decision2.action, outcome: decision2.outcome ?? null }, reply_delivery: replyStatus });
     }

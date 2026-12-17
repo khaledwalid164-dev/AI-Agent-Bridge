@@ -14,6 +14,7 @@ import {
   telegramHtmlToPlain,
 } from './telegram-format.mjs';
 import { AUTHOR_DISPLAY_NAMES, stripForeignAuthorTags } from './telegram-agents.mjs';
+import { consensusAllowedAuthorTags, consensusLaneParticipants } from './dual-consensus.mjs';
 
 export {
   collapseDegenerateRepetition,
@@ -26,6 +27,7 @@ export {
 
 const EXTRA_AUTHOR_DISPLAYS = Object.freeze({
   ...AUTHOR_DISPLAY_NAMES,
+  consensus: 'Consensus',
   bridge: 'Bridge',
   gemini: 'Gemini',
   'gemini-api': 'Gemini',
@@ -51,6 +53,9 @@ const RAW_JOB_META_INLINE = /\[(?:job(?:_id|_key)?|correlation_id|idempotency_ke
 
 export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null, provider = null } = {}) {
   const norm = (v) => String(v ?? '').trim().toLowerCase();
+  if (consensusLaneParticipants(author) || consensusLaneParticipants(targetAgent) || (!author && !targetAgent && consensusLaneParticipants(provider))) {
+    return 'Consensus';
+  }
   const a = norm(author);
   if (a && EXTRA_AUTHOR_DISPLAYS[a]) return EXTRA_AUTHOR_DISPLAYS[a];
   if (a && author && /^[A-Za-z0-9 ._-]{1,32}$/.test(String(author).trim()) && !['auto', 'llm-mesh', 'router'].includes(a)) {
@@ -71,7 +76,7 @@ export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null
   return null;
 }
 
-export function sanitizeTelegramText(text, { authorDisplay = null } = {}) {
+export function sanitizeTelegramText(text, { authorDisplay = null, trustedAuthors = null } = {}) {
   let out = stripInternalTelegramTags(text);
   out = out
     .split('\n')
@@ -83,7 +88,8 @@ export function sanitizeTelegramText(text, { authorDisplay = null } = {}) {
   if (authorDisplay && authorDisplay !== 'Bridge') {
     out = out.replace(/^\s*\[Bridge\]\s*[:\-]?\s*/i, '');
   }
-  out = stripForeignAuthorTags(out, authorDisplay);
+  const allowedTags = Array.isArray(trustedAuthors) && trustedAuthors.length ? trustedAuthors : authorDisplay;
+  out = stripForeignAuthorTags(out, allowedTags);
   if (authorDisplay === 'Bridge') {
     out = out.replace(/^(?:\s*\[Bridge\]\s*)+/i, '[Bridge] ');
   }
@@ -119,13 +125,20 @@ export function renderTelegramReply(text, {
   maxChunks = 6,
   repeatAuthorOnChunks = true,
 } = {}) {
+  const hasExplicitConsensus = Boolean(
+    consensusLaneParticipants(author) || consensusLaneParticipants(targetAgent) || (!author && !targetAgent && consensusLaneParticipants(provider)),
+  );
+  const laneSource = hasExplicitConsensus
+    ? (consensusLaneParticipants(provider) ? provider : (consensusLaneParticipants(targetAgent) ? targetAgent : author))
+    : null;
+  const trustedAuthors = hasExplicitConsensus ? consensusAllowedAuthorTags(laneSource) : null;
   const authorDisplay = resolveTruthfulAuthorDisplay({ author, targetAgent, provider });
-  let clean = sanitizeTelegramText(text, { authorDisplay }) || '(no text output)';
-  if (authorDisplay) {
-    const tag = `[${authorDisplay}]`;
-    if (clean !== tag && !clean.startsWith(`${tag} `) && !clean.startsWith(`${tag}\n`)) {
-      clean = `${tag}\n${clean}`;
-    }
+  let clean = sanitizeTelegramText(text, { authorDisplay, trustedAuthors }) || '(no text output)';
+  const hasLeadingAllowed = trustedAuthors
+    ? trustedAuthors.some(t => clean === `[${t}]` || clean.startsWith(`[${t}] `) || clean.startsWith(`[${t}]\n`))
+    : Boolean(authorDisplay && (clean === `[${authorDisplay}]` || clean.startsWith(`[${authorDisplay}] `) || clean.startsWith(`[${authorDisplay}]\n`)));
+  if (authorDisplay && !hasLeadingAllowed) {
+    clean = `[${authorDisplay}]\n${clean}`;
   }
 
   const html = applyRtlDirectionMarks(markdownToTelegramHtml(clean));

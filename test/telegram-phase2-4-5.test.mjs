@@ -1,21 +1,51 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
-import { handleIngress } from '../src/ingress.mjs';
-import { executeOnCloud } from '../src/cloud-executor.mjs';
-import { deliverReplyTarget } from '../src/reply-delivery.mjs';
-import { stripInternalTelegramTags } from '../src/telegram-format.mjs';
-import {
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'cloudflare:workers') return { url: 'cloudflare-workers-stub:DurableObject', shortCircuit: true };
+    if (specifier.endsWith('.sql')) return { url: new URL(specifier, context.parentURL).href, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === 'cloudflare-workers-stub:DurableObject') {
+      return { format: 'module', shortCircuit: true, source: 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }' };
+    }
+    if (url.endsWith('.sql')) {
+      return { format: 'module', shortCircuit: true, source: `export default ${JSON.stringify(readFileSync(new URL(url), 'utf8'))};` };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { handleIngress } = await import('../src/ingress.mjs');
+const { BridgeState } = await import('../src/worker.mjs');
+const { VALID_TARGET_AGENTS, executeOnCloud } = await import('../src/cloud-executor.mjs');
+const { ECOSYSTEM_LANES } = await import('../src/ecosystem-lanes.mjs');
+const { deliverReplyTarget } = await import('../src/reply-delivery.mjs');
+const { stripInternalTelegramTags } = await import('../src/telegram-format.mjs');
+const { AUTHOR_TAG_DISPLAYS, stripForeignAuthorTags } = await import('../src/telegram-agents.mjs');
+const {
+  CONSENSUS_AGENTS,
+  evaluateConsensus,
+  parseConsensusVote,
+} = await import('../src/dual-consensus.mjs');
+const {
   NO_SUBSTITUTE_AGENT_TARGETS,
   ROUTER_TARGETS,
   TELEGRAM_ROUTING_TABLE,
   classifyDeterministicRoutingIntent,
   enforceNoSubstitution,
   formatDisabledAgentRefusal,
+  getRoutingRule,
   isIndependentConsensusVoter,
+  normalizeRoutingIdentity,
   validateTelegramRoutingTarget,
-} from '../src/telegram-routing.mjs';
-import {
+} = await import('../src/telegram-routing.mjs');
+const {
   TELEGRAM_DIRECT_MEDIA_MAX_BYTES,
   TELEGRAM_REFERENCE_MAX_BYTES,
   assessTelegramMediaHonesty,
@@ -23,15 +53,15 @@ import {
   createTelegramChatContextStore,
   detectTelegramLanguage,
   resolveTelegramMessageLanguage,
-} from '../src/telegram-context.mjs';
-import {
+} = await import('../src/telegram-context.mjs');
+const {
   applyRtlDirectionMarks,
   formatTelegramErrorReply,
   renderTelegramReply,
   sanitizeTelegramText,
-} from '../src/telegram-renderer.mjs';
-import { resolveTelegramCommandPlane } from '../src/telegram-command-plane.mjs';
-import { buildTelegramFastPathReply, classifyTelegramFastPath } from '../src/telegram-fast-path.mjs';
+} = await import('../src/telegram-renderer.mjs');
+const { resolveTelegramCommandPlane } = await import('../src/telegram-command-plane.mjs');
+const { buildTelegramFastPathReply, classifyTelegramFastPath } = await import('../src/telegram-fast-path.mjs');
 
 function makeEnv(extra = {}) {
   return {
@@ -76,6 +106,8 @@ function makeMockState() {
       return { ok: true, id: key };
     },
     async recordTelegramUserActivity() {},
+    async createConsensusSession(s) { return { created: true, ...s }; },
+    async recordConsensusVote() { return { action: 'wait' }; },
     async recordCrossChannelActivity() {},
     async recordHopTelemetry() {},
     async isTelegramEventSeen() { return false; },
@@ -529,4 +561,338 @@ test('P1 live wiring 2: routing validation and enforceNoSubstitution fail closed
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+function createConsensusWorkerRig(envExtra = {}) {
+  const db = new DatabaseSync(':memory:');
+  let alarmAt = null; let txDepth = 0;
+  const exec = (query, ...params) => {
+    const sql = String(query).trim();
+    if (sql.includes(';') && sql.split(';').filter(x => x.trim()).length > 1 && params.length === 0) {
+      db.exec(sql); return { rowsWritten: 0, toArray: () => [] };
+    }
+    const stmt = db.prepare(sql);
+    if (/^(SELECT|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql)) {
+      const rows = stmt.all(...params); return { rowsWritten: rows.length, toArray: () => rows };
+    }
+    const result = stmt.run(...params); return { rowsWritten: Number(result.changes ?? 0), toArray: () => [] };
+  };
+  const ctx = {
+    waitUntil() {}, getWebSockets: () => [],
+    storage: {
+      sql: { exec },
+      transactionSync(fn) {
+        if (txDepth) return fn();
+        txDepth++; db.exec('BEGIN IMMEDIATE');
+        try { const out = fn(); db.exec('COMMIT'); return out; }
+        catch (err) { db.exec('ROLLBACK'); throw err; } finally { txDepth--; }
+      },
+      async getAlarm() { return alarmAt; },
+      async setAlarm(v) { alarmAt = v; },
+    },
+  };
+  const env = makeEnv({ CLOUD_CALLBACK_SECRET: 'fixture-cb-secret', ...envExtra });
+  const state = new BridgeState(ctx, env);
+  env.BRIDGE_STATE = { getByName: () => state };
+  return { db, ctx, env, state };
+}
+
+test('Instinct review 1: full parity between 39 VALID_TARGET_AGENTS + external lanes and TELEGRAM_ROUTING_TABLE', () => {
+  assert.equal(VALID_TARGET_AGENTS.length, 39);
+  const externalLanes = ECOSYSTEM_LANES.filter(l => l.dispatch_target === false).map(l => l.entity);
+  assert.ok(externalLanes.length >= 6);
+
+  for (const target of VALID_TARGET_AGENTS) {
+    const rule = TELEGRAM_ROUTING_TABLE[target];
+    assert.ok(rule, `TELEGRAM_ROUTING_TABLE missing VALID_TARGET_AGENT ${target}`);
+    assert.equal(getRoutingRule(target).target, normalizeRoutingIdentity(target));
+    assert.equal(rule.allow_substitution, ROUTER_TARGETS.includes(target), `${target} allow_substitution`);
+    assert.equal(rule.can_vote_independently, CONSENSUS_AGENTS.includes(target), `${target} can_vote_independently`);
+    assert.equal(rule.dispatch_target, target !== 'chatgpt', `${target} dispatch_target`);
+  }
+
+  for (const lane of externalLanes) {
+    const rule = TELEGRAM_ROUTING_TABLE[lane];
+    assert.ok(rule, `TELEGRAM_ROUTING_TABLE missing external lane ${lane}`);
+    assert.equal(rule.dispatch_target, false);
+    assert.equal(rule.allow_substitution, false);
+    assert.equal(rule.can_vote_independently, false);
+  }
+
+  const expectedKeys = [...new Set([...VALID_TARGET_AGENTS, ...externalLanes])].sort();
+  assert.deepEqual(Object.keys(TELEGRAM_ROUTING_TABLE).sort(), expectedKeys);
+});
+
+test('Instinct review 2: exhaustive approved author tags preserved while internal/foreign/spoofed tags are stripped', () => {
+  // Named external + consensus + bridge + every router provider label
+  const approvedCases = [
+    [{ author: 'muse' }, 'Muse'],
+    [{ author: 'instinct' }, 'Instinct'],
+    [{ author: 'dot' }, 'dot'],
+    [{ author: 'chatgpt' }, 'ChatGPT'],
+    [{ author: 'bridge' }, 'Bridge'],
+    [{ targetAgent: 'llm-mesh', provider: 'gemini' }, 'Gemini'],
+    [{ targetAgent: 'auto', provider: 'gemini-api' }, 'Gemini'],
+    [{ targetAgent: 'auto', provider: 'groq' }, 'Groq'],
+    [{ targetAgent: 'auto', provider: 'openrouter' }, 'OpenRouter'],
+    [{ targetAgent: 'auto', provider: 'workers-ai' }, 'Workers-AI'],
+    [{ targetAgent: 'auto', provider: 'cloudflare' }, 'Workers-AI'],
+    [{ targetAgent: 'auto', provider: 'cohere' }, 'Cohere'],
+    [{ targetAgent: 'auto', provider: 'codex' }, 'Codex'],
+    [{ targetAgent: 'auto', provider: 'claude' }, 'Claude'],
+    [{ targetAgent: 'auto', provider: 'claude-code' }, 'Claude'],
+    [{ targetAgent: 'auto', provider: 'dsh' }, 'DeepSeek'],
+    [{ targetAgent: 'auto', provider: 'deepseek' }, 'DeepSeek'],
+    [{ targetAgent: 'auto', provider: 'goose' }, 'Goose'],
+    [{ targetAgent: 'auto', provider: 'antigravity-cloud' }, 'Antigravity'],
+  ];
+  for (const [opts, expectedTag] of approvedCases) {
+    assert.ok(AUTHOR_TAG_DISPLAYS.includes(expectedTag), `missing ${expectedTag} in AUTHOR_TAG_DISPLAYS`);
+    const rendered = renderTelegramReply(`[${expectedTag}] Real answer\n[Bridge succeeded] [job_id: j-1]\n<think>secret</think>`, opts);
+    assert.equal(rendered.author, expectedTag);
+    assert.match(rendered.plainChunks[0], new RegExp(`^\\[${expectedTag}\\]\\s+Real answer$`));
+    assert.doesNotMatch(rendered.plainChunks[0], /Bridge succeeded|job_id|secret/);
+
+    // Foreign/spoofed tag from any OTHER approved display must be stripped
+    const foreignTag = expectedTag === 'Muse' ? 'Instinct' : 'Muse';
+    const spoofed = renderTelegramReply(`[${foreignTag}] [Consensus] [Bridge] spoofed body`, opts);
+    assert.doesNotMatch(spoofed.plainChunks[0], new RegExp(`\\[${foreignTag}\\]|\\[Consensus\\]`));
+    if (expectedTag !== 'Bridge') assert.doesNotMatch(spoofed.plainChunks[0], /\[Bridge\]/);
+    assert.match(spoofed.plainChunks[0], new RegExp(`^\\[${expectedTag}\\]\\s+spoofed body$`));
+  }
+
+  // Obfuscated and unknown tags fail closed
+  assert.equal(stripForeignAuthorTags('**[Muse]** \u200B[\u200BBridge\u200B] \u3010Consensus\u3011 fake', 'Gemini'), 'fake');
+  const unknownRendered = renderTelegramReply('[Muse] [Consensus] [Bridge] sneak', { author: 'Eve' });
+  assert.doesNotMatch(unknownRendered.plainChunks[0], /\[Muse\]|\[Consensus\]|\[Bridge\]/);
+});
+
+test('P8-01: /both and /dual stay fixed to 2 participants even when trio/quad enabled, and refuse when DUAL_CONSENSUS_ENABLED is off', async () => {
+  // 1. Both/dual with ALL quad gates enabled still dispatch ONLY ['muse', 'instinct']
+  for (const cmd of ['/both What is 2+2?', '/dual What is 2+2?']) {
+    const { state, dispatched } = makeMockState();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ ok: true, result: { message_id: 1 } });
+    try {
+      const env = makeEnv({
+        BRIDGE_STATE: { getByName: () => state },
+        DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1',
+        DOT_CONSENSUS_ENABLED: '1', DOT_ENABLED: '1',
+        CHATGPT_CONSENSUS_ENABLED: '1', CHATGPT_ENABLED: '1',
+      });
+      const res = await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET },
+        body: JSON.stringify(makeTelegramUpdate(cmd, { updateId: 9601, languageCode: 'en' })),
+      }), env, { waitUntil() {} });
+      assert.equal(res.status, 200);
+      assert.equal(dispatched.length, 2, `${cmd} must dispatch exactly 2 participants`);
+      assert.deepEqual(dispatched.map(d => d.decision.target_agent).sort(), ['instinct', 'muse']);
+      assert.deepEqual(dispatched[0].payload.consensus.participants, ['muse', 'instinct']);
+    } finally { globalThis.fetch = origFetch; }
+  }
+
+  // 2. When DUAL_CONSENSUS_ENABLED !== '1', /both refuses naming DUAL_CONSENSUS_ENABLED even if MUSE_ENABLED=1 & INSTINCT_ENABLED=1
+  const { state, dispatched } = makeMockState();
+  const sent = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init) => {
+    if (String(u).endsWith('/sendMessage')) sent.push(JSON.parse(init.body).text);
+    return Response.json({ ok: true, result: { message_id: 2 } });
+  };
+  try {
+    const env = makeEnv({
+      BRIDGE_STATE: { getByName: () => state },
+      MUSE_ENABLED: '1', INSTINCT_ENABLED: '1', DUAL_CONSENSUS_ENABLED: '0',
+    });
+    const res = await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify(makeTelegramUpdate('/both test refusal', { updateId: 9602, languageCode: 'en' })),
+    }), env, { waitUntil() {} });
+    assert.equal(res.status, 200);
+    assert.equal(dispatched.length, 0);
+    assert.match(sent[0], /DUAL_CONSENSUS_ENABLED=1/);
+    assert.match(sent[0], /No task was dispatched/);
+  } finally { globalThis.fetch = origFetch; }
+});
+
+test('P8-02: expired consensus handoff and schema-rejected callback record fail-closed vote immediately', async () => {
+  const rig = createConsensusWorkerRig({ DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' });
+  rig.state.setControlMode('RUNNING');
+  const sent = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/sendMessage')) sent.push(JSON.parse(init.body).text);
+    return Response.json({ ok: true, result: { message_id: 10 } });
+  };
+  try {
+    // Part A: handoff expiry records ok:false and alarm delivers single_agent without waiting 30 minutes
+    await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': rig.env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify(makeTelegramUpdate('/dual Expire one leg?', { updateId: 9701, userId: 1001, chatId: 1001, languageCode: 'en' })),
+    }), rig.env, { waitUntil() {} });
+
+    await handleIngress(new Request('https://bridge.example/jobs/cloud-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-cb-secret' },
+      body: JSON.stringify({
+        idempotency_key: 'tg-9701:dual:muse:r1',
+        ok: true,
+        provider: 'muse',
+        output: JSON.stringify({ answer: 'Muse survived handoff.', confidence: 0.9, claims: [], uncertainties: [] }),
+      }),
+    }), rig.env, null);
+
+    // Expire Instinct's handoff immediately (do NOT age consensus_sessions 30m!)
+    rig.db.prepare("UPDATE jobs SET handoff_expires_at=? WHERE idempotency_key='tg-9701:dual:instinct:r1'").run(Date.now() - 1000);
+    await rig.state.alarm();
+    const s1 = rig.db.prepare("SELECT status, final_outcome, final_delivered_at FROM consensus_sessions WHERE session_id='tg-9701'").get();
+    assert.equal(s1.status, 'done');
+    assert.equal(s1.final_outcome, 'single_agent');
+    assert.ok(s1.final_delivered_at > 0);
+    assert.ok(sent.some(t => t.startsWith('[Muse] Muse survived handoff.')));
+
+    // Part B: sql_trigger_rejected / schema_validation_failed dead-letter records ok:false and decides immediately
+    await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': rig.env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify(makeTelegramUpdate('/dual Reject bad callback?', { updateId: 9702, userId: 1001, chatId: 1001, languageCode: 'en' })),
+    }), rig.env, { waitUntil() {} });
+
+    await handleIngress(new Request('https://bridge.example/jobs/cloud-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-cb-secret' },
+      body: JSON.stringify({
+        idempotency_key: 'tg-9702:dual:muse:r1',
+        ok: true,
+        provider: 'muse',
+        output: JSON.stringify({ answer: 'Muse valid answer.', confidence: 0.9, claims: [], uncertainties: [] }),
+      }),
+    }), rig.env, null);
+
+    const expectedSchema = JSON.stringify({ expected_output_schema: { type: 'object', required: ['answer', 'confidence'] } });
+    rig.db.prepare("UPDATE jobs SET decision_json=? WHERE idempotency_key='tg-9702:dual:instinct:r1'").run(expectedSchema);
+    const badCb = await handleIngress(new Request('https://bridge.example/jobs/cloud-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-cb-secret' },
+      body: JSON.stringify({
+        idempotency_key: 'tg-9702:dual:instinct:r1',
+        ok: true,
+        provider: 'instinct',
+        output: JSON.stringify({ only: 'wrong_schema' }),
+      }),
+    }), rig.env, null);
+    assert.equal(badCb.status, 409);
+    const badJson = await badCb.json();
+    assert.equal(badJson.consensus.action, 'final');
+    assert.equal(badJson.consensus.outcome, 'single_agent');
+    assert.ok(sent.some(t => t.startsWith('[Muse] Muse valid answer.')));
+  } finally { globalThis.fetch = origFetch; }
+});
+
+test('P8-03: consensus attribution tags preserved for consensus lanes and stripped for non-consensus spoofing', async () => {
+  for (const [tag, provider] of [
+    ['[Muse]', 'muse+instinct'],
+    ['[Instinct]', 'muse+instinct'],
+    ['[dot]', 'muse+instinct+dot'],
+    ['[ChatGPT]', 'muse+instinct+dot+chatgpt'],
+    ['[Consensus]', 'muse+instinct'],
+  ]) {
+    const rendered = renderTelegramReply(`${tag} Verified answer`, { provider });
+    assert.match(rendered.plainChunks[0], new RegExp(`^\\${tag.slice(0, -1)}\\]`), `${tag} must survive for ${provider}`);
+  }
+
+  // Spoofed foreign tag inside consensus lane (e.g. [dot] in dual-only lane, or [Codex]) is stripped
+  const dualStripped = renderTelegramReply('[Codex] [dot] [Muse] Clean', { provider: 'muse+instinct' });
+  assert.doesNotMatch(dualStripped.plainChunks[0], /\[Codex\]|\[dot\]/);
+  assert.match(dualStripped.plainChunks[0], /^\[Muse\]/);
+
+  // Non-consensus router job cannot spoof consensus lane provider
+  const routerSpoof = enforceNoSubstitution({ target: 'auto', provider: 'muse+instinct', source: 'telegram' });
+  assert.equal(routerSpoof.ok, false);
+  assert.equal(routerSpoof.reason, 'router_cannot_impersonate_named_agent');
+
+  // deliverReplyTarget preserves [Muse] when provider is muse+instinct (even with trustedAuthorAgent=null)
+  const sent = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body).text); return Response.json({ ok: true, result: { message_id: 11 } }); };
+  try {
+    const res = await deliverReplyTarget({
+      env: makeEnv(), replyTarget: 'telegram:1001:5', idempotencyKey: 'tg-c1',
+      taskSummary: 'consensus', resultSummary: '[Muse] Agreed answer here', ok: true, provider: 'muse+instinct',
+    });
+    assert.equal(res.delivered, true);
+    assert.match(sent[0], /^\[Muse\] Agreed answer here/);
+  } finally { globalThis.fetch = origFetch; }
+});
+
+test('P8-04: omitted numeric confidence fails <0.4 gate and Round-2 escalation propagates chat_id, user_id, and media', async () => {
+  // 1. Omitted numeric confidence on structured votes must NOT bypass <0.4 gate
+  const aNoConf = parseConsensusVote(JSON.stringify({ answer: 'Water boils at 100 degrees Celsius at sea level.', claims: [] }));
+  const bNoConf = parseConsensusVote(JSON.stringify({ answer: 'At sea level water boils at 100 degrees Celsius.', claims: [] }));
+  assert.equal(aNoConf.confidence, null);
+  const evalNoConf = evaluateConsensus(aNoConf, bNoConf);
+  assert.equal(evalNoConf.agreed, false);
+  assert.equal(evalNoConf.reason, 'low_confidence');
+
+  const bNullConf = parseConsensusVote(JSON.stringify({ answer: 'At sea level water boils at 100 degrees Celsius.', confidence: null }));
+  assert.equal(bNullConf.confidence, null);
+  assert.equal(evaluateConsensus({ ...aNoConf, confidence: 0.9 }, bNullConf).reason, 'low_confidence');
+
+  // 2. Round-2 escalation dispatchEvent propagates chat_id, user_id, message_id, and media from Round 1
+  const rig = createConsensusWorkerRig({ DUAL_CONSENSUS_ENABLED: '1', MUSE_ENABLED: '1', INSTINCT_ENABLED: '1' });
+  rig.state.setControlMode('RUNNING');
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('api.telegram.org')) return Response.json({ ok: true, result: { file_path: 'photos/1.jpg', file_size: 1200, message_id: 21 } });
+    return Response.json({ ok: true });
+  };
+  try {
+    await handleIngress(new Request('https://bridge.example/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': rig.env.TELEGRAM_WEBHOOK_SECRET },
+      body: JSON.stringify({
+        update_id: 9801,
+        message: {
+          message_id: 9801,
+          chat: { id: 1001, type: 'private' },
+          from: { id: 1001, first_name: 'Khaled', language_code: 'en' },
+          document: { file_id: 'doc-r2', file_name: 'spec.pdf', mime_type: 'application/pdf', file_size: 25 * 1024 * 1024 },
+          caption: '/dual Compare options A vs B',
+        },
+      }),
+    }), rig.env, { waitUntil() {} });
+
+    await handleIngress(new Request('https://bridge.example/jobs/cloud-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-cb-secret' },
+      body: JSON.stringify({
+        idempotency_key: 'tg-9801:dual:muse:r1',
+        ok: true,
+        provider: 'muse',
+        output: JSON.stringify({ answer: 'Choose option Alpha cleanly.', confidence: 0.9, claims: [], uncertainties: [] }),
+      }),
+    }), rig.env, null);
+
+    await handleIngress(new Request('https://bridge.example/jobs/cloud-callback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-cb-secret' },
+      body: JSON.stringify({
+        idempotency_key: 'tg-9801:dual:instinct:r1',
+        ok: true,
+        provider: 'instinct',
+        output: JSON.stringify({ answer: 'Choose option Beta instead.', confidence: 0.9, claims: [], uncertainties: [] }),
+      }),
+    }), rig.env, null);
+
+    const r2Muse = rig.db.prepare("SELECT payload_json FROM jobs WHERE idempotency_key='tg-9801:dual:muse:r2'").get();
+    assert.ok(r2Muse, 'round-2 job must be dispatched');
+    const p2 = JSON.parse(r2Muse.payload_json);
+    assert.equal(p2.chat_id, '1001');
+    assert.equal(p2.user_id, '1001');
+    assert.equal(p2.message_id, 9801);
+    assert.equal(p2.media?.type, 'document');
+  } finally { globalThis.fetch = origFetch; }
 });

@@ -1888,37 +1888,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       swept += 1;
     }
 
-    const handoffSql = EXTERNAL_HANDOFF_AGENTS.map(a => `'${a}'`).join(',');
-    const expiredMuse = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffSql}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
-      now,
-    ).toArray();
-    for (const row of expiredMuse) {
-      const agent = row.target_agent;
-      const label = agent === 'chatgpt' ? 'ChatGPT' : (agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName);
-      this.invalidateJobsStatusCounts();
-      this.ctx.storage.sql.exec(
-        "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
-        `${label} external handoff expired without connector callback/completion`, now, row.idempotency_key,
-      );
-      this.recordHopTelemetry(row.idempotency_key, `${agent}_handoff_expired`, {
-        agent,
-        status: 'blocked',
-        source: 'bridge-maintenance',
-      }, now);
-      museExpired += 1;
-    }
-    this.invalidateJobsStatusCounts();
-    const legacyMuse = this.ctx.storage.sql.exec(
-      `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffSql}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
-    ).toArray();
-    for (const row of legacyMuse) {
-      const agent = row.target_agent;
-      const label = agent === 'chatgpt' ? 'ChatGPT' : (agent === 'muse' ? 'Muse' : TELEGRAM_AGENTS[agent].displayName);
-      this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error=?,updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} target has no configured executor; legacy handoff reconciled`, now, row.idempotency_key);
-      this.recordHopTelemetry(row.idempotency_key, `${agent}_legacy_handoff_reconciled`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
-      museExpired += 1;
-    }
+    museExpired = this.sweepExpiredExternalHandoffs(now);
     return { swept, museExpired };
   }
 
@@ -2706,7 +2676,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,next_run_at=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
             'dead_letter', exit_code ?? 1, provider, plane, sanitizedSchema.error, sanitizedSchema.error_details, 'SCHEMA_VALIDATION_FAILED', now, key,
           );
-          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors };
+          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus: this.failConsensusJobVote(key) };
         }
         const serializedOutput = JSON.stringify(output);
         try {
@@ -2730,7 +2700,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,next_run_at=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
             'dead_letter', exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, 'FALSE_SUCCESS', now, key,
           );
-          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS' };
+          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS', consensus: this.failConsensusJobVote(key) };
         }
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: plane }, now);
         const replyTargetStr = typeof (row.reply_target ?? storedDecision?.reply_target ?? storedPayload?.reply_target) === 'string'
@@ -3000,7 +2970,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,updated_at=? WHERE idempotency_key=?',
             'dead_letter', provider, execution_plane, sanitizedSchema.error, sanitizedSchema.error_details, 'SCHEMA_VALIDATION_FAILED', now, key,
           );
-          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors };
+          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus: this.failConsensusJobVote(key) };
         }
         this.invalidateJobsStatusCounts();
         try {
@@ -3022,7 +2992,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'UPDATE jobs SET status=?,attempts=attempts+1,provider=?,execution_plane=?,handoff_expires_at=NULL,last_error=?,error_details=?,last_error_code=?,updated_at=? WHERE idempotency_key=?',
             'dead_letter', provider, execution_plane, sanitized.error, sanitized.error_details, 'FALSE_SUCCESS', now, key,
           );
-          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS' };
+          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS', consensus: this.failConsensusJobVote(key) };
         }
         this.recordHopTelemetry(key, `${row.target_agent}_handoff_succeeded`, { agent: provider, status: 'succeeded', latencyMs: latency_ms, source: execution_plane }, now);
         const handoffOutbox = row.reply_target
@@ -3157,6 +3127,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         return {
           action: 'escalate', session_id: sessionId, question: row.question,
           reply_target: row.reply_target, evaluation, participants,
+          ...this.extractConsensusRound1Context(sessionId, participants, row.reply_target),
           answers: Object.fromEntries(evaluation.ok_agents.map(a => [a, roundVotes[a].answer])),
           muse_answer: roundVotes.muse?.answer ?? null,
           instinct_answer: roundVotes.instinct?.answer ?? null,

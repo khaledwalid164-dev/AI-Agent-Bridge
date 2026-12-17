@@ -138,8 +138,9 @@ export function agentAuthorTag(agent) {
 // (previously '[ChatGPT] [Muse] fake' kept the spoofed tag, and an
 // unknown-author reply kept '[Muse] fake' untouched).
 export const AUTHOR_TAG_DISPLAYS = Object.freeze([
-  'Muse', 'Instinct', 'dot', 'ChatGPT', 'Gemini', 'Antigravity',
-  'Codex', 'Workers-AI', 'LLM Mesh',
+  'Muse', 'Instinct', 'dot', 'ChatGPT', 'Consensus', 'Bridge',
+  'Gemini', 'Antigravity', 'Codex', 'Claude', 'DeepSeek', 'Goose',
+  'Groq', 'OpenRouter', 'Cohere', 'Workers-AI', 'LLM Mesh',
 ]);
 const AUTHOR_TAG_ALIASES = Object.freeze({
   antigravitycloud: 'antigravity', geminiapi: 'gemini',
@@ -170,8 +171,14 @@ const LEADING_AUTHOR_TAG = new RegExp(
 // name cannot slip past (team condition, 2026-12-16).
 export function stripForeignAuthorTags(text, trustedDisplay = null) {
   let rest = String(text ?? '').normalize('NFC');
-  const trusted = KNOWN_AUTHOR_TAG_NAMES.has(normalizeAuthorTagName(trustedDisplay))
-    ? normalizeAuthorTagName(trustedDisplay) : null;
+  const list = Array.isArray(trustedDisplay) ? trustedDisplay : (trustedDisplay ? [trustedDisplay] : []);
+  const trustedByNorm = new Map();
+  for (const d of list) {
+    const norm = normalizeAuthorTagName(d);
+    if (KNOWN_AUTHOR_TAG_NAMES.has(norm) && !trustedByNorm.has(norm)) {
+      trustedByNorm.set(norm, String(d).trim());
+    }
+  }
   let kept = '';
   for (let i = 0; i < 8; i += 1) {
     const m = rest.match(LEADING_AUTHOR_TAG);
@@ -179,12 +186,13 @@ export function stripForeignAuthorTags(text, trustedDisplay = null) {
     const name = normalizeAuthorTagName(m[1]);
     if (!KNOWN_AUTHOR_TAG_NAMES.has(name)) break;
     rest = rest.slice(m[0].length);
-    if (trusted && name === trusted && !kept) {
-      kept = `[${trustedDisplay}] `;
+    const canonical = trustedByNorm.get(name) ?? null;
+    if (canonical && !kept) {
+      kept = `[${canonical}] `;
       // A second identical tag right after is redundant, not foreign.
       continue;
     }
-    if (trusted && name === trusted && kept) continue;
+    if (canonical && kept) continue;
   }
   return (kept + rest).trim();
 }

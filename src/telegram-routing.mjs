@@ -9,7 +9,7 @@
 // - deterministic live system-status & enablement query classification
 
 import agentsRegistry from '../registry/agents.json' with { type: 'json' };
-import { CONSENSUS_AGENTS, CONSENSUS_MODES, DUAL_CONSENSUS_GATE_ENV, consensusDisplayName, isConsensusModeEnabled } from './dual-consensus.mjs';
+import { CONSENSUS_AGENTS, CONSENSUS_MODES, DUAL_CONSENSUS_GATE_ENV, consensusDisplayName, consensusLaneParticipants, isConsensusModeEnabled } from './dual-consensus.mjs';
 import { ECOSYSTEM_LANES } from './ecosystem-lanes.mjs';
 import { STAGED_ENABLEMENT_ORDER, TELEGRAM_AGENTS, commandSuffixAllowed, isTelegramAgentEnabled } from './telegram-agents.mjs';
 
@@ -171,7 +171,7 @@ export function enforceNoSubstitution({ target, provider, fallback = null, sourc
     if (normProvider === 'auto' || normProvider === 'llm-mesh') {
       return { ok: false, reason: 'router_must_disclose_actual_provider', expected: 'concrete_provider', actual: normProvider };
     }
-    if (NO_SUBSTITUTE_AGENT_TARGETS.includes(normProvider)) {
+    if (NO_SUBSTITUTE_AGENT_TARGETS.includes(normProvider) || consensusLaneParticipants(normProvider)) {
       return { ok: false, reason: 'router_cannot_impersonate_named_agent', expected: 'concrete_provider', actual: normProvider };
     }
     return { ok: true, disclosed_provider: provider, target: normTarget };
@@ -199,6 +199,9 @@ export function enforceNoSubstitution({ target, provider, fallback = null, sourc
   }
 
   if (source === 'telegram' && !TELEGRAM_ROUTING_TABLE[normTarget]) {
+    if (consensusLaneParticipants(normTarget) && (normTarget === 'consensus' ? consensusLaneParticipants(normProvider) : normProvider === normTarget)) {
+      return { ok: true, disclosed_provider: provider, target: normTarget };
+    }
     return { ok: false, reason: 'unknown_target', expected: normTarget, actual: normProvider };
   }
 

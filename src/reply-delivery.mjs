@@ -2,6 +2,7 @@ import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveTex
 import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
 import { enforceNoSubstitution } from './telegram-routing.mjs';
+import { consensusAllowedAuthorTags, consensusLaneParticipants } from './dual-consensus.mjs';
 export { formatTelegramChunks, markdownToTelegramHtml, renderTelegramReply, stripInternalTelegramTags } from './telegram-renderer.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
@@ -421,25 +422,34 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     const threadId = threadPart || null;
     if (!chatId || !/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
     try {
+      const consensusLane = consensusLaneParticipants(trustedAuthorAgent) ? trustedAuthorAgent
+        : (!trustedAuthorAgent && consensusLaneParticipants(provider)) ? provider : null;
+      const consensusTags = consensusLane ? consensusAllowedAuthorTags(consensusLaneParticipants(provider) ? provider : consensusLane) : null;
       if (ok && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
         // Caption is provider text: strip internal tags/reasoning and
         // lead with the trusted author tag (never body.author).
-        const authorName = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
+        const authorName = consensusTags ?? TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
         const cleanCaption = stripForeignAuthorTags(stripInternalTelegramTags(body.media_reply.caption ?? resultSummary ?? ''), authorName);
-        const caption = (authorName && !new RegExp(`^\\[${authorName}\\]`, 'i').test(cleanCaption)
-          ? `[${authorName}] ${cleanCaption}` : cleanCaption).slice(0, 900);
+        const hasLead = Array.isArray(authorName)
+          ? authorName.some(t => new RegExp(`^\\[${t}\\]`, 'i').test(cleanCaption))
+          : (authorName && new RegExp(`^\\[${authorName}\\]`, 'i').test(cleanCaption));
+        const leadTag = Array.isArray(authorName) ? 'Consensus' : authorName;
+        const caption = (leadTag && !hasLead ? `[${leadTag}] ${cleanCaption}` : cleanCaption).slice(0, 900);
         const mediaResult = await sendTelegramMedia(env, chatId, body.media_reply, threadId, messageId, caption);
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
-      const authorDisplay = TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null); // P0: body.author never trusted
-      const strippedSummary = sanitizeTelegramText(safeSummary, { authorDisplay });
+      const authorDisplay = consensusLane ? 'Consensus' : (TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null)); // P0: body.author never trusted
+      const strippedSummary = sanitizeTelegramText(safeSummary, { authorDisplay, trustedAuthors: consensusTags });
+      const hasPlainLead = consensusTags
+        ? consensusTags.some(t => strippedSummary === `[${t}]` || strippedSummary.startsWith(`[${t}] `) || strippedSummary.startsWith(`[${t}]\n`))
+        : (authorDisplay && strippedSummary.startsWith(`[${authorDisplay}]`));
       const chunks = explicitParseMode && explicitParseMode !== 'HTML'
-        ? splitTelegramReply(authorDisplay && !strippedSummary.startsWith(`[${authorDisplay}]`)
+        ? splitTelegramReply(authorDisplay && !hasPlainLead
           ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
-        : renderTelegramReply(safeSummary, { author: authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
+        : renderTelegramReply(safeSummary, { author: consensusLane ? 'Consensus' : authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
       const total_chunks = chunks.length;
       const sent_message_ids = [];
       let chunks_sent = 0;
