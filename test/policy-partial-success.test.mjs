@@ -131,7 +131,7 @@ test('policy C marker rotation, stamp, exact ratchets', async () => {
   assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, '<status>mixedresults</status>');
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
   const worker = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(worker, /CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps'/);
+  assert.match(worker, /TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers'/);
   const caps = [['../src/output-classifier.mjs', 902, 138521],
     ['../src/classifier-tables.mjs', 57, 21205],
     ['../src/worker.mjs', 3841, 261784],
