@@ -16,7 +16,7 @@ import {
 } from './lib/self-heal-controller.mjs';
 import { lintSkillsDirectory } from './bridge-doctor.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
-import { readDaemonSecret } from './lib/vault-secret.mjs';
+import { readDaemonSecret, readVaultSecret } from './lib/vault-secret.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WINDOWS_ROOT = 'E:\\AI-Workspace';
@@ -80,13 +80,42 @@ async function getDaemonTaskState() {
   return state || 'UNKNOWN';
 }
 
-async function probeBridgeDaemonStatus() {
-  if (process.platform !== 'win32') return { ok: true, skipped: true };
+const SELF_HEAL_MCP_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_MASTER_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
+
+export function resolveBridgeMcpSecret({
+  env = process.env,
+  platform = process.platform,
+  readVaultSecretImpl = readVaultSecret,
+  readDaemonSecretImpl = readDaemonSecret,
+} = {}) {
+  for (const name of SELF_HEAL_MCP_TOKEN_NAMES) {
+    const configured = env?.[name];
+    if (typeof configured === 'string' && configured.trim()) return configured.trim();
+  }
+  if (env?.BRIDGE_AUTO_DPAPI !== '0') {
+    for (const name of SELF_HEAL_MCP_TOKEN_NAMES) {
+      try {
+        const val = readVaultSecretImpl(name, { env, platform });
+        if (typeof val === 'string' && val.trim()) return val.trim();
+      } catch {}
+    }
+  }
+  return readDaemonSecretImpl({ env, platform });
+}
+
+export async function probeBridgeDaemonStatus({
+  platform = process.platform,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  readVaultSecretImpl = readVaultSecret,
+  readDaemonSecretImpl = readDaemonSecret,
+} = {}) {
+  if (platform !== 'win32') return { ok: true, skipped: true };
   let secret;
-  try { secret = readDaemonSecret(); } // N133 daemon surface (/mcp)
+  try { secret = resolveBridgeMcpSecret({ env, platform, readVaultSecretImpl, readDaemonSecretImpl }); } // N133 + Phase 3 scoped MCP/master/daemon surface
   catch { return { ok: false, reason: 'dpapi_secret_unavailable' }; }
   try {
-    const response = await fetch('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {
+    const response = await fetchImpl('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {
       ...buildBridgeStatusRequest(secret),
       signal: AbortSignal.timeout(8000),
     });

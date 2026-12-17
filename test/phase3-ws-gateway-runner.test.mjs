@@ -25,6 +25,7 @@ const { handleIngress } = await import('../src/ingress.mjs');
 const { BridgeState } = await import('../src/worker.mjs');
 const { executeGatewayTool, readBridgeSecret } = await import('../scripts/mcp-dynamic-gateway.mjs');
 const { validateRunnerEnvironment, resolveRunnerCallbackSecret } = await import('../deploy/cloud-runner-contract.mjs');
+const { resolveBridgeMcpSecret, probeBridgeDaemonStatus } = await import('../scripts/self-heal.mjs');
 
 function createWorkerState(env) {
   const db = new DatabaseSync(':memory:');
@@ -217,4 +218,60 @@ test('cloud-runner-contract and workflow prefer BRIDGE_JOB_CALLBACK_TOKEN with f
   assert.match(workflow, /BRIDGE_JOB_CALLBACK_TOKEN:\s*\$\{\{\s*secrets\.BRIDGE_JOB_CALLBACK_TOKEN\s*\}\}/);
   assert.match(workflow, /CLOUD_CALLBACK_SECRET:\s*\$\{\{\s*secrets\.CLOUD_CALLBACK_SECRET\s*\}\}/);
   assert.match(workflow, /resolveRunnerCallbackSecret/);
+});
+
+test('self-heal resolves scoped MCP/master/daemon tokens before BRIDGE_DAEMON_SECRET', async () => {
+  assert.equal(resolveBridgeMcpSecret({
+    env: { BRIDGE_INTERNAL_MCP_TOKEN: 'mcp-tok', BRIDGE_MASTER_TOKEN: 'master-tok', BRIDGE_DAEMON_TOKEN: 'daemon-tok', BRIDGE_AUTO_DPAPI: '0' },
+    platform: 'linux',
+    readDaemonSecretImpl: () => { throw new Error('must not fall back when env scoped token set'); },
+  }), 'mcp-tok');
+
+  assert.equal(resolveBridgeMcpSecret({
+    env: { BRIDGE_MASTER_TOKEN: 'master-tok', BRIDGE_DAEMON_TOKEN: 'daemon-tok', BRIDGE_AUTO_DPAPI: '0' },
+    platform: 'linux',
+  }), 'master-tok');
+
+  assert.equal(resolveBridgeMcpSecret({
+    env: { BRIDGE_DAEMON_TOKEN: 'daemon-tok', BRIDGE_AUTO_DPAPI: '0' },
+    platform: 'linux',
+  }), 'daemon-tok');
+
+  const vaultOrder = [];
+  assert.equal(resolveBridgeMcpSecret({
+    env: {},
+    platform: 'win32',
+    readVaultSecretImpl: (name) => {
+      vaultOrder.push(name);
+      if (name === 'BRIDGE_MASTER_TOKEN') return 'dpapi-master-tok';
+      throw new Error('missing');
+    },
+    readDaemonSecretImpl: () => { throw new Error('must not fall back when DPAPI scoped token resolved'); },
+  }), 'dpapi-master-tok');
+  assert.deepEqual(vaultOrder, ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_MASTER_TOKEN']);
+
+  assert.equal(resolveBridgeMcpSecret({
+    env: { BRIDGE_AUTO_DPAPI: '0' },
+    platform: 'linux',
+    readDaemonSecretImpl: () => 'legacy-daemon-secret',
+  }), 'legacy-daemon-secret');
+
+  let seenAuth = '';
+  const probe = await probeBridgeDaemonStatus({
+    platform: 'win32',
+    env: {},
+    readVaultSecretImpl: (name) => {
+      if (name === 'BRIDGE_INTERNAL_MCP_TOKEN') return 'dpapi-mcp-tok';
+      throw new Error('missing');
+    },
+    readDaemonSecretImpl: () => { throw new Error('BRIDGE_DAEMON_SECRET unavailable'); },
+    fetchImpl: async (_url, init) => {
+      seenAuth = init.headers.authorization;
+      return Response.json({
+        result: { content: [{ type: 'text', text: JSON.stringify({ control_mode: 'RUNNING', daemons_connected: 1 }) }] },
+      });
+    },
+  });
+  assert.equal(seenAuth, 'Bearer dpapi-mcp-tok');
+  assert.deepEqual(probe, { ok: true, status: { daemons_connected: 1, control_mode: 'RUNNING' } });
 });
