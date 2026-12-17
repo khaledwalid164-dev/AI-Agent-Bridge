@@ -202,3 +202,17 @@ test('handler: media caption greeting is not fast-pathed (media rules unchanged)
   assert.equal(dispatched.length, 1, 'media message escalates to normal media dispatch');
   assert.equal(audits.filter(a => a.event === 'telegram_fast_path').length, 0);
 });
+
+test('handler: Arabic status variants (ما حاله النظام / حالة النظام / النظام شغال) hit Tier-0 /status with zero LLM dispatch', async () => {
+  const variants = ['ما حاله النظام', 'ما حالة النظام', 'حاله النظام', 'حالة النظام', 'النظام شغال', 'النظام شغال؟', 'هل النظام شغال؟'];
+  for (let i = 0; i < variants.length; i++) {
+    const text = variants[i];
+    assert.deepEqual(classifyTelegramFastPath(text), { intent: 'status' }, text);
+    const { state, dispatched, audits } = stub();
+    const sent = await send(state, { MUSE_ENABLED: '1' }, ownerMsg(text), 600 + i);
+    assert.equal(dispatched.length, 0, `${text} must not dispatch to LLM`);
+    assert.equal(sent.length, 1, `${text} must send deterministic status reply`);
+    assert.match(sent[0], /Muse|حالة|bridge/i, text);
+    assert.equal(audits.filter(a => a.event === 'telegram_fast_path' && a.opts.status === 'handled' && a.opts.extra?.intent === 'status').length, 1, text);
+  }
+});

@@ -23,7 +23,8 @@ registerHooks({
 
 const { handleIngress } = await import('../src/ingress.mjs');
 const { BridgeState } = await import('../src/worker.mjs');
-const { VALID_TARGET_AGENTS, executeOnCloud } = await import('../src/cloud-executor.mjs');
+const { VALID_TARGET_AGENTS, buildEnrichedCloudMessages, executeOnCloud } = await import('../src/cloud-executor.mjs');
+const { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION } = await import('../src/telegram-identity.mjs');
 const { ECOSYSTEM_LANES } = await import('../src/ecosystem-lanes.mjs');
 const { deliverReplyTarget } = await import('../src/reply-delivery.mjs');
 const { stripInternalTelegramTags } = await import('../src/telegram-format.mjs');
@@ -214,6 +215,12 @@ test('TD-03 & TD-04 & TD-06: deterministic live status and enablement routing in
   assert.deepEqual(classifyDeterministicRoutingIntent('How do I enable muse?'), { kind: 'enable_status' });
   assert.deepEqual(classifyDeterministicRoutingIntent('Does /quad enable agents?'), { kind: 'enable_status' });
   assert.deepEqual(classifyDeterministicRoutingIntent('إيه حالة النظام دلوقتي؟'), { kind: 'status' });
+  assert.deepEqual(classifyDeterministicRoutingIntent('ما حاله النظام'), { kind: 'status' });
+  assert.deepEqual(classifyDeterministicRoutingIntent('ما حالة النظام؟'), { kind: 'status' });
+  assert.deepEqual(classifyDeterministicRoutingIntent('حاله النظام'), { kind: 'status' });
+  assert.deepEqual(classifyDeterministicRoutingIntent('حالة النظام'), { kind: 'status' });
+  assert.deepEqual(classifyDeterministicRoutingIntent('النظام شغال'), { kind: 'status' });
+  assert.deepEqual(classifyDeterministicRoutingIntent('هل النظام شغال؟'), { kind: 'status' });
   // False-positive controls must escalate (return null)
   assert.equal(classifyDeterministicRoutingIntent('Why did job tg-123 fail on status check?'), null);
   assert.equal(classifyDeterministicRoutingIntent('Write a Python script to check system status'), null);
@@ -930,4 +937,33 @@ test('PR195-P2: sweepExpiredExternalHandoffs uses parameterized SQL and guarded 
   const sweepSrc = readFileSync(new URL('../src/consensus-sweep.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(sweepSrc, /TELEGRAM_AGENTS\[agent\]\.displayName/);
   assert.doesNotMatch(sweepSrc, /\$\{handoffSql\}/);
+});
+
+test('Telegram ordinary chat prompt guardrails: forbid /enable status claims and media offers when no media is attached', async () => {
+  const messages = await buildEnrichedCloudMessages({
+    task: 'كيف حالك',
+    source: 'telegram',
+    reply_target: 'telegram:12345:1',
+    media: { type: 'text' },
+  }, { env: {} });
+  const sys = messages.find(m => m.role === 'system')?.content ?? '';
+  assert.match(sys, /Never claim you can enable, disable, or toggle agents or \/enable status/i);
+  assert.match(sys, /\/muse, \/instinct, \/dot, or \/quad enablement/i);
+  assert.match(sys, /No media is attached to this message: do NOT ask for, offer to analyze, or reference photos, videos, or files/i);
+  assert.doesNotMatch(sys, /19\.5MiB/);
+
+  assert.match(TELEGRAM_TEXT_CHANNEL_INSTRUCTION, /Never claim you can enable, disable, or toggle agents or \/enable status/i);
+  assert.match(TELEGRAM_TEXT_CHANNEL_INSTRUCTION, /No media is attached to this message/i);
+  assert.doesNotMatch(TELEGRAM_TEXT_CHANNEL_INSTRUCTION, /19\.5MB/);
+  assert.match(TELEGRAM_CHANNEL_INSTRUCTION, /Never claim you can enable, disable, or toggle agents or \/enable status/i);
+
+  const mediaMessages = await buildEnrichedCloudMessages({
+    task: 'حلل الصورة',
+    source: 'telegram',
+    reply_target: 'telegram:12345:2',
+    media: { type: 'photo' },
+  }, { env: {} });
+  const mediaSys = mediaMessages.find(m => m.role === 'system')?.content ?? '';
+  assert.match(mediaSys, /19\.5MiB/);
+  assert.match(mediaSys, /Never claim you can enable, disable, or toggle agents or \/enable status/i);
 });
