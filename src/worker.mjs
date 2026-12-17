@@ -576,6 +576,13 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
       this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
     }
+    const tr = this.ctx.storage.sql.exec(
+      "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
+    ).toArray();
+    const triggerSql = tr.find(r => r.name === 'trg_no_false_success_update')?.sql || '';
+    if (!triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) {
+      for (const stmt of FALSE_SUCCESS_TRIGGER_STATEMENTS) this.ctx.storage.sql.exec(stmt);
+    }
     // EXPLAIN audit (ExecB): claimNextJob's OR-status select was a
     // full jobs SCAN + temp B-tree on every daemon poll. The wider
     // (status, updated_at, idempotency_key) index serves claim order
@@ -611,17 +618,6 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (!profileCols.some(c => c.name === 'digest_next_attempt_at')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_next_attempt_at INTEGER');
     if (!profileCols.some(c => c.name === 'digest_failures')) this.ctx.storage.sql.exec('ALTER TABLE client_profiles ADD COLUMN digest_failures INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS client_profiles_digest ON client_profiles (digest_enabled, last_digest_at, digest_next_attempt_at)');
-    // Track-C round2 quota: recreating the trigger on every DO
-    // construction is a rows-written cost per cold start. Recreate
-    // only when the stored definition lacks the round2 marker
-    // pattern (first construction after deploy, or fresh DB).
-    const tr = this.ctx.storage.sql.exec(
-      "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'",
-    ).toArray();
-    const triggerSql = tr.find(r => r.name === 'trg_no_false_success_update')?.sql || '';
-    if (!triggerSql.includes(FALSE_SUCCESS_TRIGGER_MARKER) || tr.length !== FALSE_SUCCESS_TRIGGER_COUNT) {
-      for (const stmt of FALSE_SUCCESS_TRIGGER_STATEMENTS) this.ctx.storage.sql.exec(stmt);
-    }
     this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'ctor_schema_stamp', CTOR_SCHEMA_STAMP);
     } // end ctor DDL stamp gate
     // Runtime reconciles stay outside the stamp gate (cheap, idempotent):
