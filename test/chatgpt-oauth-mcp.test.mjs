@@ -7,7 +7,7 @@ const origin = 'https://bridge.test';
 const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const ownerPin = 'test-owner-pin';
 
-function fixture() {
+function fixture(extraEnv = {}) {
   const clients = new Map();
   const codes = new Map();
   const tokens = new Map();
@@ -55,7 +55,7 @@ function fixture() {
     },
   };
   const refreshTokens = new Map();
-  const env = { CF_OAUTH_OWNER_PIN: ownerPin, BRIDGE_STATE: { getByName: () => state } };
+  const env = { CF_OAUTH_OWNER_PIN: ownerPin, BRIDGE_STATE: { getByName: () => state }, ...extraEnv };
   const call = (path, init = {}) => handleIngress(new Request(/^https?:\/\//.test(path) ? path : origin + path, init), env);
   const postJson = (path, body) => call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { call, postJson, tokens, refreshTokens, securityEvents };
@@ -87,7 +87,7 @@ test('OAuth resource and authorization server discovery expose RFC metadata', as
   const server = await f.call('/.well-known/oauth-authorization-server');
   assert.equal(resource.status, 200);
   assert.equal(server.status, 200);
-  assert.deepEqual(await resource.json(), { resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], scopes_supported: ['mcp:read', 'mcp:private', 'mcp:write', 'bridge:control', 'offline_access'] });
+  assert.deepEqual(await resource.json(), { resource: `${origin}/mcp`, authorization_servers: [origin], bearer_methods_supported: ['header'], scopes_supported: ['mcp:read', 'mcp:private', 'mcp:write', 'offline_access'] });
   const metadata = await server.json();
   assert.equal(metadata.issuer, origin);
   assert.equal(metadata.authorization_endpoint, `${origin}/oauth/authorize`);
@@ -98,7 +98,16 @@ test('OAuth resource and authorization server discovery expose RFC metadata', as
   assert.deepEqual(metadata.grant_types_supported, ['authorization_code', 'refresh_token']);
   assert.equal(metadata.authorization_response_iss_parameter_supported, true);
   assert.equal(metadata.client_id_metadata_document_supported, true);
-  assert.ok(metadata.scopes_supported.includes('offline_access'));
+  assert.deepEqual(metadata.scopes_supported, ['mcp:read', 'mcp:private', 'mcp:write', 'offline_access']);
+  assert.equal(metadata.scopes_supported.includes('bridge:control'), false);
+
+  const allowControl = fixture({ OAUTH_ALLOW_CONTROL_SCOPE: 'true' });
+  const controlResource = await allowControl.call('/.well-known/oauth-protected-resource');
+  const controlServer = await allowControl.call('/.well-known/oauth-authorization-server');
+  assert.equal(controlResource.status, 200);
+  assert.equal(controlServer.status, 200);
+  assert.deepEqual((await controlResource.json()).scopes_supported, ['mcp:read', 'mcp:private', 'mcp:write', 'bridge:control', 'offline_access']);
+  assert.deepEqual((await controlServer.json()).scopes_supported, ['mcp:read', 'mcp:private', 'mcp:write', 'bridge:control', 'offline_access']);
 });
 
 test('dynamic registration accepts ChatGPT redirect and rejects unsafe redirect', async () => {

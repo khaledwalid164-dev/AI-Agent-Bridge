@@ -41,6 +41,7 @@ export const GATE_CONSTANTS = Object.freeze([
   'CHATGPT_CONSENSUS_ENABLED',
 ]);
 
+
 const EXTERNAL_DISPLAY_NAMES = Object.freeze({
   copilot: 'Copilot',
   openclaw: 'OpenClaw',

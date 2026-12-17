@@ -1177,7 +1177,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       resetMediaCtx();
       await auditFastPath('handled');
       await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
-      const doStatus = fastPath.intent === 'status' && typeof doState.status === 'function' ? await Promise.resolve().then(() => doState.status()).catch(() => null) : null;
+      const doStatus = fastPath.intent === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
       await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }), message.message_thread_id);
       return;
     }
@@ -1284,7 +1284,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   if (routingIntent) {
     typingHeartbeat?.stop();
     resetMediaCtx();
-    const doStatus = routingIntent.kind === 'status' && typeof doState.status === 'function' ? await Promise.resolve().then(() => doState.status()).catch(() => null) : null;
+    const doStatus = routingIntent.kind === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
     const reply = routingIntent.kind === 'enable_status' ? resolveTelegramCommandPlane('/enable status', { env, isOwner, arabic: arabicUser }).text : buildTelegramFastPathReply('status', { env, arabic: arabicUser, doStatus });
     await sendTelegramReply(env, chatId, reply, message.message_thread_id);
     return;
@@ -1598,7 +1598,7 @@ export async function handleIngress(request, env, ctx = null) {
   // MCP/DO calls bypass ingress entirely (callBridgeState/proxyHeaders
   // carry the shared secret straight to the DO), so they are unaffected.
   const masterAuthorized = () => verifyBearerPurpose(env, 'operator', request.headers.get('authorization') || '').authorized;
-  const proxyHeaders = () => doProxyHeader(env);
+  const proxyHeaders = req => doProxyHeader(env, req);
 
   if (path === '/v1/chat/completions') {
     return handleOpenClawChatCompletions(request, env, ctx, state);
@@ -1879,7 +1879,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'GET' && path === '/ws/daemon') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
-    return state().fetch(request);
+    return state().fetch(proxyHeaders(request));
   }
   if (request.method === 'GET' && path === '/.well-known/jwks.json') {
     if (!env.A2A_JWS_PUBLIC_JWK) return Response.json({ error: 'A2A signing is not configured' }, { status: 503 });
