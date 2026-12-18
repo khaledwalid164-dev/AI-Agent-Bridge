@@ -209,7 +209,7 @@ export function buildTelegramHelpReply({ arabic = false } = {}) {
       '/muse <مهمة> · /instinct <مهمة> · /dot <مهمة> — توجيه مباشر لوكيل مسمّى (لازم يكون مفعّل، وبدون بديل)',
       '/both <سؤال> · /dual <سؤال> · /trio <سؤال> · /quad <سؤال> — أوضاع الإجماع (لازم تكون مفعّلة)',
       '/start · /interests · /preferences · /recommend · /mute <topic> · /plan <task>',
-      '/code · /research · /review · /ops <task> — توجيه مهام محدد النوع',
+      '/code · /research · /deep · /review · /ops <task> — توجيه مهام محدد النوع',
       'أي حاجة تانية بتروح للمسار العادي زي ما هي. الميديا: لحد 19.5MiB قراءة مباشرة، 19.5-100MiB بتتخزن كمرجع queued_unread، وأكبر من 100MiB بتترفض صراحة.',
     ].join('\n');
   }
@@ -225,7 +225,7 @@ export function buildTelegramHelpReply({ arabic = false } = {}) {
     '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
     '/both <question> · /dual <question> · /trio <question> · /quad <question> — consensus modes (must be enabled)',
     '/start · /interests · /preferences · /recommend · /mute <topic> · /plan <task>',
-    '/code · /research · /review · /ops <task> — typed task prefixes',
+    '/code · /research · /deep · /review · /ops <task> — typed task prefixes',
     'Anything else goes through normal dispatch unchanged. Media: up to 19.5MiB read directly, 19.5-100MiB queued as a queued_unread reference, over 100MiB refused explicitly.',
   ].join('\n');
 }

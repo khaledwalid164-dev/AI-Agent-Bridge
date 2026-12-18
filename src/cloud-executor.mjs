@@ -5,6 +5,8 @@ import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { TELEGRAM_AGENT_GUARDRAIL, buildTelegramPersonalizationHint } from './telegram-identity.mjs';
 import { enforceNoSubstitution, validateTelegramRoutingTarget } from './telegram-routing.mjs';
+import { isTelegramSuperpowerEnabled, runTelegramSuperpower, shouldUseSuperpowerMode } from './telegram-superpower.mjs';
+import { extractSafeUrls } from './telegram-web-research.mjs';
 
 const MAX_ERROR_CHARS = 2048;
 export const TELEGRAM_OFFLINE_DEADLINE_MS = 10 * 60 * 1000;
@@ -438,6 +440,25 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     throw new Error(`unsupported target_agent: ${target} (external handoff only)`);
   }
   const startedAt = Date.now();
+  const superpowerEligibleTarget = ['auto', 'llm-mesh', 'chat', 'research', 'ask', 'router'].includes(String(target).toLowerCase());
+  if (superpowerEligibleTarget && isTelegramSuperpowerEnabled(env)) {
+    const urls = extractSafeUrls(job.task);
+    if (shouldUseSuperpowerMode(job.task, { urls, isMedia: Boolean(job.media?.type && job.media.type !== 'text') })) {
+      try {
+        return await runTelegramSuperpower({
+          prompt: job.task,
+          urls,
+          env,
+          userContext: job.userContext || null,
+          personalizationHint: job.personalizationHint || null,
+          durableContext: job.durableContext || null,
+          fetchImpl,
+        });
+      } catch {
+        // Fall through to standard mesh / Gemini / Workers AI cascade.
+      }
+    }
+  }
   const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
 
   if (target === 'workers-ai' && env.AI) {
