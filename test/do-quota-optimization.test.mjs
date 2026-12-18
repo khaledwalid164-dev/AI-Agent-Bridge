@@ -23,6 +23,7 @@ registerHooks({
 
 const { BridgeState } = await import('../src/worker.mjs');
 const {
+  applyJobStatusTransition,
   compactAuditExtra,
   createDoQuotaGuard,
   handleScheduled,
@@ -35,9 +36,12 @@ function createMeteredRig() {
   const db = new DatabaseSync(':memory:');
   const pending = [];
   let alarmAt = null;
-  const counters = { rowsRead: 0, rowsWritten: 0, writesByTable: {} };
+  const counters = { rowsRead: 0, rowsWritten: 0, writesByTable: {}, jobStatusScans: 0, auditCountScans: 0, sqlLog: [] };
   const exec = (query, ...params) => {
     const sql = String(query).trim();
+    counters.sqlLog.push(sql);
+    if (/SELECT\s+status\s*,\s*COUNT\(\*\)\s+AS\s+count\s+FROM\s+jobs\s+GROUP\s+BY\s+status/i.test(sql)) counters.jobStatusScans += 1;
+    if (/SELECT\s+COUNT\(\*\)\s+AS\s+(?:c|total)\s+FROM\s+audit_events\b/i.test(sql) && !/WHERE/i.test(sql)) counters.auditCountScans += 1;
     if (sql.includes(';') && sql.split(';').filter(Boolean).length > 1 && params.length === 0) {
       db.exec(sql);
       return { rowsWritten: 0, toArray: () => [] };
@@ -72,7 +76,7 @@ function createMeteredRig() {
   const state = new BridgeState(ctx, {});
   return {
     db, state, pending, counters,
-    reset() { counters.rowsRead = 0; counters.rowsWritten = 0; counters.writesByTable = {}; },
+    reset() { counters.rowsRead = 0; counters.rowsWritten = 0; counters.writesByTable = {}; counters.jobStatusScans = 0; counters.auditCountScans = 0; counters.sqlLog.length = 0; },
     drain: () => Promise.allSettled(pending.splice(0)),
   };
 }
@@ -203,4 +207,80 @@ test('quota guard: audit metadata compaction, noisy telemetry coalescing, schedu
   });
   assert.equal(localRes.target, 'local-daemon');
   assert.equal(guard.snapshot().offloaded_batches, 4);
+});
+
+test('status() rowsRead cache: 0 jobs/audit_events re-scans across job inserts, transitions, audit appends, and idle prune', async () => {
+  const rig = createMeteredRig();
+  try {
+    await rig.drain();
+    rig.state.setControlMode('RUNNING');
+    rig.reset();
+
+    // Cold status() seeds _jobsStatusCounts (1 scan) and _auditRowCount (1 scan)
+    const cold = rig.state.status();
+    assert.equal(cold.jobs.queued ?? 0, 0);
+    assert.equal(cold.audit_window.retained, 0);
+    assert.equal(rig.counters.jobStatusScans, 1);
+    assert.equal(rig.counters.auditCountScans, 1);
+    rig.reset();
+
+    // Pure warm status() poll issues 0 SQL queries and increments rows_read_cache_hits
+    const warm = rig.state.status();
+    assert.equal(rig.counters.sqlLog.length, 0, `expected 0 SQL on warm status(), got: ${rig.counters.sqlLog.join(' | ')}`);
+    assert.equal(rig.counters.rowsRead, 0);
+    assert.ok(warm.quota_guard.rows_read_cache_hits >= 3);
+
+    // Seed 15 jobs while cache is already warm — zero re-scans!
+    for (let i = 0; i < 15; i += 1) {
+      await rig.state.dispatchEvent(`warm-${i}`, 'webhook', { task: `t-${i}` }, { mode: 'router' });
+    }
+
+    // Mutate jobs & audits: insert, claim, heartbeat, complete, fail, cloud claim, purge, idle prune
+    await rig.state.dispatchEvent('job-a', 'webhook', { task: 'a' }, { mode: 'router' });
+    rig.state.enqueue('job-b', { task: 'b' }, { mode: 'router' });
+    const c1 = rig.state.claimNextJob();
+    assert.ok(c1);
+    rig.state.heartbeatJob(c1.idempotency_key, { lease_token: c1.lease_token, lease_generation: c1.lease_generation });
+    rig.state.completeJob(c1.idempotency_key, { ok: true, output: 'done', provider: 'codex', lease_token: c1.lease_token, lease_generation: c1.lease_generation });
+    const c2 = rig.state.claimNextJob();
+    assert.ok(c2);
+    rig.state.failJob(c2.idempotency_key, 'transient timeout', null, false, { lease_token: c2.lease_token, lease_generation: c2.lease_generation });
+    const c3 = rig.state.claimJobForCloud('job-b', 'cloudflare-edge');
+    assert.ok(c3);
+    rig.state.completeJob('job-b', { ok: false, terminal: true, error: 'invalid', provider: 'cloudflare-edge', lease_token: c3.lease_token, lease_generation: c3.lease_generation });
+    rig.state.recordHopTelemetry(null, 'custom_audit', { source: 'test' });
+    rig.state.pruneExpired(Date.now());
+    rig.state.purgeJobs({ statuses: ['succeeded'] }, 'test-admin');
+
+    rig.reset();
+    const afterOps = rig.state.status();
+    assert.equal(rig.counters.jobStatusScans, 0, 'job inserts/transitions/purges must update _jobsStatusCounts in place without re-scanning jobs');
+    assert.equal(rig.counters.auditCountScans, 0, 'audit inserts/prunes must update _auditRowCount in place without re-scanning audit_events');
+    assert.equal(afterOps.jobs.queued, 14);
+    assert.equal(afterOps.jobs.retry_wait, 1);
+    assert.equal(afterOps.jobs.dead_letter, 1);
+    assert.equal(afterOps.jobs.succeeded ?? 0, 0);
+    assert.equal(afterOps.dead_letter, 1);
+    assert.ok(afterOps.audit_window.retained > 15);
+    // Cross-check exact DB truth matches in-memory cached counts
+    const dbCounts = Object.fromEntries(rig.db.prepare('SELECT status, COUNT(*) AS c FROM jobs GROUP BY status').all().map(r => [r.status, r.c]));
+    assert.deepEqual(afterOps.jobs, dbCounts);
+    assert.equal(afterOps.audit_window.retained, rig.db.prepare('SELECT COUNT(*) AS c FROM audit_events').get().c);
+
+    // Unknown transition marks dirty so next status() cleanly re-seeds, and rollback restores cache
+    assert.throws(() => rig.state.tx(() => {
+      rig.state.trackJobStatusTransition(null, 'queued');
+      throw new Error('force rollback');
+    }), /force rollback/);
+    assert.equal(rig.state.status().jobs.queued, 14, 'tx rollback restores _jobsStatusCounts');
+
+    applyJobStatusTransition(rig.state._jobsStatusCounts, undefined, 'running');
+    assert.equal(rig.state._jobsStatusCounts.dirty, true);
+    rig.reset();
+    rig.state.status();
+    assert.equal(rig.counters.jobStatusScans, 1, 'dirty cache triggers one clean re-seed');
+  } finally {
+    await rig.drain();
+    rig.db.close();
+  }
 });

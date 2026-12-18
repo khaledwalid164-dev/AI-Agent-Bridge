@@ -14,6 +14,67 @@ export const DEFAULT_USER_STATS_COALESCE_MS = 5 * 60_000;
 export const DEFAULT_CROSS_CHANNEL_DEDUP_MS = 10 * 60_000;
 export const DEFAULT_CAPPED_INTEREST_WINDOW_MS = 6 * 3600_000;
 export const DEFAULT_TELEMETRY_COALESCE_MS = 60_000;
+export const DEFAULT_JOBS_STATUS_TTL_MS = 60_000;
+export const DEFAULT_STATUS_DETAIL_TTL_MS = 15_000;
+
+export function seedJobsStatusCounts(rows, now = Date.now()) {
+  const data = {};
+  for (const row of rows ?? []) {
+    if (row?.status) data[row.status] = Number(row.count) || 0;
+  }
+  return { data, seededAt: now, at: now, dirty: false };
+}
+
+export function applyJobStatusTransition(cache, oldStatus, newStatus) {
+  if (!cache || cache.dirty) return cache;
+  if (oldStatus === undefined || oldStatus === 'unknown' || (oldStatus !== null && typeof oldStatus !== 'string') || (newStatus !== null && typeof newStatus !== 'string')) {
+    cache.dirty = true;
+    return cache;
+  }
+  if (oldStatus === newStatus) return cache;
+  if (typeof oldStatus === 'string') {
+    const prev = Number(cache.data?.[oldStatus] ?? 0);
+    if (prev < 1) { cache.dirty = true; return cache; }
+    if (prev === 1) delete cache.data[oldStatus];
+    else cache.data[oldStatus] = prev - 1;
+  }
+  if (typeof newStatus === 'string') {
+    cache.data[newStatus] = Number(cache.data?.[newStatus] ?? 0) + 1;
+  }
+  return cache;
+}
+
+export function resolveStatusCaches(state, now = Date.now()) {
+  const guard = state._quotaGuard;
+  const sql = state.ctx.storage.sql;
+  let jobsCache = state._jobsStatusCounts;
+  if (!jobsCache || jobsCache.dirty || (now - (jobsCache.at ?? jobsCache.seededAt ?? 0)) >= DEFAULT_JOBS_STATUS_TTL_MS) {
+    const rows = sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+    jobsCache = seedJobsStatusCounts(rows, now);
+    state._jobsStatusCounts = jobsCache;
+  } else {
+    guard?.recordRowsReadCacheHit?.();
+  }
+  let detailCache = state._statusDetailCache;
+  if (!detailCache || (now - detailCache.at) >= DEFAULT_STATUS_DETAIL_TTL_MS) {
+    const email = sql.exec('SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider', now - 86400000).toArray();
+    const audits = sql.exec('SELECT seq, event_type, source, detail, recorded_at, prev_hash, entry_hash FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
+    const auditTotalEver = Math.max(state._auditTotalEver ?? 0, sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? 0) || null;
+    detailCache = { at: now, email, audits, auditTotalEver };
+    state._statusDetailCache = detailCache;
+  } else {
+    guard?.recordRowsReadCacheHit?.();
+  }
+  if (state._auditRowCount == null) {
+    state._auditRowCount = sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+  } else {
+    guard?.recordRowsReadCacheHit?.();
+  }
+  const jobCounts = { ...jobsCache.data };
+  const auditTotalRetained = state._auditRowCount;
+  const auditTotalEver = detailCache.auditTotalEver ?? auditTotalRetained;
+  return { jobCounts, email: detailCache.email, audits: detailCache.audits, auditTotalRetained, auditTotalEver };
+}
 
 const COALESCEABLE_TELEMETRY_EVENTS = new Set([
   'alarm_handler_error',
@@ -91,6 +152,7 @@ export function createDoQuotaGuard({
     compacted_audit_fields: 0,
     offloaded_batches: 0,
     estimated_rows_written_saved: 0,
+    rows_read_cache_hits: 0,
   };
 
   function shouldCoalesceUserStats({
@@ -194,6 +256,10 @@ export function createDoQuotaGuard({
     stats.offloaded_batches += 1;
   }
 
+  function recordRowsReadCacheHit(count = 1) {
+    stats.rows_read_cache_hits += Number(count) || 1;
+  }
+
   function snapshot() {
     return {
       ...stats,
@@ -216,6 +282,7 @@ export function createDoQuotaGuard({
     shouldCoalesceTelemetry,
     pruneAuditExtra,
     recordOffloadBatch,
+    recordRowsReadCacheHit,
     snapshot,
   };
 }
@@ -331,9 +398,9 @@ export function executePruneExpired(sql, {
   sql.exec("DELETE FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ?", now - albumDeadLetterRetentionMs);
   sql.exec("DELETE FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ?", now - inboxDeadLetterRetentionMs);
   const slack = sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
-  invalidateJobsStatusCounts();
   const emailLogs = sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
   const jobs = sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
+  if (jobs > 0) invalidateJobsStatusCounts();
   sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
   const auditFloor = sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', maxAuditRows - 1).toArray()[0]?.seq;
   if (auditFloor != null) checkpointAuditPrune(sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC', auditFloor).toArray(), now);
