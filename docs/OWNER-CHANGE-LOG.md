@@ -1,0 +1,232 @@
+# Owner Change Log (Khaled) — PRs #121..#204
+
+**Compiled:** 2026-12-18 (UTC) | **Repo base:** `origin/main` `584a0eb` (`PR #203` + `PR #204` merged) | **Live Worker:** `5203060d-57a6-4d19-858b-d4db11596c46` (`2026-12-17T22:28:37.70778Z`, pre-`#203`/`#204`)
+
+> **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
+
+---
+
+## 1. Production Worker Version & Deployment Timeline
+
+Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164.workers.dev`):
+
+`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d`
+
+| Version ID | Timestamp (UTC) | Deployment ID | Code SHA | Trigger / Notes |
+|---|---|---|---|---|
+| `49095077-704a-4e60-8e25-b386f163c9ae` | 2026-12-12 ~16:25Z (~18:25 EET) | — | `014b835` | Frozen deploy pin `014b835` (`docs/khaled-actions.md`). DO `rowsRead` quota reset 2026-12-13 02:00 EET. |
+| `b19f3ac4-324d-4fd2-9eea-bc4430afe30f` (`v490`) | 2026-12-17T08:14:27.568632Z | `60a06546-590f-4e56-8157-9b2ee909af08` | `a4add1b` | PR `#191` code deploy (`triggered_by=deployment`, `34` secrets). Fixed SQLite expression-depth limits & DO prototype wrapping. |
+| `1c7ec711`..`2c6617c1` (`v491`..`v497`) | 2026-12-17T11:09:06Z..11:09:34Z | `717e3bae`..`61235a22` | `a4add1b` | Phase 3 `rotate-scoped-tokens.ps1` `wrangler secret put` sequence (`BRIDGE_DAEMON_TOKEN`, `BRIDGE_JOB_CALLBACK_TOKEN`, `BRIDGE_INTERNAL_MCP_TOKEN`, `BRIDGE_INTERNAL_DO_TOKEN`, `CLOUD_CALLBACK_SECRET`, `BRIDGE_MESH_RELAY_TOKEN`, `OPENCLAW_API_TOKEN`; `34 -> 41` secrets). |
+| `d7b876d6-2c93-4998-a737-41d37c26b05e` (`v498`) | 2026-12-17T11:09:38.616776Z | `300c6ac6-a3c9-4b04-8c88-d13e7570caa0` | `a4add1b` | `wrangler secret put BRIDGE_MASTER_TOKEN` (`41 -> 41`, rotated so `BRIDGE_MASTER_TOKEN != CF_WEBHOOK_SHARED_SECRET`). |
+| `7a76967e-06bb-482c-8e2b-4ead9b003938` (`v499`) | 2026-12-17T11:11:25.130551Z | `8fb047b4-ddbc-4a37-bb08-301de49b58d0` | `a4add1b` | `wrangler secret put SCOPED_TOKENS_STRICT` (`41 -> 42`). Enforced `8/8` distinct tokens strict fail-closed. |
+| `b81a80be-f938-4dd6-a4f2-88df55a6e995` | 2026-12-17T12:55:27Z..12:55:54Z | `3f8b78d1-c29a-4df1-b139-5e1bf64865ca` | `fb8de77` | Phase 9 deploy (`PR #196`, `#197`, `#194`, `#195`, `#198` on `main`). All feature gates OFF; `SCOPED_TOKENS_STRICT=1`; `daemons_connected=1`; **60m soak PASS** (`+4,009` `rowsWritten`, `66.78/min`, `0` new `scriptThrewException` — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]). |
+| `0f326bc7-77b0-4164-b64d-fcef4c63101a` | 2026-12-17T19:26:54Z..19:27:55Z | `2be451a8-2dd1-45b4-9904-b5e2d7729e04` | `0000e33` | PR `#199` deploy (`fix/telegram-ar-status-and-chat-guard`), gates OFF, `daemons_connected=1`. |
+| `33eb767d-d4ac-473d-8463-3edb2a72435a` | 2026-12-17T19:31Z | `a8a6c6de-2b43-4224-ad10-79c2bacfb66c` | `0000e33` | Stage 1 gate flip: `MUSE_ENABLED=1` via stdin (executor/self-reported; other agent/consensus gates OFF). **60m soak PASS** (`rowsWritten` `81,385 -> 85,781`, `+4,396`, `68.96/min`, `0` new `scriptThrewException`, `daemons_connected=1` — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]). |
+| `5203060d-57a6-4d19-858b-d4db11596c46` | 2026-12-17T22:28:37.70778Z | — (read back via `/status`) | `f0f796f` (post-`#200` merge `22:25:03Z`) | Observed live on `GET /status` (`ok: true`, `budget: "$0"`). Carries PR `#200` Telegram vision models, thumbnail fallback, `media_unreadable` telemetry, and `*-connector` handoff isolation. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on PR `#203`). |
+
+---
+
+## 2. Gate States & Standing Owner Decisions
+
+| Gate / Policy | State as of 2026-12-18 | Source / Notes |
+|---|---|---|
+| `SCOPED_TOKENS_STRICT` | **ON (`1`)** | Enabled in `7a76967e` (`v499`). `8/8` distinct purpose tokens configured, `clashes=0`, legacy `CF_WEBHOOK_SHARED_SECRET` fallback off everywhere. |
+| `MUSE_ENABLED` | **ON (`1`, executor/self-reported)** | Enabled in `33eb767d` (2026-12-17T19:31Z) per executor report after PR `#199` + 60m soak (**UNVERIFIED** independently by Instinct [no CF analytics token]); Telegram `/muse` & downstream agent handoffs remain **LIVE-UNPROVEN** pending live canary. |
+| `INSTINCT_ENABLED`, `DOT_ENABLED`, `CHATGPT_ENABLED` | **OFF (unset)** | Staged rollout held pending per-leg verification & Instinct read-only boundary tests. |
+| `DUAL_CONSENSUS_ENABLED`, `DOT_CONSENSUS_ENABLED`, `CHATGPT_CONSENSUS_ENABLED` | **OFF (unset)** | Default-off; exact-`1` required alongside each participant's enable gate. |
+| `PUBLIC_REACH_ENABLED`, `REQUIRE_STRUCTURED_VERDICT` | **OFF (unset)** | Default-off; `bridge_public_reach` and verdict-only enforcement gated off. |
+| `MEDIA_GEN_ENABLED`, `IMAGE_GEN_ENABLED`, `TELEGRAM_MEDIA_GEN`, `GEMINI_FILES_API_ENABLED` | **OFF (unset on Worker)** | Merged on `main` via `PR #203` (`6521d8d`); `CODE-ONLY` until next deploy + gate flip. |
+| `TELEGRAM_DURABLE_INBOX`, `TELEGRAM_ALBUM_AGGREGATION`, `TELEGRAM_ALBUM_DO_BUFFER`, `TELEGRAM_ALBUM_ALL_MEDIA`, `TELEGRAM_MEDIA_QUEUE_CONSUMER` | **OFF (unset)** | Default-off; migrations `0014`/`0015`/`0016` exist in code. |
+| `ADMISSION_CONTROL_ENABLED`, `SUBJECT_ROUTER_ENABLED`, `MESH_ENABLED`, `MESH_PROTOCOL_ENABLED`, `MESH_CONSENSUS_ENABLED`, `AGENT_MESH_ROUTING_ENABLED`, `AGENT_MESH_INTERMEDIARY_FALLBACK_ENABLED` | **OFF (unset)** | Default-off (`0010`–`0012` schemas present). |
+| `OAUTH_ALLOW_CONTROL_SCOPE` | **OFF (unset)** | `#197` omits `bridge:control` from `/.well-known/*` `scopes_supported` unless explicitly `'true'`. |
+| Notion Webhook Delivery | **HOLD / PAUSED** | Paused since 2026-12-12 11:11 EET; stays HOLD until explicit endpoint proof & owner Resume. |
+| Gmail Checks (Instinct) | **SUSPENDED** | Suspended by Khaled since 2026-12-12 until explicitly re-enabled; outbound `doPost` `CODE-ONLY`. |
+| `B4` (Live Injection Probing) | **OPEN (Owner Decision)** | No live injection probes without Khaled's explicit order (score ceiling `99/100`). |
+| `DOT-3` (Independent CF Reader) | **UNVERIFIED / PENDING** | `dot` has no independent Cloudflare Analytics read token. |
+| Merge Policy | **Strict Exact-Head CI 5/5** | Required checks: `guardian`, `test`, `evals`, `secret-scan`, `ci` (`#165` `0a99960`), plus signed team reviews before merge. |
+
+---
+
+## 3. Phase 0–9 & Post-#199 Execution Milestones (2026-12-17..18)
+
+1. **Phase 0 Baseline & Telegram Defect Ledger (`TD-01..TD-09`):**
+   - Verified `b19f3ac4` (`a4add1b`), captured `phase0-verify.json` (`rowsWritten=65,631`, `rowsRead=1,267,260`, `0` CPU/memory/fatal DO errors — executor/self-reported, **UNVERIFIED** independently by Instinct [no CF analytics token]), logged Telegram live transcript defects (`TD-01` `[Bridge succeeded]` leak, `TD-02` `/agents` hiding 36 targets, `TD-03` Tier-0 greeting preservation, `TD-04` Arabic reply + stale media bleed, `TD-05` `/agent`, `TD-06` `/enable`, `TD-07` MCP `401 purpose_token_not_distinct`, `TD-08` v17 migration drain, `TD-09` external lanes registry projection).
+2. **Phase 1 & Phases 2/4/5 (`PR #194`, `PR #195`):**
+   - `PR #194` (`7e5283b`): Deterministic Telegram command plane from `registry/agents.json` (`39` targets) + external lanes (`/agents`, `/agents all`, `/agent <name>`, `/enable`, `/status`, `/help`, `/time`).
+   - `PR #195` (`e7d45ab`): Deterministic routing, per-chat context store + media honesty isolation, HTML/RTL renderer, and Instinct P1/P8 fixes (`76/76` targeted tests pass; LF ratchets respected: `src/ingress.mjs` `2986/2989` lines, `src/worker.mjs` `3812/3841` lines, `src/output-classifier.mjs` `902/902` lines).
+3. **Phase 3 Scoped Token Rotation & `/ws/daemon` DO Auth (`v491..v499`, `PR #196`):**
+   - Encrypted DPAPI backup created (`E:\AI-Workspace\secrets\master-keys.dpapi.bak-20261217-1105`, `44` total keys).
+   - Rotated/provisioned `8/8` distinct 64-char purpose tokens via `rotate-scoped-tokens.ps1` and flipped `SCOPED_TOKENS_STRICT=1` (`7a76967e`), verified in `phase3-auth-matrix.json`.
+   - `PR #196` (`32a8ee1`): Fixed `src/ingress.mjs` `/ws/daemon` missing `proxyHeaders()` (`BRIDGE_INTERNAL_DO_TOKEN`), enforced `N133` MCP token priority in `scripts/mcp-dynamic-gateway.mjs` & `scripts/self-heal.mjs`, separated `BRIDGE_JOB_CALLBACK_TOKEN` vs `CLOUD_CALLBACK_SECRET` in `deploy/cloud-runner-contract.mjs` & `.github/workflows/cloud-agent-runner.yml`, and uploaded `CLOUD_CALLBACK_SECRET` to GitHub Secrets.
+4. **OAuth Discovery Fix (`PR #197`) & Gemini-Share 7-Fix Hardening (`PR #198`):**
+   - `PR #197` (`9a75e9f`): Omitted `bridge:control` from `/.well-known/*` `scopes_supported` unless `OAUTH_ALLOW_CONTROL_SCOPE === 'true'`.
+   - `PR #198` (`fb8de77`): Applied 7 hardening fixes — `SEC-01` (`['global:owner_pin', bucket]` PIN rate-limit keys), `SEC-08` (HMAC before `JSON.parse` on `/webhooks/linear` & `/webhooks/notion`), `F-01`/`F-02` (`structured_verdict_partial` terminal), `failJob` lease-fence ordering, Arabic negation prefixes & compound units in `dual-consensus.mjs`, configured-$0 filter in `llm-mesh.mjs`, and explicit Python env allowlist in `cloud-agent-runner.yml`.
+   - Deployed `fb8de77` -> `b81a80be` (`12:55Z`); 60m soak PASS (`+4,009` `rowsWritten`, `daemons_connected=1`, `0` new exceptions — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]).
+5. **Phase 6 Classifier & Security Boundary Probes (`phase6-classifier-probes.json`):**
+   - Executed against live Worker `7a76967e` + exact commit `8e7ec6c`:
+     - `mcp_dispatch_gt_32kib` (`34,207` B) -> `HTTP 413` (`-32600 Payload too large`), `no_job_created: true`.
+     - `jobs_complete_gt_256kib` (`270,098` B) -> `HTTP 413`.
+     - `jobs_complete` unauth / wrong-purpose (`BRIDGE_INTERNAL_MCP_TOKEN`) -> `HTTP 401`; `/mcp` with `BRIDGE_JOB_CALLBACK_TOKEN` -> `HTTP 401`.
+     - `/mcp` `bridge_control` with `BRIDGE_INTERNAL_MCP_TOKEN` -> `HTTP 403` (`-32001 Insufficient scope: requires bridge:control`), audited as `scope_denied` (`id: 10734`).
+     - Duplicate `/jobs/complete` & `/jobs/cloud-callback` on `watch-success-false-20261217T0719Z` -> `HTTP 409` (`Stale lease token`), remained `dead_letter`.
+     - Classifier unit verification on all 4 shapes (`errtrigger`, etc.): `4/4` rejected, `0` false-success escapes.
+6. **Arabic Status + Chat Guardrails (`PR #199`) & Vision/Handoff Isolation (`PR #200`):**
+   - `PR #199` (`0000e33`): Routed Arabic status phrasing to Tier-0 `/status` and tightened chat guardrails (`77/77` targeted pass). Deployed `0f326bc7` -> `33eb767d` (`MUSE_ENABLED=1` executor/self-reported), 60m soak PASS (`+4,396` `rowsWritten` — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]).
+   - `PR #200` (`f0f796f`): Added `gemini-3-flash-preview` / `gemini-3.1-flash-lite-preview` to `callGeminiInlineDetailed` vision cascade, fixed `geminiCooling` on `thumbnail_file_id`, emitted bounded `media_understanding_attempts` (`<=5` items) on `media_unreadable`, excluded all `*-connector` planes (`chatgpt-connector`, `muse-connector`, `instinct-connector`, `dot-connector`) from `claimNextJob`, and deduplicated `TELEGRAM_AGENT_GUARDRAIL`. Live Worker `5203060d` observed `22:28:37Z`. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs remain `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on `PR #203`).
+7. **DO Quota Guard, Gated Media Gen & Hardening (`PR #203`, `PR #204` — Merged to `main`, Pre-Deploy):**
+   - `PR #203` (`6521d8d`, merged `2026-12-18T00:28:03Z` from `6820c74`): Added `src/do-quota-guard.mjs` (`seedJobsStatusCounts`, `applyJobStatusTransition`, `resolveStatusCaches`, `_auditRowCount` incremental counter, `rows_read_cache_hits`), `src/telegram-media-gen.mjs` (gated on exact `'1'` for `MEDIA_GEN_ENABLED` / `IMAGE_GEN_ENABLED` / `TELEGRAM_MEDIA_GEN`), `src/telegram-context-durable.mjs` (`migrations/0016-telegram-chat-context.sql`), `src/personalization.mjs`, and Gemini Files API gate `GEMINI_FILES_API_ENABLED === '1'`. `CODE-ONLY` until next deploy (`rowsRead` savings unverified on prod until CF analytics post-deploy).
+   - `PR #204` (`584a0eb`, merged `2026-12-18T00:33:53Z` from rebased `0895edf`): Gated `openclaw` `masterFallback` on `!isScopedTokensStrict(env)` in `src/scoped-tokens.mjs` (`OPENCLAW_API_TOKEN` confirmed present by name on Worker via `wrangler secret list`), made `/webhooks/notion` fail-closed on missing/non-string `payload.type`, fixed `scripts/run-dsh-dpapi.ps1` planner & interactive env scoping, and hardened ChemEng two-phase `(P,Q)`/`(T,Q)` flash + `cp_j_kg_k: null` guard (`plugins/chemeng-core-mcp/server.py`, `scripts/mcp-dynamic-gateway.mjs`). `CODE-ONLY` until next deploy.
+
+---
+
+## 4. Windows, DPAPI, Touchpad (`hidserv`), OAuth & Outlook Diagnostics
+
+Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `outlook-and-oauth-diag.json`, and `muse-interlink-and-mcp401.json` (2026-12-17):
+
+- **DPAPI MCP Shims & Harnesses:**
+  - Wired `E:\AI-Workspace\bin\bridge-gateway-dpapi.mjs` (2 tools) and `E:\AI-Workspace\bin\ai-agent-bridge-mcp-dpapi.mjs` (20 remote `/mcp` tools) across Antigravity (`C:\Users\khale\.gemini\config\mcp_config.json`), Claude Code (`~/.claude.json`, `~/.claude/settings.json`, `E:\AI-Workspace\claude-home\{mcp,settings}.json`, stripped breaking UTF-8 BOM), Codex (`E:\AI-Workspace\codex-home\config.toml`, replacing unauthenticated HTTP MCP), Goose (`AppData\Roaming\Block\goose\config\config.yaml`, removing plaintext Bearer header), and DSH (`desktop`/`headless` `cordis.patch.yml`).
+  - Fixed `E:\AI-Workspace\bin\claude-free.ps1` (`process.argv.slice(2)` -> `process.argv.slice(1)` so `--version`/`-p` are preserved; verified `2.1.337`) and created `E:\AI-Workspace\bin\goose.cmd` -> `E:\Downloads\Goose\resources\bin\goose.exe` (`v1.63.0`, bypassing broken `.local\bin\goose.exe` ICU error).
+  - Verified `FreeLLMAPI` (`127.0.0.1:3131`): `337` models, `14/15` healthy platforms (`18/19` keys); `chemeng-core-mcp` `v4.2.6` `19/19` unittest pass.
+- **Windows Touchpad (`hidserv`):**
+  - `hidserv` service was `Stopped` (`Manual`). Started cleanly via `Start-Service hidserv` (`Running`, no UAC bypass needed in elevated session).
+- **Outlook COM / OneDrive `Outlook.pst` Block:**
+  - `poll-outlook-instinct.ps1 -SelfCheckOnly` passed falsely because it only constructed `Outlook.Application` without accessing MAPI folders.
+  - Direct `-DryRun` timed out (`>20s` / `>30s`) because `C:\Users\khale\OneDrive\Documentos\Outlook Files\Outlook.pst` (`271,360` B) remained a OneDrive cloud-only placeholder (`0x403620`, `A OI P`) locked by headless `OUTLOOK.EXE -Embedding`, plus cross-elevation `CO_E_SERVER_EXEC_FAILURE` (`0x80080005`).
+- **ChatGPT `AI-Agent-Bridge-v5` OAuth 401 Diagnosis:**
+  - Before `v498` (`11:09Z`), `/mcp` returned `401` (`purpose_token_not_distinct` while `BRIDGE_MASTER_TOKEN == CF_WEBHOOK_SHARED_SECRET`). After `v499`, static MCP returned `200`.
+  - ChatGPT's existing `AI-Agent-Bridge-v5` connector continued sending cached `scope=...bridge:control...` (rejected `400 invalid_scope` by `/oauth/authorize` unless `OAUTH_ALLOW_CONTROL_SCOPE=true`) or held an expired 1h `ab_oauth_*` token. Remediation: re-save or re-create the ChatGPT connector (`AI-Agent-Bridge-v6`) so it re-fetches `/.well-known/*` metadata (`#197` omits `bridge:control`) and completes `CF_OAUTH_OWNER_PIN` consent.
+
+---
+
+## 5. `challenges/icpc2291-a` (`PR #193`) & Open PRs (`#192`, `#193`, `#202`)
+
+- **`PR #192` (`antigravity/agent-video-hardening-20261217`, head `fb621f25ce257b0809bba7358d66291b2bf829f2`, `HOLD`, CI 5/5):**
+  - `feat(agent-video): modular loop checkpoint, trace persistence, JSON salvage, batched usage ledger & calibration evals` (`BEHIND` `main`; runs `49976697954` guardian, `49976697796` test/secret-scan/ci, `49976697807` evals).
+- **`PR #193` (`antigravity/icpc2291-solver-v2-20261217`, head `b445810cd59b329e74a30a6846fd577751c93d79`, `OPEN`, CI 5/5):**
+  - Runs `50175247224` (guardian), `50175247217` (test/secret-scan/ci), `50175247246` (evals).
+  - Contains `challenges/icpc2291-a/` self-contained C++20 solvers `solver_2291_a_v2.cpp`..`v5.cpp`, `v7.cpp`..`v10.cpp`, `SHA256.txt`, `local_scorer` benchmarks (`suite_30`, `stress_50`, `stress_200`: `v10` reaches `804.020525` on `suite_30`, `1993.390161` on `stress_50`, `2339.620` on `stress_200`).
+  - **Scope & Submit Policy Note:** Repo `challenges/icpc2291-a/` (`PR #193` `OPEN`, `NO-GO` from Instinct/Codex due to missing `stress_200` artifacts) covers `402631696` (`873.887`), while the Codeforces best (`402626206` `876.02`) and latest (`402635614` `874.766`) are recorded as external submissions (`NO-SUBMIT` active unless owner orders exact-SHA submit after registration proof).
+- **`PR #201` (`docs/ecosystem-sync`, `2e7c490`, `CLOSED`, CI 5/5):**
+  - Initial starter docs draft branched from `0000e33` (`#199`); closed as superseded by `PR #202` (`docs/ecosystem-interlinks-and-owner-changelog`, branched from `origin/main` `f0f796f`).
+
+### Codeforces Contest 2291 (`A - Multi-Agent Collaboration Routing`, account `khaledwalid164`) — Complete 9-Submission Table (Live `2026-12-18T00:15Z`)
+
+| Submission ID | Contest Elapsed | Score | Time | Memory | Language / Status | Notes / Repo Coverage |
+|---|---|---|---|---|---|---|
+| `402635614` | `10 days` / `227:42:30` | `874.766 pts` | `3812 ms` | `6884 KB` | `C++20 (GCC 13-64)` | **Latest** (external submission; `NO-SUBMIT` active) |
+| `402631696` | `9 days` / `226:17:40` | `873.887 pts` | `3843 ms` | `5212 KB` | — | Covered by `challenges/icpc2291-a/` (`PR #193` `OPEN`) |
+| `402626206` | `9 days` / `224:55:53` | `876.02 pts` | `3625 ms` | `8664 KB` | — | **Best score** (external submission; `NO-SUBMIT` active) |
+| `402621794` | `9 days` / `224:00:44` | `872.196 pts` | `3859 ms` | `8660 KB` | — | `v7` / prior submission |
+| `402584139` | `9 days` / `218:20:50` | `870.685 pts` | `3734 ms` | `8504 KB` | — | `v5` / prior submission |
+| `402568162` | `9 days` / `215:50:12` | `858.498 pts` | `3578 ms` | `1160 KB` | — | `v5` / prior submission |
+| `402560139` | `9 days` / `214:28:59` | `860.238 pts` | `3718 ms` | `1152 KB` | — | `v4` / prior submission |
+| `402558626` | `9 days` / `214:13:46` | `853.552 pts` | `3921 ms` | `1156 KB` | — | `v3` / prior submission |
+| `402556943` | `9 days` / `213:56:22` | `826.129 pts` | `3781 ms` | `1168 KB` | — | `v2` / prior submission |
+
+---
+
+## 6. Complete PR Ledger (`PR #121..#204`)
+
+### Detailed CI Run IDs for Recent Wave (`#192..#204`)
+
+| PR | State | Head SHA | Merge SHA | `guardian` Run | `test` / `secret-scan` / `ci` Run | `evals` Run |
+|---|---|---|---|---|---|---|
+| `#192` | OPEN (HOLD) | `fb621f2` | — | `49976697954` | `49976697796` | `49976697807` |
+| `#193` | OPEN | `b445810` | — | `50175247224` | `50175247217` | `50175247246` |
+| `#194` | MERGED | `537d255` | `7e5283b` | `50054965584` | `50054965593` | `50054965865` |
+| `#195` | MERGED | `ba24155` | `e7d45ab` | `50055562480` | `50055561972` | `50055561880` |
+| `#196` | MERGED | `3ce9f32` | `32a8ee1` | `50047611968` | `50047612032` | `50047611978` |
+| `#197` | MERGED | `3b5376c` | `9a75e9f` | `50052486209` | `50052486136` | `50052486393` |
+| `#198` | MERGED | `ffc010b` | `fb8de77` | `50056882597` | `50056882669` | `50056882494` |
+| `#199` | MERGED | `43a2088` | `0000e33` | `50132925154` | `50132925122` | `50132925140` |
+| `#200` | MERGED | `038f6ea` | `f0f796f` | `50159316615` | `50159316335` | `50159316325` |
+| `#203` | MERGED | `6820c74` | `6521d8d` | `50192557630` (post-merge) | `50192557574` (post-merge) | `50192557620` (post-merge) |
+| `#204` | MERGED | `0895edf` | `584a0eb` | `50193472034` (post-merge) | `50193471904` (post-merge) | `50193471972` (post-merge) |
+
+*(Historical `#165` `0a99960` aggregate CI gate & `merge_group`: `a27fad8` CI runs `49209896741` guardian, `49209896832` test/secret-scan/ci, `49209896893` evals.)*
+
+### Full PR Index (`#121..#204`)
+
+| PR | State | Merged At (UTC) | Merge SHA | Branch | Title |
+|---|---|---|---|---|---|
+| `#121` | MERGED | 2026-12-09T00:28:49Z | `417d9e7` | `fix/brokers-mcp-gateway-oauth` | fix(brokers,mcp,oauth): auth callBridgeState, gateway allowlist, Slack interactivity, cc-connect, and Outlook forwarder |
+| `#122` | MERGED | 2026-12-09T00:36:30Z | `61542ec` | `feat/mesh-24x7` | feat(mesh): decentralized 24/7 failover, OpenClaw adapter, task router, and free multimodal gen |
+| `#123` | MERGED | 2026-12-09T00:36:46Z | `41065eb` | `feat/client-db-charts` | feat(intelligence): per-client DB, life-category analytics, proactive digests, and SVG/Mermaid charts |
+| `#124` | MERGED | 2026-12-09T00:39:47Z | `6b0407e` | `feat/local-decentralized` | feat(local): lock-free sync, Muse local routing, and higher harness concurrency |
+| `#125` | MERGED | 2026-12-09T00:42:49Z | `e103a3a` | `feat/user-interests-and-recommendations` | feat(personalization): bilingual user interests, preferences, proactive recommendations, and llm-mesh cascade fix |
+| `#126` | CLOSED | — | — | `feat/edge-do-delivery` | feat(worker,delivery): DO migrations 0005/0006, proactive alarms, and multimodal delivery |
+| `#127` | MERGED | 2026-12-09T00:44:38Z | `bdfb253` | `fix/telegram-multimodal-gemini-outlook` | fix(telegram,email): Gemini header multimodal fallback, video thumbnail cascade, and Outlook digest webhook |
+| `#128` | MERGED | 2026-12-09T00:46:01Z | `6c57bd4` | `docs/claims-and-selfheal-sync` | docs(claims,memory): sync verified personalization, multimodal, cross-sync, and free mesh claims |
+| `#129` | CLOSED | — | — | `feat/ingress-multimodal` | feat(ingress): OpenClaw routes, Telegram multimodal gen/URL, and autonomous participation |
+| `#130` | MERGED | 2026-12-09T00:47:49Z | `5faabbc` | `feat/edge-do-delivery` | feat(worker,delivery): DO migrations 0005/0006, proactive alarms/digests, analytics report, and multimodal/email delivery |
+| `#131` | MERGED | 2026-12-09T00:48:27Z | `f19cf15` | `feat/ingress-multimodal` | feat(ingress): OpenClaw routes, Telegram multimodal gen/URL, and autonomous participation |
+| `#132` | MERGED | 2026-12-09T01:01:19Z | `332b7f6` | `feat/parity-db-mesh` | feat(mesh,cloud): Cloud Parallel Council, Gemini 4096/Workers AI 2500, OpenAlex research, and 0008 parity |
+| `#133` | MERGED | 2026-12-09T01:03:56Z | `0b3d3d5` | `feat/parity-worker-mcp` | feat(worker,mcp): bidirectional conversation parity and 20s lid-close failover |
+| `#134` | MERGED | 2026-12-09T01:10:21Z | `163359d` | `fix/residual-security-oauth-and-tests` | fix(oauth,worker): reject empty resource refresh bypass, clean Worker retries, and add residual security tests |
+| `#135` | MERGED | 2026-12-09T01:06:53Z | `bfc863b` | `fix/reply-routing-outlook-analytics-auth` | fix(delivery,analytics,outlook): preserve Slack fallback, route outlook prefix, and unify analytics auth |
+| `#136` | MERGED | 2026-12-09T01:21:44Z | `9501b6a` | `feat/ops-sync-automation` | feat(ops): live Codex delta sync, multi-platform broadcast, encrypted E: backups, Gmail/Outlook/Muse loop |
+| `#137` | MERGED | 2026-12-11T03:06:47Z | `37a8134` | `fix/hardening-mesh` | fix(security,council): streaming cap, MINJA quarantine, HMAC Instinct, and live Muse/Instinct council |
+| `#138` | MERGED | 2026-12-11T03:06:57Z | `b0d1558` | `fix/hardening-worker` | fix(worker,ingress,mcp): fail-closed email, explicit fallback, unified DO auth, CSP SVG, and race guards |
+| `#140` | MERGED | 2026-12-11T04:03:48Z | `e79be10` | `fix/polish-p2` | fix(p2): deadline-bounded mesh cascade & chunked Telegram/digest replies |
+| `#141` | MERGED | 2026-12-11T04:07:44Z | `f767262` | `fix/live-model-defaults` | fix(mesh): align Gemini, LLM7, Kilo, and OVH defaults with live $0 models |
+| `#142` | MERGED | 2026-12-11T04:16:24Z | `dd59f43` | `fix/sync-mutex-and-leaks` | fix(sync): safe dead-PID stale mutex reclamation and betterleaks alignment |
+| `#143` | MERGED | 2026-12-11T04:16:34Z | `fc89430` | `perf/cloud-router-latency` | perf(cloud): cap interactive mesh cascade to 14s and clean council synthesis timers |
+| `#144` | MERGED | 2026-12-11T04:19:44Z | `318e98f` | `feat/telegram-ux-multimodal` | feat(telegram): native Gemini PDF extraction, live typing actions, and 1-tap callback onboarding |
+| `#145` | MERGED | 2026-12-11T04:24:51Z | `4cd1f3e` | `feat/self-heal-skills` | feat(ops): skill quality linting & self-heal stale lock / FreeLLMAPI recovery |
+| `#146` | MERGED | 2026-12-11T04:25:55Z | `5d9447a` | `fix/local-resilience-parity` | fix(resilience): local daemon/router parity, sandbox guard, Z.ai/Groq fallback, and overall budget |
+| `#147` | MERGED | 2026-12-11T04:28:22Z | `ab5176e` | `feat/provider-ewma-cache` | feat(mesh): live EWMA provider_health routing & prefix-stable prompt caching |
+| `#148` | MERGED | 2026-12-11T04:35:17Z | `f1b95fa` | `fix/openclaw-hook-race` | fix(openclaw): deterministic hook cloud scheduling & post-complete health persistence |
+| `#149` | MERGED | 2026-12-11T04:48:47Z | `b988924` | `chore/skills-zero-warnings` | chore(skills): OpenClaw progressive disclosure across 6 verbose skills (0 warnings) |
+| `#150` | MERGED | 2026-12-11T04:50:20Z | `620b205` | `fix/gateway-chemeng-rootfix` | fix(security): remove *.workers.dev wildcard in gateway & cross-platform chemeng/registry paths |
+| `#151` | MERGED | 2026-12-11T05:03:52Z | `9b5732a` | `fix/harness-runners-rootfix` | fix(runners): fix ClaudeCode=0b, Muse grounding, DSH -SelfCheckOnly, and headless Goose CLI priority |
+| `#152` | MERGED | 2026-12-11T05:17:11Z | `1cda230` | `fix/selfheal-recursion-guard` | fix(self-heal): guard nested test recursion via BRIDGE_SELF_HEAL_DEPTH |
+| `#153` | MERGED | 2026-12-11T05:53:53Z | `3d58ea8` | `feat/codex-sol-reliability` | feat(reliability,ux): bound laptop-off Telegram deadlines, cloud retry/backoff, and bilingual personal chart UX |
+| `#154` | MERGED | 2026-12-11T05:56:56Z | `42b9dd3` | `fix/scripts-harness-sync` | fix(scripts): stabilize audit quoting, copilot default model, goose headless mode, and live-sync outbox |
+| `#155` | MERGED | 2026-12-11T06:34:47Z | `4704fb0` | `feat/verdict-p0-resilience` | feat(resilience): enforce P0 false-success guard, lease_generation fence, Groq fallthrough, council scaling, and PII scrub |
+| `#156` | MERGED | 2026-12-11T07:21:22Z | `8833e2c` | `fix/wave3-reply-delivery` | fix(reply-delivery): wave3 Telegram multi-chunk resilience, email fallback, Slack 40k guard, and media cap |
+| `#157` | MERGED | 2026-12-11T07:41:45Z | `2c4d02b` | `fix/wave2-cloud-ingress-mcp` | fix(wave2): harden cloud-executor, ingress, mcp, and client-intelligence |
+| `#158` | MERGED | 2026-12-11T07:47:02Z | `00f0fd9` | `fix/wave1-worker-daemon-fencing` | fix(wave1): catchup mode, end-to-end lease_generation fencing, alarm multiplexer, and DO SQLite hardening |
+| `#159` | MERGED | 2026-12-11T07:47:48Z | `5d0f969` | `feat/telegram-multimodal-ux` | feat(telegram): full multimodal formats, instant typing, 1-shot cloud routing, and OS-agnostic UX |
+| `#160` | MERGED | 2026-12-11T08:06:45Z | `4d98e2c` | `feat/telegram-unlimited-ux` | feat(telegram): unlimited UX, 19.5MB cap, office extraction, typing heartbeat, and owner routing |
+| `#161` | MERGED | 2026-12-11T08:24:12Z | `a589f93` | `feat/wave5-mcp-chat-and-gitleaks` | feat(mcp): wave5 expose bridge_chat_read and bridge_chat_post on remote /mcp and gateway with gitleaks allowlist |
+| `#163` | MERGED | 2026-12-12T15:35:02Z | `75982f7` | `fix/runner-secret-surface-scan-retry` | fix(ci): runner uses the exact CF_WEBHOOK_SHARED_SECRET surface; bounded secret-scan installer retries |
+| `#164` | CLOSED | — | — | `dependabot/github_actions/actions-aed32f2b48` | ci: bump the actions group across 1 directory with 3 updates (incorporated via `#189`) |
+| `#165` | MERGED | 2026-12-14T04:02:12Z | `0a99960` | `dot/issue-162-ci-gate` | Require aggregate CI and add merge-group coverage (#162) |
+| `#166` | MERGED | 2026-12-14T22:13:47Z | `f700046` | `fix/mutation-anchors-20261215` | Muse CI fix: mutation anchor explicit_error_indicator |
+| `#167` | MERGED | 2026-12-14T22:23:42Z | `122f601` | `fix/mutation-anchors-20261215` | Muse CI fix: mutation anchor preflight and widened-marker cases |
+| `#168` | MERGED | 2026-12-14T23:00:33Z | `209c0b0` | `claude/wave-0040-fixes` | Wave-0040: SSRF redirect hops, Telegram chunk cap, classifier escapes, office cap, daemon lock, skills lint |
+| `#169` | CLOSED | — | — | `expand-0051-terminal-predicate` | expand-0051: terminal-predicate classifier grammar + multiword/count/XML shapes |
+| `#170` | MERGED | 2026-12-14T23:32:45Z | `d8899e3` | `expand-0051-terminal-predicate-v2` | expand-0051: terminal-predicate classifier grammar + multiword/count/XML shapes (union wave-0040) |
+| `#171` | MERGED | 2026-12-15T00:37:49Z | `f1d269a` | `expand-0144-telegram-classifier` | expand-0144: Telegram chunk balance/oversized-tag hang fix + classifier escapes |
+| `#172` | MERGED | 2026-12-15T12:17:06Z | `a8faa81` | `expand-0243-wave` | expand-0243: classifier escapes, signature attribution, Telegram formatting, monolith byte ratchet, interconnect dead-code inventory |
+| `#173` | MERGED | 2026-12-15T16:28:43Z | `7b888d6` | `wave-next-1417-pr1-classifier-tables` | expand-1417 PR1: extract classifier tables verbatim, tighten byte ratchet |
+| `#174` | MERGED | 2026-12-15T17:15:40Z | `8fe784a` | `wave-next-1417-classifier-daemon-parity` | expand-1417 PR2: classifier corpus, trigger parity, expectedAgent daemon/router/cloud parity |
+| `#175` | MERGED | 2026-12-15T18:11:08Z | `02e4a63` | `expand-residual-1925` | expand-residual: residual corpus, generated trigger parity, signature forms, openclaw expectedAgent |
+| `#176` | MERGED | 2026-12-15T19:21:12Z | `6e4f119` | `policy-partial-success-c` | policy-C: partial-success split classification (B-anchored) |
+| `#177` | MERGED | 2026-12-15T19:41:42Z | `7dc7364` | `feat/public-reach` | public-reach: bridge_public_reach MCP tool (flag default-off, allowlist web/rss, fixed github/youtube-oEmbed) |
+| `#178` | MERGED | 2026-12-15T22:19:14Z | `3b73c2d` | `fix/f1-f5-telegram-quality` | fix: F1-F5, Telegram author binding and quality |
+| `#179` | MERGED | 2026-12-16T03:49:56Z | `69cc793` | `trackd-pair-round-trip-20261216` | decentralization: signed pair round-trip proof verifier, offline-only, live:false |
+| `#180` | MERGED | 2026-12-16T04:35:37Z | `638281d` | `fix/telegram-gaps-sweep-inbox` | fix: Telegram silent-consensus sweep, durable inbox (default-off), reduced-size photo fallback |
+| `#181` | MERGED | 2026-12-16T06:16:09Z | `982a074` | `feat/skill-patterns-trackb-20261216` | feat: skill-patterns pure offline default-off module (Track B) |
+| `#182` | MERGED | 2026-12-16T06:10:13Z | `2da9fad` | `fix/trackd-638281d1-gaps` | Track D post-638281d1: author/lease/media/pair-binding gaps |
+| `#183` | MERGED | 2026-12-16T06:24:37Z | `08500ec` | `fix/trackb-author-tags-20261216` | Track B: strip foreign leading author tags on Telegram replies (code-only) |
+| `#184` | MERGED | 2026-12-16T11:52:07Z | `2fd1cee` | `antigravity/p2-consensus-win-rename-20261216` | fix: mark consensus final_delivered_at on callback and retry Windows queue rename [Antigravity] |
+| `#185` | MERGED | 2026-12-17T03:36:17Z | `a833637` | `antigravity/track-a-reliability-20261216` | test(reliability): Track A regression suite |
+| `#186` | MERGED | 2026-12-16T13:10:48Z | `ff031a7` | `antigravity/fix-p0-sqlite-toobig-and-ingress-20261216` | fix(p0): partition false-success SQL triggers (SQLITE_TOOBIG) & guard consensus final delivery |
+| `#187` | MERGED | 2026-12-17T03:38:52Z | `d6b0482` | `fix/mcp-duplicate-state-key` | fix(mcp): remove duplicate state key in deliverViaOutbox call |
+| `#188` | CLOSED | — | — | `antigravity/track-a-complete-20261217` | fix(track-a): enforce auto fallback:false single-attempt & reconcile agent registries |
+| `#189` | MERGED | 2026-12-17T08:28:42Z | `e2f3d6f` | `antigravity/pr164-f6-workflow-dedup-20261217` | ci(f6): PR #164 action SHA bumps + zero-cost-evals workflow dedup |
+| `#190` | MERGED | 2026-12-17T08:34:28Z | `4fd5b55` | `antigravity/track-a-complete-20261217` | fix(track-a): enforce auto fallback:false single-attempt & reconcile agent registries |
+| `#191` | MERGED | 2026-12-17T08:09:03Z | `a4add1b` | `antigravity/fix-p0-sqlite-expr-depth-20261217` | fix(p0): keep false-success triggers under workerd SQLite limits and wrap DO prototype methods |
+| `#192` | OPEN | — | — | `antigravity/agent-video-hardening-20261217` | feat(agent-video): modular loop checkpoint, trace persistence, JSON salvage, batched usage ledger & calibration evals (`HOLD`, head `fb621f2`) |
+| `#193` | OPEN | — | — | `antigravity/icpc2291-solver-v2-20261217` | chore(challenges): add ICPC 2291-A solver v2 and 30-case benchmark (head `b445810`) |
+| `#194` | MERGED | 2026-12-17T12:41:52Z | `7e5283b` | `feat/telegram-phase1-command-plane` | feat(telegram): Phase 1 deterministic command plane from registry |
+| `#195` | MERGED | 2026-12-17T12:45:23Z | `e7d45ab` | `feat/telegram-phase2-4-5-routing-context-render` | feat(telegram): Phases 2, 4, 5 — routing, context isolation, and renderer |
+| `#196` | MERGED | 2026-12-17T12:24:09Z | `32a8ee1` | `fix/phase3-ws-daemon-gateway-runner` | fix(phase3): DO auth on /ws/daemon, scoped MCP gateway tokens, and runner callback token |
+| `#197` | MERGED | 2026-12-17T12:28:19Z | `9a75e9f` | `fix/oauth-discovery-omit-control-scope` | fix(oauth): omit bridge:control from discovery scopes_supported unless enabled |
+| `#198` | MERGED | 2026-12-17T12:52:04Z | `fb8de77` | `fix/gemini-share-7-hardening` | fix(security): apply 7 gemini-share hardening fixes |
+| `#199` | MERGED | 2026-12-17T19:24:11Z | `0000e33` | `fix/telegram-ar-status-and-chat-guard` | fix(telegram): route Arabic status variants to Tier-0 /status and tighten chat guardrails |
+| `#200` | MERGED | 2026-12-17T22:25:03Z | `f0f796f` | `fix/telegram-vision-and-handoff-isolation` | fix(telegram): Gemini vision models, video thumbnail fallback, media_unreadable telemetry, and connector handoff isolation |
+| `#201` | CLOSED | — | — | `docs/ecosystem-sync` | docs: ecosystem interlinks + owner change log (#121..#200) (head `2e7c490`, closed as superseded by `PR #202`) |
+| `#203` | MERGED | 2026-12-18T00:28:03Z | `6521d8d` | `feat/media-context` | feat(quota,media,context): DO quota guard, gated media gen, durable context, and personalization |
+| `#204` | MERGED | 2026-12-18T00:33:53Z | `584a0eb` | `fix/wqXKa-residual-hardening` | fix(security): harden strict openclaw fallback, notion allowlist, dsh vault plan, and two-phase flash |
