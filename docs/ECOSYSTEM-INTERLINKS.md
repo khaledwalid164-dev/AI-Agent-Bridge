@@ -104,3 +104,12 @@ All `39` target names in `registry/agents.json` stay parity-locked with `VALID_T
 | `AI-Agent-Bridge-MuseSweep` | Ready | `0` | `E:\AI-Workspace\logs\muse-tasks\latest.md` |
 | `AI-Agent-Bridge-OutlookPoll` | Ready | `0` | **DEGRADED / BLOCKED** on direct COM (`Outlook.pst` unhydrated OneDrive file `0x403620` + cross-elevation COM) |
 | `AI-Agent-Bridge-SelfHeal` | Ready | `0` | **NEEDS UPDATE** (`scripts/self-heal.mjs` fixed in `#196` to read `BRIDGE_INTERNAL_MCP_TOKEN`; local task uses checkout path) |
+
+---
+
+## 7. Telegram Superpower Mode & Isolated Web Research (`PR #205`)
+
+- **Modules:** `src/telegram-web-research.mjs`, `src/telegram-superpower.mjs`, wired in `src/cloud-executor.mjs`, `src/ingress-helpers.mjs`, and `src/telegram-command-plane.mjs`.
+- **Activation Gates:** `TELEGRAM_SUPERPOWER_ENABLED === '1'`, `TELEGRAM_WEB_RESEARCH_ENABLED === '1'`, or `PUBLIC_REACH_ENABLED === '1'` (never substitutes for `[Muse]`, `[Instinct]`, `[dot]`, or `[ChatGPT]`; runs only on `auto` / `llm-mesh` / `/deep` / `/research` / `/code` / link queries).
+- **SSRF & Prompt-Injection Isolation:** All URL fetches validate via `assertPublicUrl` (`https:` port `443` only, private IP/hostnames blocked), use `GET` + `redirect: 'manual'` (re-validating redirects), send zero cookies/auth headers, cap body size (`<= 262144` B) and timeout (`<= 6000` ms), and wrap fetched data in `<untrusted_web_content>` tags.
+- **`$0` Search & Parallel Synthesis:** Uses Gemini Google Search Grounding (`GEMINI_API_KEY`, `tools: [{ google_search: {} }]`) with keyless DuckDuckGo/Wikipedia fallback, fanning out across up to 3 parallel `$0` models (`Gemini`, `Groq`, `OpenRouter`/`Cohere`/`Workers AI`).

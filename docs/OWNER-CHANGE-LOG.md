@@ -230,3 +230,4 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 | `#201` | CLOSED | — | — | `docs/ecosystem-sync` | docs: ecosystem interlinks + owner change log (#121..#200) (head `2e7c490`, closed as superseded by `PR #202`) |
 | `#203` | MERGED | 2026-12-18T00:28:03Z | `6521d8d` | `feat/media-context` | feat(quota,media,context): DO quota guard, gated media gen, durable context, and personalization |
 | `#204` | MERGED | 2026-12-18T00:33:53Z | `584a0eb` | `fix/wqXKa-residual-hardening` | fix(security): harden strict openclaw fallback, notion allowlist, dsh vault plan, and two-phase flash |
+| `#205` | OPEN | — | — | `feat/telegram-superpower-web-research` | feat(telegram): add isolated web research (`src/telegram-web-research.mjs`), `/deep` & 3-model `$0` superpower synthesis (`src/telegram-superpower.mjs`), and SSRF/prompt-injection isolation |

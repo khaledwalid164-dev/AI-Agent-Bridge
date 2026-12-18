@@ -20,6 +20,7 @@ export const inboxModeMap = Object.freeze({
   review: 'builder-reviewer',
   'builder-reviewer': 'builder-reviewer',
   research: 'parallel-research',
+  deep: 'parallel-research',
   'parallel-research': 'parallel-research',
   council: 'council',
   'autonomous-pipeline': 'autonomous-pipeline',
