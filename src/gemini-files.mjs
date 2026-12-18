@@ -145,7 +145,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
       ? env.GEMINI_VISION_MODEL.trim() : null;
     const models = [...new Set((opts.models?.length ? opts.models
-      : [configured, 'gemini-2.5-flash', 'gemini-2.0-flash']).filter(Boolean))];
+      : [configured, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']).filter(Boolean))];
     let lastReason = 'request_failed';
     for (const model of models) {
       const res = await fetchImpl(`${API_BASE}/v1beta/models/${model}:generateContent`, {

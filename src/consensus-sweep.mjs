@@ -53,29 +53,30 @@ export function withConsensusSweep(Base) {
       const handoffPlaceholders = handoffAgents.map(() => '?').join(',');
       const expired = handoffAgents.length
         ? this.ctx.storage.sql.exec(
-            `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
+            `SELECT idempotency_key,target_agent,status FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
             ...handoffAgents, now,
           ).toArray()
         : [];
       for (const row of expired) {
         const agent = row.target_agent;
         const label = agent === 'chatgpt' ? 'ChatGPT' : (TELEGRAM_AGENTS[agent]?.displayName ?? agent);
-        this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} external handoff expired without connector callback/completion`, now, row.idempotency_key);
+        const upd = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} external handoff expired without connector callback/completion`, now, row.idempotency_key);
+        if (upd.rowsWritten) this.trackJobStatusTransition?.(row.status, 'blocked');
         this.recordHopTelemetry(row.idempotency_key, `${agent}_handoff_expired`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
         this.failConsensusJobVote(row.idempotency_key);
         museExpired += 1;
       }
-      this.invalidateJobsStatusCounts();
       const legacy = handoffAgents.length
         ? this.ctx.storage.sql.exec(
-            `SELECT idempotency_key,target_agent FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
+            `SELECT idempotency_key,target_agent,status FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
             ...handoffAgents,
           ).toArray()
         : [];
       for (const row of legacy) {
         const agent = row.target_agent;
         const label = agent === 'chatgpt' ? 'ChatGPT' : (TELEGRAM_AGENTS[agent]?.displayName ?? agent);
-        this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error=?,updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} target has no configured executor; legacy handoff reconciled`, now, row.idempotency_key);
+        const upd = this.ctx.storage.sql.exec("UPDATE jobs SET status='blocked',next_run_at=NULL,last_error=?,updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')", `${label} target has no configured executor; legacy handoff reconciled`, now, row.idempotency_key);
+        if (upd.rowsWritten) this.trackJobStatusTransition?.(row.status, 'blocked');
         this.recordHopTelemetry(row.idempotency_key, `${agent}_legacy_handoff_reconciled`, { agent, status: 'blocked', source: 'bridge-maintenance' }, now);
         this.failConsensusJobVote(row.idempotency_key);
         museExpired += 1;
