@@ -2728,7 +2728,7 @@ export async function handleIngress(request, env, ctx = null) {
         return Response.json({ ok: true, ignored: true, reason: 'bot_actor' });
       }
       // N145: Notion event allowlist.
-      if (payload.type && !/^(page\.(created|updated|properties_updated)|comment\.(created|updated)|database\.(created|updated))$/.test(String(payload.type))) {
+      if (typeof payload.type !== 'string' || !/^(page\.(created|updated|properties_updated)|comment\.(created|updated)|database\.(created|updated))$/.test(payload.type)) {
         return Response.json({ ok: true, ignored: true, reason: 'event_not_allowlisted' });
       }
       const key = `notion:${eventId}`;

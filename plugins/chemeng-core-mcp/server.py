@@ -231,30 +231,84 @@ def verify_mass_energy_balance(
     return result
 
 
-def thermo_flash(fluid: str, temp_k: float, pressure_pa: float) -> dict[str, Any]:
-    """Compute SI thermodynamic state via CoolProp (requires CoolProp installed)."""
+def thermo_flash(
+    fluid: str,
+    temp_k: float | None = None,
+    pressure_pa: float | None = None,
+    quality: float | None = None,
+) -> dict[str, Any]:
+    """Compute SI thermodynamic state via CoolProp (single-phase T,P or two-phase P,Q / T,Q)."""
     _started = time.perf_counter()
     if not isinstance(fluid, str) or not fluid.strip():
         raise ValueError("fluid must be a non-empty string")
-    t_val = _finite_number(temp_k, "temp_k")
-    p_val = _finite_number(pressure_pa, "pressure_pa")
-    if t_val <= 0 or p_val <= 0:
-        raise ValueError("SI temperature (K) and pressure (Pa) must be strictly positive")
+    t_val = _finite_number(temp_k, "temp_k") if temp_k is not None else None
+    p_val = _finite_number(pressure_pa, "pressure_pa") if pressure_pa is not None else None
+    q_val = _finite_number(quality, "quality") if quality is not None else None
+    if t_val is not None and t_val <= 0:
+        raise ValueError("SI temperature (K) must be strictly positive")
+    if p_val is not None and p_val <= 0:
+        raise ValueError("SI pressure (Pa) must be strictly positive")
+    if q_val is not None and (q_val < 0.0 or q_val > 1.0):
+        raise ValueError("Vapor quality must be in [0, 1]")
+    if q_val is None:
+        if t_val is None or p_val is None:
+            raise ValueError("Provide temp_k and pressure_pa (or supply quality in [0, 1] with either)")
+        in1_name, in1_val, in2_name, in2_val = "T", t_val, "P", p_val
+    elif p_val is not None:
+        in1_name, in1_val, in2_name, in2_val = "P", p_val, "Q", q_val
+    elif t_val is not None:
+        in1_name, in1_val, in2_name, in2_val = "T", t_val, "Q", q_val
+    else:
+        raise ValueError("Two-phase flash with quality requires either pressure_pa or temp_k")
     try:
         import CoolProp  # type: ignore
         from CoolProp.CoolProp import PropsSI  # type: ignore
+
+        if q_val is not None and p_val is not None:
+            t_val = _finite_number(PropsSI("T", in1_name, in1_val, in2_name, in2_val, fluid), "temp_k")
+        elif q_val is not None and t_val is not None:
+            p_val = _finite_number(PropsSI("P", in1_name, in1_val, in2_name, in2_val, fluid), "pressure_pa")
+
+        phase_idx: float | None = None
+        try:
+            phase_idx = float(PropsSI("Phase", in1_name, in1_val, in2_name, in2_val, fluid))
+        except Exception:
+            phase_idx = None
+        twophase_idx = getattr(CoolProp, "iphase_twophase", 6)
+        is_two_phase = (q_val is not None) or (
+            phase_idx is not None and math.isfinite(phase_idx) and int(round(phase_idx)) == int(twophase_idx)
+        )
+
+        cp_val: float | None = None
+        try:
+            cp_val = _finite_number(PropsSI("C", in1_name, in1_val, in2_name, in2_val, fluid), "cp_j_kg_k")
+        except Exception as cp_exc:
+            if not is_two_phase:
+                raise cp_exc
+
+        flash_quality = q_val
+        if flash_quality is None and is_two_phase:
+            try:
+                raw_q = float(PropsSI("Q", in1_name, in1_val, in2_name, in2_val, fluid))
+                if math.isfinite(raw_q) and 0.0 <= raw_q <= 1.0:
+                    flash_quality = raw_q
+            except Exception:
+                pass
 
         result = {
             "backend": "CoolProp",
             "fluid": fluid,
             "temp_k": t_val,
             "pressure_pa": p_val,
-            "density_kg_m3": _finite_number(PropsSI("D", "T", t_val, "P", p_val, fluid), "density_kg_m3"),
-            "enthalpy_j_kg": _finite_number(PropsSI("H", "T", t_val, "P", p_val, fluid), "enthalpy_j_kg"),
-            "entropy_j_kg_k": _finite_number(PropsSI("S", "T", t_val, "P", p_val, fluid), "entropy_j_kg_k"),
-            "cp_j_kg_k": _finite_number(PropsSI("C", "T", t_val, "P", p_val, fluid), "cp_j_kg_k"),
+            "two_phase": is_two_phase,
+            **({"quality": flash_quality} if flash_quality is not None else {}),
+            "density_kg_m3": _finite_number(PropsSI("D", in1_name, in1_val, in2_name, in2_val, fluid), "density_kg_m3"),
+            "enthalpy_j_kg": _finite_number(PropsSI("H", in1_name, in1_val, in2_name, in2_val, fluid), "enthalpy_j_kg"),
+            "entropy_j_kg_k": _finite_number(PropsSI("S", in1_name, in1_val, in2_name, in2_val, fluid), "entropy_j_kg_k"),
+            "cp_j_kg_k": cp_val,
             "reproducibility": _reproducibility_record(
-                "flash", {"fluid": fluid, "temp_k": t_val, "pressure_pa": p_val},
+                "flash",
+                {"fluid": fluid, "temp_k": t_val, "pressure_pa": p_val, **({"quality": q_val} if q_val is not None else {})},
                 _started, "CoolProp", getattr(CoolProp, "__version__", None)),
         }
     except ImportError as exc:

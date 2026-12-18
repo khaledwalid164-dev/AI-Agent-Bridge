@@ -135,12 +135,27 @@ try {
     $env:_DSH_TASK = [string]$taskForPlan
     $env:_DSH_MODE = [string]$Mode
     $env:_DSH_TIER = [string]$tierForPlan
+    $savedPlanEnv = @{}
+    foreach ($vaultKey in $vaultSecrets.Keys) {
+      $savedPlanEnv[$vaultKey] = [Environment]::GetEnvironmentVariable($vaultKey, 'Process')
+      if ([string]::IsNullOrWhiteSpace($savedPlanEnv[$vaultKey])) {
+        [Environment]::SetEnvironmentVariable($vaultKey, [string]$vaultSecrets[$vaultKey], 'Process')
+      }
+    }
     try {
       $planJson = node -e "import('$bridgeUrl').then(m => console.log(JSON.stringify(m.buildDshFailoverSequence({ task: process.env._DSH_TASK || '', mode: process.env._DSH_MODE || 'ask', env: process.env, strength: process.env._DSH_TIER || 'auto' }))))"
       if ($LASTEXITCODE -ne 0) { throw 'DSH task-tier planner failed.' }
       return [string]$planJson
     } finally {
       Remove-Item Env:_DSH_TASK, Env:_DSH_MODE, Env:_DSH_TIER -ErrorAction SilentlyContinue
+      foreach ($vaultKey in $savedPlanEnv.Keys) {
+        $prevVal = $savedPlanEnv[$vaultKey]
+        if ([string]::IsNullOrWhiteSpace($prevVal)) {
+          [Environment]::SetEnvironmentVariable($vaultKey, $null, 'Process')
+        } else {
+          [Environment]::SetEnvironmentVariable($vaultKey, $prevVal, 'Process')
+        }
+      }
     }
   })
 } catch {
@@ -158,7 +173,13 @@ if ($interactiveLaunch) {
   if ($cand.provider) { $env:DSH_DEFAULT_PROVIDER = [string]$cand.provider } else { Remove-Item Env:DSH_DEFAULT_PROVIDER -ErrorAction SilentlyContinue }
   if ($cand.model) { $env:DSH_DEFAULT_MODEL = [string]$cand.model } else { Remove-Item Env:DSH_DEFAULT_MODEL -ErrorAction SilentlyContinue }
   try {
-    & node $dshEntry --profile headless --permission-mode $PermissionMode --approval-policy $ApprovalPolicy
+    if ($cand.provider) {
+      Invoke-WithScopedProviderEnv -Provider ([string]$cand.provider) -VaultSecrets $vaultSecrets -ScriptBlock {
+        & node $dshEntry --profile headless --permission-mode $PermissionMode --approval-policy $ApprovalPolicy
+      }
+    } else {
+      & node $dshEntry --profile headless --permission-mode $PermissionMode --approval-policy $ApprovalPolicy
+    }
     $code = $LASTEXITCODE
   } finally {
     Remove-Item Env:_DSH_TASK, Env:_DSH_MODE, Env:_DSH_TIER -ErrorAction SilentlyContinue
