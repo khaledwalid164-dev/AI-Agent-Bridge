@@ -240,7 +240,62 @@ class ChemEngClosureTests(unittest.TestCase):
             self.skipTest("CoolProp is not installed")
         res = SERVER.thermo_flash("Water", 300.0, 101325.0)
         self.assertEqual(res["backend"], "CoolProp")
+        self.assertFalse(res["two_phase"])
         self.assertGreater(res["density_kg_m3"], 990.0)
+        two_phase = SERVER.thermo_flash("Water", pressure_pa=101325.0, quality=0.5)
+        self.assertTrue(two_phase["two_phase"])
+        self.assertEqual(two_phase["quality"], 0.5)
+        self.assertAlmostEqual(two_phase["temp_k"], 373.124, places=2)
+        self.assertGreater(two_phase["density_kg_m3"], 0.5)
+
+    def test_thermo_flash_two_phase_cp_error_and_bool_quality(self):
+        with self.assertRaises(ValueError):
+            SERVER.thermo_flash("Water", pressure_pa=101325.0, quality=True)
+        with self.assertRaises(ValueError):
+            SERVER.thermo_flash("Water", pressure_pa=101325.0, quality=1.5)
+        with self.assertRaises(ValueError):
+            SERVER.thermo_flash("Water")
+
+        fake_cp = types.ModuleType("CoolProp")
+        fake_cp.__version__ = "test-0"
+        fake_cp.iphase_twophase = 6
+        fake_inner = types.ModuleType("CoolProp.CoolProp")
+
+        def fake_props_si(output, k1, v1, k2, v2, fluid):
+            if output == "T":
+                return 373.15
+            if output == "Phase":
+                return 6.0
+            if output == "C":
+                raise ValueError("Cp undefined in two-phase")
+            if output == "D":
+                return 1.2
+            if output == "H":
+                return 1.5e6
+            if output == "S":
+                return 4300.0
+            raise ValueError(f"unexpected {output}")
+
+        fake_inner.PropsSI = fake_props_si
+        fake_cp.CoolProp = fake_inner
+        prev_outer = sys.modules.get("CoolProp")
+        prev_inner = sys.modules.get("CoolProp.CoolProp")
+        sys.modules["CoolProp"] = fake_cp
+        sys.modules["CoolProp.CoolProp"] = fake_inner
+        try:
+            res = SERVER.thermo_flash("Water", pressure_pa=101325.0, quality=0.5)
+        finally:
+            if prev_outer is None:
+                sys.modules.pop("CoolProp", None)
+            else:
+                sys.modules["CoolProp"] = prev_outer
+            if prev_inner is None:
+                sys.modules.pop("CoolProp.CoolProp", None)
+            else:
+                sys.modules["CoolProp.CoolProp"] = prev_inner
+        self.assertTrue(res["two_phase"])
+        self.assertIsNone(res["cp_j_kg_k"])
+        self.assertEqual(res["density_kg_m3"], 1.2)
 
     def test_live_chemicals_when_installed(self):
         if not importlib.util.find_spec("chemicals"):

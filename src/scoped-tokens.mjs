@@ -24,8 +24,8 @@
 //    'purpose_token_not_distinct'. Copy-pasting one value into every
 //    slot must not silently recreate the shared-secret problem.
 //  - OpenClaw keeps its landed rule: OPENCLAW_API_TOKEN when set is the
-//    only credential; otherwise BRIDGE_MASTER_TOKEN (existing clients).
-//    The shared secret is never accepted there (N110).
+//    only credential; otherwise BRIDGE_MASTER_TOKEN when non-strict
+//    (SCOPED_TOKENS_STRICT!='1'). The shared secret is never accepted there (N110).
 // Status helpers expose env NAMES and booleans only, never values.
 
 import { timingSafeEqual } from './security.mjs';
@@ -109,7 +109,7 @@ export function resolvePurposeToken(env, purpose) {
   if (!spec) return { token: '', source: null, envName: null, purpose: null };
   const own = envToken(env, spec.envName);
   if (own) return { token: own, source: 'purpose', envName: spec.envName, purpose };
-  if (spec.masterFallback) {
+  if (spec.masterFallback && !isScopedTokensStrict(env)) {
     const master = envToken(env, PURPOSE_TOKENS.operator.envName);
     if (master) return { token: master, source: 'master-fallback', envName: PURPOSE_TOKENS.operator.envName, purpose };
   }
