@@ -94,15 +94,30 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 
 ---
 
-## 5. `challenges/icpc2291-a` (`PR #193`) & Open PRs (`#192`, `#193`, `#201`)
+## 5. `challenges/icpc2291-a` (`PR #193`) & Open PRs (`#192`, `#193`, `#202`)
 
 - **`PR #192` (`antigravity/agent-video-hardening-20261217`, head `fb621f25ce257b0809bba7358d66291b2bf829f2`, `HOLD`, CI 5/5):**
   - `feat(agent-video): modular loop checkpoint, trace persistence, JSON salvage, batched usage ledger & calibration evals` (`BEHIND` `main`; runs `49976697954` guardian, `49976697796` test/secret-scan/ci, `49976697807` evals).
 - **`PR #193` (`antigravity/icpc2291-solver-v2-20261217`, head `b445810cd59b329e74a30a6846fd577751c93d79`, `OPEN`, CI 5/5):**
   - Runs `50175247224` (guardian), `50175247217` (test/secret-scan/ci), `50175247246` (evals).
-  - Contains `challenges/icpc2291-a/` self-contained C++20 solvers `solver_2291_a_v2.cpp`..`v5.cpp`, `v7.cpp`..`v10.cpp`, `SHA256.txt`, `local_scorer` benchmarks (`suite_30`, `stress_50`, `stress_200`: `v10` reaches `804.020525` on `suite_30`, `1993.390161` on `stress_50`, `2339.620` on `stress_200`), and live Codeforces 2291 submissions (`#402556943` `v2` `826.129`, `#402558626` `v3` `853.552`, `#402560139` `v4` `860.238`, `#402568162` `v5` `858.498`, `#402584139` `v5` `870.685`, `#402621794` `v7` `872.196`, `#402626206` `v8` `876.02` [best], `#402631696` `v9` `873.887` — already updated in `b445810` README; Codeforces submission timestamps `Dec/17 10:56`..`23:17 UTC+2` recorded from read-only owner view).
-- **`PR #201` (`docs/ecosystem-sync`, `2e7c490`, `OPEN`, CI 5/5):**
-  - Initial starter docs draft branched from `0000e33` (`#199`); superseded by this complete documentation sync PR branched from `origin/main` `f0f796f` (`#200`).
+  - Contains `challenges/icpc2291-a/` self-contained C++20 solvers `solver_2291_a_v2.cpp`..`v5.cpp`, `v7.cpp`..`v10.cpp`, `SHA256.txt`, `local_scorer` benchmarks (`suite_30`, `stress_50`, `stress_200`: `v10` reaches `804.020525` on `suite_30`, `1993.390161` on `stress_50`, `2339.620` on `stress_200`).
+  - **Scope & Submit Policy Note:** Repo `challenges/icpc2291-a/` (`PR #193` `OPEN`, `NO-GO` from Instinct/Codex due to missing `stress_200` artifacts) covers `402631696` (`873.887`), while the Codeforces best (`402626206` `876.02`) and latest (`402635614` `874.766`) are recorded as external submissions (`NO-SUBMIT` active unless owner orders exact-SHA submit after registration proof).
+- **`PR #201` (`docs/ecosystem-sync`, `2e7c490`, `CLOSED`, CI 5/5):**
+  - Initial starter docs draft branched from `0000e33` (`#199`); closed as superseded by `PR #202` (`docs/ecosystem-interlinks-and-owner-changelog`, branched from `origin/main` `f0f796f`).
+
+### Codeforces Contest 2291 (`A - Multi-Agent Collaboration Routing`, account `khaledwalid164`) — Complete 9-Submission Table (Live `2026-12-18T00:15Z`)
+
+| Submission ID | Contest Elapsed | Score | Time | Memory | Language / Status | Notes / Repo Coverage |
+|---|---|---|---|---|---|---|
+| `402635614` | `10 days` / `227:42:30` | `874.766 pts` | `3812 ms` | `6884 KB` | `C++20 (GCC 13-64)` | **Latest** (external submission; `NO-SUBMIT` active) |
+| `402631696` | `9 days` / `226:17:40` | `873.887 pts` | `3843 ms` | `5212 KB` | — | Covered by `challenges/icpc2291-a/` (`PR #193` `OPEN`) |
+| `402626206` | `9 days` / `224:55:53` | `876.02 pts` | `3625 ms` | `8664 KB` | — | **Best score** (external submission; `NO-SUBMIT` active) |
+| `402621794` | `9 days` / `224:00:44` | `872.196 pts` | `3859 ms` | `8660 KB` | — | `v7` / prior submission |
+| `402584139` | `9 days` / `218:20:50` | `870.685 pts` | `3734 ms` | `8504 KB` | — | `v5` / prior submission |
+| `402568162` | `9 days` / `215:50:12` | `858.498 pts` | `3578 ms` | `1160 KB` | — | `v5` / prior submission |
+| `402560139` | `9 days` / `214:28:59` | `860.238 pts` | `3718 ms` | `1152 KB` | — | `v4` / prior submission |
+| `402558626` | `9 days` / `214:13:46` | `853.552 pts` | `3921 ms` | `1156 KB` | — | `v3` / prior submission |
+| `402556943` | `9 days` / `213:56:22` | `826.129 pts` | `3781 ms` | `1168 KB` | — | `v2` / prior submission |
 
 ---
 
@@ -206,4 +221,4 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 | `#198` | MERGED | 2026-12-17T12:52:04Z | `fb8de77` | `fix/gemini-share-7-hardening` | fix(security): apply 7 gemini-share hardening fixes |
 | `#199` | MERGED | 2026-12-17T19:24:11Z | `0000e33` | `fix/telegram-ar-status-and-chat-guard` | fix(telegram): route Arabic status variants to Tier-0 /status and tighten chat guardrails |
 | `#200` | MERGED | 2026-12-17T22:25:03Z | `f0f796f` | `fix/telegram-vision-and-handoff-isolation` | fix(telegram): Gemini vision models, video thumbnail fallback, media_unreadable telemetry, and connector handoff isolation |
-| `#201` | OPEN | — | — | `docs/ecosystem-sync` | docs: ecosystem interlinks + owner change log (#121..#200) (head `2e7c490`, superseded by complete sync PR from `f0f796f`) |
+| `#201` | CLOSED | — | — | `docs/ecosystem-sync` | docs: ecosystem interlinks + owner change log (#121..#200) (head `2e7c490`, closed as superseded by `PR #202`) |
