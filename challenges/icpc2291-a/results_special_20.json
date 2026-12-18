@@ -1,0 +1,1282 @@
+{
+  "workers": 1,
+  "timeout_sec": 6.0,
+  "note": "lkh_cycle_probe refines v11_final output within 3.80s; tour_first_probe runs standalone within 3.85s.",
+  "summary": {
+    "planted": {
+      "valid": 20,
+      "count": 20,
+      "total_points": 1112.831288,
+      "avg_points": 55.641564,
+      "max_time_ms": 0.0
+    },
+    "v8_b": {
+      "valid": 20,
+      "count": 20,
+      "total_points": 1103.833821,
+      "avg_points": 55.191691,
+      "max_time_ms": 4039.98
+    },
+    "v11_final": {
+      "valid": 20,
+      "count": 20,
+      "total_points": 1108.298461,
+      "avg_points": 55.414923,
+      "max_time_ms": 3929.44
+    },
+    "tour_first_probe": {
+      "valid": 20,
+      "count": 20,
+      "total_points": 1131.728839,
+      "avg_points": 56.586442,
+      "max_time_ms": 3885.24
+    },
+    "lkh_cycle_probe": {
+      "valid": 20,
+      "count": 20,
+      "total_points": 1123.279863,
+      "avg_points": 56.163993,
+      "max_time_ms": 3326.76
+    }
+  },
+  "by_family": {
+    "heavy_R_sparse": {
+      "count": 2,
+      "planted_avg": 54.3493,
+      "v8_b_avg": 55.6102,
+      "v11_final_avg": 55.1056,
+      "tour_first_avg": 56.0823,
+      "lkh_cycle_avg": 55.6874
+    },
+    "m0_flat_sparse_S": {
+      "count": 4,
+      "planted_avg": 60.9026,
+      "v8_b_avg": 54.5321,
+      "v11_final_avg": 55.447,
+      "tour_first_avg": 60.9046,
+      "lkh_cycle_avg": 56.7264
+    },
+    "m0_loose_atsp": {
+      "count": 3,
+      "planted_avg": 63.083,
+      "v8_b_avg": 65.2384,
+      "v11_final_avg": 64.8324,
+      "tour_first_avg": 67.2989,
+      "lkh_cycle_avg": 66.8568
+    },
+    "med_dag_mild_cost": {
+      "count": 3,
+      "planted_avg": 49.4628,
+      "v8_b_avg": 50.6059,
+      "v11_final_avg": 50.6697,
+      "tour_first_avg": 49.1664,
+      "lkh_cycle_avg": 50.7813
+    },
+    "mixed_win_chain_blocks": {
+      "count": 2,
+      "planted_avg": 46.6923,
+      "v8_b_avg": 46.6923,
+      "v11_final_avg": 46.6923,
+      "tour_first_avg": 46.6923,
+      "lkh_cycle_avg": 46.6923
+    },
+    "sparse_dag_atsp": {
+      "count": 3,
+      "planted_avg": 52.9621,
+      "v8_b_avg": 54.3339,
+      "v11_final_avg": 55.0359,
+      "tour_first_avg": 54.2039,
+      "lkh_cycle_avg": 55.5535
+    },
+    "zero_q_asym_R": {
+      "count": 3,
+      "planted_avg": 56.8713,
+      "v8_b_avg": 56.8552,
+      "v11_final_avg": 57.1003,
+      "tour_first_avg": 56.8512,
+      "lkh_cycle_avg": 57.3467
+    }
+  },
+  "cases": [
+    {
+      "testcase": "sp_01.in",
+      "family": "m0_flat_sparse_S",
+      "N": 200,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 60.6850129805,
+        "cost": 4532865777,
+        "budget": 9972304709,
+        "gain": 19010.2,
+        "risk": 4.887,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 57.2979011386,
+        "cost": 4530360083,
+        "budget": 9972304709,
+        "gain": 18861.48,
+        "risk": 30.73,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4035.26
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 59.3734762164,
+        "cost": 4530959783,
+        "budget": 9972304709,
+        "gain": 18931.73,
+        "risk": 14.327,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3918.09
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 60.6850129805,
+        "cost": 4532865777,
+        "budget": 9972304709,
+        "gain": 19010.2,
+        "risk": 4.887,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 1481.07
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 59.4966911959,
+        "cost": 4527361191,
+        "budget": 9972304709,
+        "gain": 18915.33,
+        "risk": 13.14,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 2834.11
+      }
+    },
+    {
+      "testcase": "sp_02.in",
+      "family": "m0_flat_sparse_S",
+      "N": 350,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 62.5831927183,
+        "cost": 8980507131,
+        "budget": 21553217114,
+        "gain": 33367.58,
+        "risk": 8.947,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 56.5089462957,
+        "cost": 8981750115,
+        "budget": 21553217114,
+        "gain": 32854.87,
+        "risk": 54.128,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4034.87
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 60.0816040815,
+        "cost": 8988349481,
+        "budget": 21553217114,
+        "gain": 32928.65,
+        "risk": 24.167,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3921.55
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 62.5831927183,
+        "cost": 8980507131,
+        "budget": 21553217114,
+        "gain": 33367.58,
+        "risk": 8.947,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3883.11
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 60.5414378733,
+        "cost": 8965925535,
+        "budget": 21553217114,
+        "gain": 33132.25,
+        "risk": 23.198,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3275.04
+      }
+    },
+    {
+      "testcase": "sp_03.in",
+      "family": "m0_flat_sparse_S",
+      "N": 500,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 63.1467998636,
+        "cost": 13291639448,
+        "budget": 33229098620,
+        "gain": 47682.37,
+        "risk": 12.523,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 54.4367659018,
+        "cost": 13185996254,
+        "budget": 33229098620,
+        "gain": 46268.72,
+        "risk": 76.954,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4039.24
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 53.216011333,
+        "cost": 13263102829,
+        "budget": 33229098620,
+        "gain": 47115.68,
+        "risk": 93.977,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3926.67
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 63.1547876203,
+        "cost": 13261731339,
+        "budget": 33229098620,
+        "gain": 47668.44,
+        "risk": 12.799,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3883.71
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 57.5735239806,
+        "cost": 13250548712,
+        "budget": 33229098620,
+        "gain": 46640.44,
+        "risk": 50.986,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3310.8
+      }
+    },
+    {
+      "testcase": "sp_04.in",
+      "family": "m0_flat_sparse_S",
+      "N": 500,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 57.1954096871,
+        "cost": 10207356311,
+        "budget": 20414712622,
+        "gain": 47709.04,
+        "risk": 12.296,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 49.884850408,
+        "cost": 10216656783,
+        "budget": 20414712622,
+        "gain": 45347.39,
+        "risk": 61.39,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4036.5
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 49.1168639305,
+        "cost": 10206319197,
+        "budget": 20414712622,
+        "gain": 44628.54,
+        "risk": 63.453,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3916.45
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 57.1954096871,
+        "cost": 10207356311,
+        "budget": 20414712622,
+        "gain": 47709.04,
+        "risk": 12.296,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 2464.64
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 49.2938399158,
+        "cost": 10208482300,
+        "budget": 20414712622,
+        "gain": 44776.66,
+        "risk": 62.833,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 601.84
+      }
+    },
+    {
+      "testcase": "sp_05.in",
+      "family": "m0_loose_atsp",
+      "N": 250,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 63.2743272424,
+        "cost": 153411807050,
+        "budget": 383529517625,
+        "gain": 23400.24,
+        "risk": 7.681,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 67.9562866501,
+        "cost": 120022821302,
+        "budget": 383529517625,
+        "gain": 23341.94,
+        "risk": 14.676,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4034.47
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 68.1774159749,
+        "cost": 122662969338,
+        "budget": 383529517625,
+        "gain": 23599.23,
+        "risk": 13.311,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3926.99
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 69.4389578637,
+        "cost": 113298097287,
+        "budget": 383529517625,
+        "gain": 23294.38,
+        "risk": 11.964,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3885.24
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 68.5533281977,
+        "cost": 119007521539,
+        "budget": 383529517625,
+        "gain": 23476.77,
+        "risk": 13.569,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3055.77
+      }
+    },
+    {
+      "testcase": "sp_06.in",
+      "family": "m0_loose_atsp",
+      "N": 450,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 63.4915877511,
+        "cost": 460704689685,
+        "budget": 1197832193181,
+        "gain": 42146.03,
+        "risk": 13.203,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 65.1071851936,
+        "cost": 374495870554,
+        "budget": 1197832193181,
+        "gain": 41119.35,
+        "risk": 28.319,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4038.3
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 64.1810711802,
+        "cost": 441507718569,
+        "budget": 1197832193181,
+        "gain": 43150.08,
+        "risk": 23.807,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3924.3
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 67.2415489439,
+        "cost": 403355845343,
+        "budget": 1197832193181,
+        "gain": 42795.08,
+        "risk": 13.63,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3879.34
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 67.1298773135,
+        "cost": 372781908909,
+        "budget": 1197832193181,
+        "gain": 42490.13,
+        "risk": 24.796,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3300.68
+      }
+    },
+    {
+      "testcase": "sp_07.in",
+      "family": "m0_loose_atsp",
+      "N": 500,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 62.4831697082,
+        "cost": 554587423271,
+        "budget": 1386468558177,
+        "gain": 47079.94,
+        "risk": 15.037,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 62.6516101263,
+        "cost": 469595205700,
+        "budget": 1386468558177,
+        "gain": 45505.6,
+        "risk": 32.759,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4039.98
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 62.1385872347,
+        "cost": 551163530620,
+        "budget": 1386468558177,
+        "gain": 48133.96,
+        "risk": 26.644,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3919.19
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 65.2161627618,
+        "cost": 505573195461,
+        "budget": 1386468558177,
+        "gain": 47622.2,
+        "risk": 15.236,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3877.62
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 64.8872245069,
+        "cost": 473983737056,
+        "budget": 1386468558177,
+        "gain": 47355.33,
+        "risk": 27.227,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3326.76
+      }
+    },
+    {
+      "testcase": "sp_08.in",
+      "family": "sparse_dag_atsp",
+      "N": 220,
+      "M": 60,
+      "planted": {
+        "valid": true,
+        "points": 52.5314133617,
+        "cost": 148826146246,
+        "budget": 253004448618,
+        "gain": 20599.6,
+        "risk": 6.799,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 60.0868812242,
+        "cost": 112687002034,
+        "budget": 253004448618,
+        "gain": 20673.56,
+        "risk": 12.245,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3713.19
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 61.8228907687,
+        "cost": 104865633501,
+        "budget": 253004448618,
+        "gain": 20565.01,
+        "risk": 11.675,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3915.48
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 59.7557948579,
+        "cost": 109224438181,
+        "budget": 253004448618,
+        "gain": 20189.44,
+        "risk": 13.836,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 985.8
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 61.8228907687,
+        "cost": 104865633501,
+        "budget": 253004448618,
+        "gain": 20565.01,
+        "risk": 11.675,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 405.01
+      }
+    },
+    {
+      "testcase": "sp_09.in",
+      "family": "sparse_dag_atsp",
+      "N": 400,
+      "M": 180,
+      "planted": {
+        "valid": true,
+        "points": 53.7928615424,
+        "cost": 500557311545,
+        "budget": 901003160781,
+        "gain": 37508.27,
+        "risk": 11.24,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 51.6653752512,
+        "cost": 484299476828,
+        "budget": 901003160781,
+        "gain": 36002.03,
+        "risk": 26.748,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3792.85
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 51.5761806759,
+        "cost": 475796516412,
+        "budget": 901003160781,
+        "gain": 35375.22,
+        "risk": 26.521,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3917.11
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 50.6614760779,
+        "cost": 474779572275,
+        "budget": 901003160781,
+        "gain": 34659.16,
+        "risk": 29.312,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 538.48
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 51.9925575592,
+        "cost": 472812263814,
+        "budget": 901003160781,
+        "gain": 35552.53,
+        "risk": 25.807,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 618.35
+      }
+    },
+    {
+      "testcase": "sp_10.in",
+      "family": "sparse_dag_atsp",
+      "N": 500,
+      "M": 350,
+      "planted": {
+        "valid": true,
+        "points": 52.5619248316,
+        "cost": 767831563779,
+        "budget": 1343705236613,
+        "gain": 46919.61,
+        "risk": 14.843,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 51.2495930386,
+        "cost": 710282794818,
+        "budget": 1343705236613,
+        "gain": 45106.36,
+        "risk": 35.657,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4034.47
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 51.7087433893,
+        "cost": 706022036783,
+        "budget": 1343705236613,
+        "gain": 45214.43,
+        "risk": 33.582,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3925.31
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 52.1943351188,
+        "cost": 682232226265,
+        "budget": 1343705236613,
+        "gain": 44483.68,
+        "risk": 32.332,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3190.36
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 52.8450861199,
+        "cost": 690710527497,
+        "budget": 1343705236613,
+        "gain": 45527.98,
+        "risk": 30.722,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 2362.04
+      }
+    },
+    {
+      "testcase": "sp_11.in",
+      "family": "med_dag_mild_cost",
+      "N": 300,
+      "M": 450,
+      "planted": {
+        "valid": true,
+        "points": 48.7671351801,
+        "cost": 318267155219,
+        "budget": 477400732828,
+        "gain": 28469.15,
+        "risk": 8.822,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 52.6404639204,
+        "cost": 260086641764,
+        "budget": 477400732828,
+        "gain": 27798.29,
+        "risk": 23.417,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3721.17
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 52.0064135502,
+        "cost": 264664730349,
+        "budget": 477400732828,
+        "gain": 27463.88,
+        "risk": 20.581,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3923.5
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 50.6118028662,
+        "cost": 276227668708,
+        "budget": 477400732828,
+        "gain": 27464.22,
+        "risk": 22.066,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 454.39
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 52.0984291662,
+        "cost": 263947623527,
+        "budget": 477400732828,
+        "gain": 27438.45,
+        "risk": 20.135,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 493.32
+      }
+    },
+    {
+      "testcase": "sp_12.in",
+      "family": "med_dag_mild_cost",
+      "N": 450,
+      "M": 900,
+      "planted": {
+        "valid": true,
+        "points": 50.3064691793,
+        "cost": 744461011669,
+        "budget": 1191137618670,
+        "gain": 42630.98,
+        "risk": 13.303,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 49.9920333984,
+        "cost": 673660754178,
+        "budget": 1191137618670,
+        "gain": 40905.75,
+        "risk": 32.255,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3916.01
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 49.7682087819,
+        "cost": 698458763995,
+        "budget": 1191137618670,
+        "gain": 41318.29,
+        "risk": 27.449,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3916.44
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 48.0602679453,
+        "cost": 705803693163,
+        "budget": 1191137618670,
+        "gain": 40338.44,
+        "risk": 33.809,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 656.8
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 49.9039297324,
+        "cost": 698115236825,
+        "budget": 1191137618670,
+        "gain": 41385.16,
+        "risk": 26.774,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 391.56
+      }
+    },
+    {
+      "testcase": "sp_13.in",
+      "family": "med_dag_mild_cost",
+      "N": 500,
+      "M": 1100,
+      "planted": {
+        "valid": true,
+        "points": 49.3147992426,
+        "cost": 858391593437,
+        "budget": 1330506969827,
+        "gain": 47486.82,
+        "risk": 14.033,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 49.1852699024,
+        "cost": 776080071576,
+        "budget": 1330506969827,
+        "gain": 45861.05,
+        "risk": 34.593,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4033.77
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 50.2343605397,
+        "cost": 755551534069,
+        "budget": 1330506969827,
+        "gain": 45927.21,
+        "risk": 32.236,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3928.04
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 48.8272467644,
+        "cost": 778332818501,
+        "budget": 1330506969827,
+        "gain": 45428.75,
+        "risk": 34.245,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 1181.0
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 50.3414462589,
+        "cost": 755208137818,
+        "budget": 1330506969827,
+        "gain": 45972.87,
+        "risk": 31.632,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 989.77
+      }
+    },
+    {
+      "testcase": "sp_14.in",
+      "family": "zero_q_asym_R",
+      "N": 200,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 58.8554726311,
+        "cost": 59854455792,
+        "budget": 131679802742,
+        "gain": 18638.36,
+        "risk": 5.021,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 62.1153803876,
+        "cost": 53483032232,
+        "budget": 131679802742,
+        "gain": 18877.05,
+        "risk": 8.622,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4033.22
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 62.0106355451,
+        "cost": 56307402680,
+        "budget": 131679802742,
+        "gain": 19253.29,
+        "risk": 8.609,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3929.44
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 62.8250354834,
+        "cost": 54458909505,
+        "budget": 131679802742,
+        "gain": 19200.3,
+        "risk": 7.726,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3874.62
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 62.3492885936,
+        "cost": 54420238119,
+        "budget": 131679802742,
+        "gain": 19081.11,
+        "risk": 8.56,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3044.68
+      }
+    },
+    {
+      "testcase": "sp_15.in",
+      "family": "zero_q_asym_R",
+      "N": 380,
+      "M": 250,
+      "planted": {
+        "valid": true,
+        "points": 55.5256874927,
+        "cost": 156945007724,
+        "budget": 313890015448,
+        "gain": 35363.87,
+        "risk": 9.532,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 54.4101479145,
+        "cost": 153656955459,
+        "budget": 313890015448,
+        "gain": 35050.94,
+        "risk": 20.473,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4036.17
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 54.8000300442,
+        "cost": 149964473351,
+        "budget": 313890015448,
+        "gain": 34946.17,
+        "risk": 21.288,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3917.24
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 54.08506968,
+        "cost": 150671481924,
+        "budget": 313890015448,
+        "gain": 34467.84,
+        "risk": 19.837,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 2107.82
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 54.9253444766,
+        "cost": 149463061614,
+        "budget": 313890015448,
+        "gain": 34950.04,
+        "risk": 21.0,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 1680.75
+      }
+    },
+    {
+      "testcase": "sp_16.in",
+      "family": "zero_q_asym_R",
+      "N": 500,
+      "M": 500,
+      "planted": {
+        "valid": true,
+        "points": 56.2327893619,
+        "cost": 253908648761,
+        "budget": 533208162398,
+        "gain": 46345.83,
+        "risk": 12.795,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 54.0400987734,
+        "cost": 235903503326,
+        "budget": 533208162398,
+        "gain": 44675.0,
+        "risk": 31.207,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4036.07
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 54.4901699685,
+        "cost": 238119140366,
+        "budget": 533208162398,
+        "gain": 45068.49,
+        "risk": 29.367,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3915.95
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 53.6435201869,
+        "cost": 235907725187,
+        "budget": 533208162398,
+        "gain": 44238.45,
+        "risk": 29.976,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 2618.39
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 54.7654320534,
+        "cost": 238365056527,
+        "budget": 533208162398,
+        "gain": 45288.15,
+        "risk": 29.048,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 2026.84
+      }
+    },
+    {
+      "testcase": "sp_17.in",
+      "family": "heavy_R_sparse",
+      "N": 300,
+      "M": 0,
+      "planted": {
+        "valid": true,
+        "points": 53.6632153943,
+        "cost": 148930898297,
+        "budget": 268075616934,
+        "gain": 27602.21,
+        "risk": 6.326,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 57.0688918186,
+        "cost": 123828083134,
+        "budget": 268075616934,
+        "gain": 26790.94,
+        "risk": 12.444,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4038.44
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 57.072965811,
+        "cost": 128250125086,
+        "budget": 268075616934,
+        "gain": 27406.57,
+        "risk": 11.719,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3924.41
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 57.3900214643,
+        "cost": 126939260824,
+        "budget": 268075616934,
+        "gain": 27385.73,
+        "risk": 11.14,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3879.01
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 57.0832887594,
+        "cost": 128016638884,
+        "budget": 268075616934,
+        "gain": 27386.71,
+        "risk": 11.822,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3279.03
+      }
+    },
+    {
+      "testcase": "sp_18.in",
+      "family": "heavy_R_sparse",
+      "N": 500,
+      "M": 200,
+      "planted": {
+        "valid": true,
+        "points": 55.0353481371,
+        "cost": 398360347014,
+        "budget": 756884659326,
+        "gain": 46278.6,
+        "risk": 9.689,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 54.1514685057,
+        "cost": 362407889830,
+        "budget": 756884659326,
+        "gain": 44220.01,
+        "risk": 26.283,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4035.86
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 53.1381602294,
+        "cost": 367460181937,
+        "budget": 756884659326,
+        "gain": 43987.75,
+        "risk": 30.64,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3923.88
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 54.7745246955,
+        "cost": 356735456458,
+        "budget": 756884659326,
+        "gain": 44259.08,
+        "risk": 24.604,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3882.27
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 54.2915757461,
+        "cost": 358321869168,
+        "budget": 756884659326,
+        "gain": 44029.5,
+        "risk": 26.255,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3259.72
+      }
+    },
+    {
+      "testcase": "sp_19.in",
+      "family": "mixed_win_chain_blocks",
+      "N": 280,
+      "M": 280,
+      "planted": {
+        "valid": true,
+        "points": 47.6043614917,
+        "cost": 349321307097,
+        "budget": 506515895290,
+        "gain": 26465.01,
+        "risk": 8.275,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 47.6043614917,
+        "cost": 349321307097,
+        "budget": 506515895290,
+        "gain": 26465.01,
+        "risk": 8.275,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3710.07
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 47.6043614917,
+        "cost": 349321307097,
+        "budget": 506515895290,
+        "gain": 26465.01,
+        "risk": 8.275,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3919.41
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 47.6043614917,
+        "cost": 349321307097,
+        "budget": 506515895290,
+        "gain": 26465.01,
+        "risk": 8.275,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 144.54
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 47.6043614917,
+        "cost": 349321307097,
+        "budget": 506515895290,
+        "gain": 26465.01,
+        "risk": 8.275,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 269.58
+      }
+    },
+    {
+      "testcase": "sp_20.in",
+      "family": "mixed_win_chain_blocks",
+      "N": 500,
+      "M": 600,
+      "planted": {
+        "valid": true,
+        "points": 45.7803097734,
+        "cost": 964483515834,
+        "budget": 1350276922167,
+        "gain": 47171.81,
+        "risk": 14.434,
+        "reason": "ok"
+      },
+      "v8_b": {
+        "valid": true,
+        "points": 45.7803097734,
+        "cost": 964483515834,
+        "budget": 1350276922167,
+        "gain": 47171.81,
+        "risk": 14.434,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 4037.11
+      },
+      "v11_final": {
+        "valid": true,
+        "points": 45.7803097734,
+        "cost": 964483515834,
+        "budget": 1350276922167,
+        "gain": 47171.81,
+        "risk": 14.434,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 3915.87
+      },
+      "tour_first_probe": {
+        "valid": true,
+        "points": 45.7803097734,
+        "cost": 964483515834,
+        "budget": 1350276922167,
+        "gain": 47171.81,
+        "risk": 14.434,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 306.87
+      },
+      "lkh_cycle_probe": {
+        "valid": true,
+        "points": 45.7803097734,
+        "cost": 964483515834,
+        "budget": 1350276922167,
+        "gain": 47171.81,
+        "risk": 14.434,
+        "reason": "ok",
+        "status": "OK",
+        "time_ms": 765.83
+      }
+    }
+  ]
+}
