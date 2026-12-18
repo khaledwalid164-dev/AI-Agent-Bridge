@@ -1,6 +1,6 @@
-# Owner Change Log (Khaled) — PRs #121..#201+
+# Owner Change Log (Khaled) — PRs #121..#204
 
-**Compiled:** 2026-12-18 (UTC) | **Repo base:** `origin/main` `f0f796f` (`PR #200`) | **Live Worker:** `5203060d-57a6-4d19-858b-d4db11596c46` (`2026-12-17T22:28:37.70778Z`)
+**Compiled:** 2026-12-18 (UTC) | **Repo base:** `origin/main` `584a0eb` (`PR #203` + `PR #204` merged) | **Live Worker:** `5203060d-57a6-4d19-858b-d4db11596c46` (`2026-12-17T22:28:37.70778Z`, pre-`#203`/`#204`)
 
 > **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
 
@@ -35,7 +35,8 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | `INSTINCT_ENABLED`, `DOT_ENABLED`, `CHATGPT_ENABLED` | **OFF (unset)** | Staged rollout held pending per-leg verification & Instinct read-only boundary tests. |
 | `DUAL_CONSENSUS_ENABLED`, `DOT_CONSENSUS_ENABLED`, `CHATGPT_CONSENSUS_ENABLED` | **OFF (unset)** | Default-off; exact-`1` required alongside each participant's enable gate. |
 | `PUBLIC_REACH_ENABLED`, `REQUIRE_STRUCTURED_VERDICT` | **OFF (unset)** | Default-off; `bridge_public_reach` and verdict-only enforcement gated off. |
-| `TELEGRAM_DURABLE_INBOX`, `TELEGRAM_ALBUM_AGGREGATION`, `TELEGRAM_ALBUM_DO_BUFFER`, `TELEGRAM_ALBUM_ALL_MEDIA`, `GEMINI_FILES_API_ENABLED`, `TELEGRAM_MEDIA_QUEUE_CONSUMER` | **OFF (unset)** | Default-off; migrations `0014`/`0015` exist in code. |
+| `MEDIA_GEN_ENABLED`, `IMAGE_GEN_ENABLED`, `TELEGRAM_MEDIA_GEN`, `GEMINI_FILES_API_ENABLED` | **OFF (unset on Worker)** | Merged on `main` via `PR #203` (`6521d8d`); `CODE-ONLY` until next deploy + gate flip. |
+| `TELEGRAM_DURABLE_INBOX`, `TELEGRAM_ALBUM_AGGREGATION`, `TELEGRAM_ALBUM_DO_BUFFER`, `TELEGRAM_ALBUM_ALL_MEDIA`, `TELEGRAM_MEDIA_QUEUE_CONSUMER` | **OFF (unset)** | Default-off; migrations `0014`/`0015`/`0016` exist in code. |
 | `ADMISSION_CONTROL_ENABLED`, `SUBJECT_ROUTER_ENABLED`, `MESH_ENABLED`, `MESH_PROTOCOL_ENABLED`, `MESH_CONSENSUS_ENABLED`, `AGENT_MESH_ROUTING_ENABLED`, `AGENT_MESH_INTERMEDIARY_FALLBACK_ENABLED` | **OFF (unset)** | Default-off (`0010`–`0012` schemas present). |
 | `OAUTH_ALLOW_CONTROL_SCOPE` | **OFF (unset)** | `#197` omits `bridge:control` from `/.well-known/*` `scopes_supported` unless explicitly `'true'`. |
 | Notion Webhook Delivery | **HOLD / PAUSED** | Paused since 2026-12-12 11:11 EET; stays HOLD until explicit endpoint proof & owner Resume. |
@@ -71,7 +72,10 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
      - Classifier unit verification on all 4 shapes (`errtrigger`, etc.): `4/4` rejected, `0` false-success escapes.
 6. **Arabic Status + Chat Guardrails (`PR #199`) & Vision/Handoff Isolation (`PR #200`):**
    - `PR #199` (`0000e33`): Routed Arabic status phrasing to Tier-0 `/status` and tightened chat guardrails (`77/77` targeted pass). Deployed `0f326bc7` -> `33eb767d` (`MUSE_ENABLED=1` executor/self-reported), 60m soak PASS (`+4,396` `rowsWritten` — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]).
-   - `PR #200` (`f0f796f`): Added `gemini-3-flash-preview` / `gemini-3.1-flash-lite-preview` to `callGeminiInlineDetailed` vision cascade, fixed `geminiCooling` on `thumbnail_file_id`, emitted bounded `media_understanding_attempts` (`<=5` items) on `media_unreadable`, excluded all `*-connector` planes (`chatgpt-connector`, `muse-connector`, `instinct-connector`, `dot-connector`) from `claimNextJob`, and deduplicated `TELEGRAM_AGENT_GUARDRAIL`. Live Worker `5203060d` observed `22:28:37Z`. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs remain `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on PR `#203`).
+   - `PR #200` (`f0f796f`): Added `gemini-3-flash-preview` / `gemini-3.1-flash-lite-preview` to `callGeminiInlineDetailed` vision cascade, fixed `geminiCooling` on `thumbnail_file_id`, emitted bounded `media_understanding_attempts` (`<=5` items) on `media_unreadable`, excluded all `*-connector` planes (`chatgpt-connector`, `muse-connector`, `instinct-connector`, `dot-connector`) from `claimNextJob`, and deduplicated `TELEGRAM_AGENT_GUARDRAIL`. Live Worker `5203060d` observed `22:28:37Z`. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs remain `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on `PR #203`).
+7. **DO Quota Guard, Gated Media Gen & Hardening (`PR #203`, `PR #204` — Merged to `main`, Pre-Deploy):**
+   - `PR #203` (`6521d8d`, merged `2026-12-18T00:28:03Z` from `6820c74`): Added `src/do-quota-guard.mjs` (`seedJobsStatusCounts`, `applyJobStatusTransition`, `resolveStatusCaches`, `_auditRowCount` incremental counter, `rows_read_cache_hits`), `src/telegram-media-gen.mjs` (gated on exact `'1'` for `MEDIA_GEN_ENABLED` / `IMAGE_GEN_ENABLED` / `TELEGRAM_MEDIA_GEN`), `src/telegram-context-durable.mjs` (`migrations/0016-telegram-chat-context.sql`), `src/personalization.mjs`, and Gemini Files API gate `GEMINI_FILES_API_ENABLED === '1'`. `CODE-ONLY` until next deploy (`rowsRead` savings unverified on prod until CF analytics post-deploy).
+   - `PR #204` (`584a0eb`, merged `2026-12-18T00:33:53Z` from rebased `0895edf`): Gated `openclaw` `masterFallback` on `!isScopedTokensStrict(env)` in `src/scoped-tokens.mjs` (`OPENCLAW_API_TOKEN` confirmed present by name on Worker via `wrangler secret list`), made `/webhooks/notion` fail-closed on missing/non-string `payload.type`, fixed `scripts/run-dsh-dpapi.ps1` planner & interactive env scoping, and hardened ChemEng two-phase `(P,Q)`/`(T,Q)` flash + `cp_j_kg_k: null` guard (`plugins/chemeng-core-mcp/server.py`, `scripts/mcp-dynamic-gateway.mjs`). `CODE-ONLY` until next deploy.
 
 ---
 
@@ -121,9 +125,9 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 
 ---
 
-## 6. Complete PR Ledger (`PR #121..#201`)
+## 6. Complete PR Ledger (`PR #121..#204`)
 
-### Detailed CI Run IDs for Recent Wave (`#192..#200`)
+### Detailed CI Run IDs for Recent Wave (`#192..#204`)
 
 | PR | State | Head SHA | Merge SHA | `guardian` Run | `test` / `secret-scan` / `ci` Run | `evals` Run |
 |---|---|---|---|---|---|---|
@@ -136,10 +140,12 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 | `#198` | MERGED | `ffc010b` | `fb8de77` | `50056882597` | `50056882669` | `50056882494` |
 | `#199` | MERGED | `43a2088` | `0000e33` | `50132925154` | `50132925122` | `50132925140` |
 | `#200` | MERGED | `038f6ea` | `f0f796f` | `50159316615` | `50159316335` | `50159316325` |
+| `#203` | MERGED | `6820c74` | `6521d8d` | `50192557630` (post-merge) | `50192557574` (post-merge) | `50192557620` (post-merge) |
+| `#204` | MERGED | `0895edf` | `584a0eb` | `50193472034` (post-merge) | `50193471904` (post-merge) | `50193471972` (post-merge) |
 
 *(Historical `#165` `0a99960` aggregate CI gate & `merge_group`: `a27fad8` CI runs `49209896741` guardian, `49209896832` test/secret-scan/ci, `49209896893` evals.)*
 
-### Full PR Index (`#121..#201`)
+### Full PR Index (`#121..#204`)
 
 | PR | State | Merged At (UTC) | Merge SHA | Branch | Title |
 |---|---|---|---|---|---|
@@ -222,3 +228,5 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 | `#199` | MERGED | 2026-12-17T19:24:11Z | `0000e33` | `fix/telegram-ar-status-and-chat-guard` | fix(telegram): route Arabic status variants to Tier-0 /status and tighten chat guardrails |
 | `#200` | MERGED | 2026-12-17T22:25:03Z | `f0f796f` | `fix/telegram-vision-and-handoff-isolation` | fix(telegram): Gemini vision models, video thumbnail fallback, media_unreadable telemetry, and connector handoff isolation |
 | `#201` | CLOSED | — | — | `docs/ecosystem-sync` | docs: ecosystem interlinks + owner change log (#121..#200) (head `2e7c490`, closed as superseded by `PR #202`) |
+| `#203` | MERGED | 2026-12-18T00:28:03Z | `6521d8d` | `feat/media-context` | feat(quota,media,context): DO quota guard, gated media gen, durable context, and personalization |
+| `#204` | MERGED | 2026-12-18T00:33:53Z | `584a0eb` | `fix/wqXKa-residual-hardening` | fix(security): harden strict openclaw fallback, notion allowlist, dsh vault plan, and two-phase flash |
