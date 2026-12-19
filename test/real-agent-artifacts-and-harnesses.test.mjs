@@ -192,6 +192,7 @@ test('local bridge-router supports direct freellmapi and updated auto cascade', 
   const res = await routeLocalTask('hello', {
     provider: 'auto',
     mode: 'ask',
+    source: 'telegram',
     executeProvider: async (candidate) => {
       attempted.push(candidate);
       if (candidate === 'freellmapi') return { status: 'succeeded', provider: 'freellmapi', output: 'ok' };

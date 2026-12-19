@@ -93,7 +93,11 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
-    for (const candidate of ['claude-code', 'dsh', 'goose', 'freellmapi']) {
+    const useTelegramCascade = mode !== 'builder-reviewer' && (options.source === 'telegram' || !isReadOnly);
+    const autoCandidates = useTelegramCascade
+      ? ['claude-code', 'dsh', 'goose', 'freellmapi']
+      : ['chatgpt', 'goose', 'dsh'];
+    for (const candidate of autoCandidates) {
       try {
         const result = executeProvider
           ? await runWithinBudget(remainingMs => executeProvider(candidate, task, { mode, ...options, timeoutMs: remainingMs }), candidate)
@@ -107,7 +111,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
     }
     if (mode !== 'builder-reviewer') {
-      for (const fallback of getHttpFallbackProviders(options.env ?? process.env)) {
+      const fallbacks = getHttpFallbackProviders(options.env ?? process.env)
+        .filter(name => !autoCandidates.includes(name));
+      for (const fallback of fallbacks) {
         try {
           const result = options.executeHttpFallback
             ? await runWithinBudget(remainingMs => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingMs }), fallback)
