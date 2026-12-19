@@ -1,8 +1,11 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, open, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { createJobSandbox, collectSandboxArtifacts } from './lib/job-sandbox.mjs';
 import { readDaemonSecret, resolveDaemonCredentials } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
@@ -25,7 +28,8 @@ const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khale
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
-const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'plan', 'review']);
+const execFileAsync = promisify(execFile);
+const SUPPORTED_MODES = new Set(['ask', 'solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'plan', 'review', 'code', 'build', 'file', 'ops', 'agent', 'video']);
 
 const INTERNAL_BANNER_PREFIX_RE = /^(?:\s*\[(?:Cloud fallback|Local fallback|Bridge fallback|Fallback|Bridge|Router|Provider|Route|System|Internal|Debug)\s*:[^\]]*\]\s*)+/i;
 
@@ -195,7 +199,7 @@ export async function bridgeRequest(route, secret, body = {}, request = fetch) {
   return data;
 }
 
-export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), heartbeatMs = 60_000, io = {}, timers = {}, env = process.env, fetchImpl = undefined, consumeMediaQueue = consumeQueuedMediaEntry } = {}) {
+export async function processClaimedJob({ secret, job: suppliedJob = null, request = bridgeRequest, route = routeLocalTask, outputDir = path.join(workspace, 'outputs'), sandboxRoot = null, heartbeatMs = 60_000, io = {}, timers = {}, env = process.env, fetchImpl = undefined, consumeMediaQueue = consumeQueuedMediaEntry } = {}) {
   const writeFile = io.writeFile ?? writeFileDefault;
   const rename = io.rename ?? renameDefault;
   const rm = io.rm ?? rmDefault;
@@ -311,9 +315,12 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   const replyTarget = job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null;
   const isTelegramReply = Boolean((typeof replyTarget === 'string' && replyTarget.startsWith('telegram:')) || String(source ?? '').toLowerCase() === 'telegram');
   let result;
+  let sandbox = null;
+  let artifacts = [];
   let cloudFailoverEligible = false;
   let localExhausted = false;
   try {
+    sandbox = await createJobSandbox(key, { sandboxRoot, mode });
     if (queueEntry) {
       // Download first (heartbeat timer already running); a coded
       // consumer failure lands in the catch below as a failed job
@@ -328,12 +335,25 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       const remaining = queueEntries.length - proofs.length;
       task = `${task}\n\n${proofs.map((proof, i) => formatQueuedMediaProof(proof, i === proofs.length - 1 ? remaining : 0)).join('\n\n')}`;
     }
-    result = await route(task, {
-      provider, mode, signal: abortController.signal,
-      source,
-      replyTarget,
-      correlationId: job.decision?.correlation_id ?? job.payload?.correlation_id ?? null,
-    });
+    if (mode === 'video' || job.payload?.media_gen_kind === 'video') {
+      const clipScript = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'lib', 'pillow-clip.py');
+      const clipOut = path.join(sandbox.jobDir, 'visual-clip.gif');
+      await execFileAsync(process.env.PYTHON_BIN || 'python', [clipScript, '--prompt', String(task).slice(0, 400), '--out', clipOut], { cwd: sandbox.jobDir, timeout: 30_000, windowsHide: true });
+      result = {
+        status: 'succeeded',
+        provider: 'pillow-clip',
+        model: 'pillow-gif-storyboard',
+        output: 'Animated visual clip generated locally via Pillow ($0 storyboard GIF, not Sora/Veo video synthesis).',
+      };
+    } else {
+      result = await route(task, {
+        provider, mode, signal: abortController.signal,
+        cwd: sandbox.jobDir,
+        source,
+        replyTarget,
+        correlationId: job.decision?.correlation_id ?? job.payload?.correlation_id ?? null,
+      });
+    }
     const exitCode = result.exit_code ?? result.exitCode;
     if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) {
       const error = new Error(result.error || 'Provider command exited unsuccessfully');
@@ -458,6 +478,9 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       };
     }
   }
+  if (result.status === 'succeeded' && sandbox && (sandbox.isWriteMode || mode === 'video' || job.payload?.media_gen_kind === 'video')) {
+    artifacts = await collectSandboxArtifacts(sandbox.jobDir, { beforeFiles: sandbox.beforeFiles }).catch(() => []);
+  }
   const succeeded = result.status === 'succeeded';
   let completed;
   try {
@@ -473,6 +496,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       terminal: isTerminal,
       ...(cloudFailoverEligible && !succeeded ? { cloud_failover_eligible: true } : {}),
       output: succeeded ? result.output : '',
+      ...(succeeded && artifacts.length > 0 ? { artifacts } : {}),
       error: succeeded ? '' : result.error ?? result.reason ?? 'Provider did not complete',
       error_details: succeeded ? null : (result.error_details ?? null),
       provider: result.provider ?? provider,

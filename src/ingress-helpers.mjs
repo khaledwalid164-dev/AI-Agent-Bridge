@@ -9,6 +9,7 @@ import { PURPOSE_TOKENS, resolvePurposeToken } from './scoped-tokens.mjs';
 
 export const maxBytes = 32768;
 export const completionMaxBytes = 262144;
+export const completionArtifactsMaxBytes = 9 * 1024 * 1024;
 export const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
 export const validTargetAgents = new Set(VALID_TARGET_AGENTS);
 export const inboxModeMap = Object.freeze({

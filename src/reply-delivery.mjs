@@ -1,4 +1,5 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
+import { maybeBuildResearchReportArtifact, normalizeArtifacts } from './telegram-artifacts.mjs';
 import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
 import { enforceNoSubstitution } from './telegram-routing.mjs';
@@ -15,6 +16,7 @@ const MEDIA_METHODS = {
   voice: 'sendVoice',
   audio: 'sendAudio',
   video: 'sendVideo',
+  animation: 'sendAnimation',
   document: 'sendDocument',
 };
 
@@ -24,6 +26,7 @@ const MEDIA_MAX_BYTES = {
   voice: 20 * 1024 * 1024,
   audio: 50 * 1024 * 1024,
   video: 50 * 1024 * 1024,
+  animation: 50 * 1024 * 1024,
   document: 50 * 1024 * 1024,
 };
 
@@ -439,6 +442,24 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
+      let artifactsSent = 0;
+      const rawArtifacts = (Array.isArray(body?.artifacts) && body.artifacts.length > 0)
+        ? body.artifacts
+        : (ok ? [maybeBuildResearchReportArtifact(resultSummary, { prompt: taskSummary })].filter(Boolean) : []);
+      if (ok && rawArtifacts.length > 0) {
+        const artifacts = normalizeArtifacts(rawArtifacts);
+        for (let i = 0; i < artifacts.length; i += 1) {
+          const art = artifacts[i];
+          const artCaption = i === 0 && !String(resultSummary ?? '').trim() ? art.filename : '';
+          const artRes = await sendTelegramMedia(env, chatId, {
+            kind: art.kind,
+            bytes: art.bytes,
+            contentType: art.mimeType,
+            filename: art.filename,
+          }, threadId, i === 0 ? messageId : null, artCaption);
+          if (artRes.delivered) artifactsSent += 1;
+        }
+      }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
       const authorDisplay = consensusLane ? 'Consensus' : (TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null)); // P0: body.author never trusted
@@ -524,7 +545,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       }
 
       return attachTelegramDeliveryMeta(
-        { delivered: true, channel: 'telegram' },
+        { delivered: true, channel: 'telegram', ...(artifactsSent > 0 ? { artifacts_sent: artifactsSent } : {}) },
         {
           chunks_sent,
           total_chunks,

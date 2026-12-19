@@ -30,7 +30,34 @@ export { STAGED_ENABLEMENT_ORDER };
 
 export const AGENT_ALIASES = Object.freeze({
   deepseek: 'dsh',
+  claude: 'claude-code',
+  doc: 'file',
 });
+
+export const LOCAL_HARNESS_COMMANDS = Object.freeze({
+  dsh: Object.freeze({ targetAgent: 'dsh', gate: 'DSH_ENABLED', command: 'dsh' }),
+  deepseek: Object.freeze({ targetAgent: 'dsh', gate: 'DSH_ENABLED', command: 'deepseek' }),
+  claude: Object.freeze({ targetAgent: 'claude-code', gate: 'CLAUDE_CODE_ENABLED', command: 'claude' }),
+  'claude-code': Object.freeze({ targetAgent: 'claude-code', gate: 'CLAUDE_CODE_ENABLED', command: 'claude-code' }),
+  goose: Object.freeze({ targetAgent: 'goose', gate: 'GOOSE_ENABLED', command: 'goose' }),
+  codex: Object.freeze({ targetAgent: 'codex', gate: 'CODEX_ENABLED', command: 'codex' }),
+});
+
+export function isLocalHarnessEnabled(targetAgent, env = {}) {
+  if (env?.LOCAL_AGENT_EXEC_ENABLED === '1') return true;
+  const entry = Object.values(LOCAL_HARNESS_COMMANDS).find(h => h.targetAgent === targetAgent);
+  return Boolean(entry && env?.[entry.gate] === '1');
+}
+
+export function parseLocalHarnessCommand(text, expectedBotUsername) {
+  const normalized = normalizeCmdText(text);
+  const match = normalized.match(/^\/([a-z0-9_-]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (!match || !commandSuffixAllowed(match[2], expectedBotUsername)) return null;
+  const cmd = match[1].toLowerCase();
+  const entry = LOCAL_HARNESS_COMMANDS[cmd];
+  if (!entry) return null;
+  return { ...entry, command: cmd, task: String(match[3] ?? '').trim() };
+}
 
 export const GATE_CONSTANTS = Object.freeze([
   'MUSE_ENABLED',
@@ -388,6 +415,30 @@ export function buildTelegramTimeReply({ now = Date.now(), arabic = false } = {}
     : `Current time — Cairo: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`;
 }
 
+import { parseFileCreationRequest } from './telegram-artifacts.mjs';
+
+export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaType = 'text', isOwner = false, genResult = null, understood = {}, modeResolution = {}, isExplicitLocal = false } = {}) {
+  const isMultimodal = mediaType !== 'text';
+  const localHarness = isOwner && !isMultimodal ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const fileReq = isOwner && !isMultimodal && !localHarness ? parseFileCreationRequest(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const isLocalVideo = Boolean(genResult?.routeToLocalVideo);
+  const isExplicitLocalTask = Boolean(localHarness || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1') || isExplicitLocal);
+  const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
+  const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
+  const targetAgent = localHarness ? localHarness.targetAgent : (referenceQueuedForDaemon || isExplicitLocalTask) ? 'auto' : (isMultimodal ? 'multimodal' : 'llm-mesh');
+  return {
+    localHarness,
+    fileReq,
+    isLocalVideo,
+    isExplicitLocalTask,
+    referenceQueuedForDaemon,
+    executionPlane,
+    targetAgent,
+    mode: localHarness ? 'code' : fileReq ? 'file' : isLocalVideo ? 'video' : modeResolution.mode,
+    fallback: !(referenceQueuedForDaemon || localHarness),
+  };
+}
+
 export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, expectedBotUsername, arabic = false, doStatus = null, now = Date.now() } = {}) {
   const normalized = normalizeCmdText(text);
   const match = normalized.match(/^\/([^\s@]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/);
@@ -445,8 +496,27 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
   }
 
   if (cmd === 'image' || cmd === 'video') {
-    if (isMediaGenEnabled(env)) return null;
+    if (isMediaGenEnabled(env) || (cmd === 'video' && env?.LOCAL_AGENT_EXEC_ENABLED === '1')) return null;
     return { handled: true, command: cmd, text: mediaGenReply(cmd, { arabic, reason: 'gate_off' }) };
+  }
+
+  if (Object.hasOwn(LOCAL_HARNESS_COMMANDS, cmd)) {
+    const h = LOCAL_HARNESS_COMMANDS[cmd];
+    if (!isOwner) {
+      return { handled: true, command: cmd, text: `Local harness /${cmd} is owner-only. No task was dispatched.` };
+    }
+    if (!isLocalHarnessEnabled(h.targetAgent, env)) {
+      const aliasHint = cmd !== h.targetAgent ? ` (alias for ${h.targetAgent})` : '';
+      return { handled: true, command: cmd, text: `/${cmd}${aliasHint} is currently disabled (${h.gate}=1 or LOCAL_AGENT_EXEC_ENABLED=1 required). No task was dispatched.` };
+    }
+    if (!arg) return { handled: true, command: cmd, text: `Usage: /${cmd} <task>` };
+    return null;
+  }
+
+  if (cmd === 'file' || cmd === 'doc') {
+    if (!isOwner) return { handled: true, command: cmd, text: `File creation (/${cmd}) is owner-only. No task was dispatched.` };
+    if (!arg) return { handled: true, command: cmd, text: `Usage: /${cmd} <filename_or_spec>` };
+    return null;
   }
 
   if (Object.hasOwn(TELEGRAM_AGENTS, cmd) || cmd === 'both' || Object.hasOwn(CONSENSUS_MODES, cmd)) {

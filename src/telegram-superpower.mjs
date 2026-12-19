@@ -1,6 +1,7 @@
 import { executeAntigravityCloud } from './antigravity-adapter.mjs';
 import { invokeOpenAiMeshProvider } from './llm-mesh.mjs';
-import { extractSafeUrls, fetchIsolatedWebPage, runIsolatedWebSearch } from './telegram-web-research.mjs';
+import { maybeBuildResearchReportArtifact } from './telegram-artifacts.mjs';
+import { extractSafeUrls, extractSearchSourceUrls, fetchIsolatedWebPage, runIsolatedWebSearch } from './telegram-web-research.mjs';
 
 const NAMED_AGENT_RE = /^(?:\/(?:muse|instinct|dot|chatgpt|both|dual|trio|quad)\b|\[(?:Muse|Instinct|dot|ChatGPT)\])/i;
 const TIER0_CMD_RE = /^\/(?:help|agents|agent|enable|status|time|start|interests|preferences|recommend|mute|plan|schedule|image|video|مساعدة)\b/i;
@@ -174,6 +175,20 @@ export async function runTelegramSuperpower({
     webBlocks.push(searchResult.wrapped);
     for (const s of (searchResult.sources || [])) addSource(s.title, s.url);
   }
+  // Multi-hop deep research: fetch up to 3 total public pages from grounded search results.
+  const remainingSlots = Math.max(0, 3 - pageResults.filter(r => r.status === 'fulfilled' && r.value?.ok).length);
+  if (doSearch && remainingSlots > 0 && searchResult?.sources?.length) {
+    const hopUrls = extractSearchSourceUrls(searchResult, { exclude: new Set(safeUrls), max: remainingSlots });
+    if (hopUrls.length > 0) {
+      const hopPages = await Promise.allSettled(hopUrls.map(u => fetchIsolatedWebPage(u, { fetchImpl })));
+      for (const r of hopPages) {
+        if (r.status === 'fulfilled' && r.value?.ok && r.value.wrapped) {
+          webBlocks.push(r.value.wrapped);
+          addSource(r.value.title || r.value.url, r.value.url);
+        }
+      }
+    }
+  }
 
   const arabic = isArabicText(cleanPrompt);
   const systemPrompt = buildSuperpowerSystemPrompt({ arabic, personalizationHint, userContext, durableContext });
@@ -221,13 +236,16 @@ export async function runTelegramSuperpower({
     finalOutput = candidates.reduce((best, cur) => (cur.output.length > best.output.length ? cur : best), candidates[0]).output;
   }
 
+  const finalWithSources = appendMissingSources(finalOutput, sources);
+  const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, { prompt: cleanPrompt });
   return {
     ok: true,
-    output: appendMissingSources(finalOutput, sources),
+    output: finalWithSources,
     provider: synthesized ? 'superpower-mesh' : candidates[0].provider,
     model: synthesized ? 'multi-model-synthesis' : candidates[0].model,
     providersUsed: candidates.map(c => c.provider),
     sources,
     webUsed: webBlocks.length > 0,
+    ...(reportArtifact ? { artifacts: [reportArtifact] } : {}),
   };
 }

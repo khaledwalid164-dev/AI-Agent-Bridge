@@ -18,7 +18,7 @@ import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegra
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId, resolveConsensusCommandRoster } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
-import { resolveTelegramCommandPlane } from './telegram-command-plane.mjs';
+import { resolveTelegramCommandPlane, resolveTelegramDispatchRoute } from './telegram-command-plane.mjs';
 import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
 import { applyTelegramChatContext, assessTelegramMediaHonesty, buildTelegramDispatchUserText, buildTelegramVoicePrompt, formatTelegramChatContextMedia, resolveTelegramMessageLanguage } from './telegram-context.mjs';
 import { formatTelegramErrorReply } from './telegram-renderer.mjs';
@@ -33,8 +33,7 @@ export { GEMINI_INLINE_MIME_TYPES, buildTelegramMediaExtractionPrompt, normalize
 import { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION, maskTelegramHandle, sharedTelegramPhone, telegramContactSavedReply, telegramDisplayName, telegramFirstUseNotice, telegramPromptName, telegramWelcome, telegramWelcomeKeyboard } from './telegram-identity.mjs';
 export { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION };
 const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its ingress callers
-
-import { authMisconfiguredResponse, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
+import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -735,7 +734,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const sample = String(text || '').trim();
   if (!sample || (media?.type && media.type !== 'text')) return { handled: false };
   const arabic = isArabicTelegramUser(from, `${displayName} ${sample}`);
-  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } }); if (g.handled) return g; }
+  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } }); if (g.handled || g.routeToLocalVideo) return g; }
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
     try {
@@ -1452,12 +1451,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const safePromptDisplayName = nameIntent?.name || existingProfile?.preferred_name || (realName ? realName.slice(0, 160) : (message.from?.username ? maskTelegramHandle(message.from.username) : userId.slice(0, 128)));
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
   const isMultimodal = media.type !== 'text';
-  const isExplicitLocalTask = isExplicitTelegramLocalTask(effectiveText, modeResolution, prefix, { isMultimodal, isOwner });
-  const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
-  const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
-  const targetAgent = referenceQueuedForDaemon ? 'auto' : isMultimodal
-    ? 'multimodal'
-    : (isExplicitLocalTask ? 'auto' : 'llm-mesh');
+  const isExplicitBase = isExplicitTelegramLocalTask(effectiveText, modeResolution, prefix, { isMultimodal, isOwner });
+  const { fileReq, isExplicitLocalTask, referenceQueuedForDaemon, executionPlane, targetAgent, mode: dispatchMode, fallback: dispatchFallback } = resolveTelegramDispatchRoute({
+    effectiveText, env, mediaType: media.type, isOwner, genResult, understood, modeResolution, isExplicitLocal: isExplicitBase,
+  });
 
   const mediaPayload = {
     ...understood,
@@ -1497,7 +1494,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // Khaled's dual system: every owner bot question goes to Muse AND
   // Instinct in real time when the consensus gates are on. Explicit
   // local/daemon tasks and queued media references keep their routes.
-  if (isOwner && isDualConsensusEnabled(env) && !isExplicitLocalTask && !referenceQueuedForDaemon) {
+  if (isOwner && isDualConsensusEnabled(env) && !isExplicitLocalTask && !referenceQueuedForDaemon && !fileReq) {
     typingHeartbeat?.stop();
     const participants = consensusParticipants(env);
     const admission = await dispatchDualConsensus(doState, { eventId, question: task, replyTarget, chatId, userId, message, mediaPayload, participants });
@@ -1505,11 +1502,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
   const decision = {
-    mode: modeResolution.mode,
+    mode: dispatchMode,
     source: 'telegram',
     task,
     untrusted_source: !isOwner,
-    fallback: !referenceQueuedForDaemon,
+    fallback: dispatchFallback,
     target_agent: targetAgent,
     execution_plane: executionPlane,
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
@@ -2135,7 +2132,7 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/jobs/complete') {
     if (!jobCallbackAuthorized()) return new Response('Unauthorized', { status: 401 });
-    const parsed = await readJsonBounded(request, completionMaxBytes);
+    const parsed = await readJsonBounded(request, completionArtifactsMaxBytes);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
     const body = parsed.data;
     if (typeof body?.idempotency_key !== 'string' || !body.idempotency_key || typeof body.ok !== 'boolean') {
