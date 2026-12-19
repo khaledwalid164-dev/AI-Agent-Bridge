@@ -262,6 +262,27 @@ async function runKeylessFallbackSearch(query, { fetchImpl = fetch, timeoutMs = 
   };
 }
 
+export function extractSearchSourceUrls(searchResult, { exclude = new Set(), max = MAX_URLS } = {}) {
+  const cap = Math.max(0, Math.min(MAX_URLS, Number(max) || MAX_URLS));
+  if (!cap || !searchResult?.sources?.length) return [];
+  const urls = [];
+  const seen = new Set(exclude);
+  for (const s of searchResult.sources) {
+    if (!s?.url) continue;
+    try {
+      const safe = assertPublicUrl(s.url);
+      if (!seen.has(safe)) {
+        seen.add(safe);
+        urls.push(safe);
+        if (urls.length >= cap) break;
+      }
+    } catch {
+      // Skip unsafe URLs.
+    }
+  }
+  return urls;
+}
+
 export async function runIsolatedWebSearch(query, env = {}, { fetchImpl = fetch, timeoutMs = MAX_TIMEOUT_MS } = {}) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, source: 'none', summary: '', sources: [], wrapped: '' };

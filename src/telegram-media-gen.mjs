@@ -191,6 +191,9 @@ export async function handleGatedMediaGen({
   if (req.kind === 'video') {
     const vid = await generateMediaVideo({ prompt: req.prompt, env, fetchImpl });
     if (!vid.ok) {
+      if (env?.LOCAL_AGENT_EXEC_ENABLED === '1') {
+        return { handled: false, routeToLocalVideo: true, prompt: req.prompt };
+      }
       return {
         handled: true,
         kind: 'video',

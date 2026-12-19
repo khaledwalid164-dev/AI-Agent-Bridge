@@ -1,7 +1,5 @@
-// Ingress pure helpers (expand-2323 monolith extraction from
-// ingress.mjs, verbatim): webhook-secret/mode/email-auth/target
-// validation + bounded body readers. No behavior change; ingress
-// imports these back so call sites are unchanged.
+// Ingress pure helpers (expand-2323 monolith extraction from ingress.mjs):
+// webhook-secret/mode/email-auth/target validation + bounded body readers.
 import { timingSafeEqual } from './security.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS, VALID_TARGET_AGENTS } from './cloud-executor.mjs';
 import { isExternalHandoffAgent, isTelegramAgentEnabled } from './telegram-agents.mjs';
@@ -9,6 +7,7 @@ import { PURPOSE_TOKENS, resolvePurposeToken } from './scoped-tokens.mjs';
 
 export const maxBytes = 32768;
 export const completionMaxBytes = 262144;
+export const completionArtifactsMaxBytes = 9 * 1024 * 1024;
 export const validModes = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline']);
 export const validTargetAgents = new Set(VALID_TARGET_AGENTS);
 export const inboxModeMap = Object.freeze({

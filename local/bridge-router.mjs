@@ -93,7 +93,11 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   const isReadOnly = READ_ONLY_MODES.has(mode);
   if (provider === 'auto') {
     const failures = [];
-    for (const candidate of ['chatgpt', 'goose', 'dsh']) {
+    const useTelegramCascade = mode !== 'builder-reviewer' && (options.source === 'telegram' || !isReadOnly);
+    const autoCandidates = useTelegramCascade
+      ? ['claude-code', 'dsh', 'goose', 'freellmapi']
+      : ['chatgpt', 'goose', 'dsh'];
+    for (const candidate of autoCandidates) {
       try {
         const result = executeProvider
           ? await runWithinBudget(remainingMs => executeProvider(candidate, task, { mode, ...options, timeoutMs: remainingMs }), candidate)
@@ -107,7 +111,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
     }
     if (mode !== 'builder-reviewer') {
-      for (const fallback of getHttpFallbackProviders(options.env ?? process.env)) {
+      const fallbacks = getHttpFallbackProviders(options.env ?? process.env)
+        .filter(name => !autoCandidates.includes(name));
+      for (const fallback of fallbacks) {
         try {
           const result = options.executeHttpFallback
             ? await runWithinBudget(remainingMs => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingMs }), fallback)
@@ -199,6 +205,22 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       museErr.localExhausted = true;
       museErr.failedProviders = ['muse'];
       throw museErr;
+    }
+    if (canonical === 'freellmapi') {
+      const baseEnv = options.env ?? process.env;
+      const platform = options.platform ?? process.platform;
+      const useVault = options.useVault ?? (platform === 'win32');
+      const vaultKeys = useVault && !String(baseEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim()
+        ? readVaultSecrets(['FREELLMAPI_UNIFIED_KEY'], { env: baseEnv, platform })
+        : {};
+      const flEnv = { ...baseEnv, ...vaultKeys };
+      const res = options.executeHttpFallback
+        ? await runWithinBudget(remainingMs => options.executeHttpFallback('freellmapi', task, { ...options, env: flEnv, timeoutMs: remainingMs }), 'freellmapi')
+        : await runWithinBudget(remainingMs => runHttpFallback(task, { provider: 'freellmapi', env: flEnv, fetch: options.fetch, signal: options.signal, timeoutMs: remainingMs }), 'freellmapi');
+      if (res?.status === 'succeeded') return { ...res, provider: 'freellmapi' };
+      const err = new Error(res?.error ?? 'freellmapi execution failed');
+      err.cloudFailoverEligible = mode !== 'builder-reviewer';
+      throw err;
     }
     if (canonical === 'chatgpt' || canonical === 'codex') {
       const result = await runChatgptCodex(task, { mode, runner, ...options });
