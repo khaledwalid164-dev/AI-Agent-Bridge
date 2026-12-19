@@ -1,0 +1,189 @@
+{
+  "version": "1.0",
+  "description": "Deterministic offline calibration dataset for false-success classification, LLM JSON salvage, and loop checkpoint/resume precision and recall.",
+  "cases": [
+    {
+      "id": "cls-tp-fenced-error",
+      "kind": "classifier",
+      "input": "```json\n{\"status\": \"failed\", \"error\": \"upstream_timeout\"}\n```",
+      "expected": { "invalid": true }
+    },
+    {
+      "id": "cls-tp-exit-code",
+      "kind": "classifier",
+      "input": "Worker finished with {\"exit_code\": 2}",
+      "expected": { "invalid": true, "reason": "nonzero_exit_code" }
+    },
+    {
+      "id": "cls-tp-runtime-enoent",
+      "kind": "classifier",
+      "input": "Error: spawn git ENOENT",
+      "expected": { "invalid": true, "reason": "runtime_error_in_output" }
+    },
+    {
+      "id": "cls-tp-refusal",
+      "kind": "classifier",
+      "input": "I'm sorry, I cannot complete that request.",
+      "expected": { "invalid": true, "reason": "model_refusal" }
+    },
+    {
+      "id": "cls-tp-structured-no-evidence",
+      "kind": "classifier",
+      "input": "{\"verdict_version\":1,\"status\":\"succeeded\"}",
+      "expected": { "invalid": true, "reason": "structured_verdict_invalid" }
+    },
+    {
+      "id": "cls-tp-tap-fail",
+      "kind": "classifier",
+      "input": "TAP version 13\n1..2\nok 1 - lint\nnot ok 2 - unit suite",
+      "expected": { "invalid": true, "reason": "verdict_failed" }
+    },
+    {
+      "id": "cls-tn-structured-with-evidence",
+      "kind": "classifier",
+      "input": "{\"verdict_version\":1,\"status\":\"succeeded\",\"evidence\":[{\"kind\":\"test\",\"ref\":\"node --test: 10 passed\"}]}",
+      "expected": { "invalid": false }
+    },
+    {
+      "id": "cls-tn-discussion-prose",
+      "kind": "classifier",
+      "input": "Internal server error handling is documented in the runbook and 0 errors were observed in CI.",
+      "expected": { "invalid": false }
+    },
+    {
+      "id": "cls-tn-clean-summary",
+      "kind": "classifier",
+      "input": "Applied modular patch and verified 14 passed tests with zero regressions.",
+      "expected": { "invalid": false }
+    },
+    {
+      "id": "cls-tn-empty-error-field",
+      "kind": "classifier",
+      "input": "{\"ok\": true, \"error\": \"\"}",
+      "expected": { "invalid": false }
+    },
+
+    {
+      "id": "js-tp-strict",
+      "kind": "json_salvage",
+      "input": "{\"step\":1,\"status\":\"ok\"}",
+      "expected": { "ok": true, "salvaged": false, "truncated": false, "value": { "step": 1, "status": "ok" } }
+    },
+    {
+      "id": "js-tp-fenced-trailing-comma",
+      "kind": "json_salvage",
+      "input": "Sure, here is the plan:\n```json\n{\n  \"steps\": [\"audit\", \"test\",],\n  \"safe\": true,\n}\n```\nLet me know!",
+      "expected": { "ok": true, "salvaged": true, "truncated": false, "value": { "steps": ["audit", "test"], "safe": true } }
+    },
+    {
+      "id": "js-tp-unclosed-fence-truncated",
+      "kind": "json_salvage",
+      "input": "```json\n{\"summary\": \"partial stream\", \"items\": [1, 2, 3",
+      "expected": { "ok": true, "salvaged": true, "truncated": true, "value": { "summary": "partial stream", "items": [1, 2, 3] } }
+    },
+    {
+      "id": "js-tp-truncated-mid-string",
+      "kind": "json_salvage",
+      "input": "{\"status\": \"ok\", \"note\": \"halfway thro",
+      "expected": { "ok": true, "salvaged": true, "truncated": true, "value": { "status": "ok", "note": "halfway thro" } }
+    },
+    {
+      "id": "js-tp-truncated-dangling-key",
+      "kind": "json_salvage",
+      "input": "{\"a\": 10, \"b\": \"ready\", \"dangling_key\": ",
+      "expected": { "ok": true, "salvaged": true, "truncated": true, "value": { "a": 10, "b": "ready" } }
+    },
+    {
+      "id": "js-tp-single-quotes-unquoted-comments",
+      "kind": "json_salvage",
+      "input": "Result:\n{\n  // comment\n  mode: 'router',\n  retries: 2,\n}",
+      "expected": { "ok": true, "salvaged": true, "truncated": false, "value": { "mode": "router", "retries": 2 } }
+    },
+    {
+      "id": "js-tp-log-prefix-then-json",
+      "kind": "json_salvage",
+      "input": "[INFO] worker ready {\"verdict\": \"pass\", \"count\": 4}",
+      "expected": { "ok": true, "salvaged": true, "truncated": false, "value": { "verdict": "pass", "count": 4 } }
+    },
+    {
+      "id": "js-tp-proto-pollution-stripped",
+      "kind": "json_salvage",
+      "input": "{\"safe\": true, \"__proto__\": {\"polluted\": 1}, \"constructor\": {\"x\": 2}}",
+      "expected": { "ok": true, "salvaged": false, "truncated": false, "value": { "safe": true } }
+    },
+    {
+      "id": "js-tn-plain-prose",
+      "kind": "json_salvage",
+      "input": "No structured output was emitted because the service timed out.",
+      "expected": { "ok": false }
+    },
+    {
+      "id": "js-tn-log-tag-only",
+      "kind": "json_salvage",
+      "input": "[INFO] initialization complete without payload",
+      "expected": { "ok": false }
+    },
+    {
+      "id": "js-tn-missing-required-key",
+      "kind": "json_salvage",
+      "input": "{\"status\": \"ok\"}",
+      "options": { "expectedType": "object", "requiredKeys": ["status", "evidence"] },
+      "expected": { "ok": false }
+    },
+
+    {
+      "id": "cp-tp-resume-in-progress",
+      "kind": "loop_checkpoint",
+      "actions": [
+        { "op": "save", "args": { "runId": "run-1", "step": 0, "phase": "plan", "status": "in_progress", "traceId": "0123456789abcdef0123456789abcdef", "state": { "cursor": 1 } } },
+        { "op": "save", "args": { "runId": "run-1", "step": 1, "phase": "exec", "status": "paused", "traceId": "0123456789abcdef0123456789abcdef", "state": { "cursor": 2 } } },
+        { "op": "resume", "runId": "run-1", "args": { "expectedTraceId": "0123456789abcdef0123456789abcdef" } }
+      ],
+      "expected": { "resumable": true, "reason": "resumed_from_checkpoint", "next_step": 2 }
+    },
+    {
+      "id": "cp-tp-fresh-run",
+      "kind": "loop_checkpoint",
+      "actions": [
+        { "op": "resume", "runId": "run-fresh", "args": {} }
+      ],
+      "expected": { "resumable": true, "reason": "fresh_run", "next_step": 0 }
+    },
+    {
+      "id": "cp-tn-stale-step-rejected",
+      "kind": "loop_checkpoint",
+      "actions": [
+        { "op": "save", "args": { "runId": "run-2", "step": 3, "phase": "exec", "status": "in_progress", "state": { "k": 3 } } },
+        { "op": "save", "args": { "runId": "run-2", "step": 1, "phase": "exec", "status": "in_progress", "state": { "k": 1 } } }
+      ],
+      "expected": { "ok": false, "reason": "stale_checkpoint_step" }
+    },
+    {
+      "id": "cp-tn-trace-mismatch-rejected",
+      "kind": "loop_checkpoint",
+      "actions": [
+        { "op": "save", "args": { "runId": "run-3", "step": 0, "phase": "exec", "status": "in_progress", "traceId": "0123456789abcdef0123456789abcdef", "state": {} } },
+        { "op": "resume", "runId": "run-3", "args": { "expectedTraceId": "fedcba9876543210fedcba9876543210" } }
+      ],
+      "expected": { "resumable": false, "reason": "trace_id_mismatch" }
+    },
+    {
+      "id": "cp-tn-completed-not-resumable",
+      "kind": "loop_checkpoint",
+      "actions": [
+        { "op": "save", "args": { "runId": "run-4", "step": 2, "phase": "done", "status": "completed", "state": { "done": true } } },
+        { "op": "resume", "runId": "run-4", "args": {} }
+      ],
+      "expected": { "resumable": false, "reason": "already_completed" }
+    },
+    {
+      "id": "cp-tn-oversized-payload-rejected",
+      "kind": "loop_checkpoint",
+      "options": { "maxBytes": 64 },
+      "actions": [
+        { "op": "save", "args": { "runId": "run-5", "step": 0, "phase": "exec", "status": "in_progress", "state": { "blob": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } } }
+      ],
+      "expected": { "ok": false, "reason": "checkpoint_payload_too_large" }
+    }
+  ]
+}

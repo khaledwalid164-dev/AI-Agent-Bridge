@@ -6,6 +6,7 @@ import { handleIngress } from '../src/ingress.mjs';
 import { hmacSha256Hex } from '../src/security.mjs';
 import { RUNTIME_FAILURE_RE } from '../scripts/bridge-router.mjs';
 import { handleGatewayRpc, loadCatalog } from '../scripts/mcp-dynamic-gateway.mjs';
+import { evaluateCalibrationDataset } from '../src/agent-video-resilience.mjs';
 
 const traces = JSON.parse(await readFile(new URL('./cassettes/golden_traces.json', import.meta.url), 'utf8'));
 assert.equal(traces.version, '1.0', 'golden trace version');
@@ -123,4 +124,18 @@ for (const trace of tgTraces) {
   }
 }
 
-console.log(JSON.stringify({ ok: true, eval_cases_passed: passed, fullCatalogBytes, gatewayBytes }));
+const calibrationDataset = JSON.parse(await readFile(new URL('./calibration-dataset.json', import.meta.url), 'utf8'));
+const calibration = evaluateCalibrationDataset(calibrationDataset);
+assert.equal(calibration.ok, true, `Calibration dataset failures: ${JSON.stringify(calibration.failures)}`);
+assert.ok(calibration.precision >= 0.95, `Calibration precision ${calibration.precision} < 0.95`);
+assert.ok(calibration.recall >= 0.95, `Calibration recall ${calibration.recall} < 0.95`);
+
+console.log(JSON.stringify({
+  ok: true,
+  eval_cases_passed: passed,
+  calibration_cases_passed: calibration.passed,
+  calibration_precision: calibration.precision,
+  calibration_recall: calibration.recall,
+  fullCatalogBytes,
+  gatewayBytes,
+}));
