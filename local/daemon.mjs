@@ -309,7 +309,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     }
     finally { heartbeatInFlight = false; }
   };
-  const timer = (timers.setInterval ?? setInterval)(() => { void heartbeat(); }, heartbeatMs);
+  let timer = null;
   const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY, process.env.OPENROUTER_API_KEY, process.env.COHERE_API_KEY, process.env.CLOUDFLARE_AI_API_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.ANTHROPIC_AUTH_TOKEN, process.env.ANTHROPIC_API_KEY, process.env.OPENAI_API_KEY];
   const source = job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null);
   const replyTarget = job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null;
@@ -321,6 +321,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
   let localExhausted = false;
   try {
     sandbox = await createJobSandbox(key, { sandboxRoot, mode });
+    timer = (timers.setInterval ?? setInterval)(() => { void heartbeat(); }, heartbeatMs);
     if (queueEntry) {
       // Download first (heartbeat timer already running); a coded
       // consumer failure lands in the catch below as a failed job
@@ -451,7 +452,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       error: sanitizeProviderError(rawMsg, secrets),
       error_details: details,
     };
-  } finally { (timers.clearInterval ?? clearInterval)(timer); }
+  } finally { if (timer !== null) (timers.clearInterval ?? clearInterval)(timer); }
   while (heartbeatInFlight) await sleep(10);
   if (leaseLost) return { idempotency_key: key, status: 'stale_lease' };
   let pendingFile = null;
