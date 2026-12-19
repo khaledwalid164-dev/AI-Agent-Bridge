@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { withFileMutex } from './lib/live-sync-mutex.mjs';
+export { withFileMutex } from './lib/live-sync-mutex.mjs';
+import { codexHookEvent, codexHookOutput } from './lib/codex-hook-output.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped remote body
 
@@ -463,72 +466,6 @@ async function writeStateFiles(targets, state, md) {
       await atomicWriteAndRename(target, content);
     }
   });
-}
-
-const MUTEX_STALE_MS = 15_000;
-const MUTEX_DEADLINE_MS = 20_000;
-
-function isPidDead(pid) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (err) {
-    return err?.code === 'ESRCH';
-  }
-}
-
-async function isMutexStale(mutexPath, nowMs = Date.now()) {
-  try {
-    const info = await stat(mutexPath);
-    let lockTs = info.mtimeMs;
-    let lockPid = null;
-    try {
-      const parsed = JSON.parse(await readFile(mutexPath, 'utf8'));
-      if (Number.isFinite(parsed?.createdAt)) lockTs = parsed.createdAt;
-      else if (Number.isFinite(parsed?.ts)) lockTs = parsed.ts;
-      if (Number.isInteger(parsed?.pid)) lockPid = parsed.pid;
-    } catch {}
-    if (lockPid !== null && isPidDead(lockPid)) return true;
-    return (nowMs - lockTs) > MUTEX_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
-export async function withFileMutex(mutexPath, fn, { harness = 'cli' } = {}) {
-  await mkdir(path.dirname(mutexPath), { recursive: true });
-  const deadline = Date.now() + MUTEX_DEADLINE_MS;
-  let handle = null;
-  while (!handle) {
-    try {
-      handle = await open(mutexPath, 'wx');
-      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now(), harness }), 'utf8');
-    } catch (err) {
-      if ((err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY') && process.platform === 'win32') {
-        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING or locked by scanners; retry cleanly up to deadline.
-      } else if (err?.code !== 'EEXIST') {
-        throw err;
-      }
-      if (err?.code === 'EEXIST' && await isMutexStale(mutexPath, Date.now())) {
-        // Rename to a unique path so contenders cannot unlink one another's new lock.
-        const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.stale`;
-        await rename(mutexPath, stalePath).then(async () => {
-          // Re-check the moved inode: it may have been replaced after the stale check.
-          if (await isMutexStale(stalePath, Date.now())) await unlink(stalePath).catch(() => {});
-          else await rename(stalePath, mutexPath).catch(() => {});
-        }).catch(() => {});
-      }
-      if (Date.now() > deadline) throw new Error(`Timed out acquiring mutex: ${path.basename(mutexPath)}`);
-      await new Promise(r => setTimeout(r, 30 + Math.floor(Math.random() * 61)));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    await handle.close().catch(() => {});
-    await unlink(mutexPath).catch(() => {});
-  }
 }
 
 async function updateLockFile(lockPath, updater) {
@@ -1581,7 +1518,9 @@ async function main() {
     return;
   }
   if (process.env.BRIDGE_SKIP_SYNC_HOOK === '1' && ['session-start', 'stop', 'brief'].includes(args.mode)) {
-    process.stdout.write(`[LIVE-SYNC ${args.harness}] skipped (BRIDGE_SKIP_SYNC_HOOK=1)\n`);
+    const event = args.harness === 'codex' ? codexHookEvent(args.harness, args.mode, await readInputNonBlocking(250)) : null;
+    const message = `[LIVE-SYNC ${args.harness}] skipped (BRIDGE_SKIP_SYNC_HOOK=1)`;
+    process.stdout.write(event ? `${JSON.stringify(codexHookOutput(event, { summary: message }))}\n` : `${message}\n`);
     return;
   }
   if (args.mode === 'chat-post') {
@@ -1607,7 +1546,8 @@ async function main() {
     process.stdout.write(`${posted.posted}\n`);
     return;
   }
-  const input = await readInputNonBlocking();
+  const input = await readInputNonBlocking(args.harness === 'codex' ? 250 : STDIN_TIMEOUT_MS);
+  const hookEvent = codexHookEvent(args.harness, args.mode, input);
   const result = await runLiveSync({
     repo: args.repo,
     mode: args.mode,
@@ -1632,6 +1572,10 @@ async function main() {
       process.exitCode = args.harness === 'codex' ? 2 : 1;
       return;
     }
+    if (hookEvent) {
+      process.stdout.write(`${JSON.stringify(codexHookOutput(hookEvent, result, args))}\n`);
+      return;
+    }
     if (!args.quiet && Array.isArray(result.chat_delta) && result.chat_delta.length > 0) {
       const lines = result.chat_delta.map(line => `- ${line}`).join('\n');
       process.stdout.write(`[LIVE-CHAT-DELTA] ${result.chat_delta.length} new message(s):\n${lines}\n`);
@@ -1639,6 +1583,10 @@ async function main() {
     return;
   }
 
+  if (hookEvent) {
+    process.stdout.write(`${JSON.stringify(codexHookOutput(hookEvent, result, args))}\n`);
+    return;
+  }
   if (args.mode === 'session-start' && !args.quiet && result.session_context) {
     process.stdout.write(`${result.summary}\n${result.session_context}\n`);
     return;
