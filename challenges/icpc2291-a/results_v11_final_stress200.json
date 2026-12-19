@@ -1,0 +1,4813 @@
+{
+  "count": 200,
+  "v8_b_total": 2320.618748,
+  "v11_final_total": 2336.943966,
+  "diff": 16.325217,
+  "WTL": "69/85/46",
+  "v8_b_invalid": 0,
+  "v11_final_invalid": 0,
+  "v11_final_max_time_ms": 3928.24,
+  "v11_final_max_rss_mb": 50.328,
+  "cases": {
+    "s200_001.in": {
+      "v8_b": {
+        "testcase": "s200_001.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3404.23,
+        "peak_rss_mb": 8.551,
+        "points": 22.2133795651,
+        "cost": 12529821119,
+        "budget": 13478718268,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_001.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3421.14,
+        "peak_rss_mb": 10.652,
+        "points": 21.8535532501,
+        "cost": 12473286156,
+        "budget": 13478718268,
+        "reason": "ok"
+      }
+    },
+    "s200_002.in": {
+      "v8_b": {
+        "testcase": "s200_002.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3265.55,
+        "peak_rss_mb": 7.781,
+        "points": 30.6390545582,
+        "cost": 11028245272,
+        "budget": 15726995595,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_002.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3204.3,
+        "peak_rss_mb": 9.207,
+        "points": 30.6390545582,
+        "cost": 11028245272,
+        "budget": 15726995595,
+        "reason": "ok"
+      }
+    },
+    "s200_003.in": {
+      "v8_b": {
+        "testcase": "s200_003.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3426.27,
+        "peak_rss_mb": 11.648,
+        "points": 9.6455419092,
+        "cost": 37524183436,
+        "budget": 62921262616,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_003.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3685.53,
+        "peak_rss_mb": 11.762,
+        "points": 9.7754224193,
+        "cost": 37354901510,
+        "budget": 62921262616,
+        "reason": "ok"
+      }
+    },
+    "s200_004.in": {
+      "v8_b": {
+        "testcase": "s200_004.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3235.62,
+        "peak_rss_mb": 8.023,
+        "points": 8.4119842392,
+        "cost": 22637836417,
+        "budget": 43968134328,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_004.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3015.2,
+        "peak_rss_mb": 9.172,
+        "points": 8.4119842392,
+        "cost": 22637836417,
+        "budget": 43968134328,
+        "reason": "ok"
+      }
+    },
+    "s200_005.in": {
+      "v8_b": {
+        "testcase": "s200_005.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3226.66,
+        "peak_rss_mb": 8.039,
+        "points": 6.9757563746,
+        "cost": 22589770727,
+        "budget": 48513906253,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_005.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3080.54,
+        "peak_rss_mb": 9.281,
+        "points": 6.9757563746,
+        "cost": 22589770727,
+        "budget": 48513906253,
+        "reason": "ok"
+      }
+    },
+    "s200_006.in": {
+      "v8_b": {
+        "testcase": "s200_006.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3230.75,
+        "peak_rss_mb": 8.02,
+        "points": 6.9349224565,
+        "cost": 21234342713,
+        "budget": 33922301277,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_006.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3046.12,
+        "peak_rss_mb": 9.133,
+        "points": 6.9349224565,
+        "cost": 21234342713,
+        "budget": 33922301277,
+        "reason": "ok"
+      }
+    },
+    "s200_007.in": {
+      "v8_b": {
+        "testcase": "s200_007.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3324.36,
+        "peak_rss_mb": 10.492,
+        "points": 0.7826271413,
+        "cost": 83937101573,
+        "budget": 131309929695,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_007.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3265.79,
+        "peak_rss_mb": 13.09,
+        "points": 0.7826271413,
+        "cost": 83937101573,
+        "budget": 131309929695,
+        "reason": "ok"
+      }
+    },
+    "s200_008.in": {
+      "v8_b": {
+        "testcase": "s200_008.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3269.78,
+        "peak_rss_mb": 10.371,
+        "points": 0.6809839488,
+        "cost": 101612300331,
+        "budget": 159341712972,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_008.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3176.5,
+        "peak_rss_mb": 13.242,
+        "points": 0.6809839488,
+        "cost": 101612300331,
+        "budget": 159341712972,
+        "reason": "ok"
+      }
+    },
+    "s200_009.in": {
+      "v8_b": {
+        "testcase": "s200_009.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3405.21,
+        "peak_rss_mb": 9.332,
+        "points": 17.8423829945,
+        "cost": 17160607305,
+        "budget": 19708091086,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_009.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3352.99,
+        "peak_rss_mb": 10.77,
+        "points": 17.7026506473,
+        "cost": 17218701059,
+        "budget": 19708091086,
+        "reason": "ok"
+      }
+    },
+    "s200_010.in": {
+      "v8_b": {
+        "testcase": "s200_010.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3299.13,
+        "peak_rss_mb": 10.395,
+        "points": 7.7677787451,
+        "cost": 104611098700,
+        "budget": 130289841536,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_010.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3226.15,
+        "peak_rss_mb": 13.266,
+        "points": 7.7677787451,
+        "cost": 104611098700,
+        "budget": 130289841536,
+        "reason": "ok"
+      }
+    },
+    "s200_011.in": {
+      "v8_b": {
+        "testcase": "s200_011.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3292.95,
+        "peak_rss_mb": 7.855,
+        "points": 6.1219548571,
+        "cost": 12331128323,
+        "budget": 18858953778,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_011.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3129.99,
+        "peak_rss_mb": 9.102,
+        "points": 6.1937578339,
+        "cost": 12331280283,
+        "budget": 18858953778,
+        "reason": "ok"
+      }
+    },
+    "s200_012.in": {
+      "v8_b": {
+        "testcase": "s200_012.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3225.12,
+        "peak_rss_mb": 8.035,
+        "points": 8.8436710851,
+        "cost": 19896375157,
+        "budget": 43006898396,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_012.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3092.48,
+        "peak_rss_mb": 9.129,
+        "points": 8.8436710851,
+        "cost": 19896375157,
+        "budget": 43006898396,
+        "reason": "ok"
+      }
+    },
+    "s200_013.in": {
+      "v8_b": {
+        "testcase": "s200_013.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3634.82,
+        "peak_rss_mb": 14.996,
+        "points": 7.9784384459,
+        "cost": 106132933043,
+        "budget": 167571537318,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_013.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3921.56,
+        "peak_rss_mb": 14.871,
+        "points": 7.4065475955,
+        "cost": 105961715629,
+        "budget": 167571537318,
+        "reason": "ok"
+      }
+    },
+    "s200_014.in": {
+      "v8_b": {
+        "testcase": "s200_014.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3487.45,
+        "peak_rss_mb": 11.781,
+        "points": 9.3103450038,
+        "cost": 54276437076,
+        "budget": 92495155936,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_014.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3739.59,
+        "peak_rss_mb": 12.0,
+        "points": 9.4262157794,
+        "cost": 54257617052,
+        "budget": 92495155936,
+        "reason": "ok"
+      }
+    },
+    "s200_015.in": {
+      "v8_b": {
+        "testcase": "s200_015.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3465.3,
+        "peak_rss_mb": 14.59,
+        "points": 6.0671166686,
+        "cost": 88255968894,
+        "budget": 145548311526,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_015.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3531.56,
+        "peak_rss_mb": 13.785,
+        "points": 6.0892844656,
+        "cost": 88304018010,
+        "budget": 145548311526,
+        "reason": "ok"
+      }
+    },
+    "s200_016.in": {
+      "v8_b": {
+        "testcase": "s200_016.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3297.45,
+        "peak_rss_mb": 8.551,
+        "points": 7.3692115948,
+        "cost": 32635145041,
+        "budget": 42046596147,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_016.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3316.46,
+        "peak_rss_mb": 10.316,
+        "points": 7.3896802616,
+        "cost": 32636638299,
+        "budget": 42046596147,
+        "reason": "ok"
+      }
+    },
+    "s200_017.in": {
+      "v8_b": {
+        "testcase": "s200_017.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3253.03,
+        "peak_rss_mb": 8.637,
+        "points": 5.2841615268,
+        "cost": 32904043293,
+        "budget": 36836252049,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_017.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3147.1,
+        "peak_rss_mb": 10.219,
+        "points": 5.2841615268,
+        "cost": 32904043293,
+        "budget": 36836252049,
+        "reason": "ok"
+      }
+    },
+    "s200_018.in": {
+      "v8_b": {
+        "testcase": "s200_018.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3276.48,
+        "peak_rss_mb": 9.039,
+        "points": 19.4650327287,
+        "cost": 45192009671,
+        "budget": 61285090906,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_018.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3176.98,
+        "peak_rss_mb": 11.242,
+        "points": 19.5340459436,
+        "cost": 45174852428,
+        "budget": 61285090906,
+        "reason": "ok"
+      }
+    },
+    "s200_019.in": {
+      "v8_b": {
+        "testcase": "s200_019.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3284.92,
+        "peak_rss_mb": 10.406,
+        "points": 0.0283178125,
+        "cost": 107705606391,
+        "budget": 183155830798,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_019.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3195.54,
+        "peak_rss_mb": 13.332,
+        "points": 0.0283178125,
+        "cost": 107705606391,
+        "budget": 183155830798,
+        "reason": "ok"
+      }
+    },
+    "s200_020.in": {
+      "v8_b": {
+        "testcase": "s200_020.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3251.52,
+        "peak_rss_mb": 7.812,
+        "points": 11.5753337435,
+        "cost": 7672844018,
+        "budget": 14387555865,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_020.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3032.01,
+        "peak_rss_mb": 8.777,
+        "points": 11.5753337435,
+        "cost": 7672844018,
+        "budget": 14387555865,
+        "reason": "ok"
+      }
+    },
+    "s200_021.in": {
+      "v8_b": {
+        "testcase": "s200_021.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3252.45,
+        "peak_rss_mb": 8.582,
+        "points": 3.2561688008,
+        "cost": 39780509049,
+        "budget": 78890710425,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_021.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3112.65,
+        "peak_rss_mb": 9.984,
+        "points": 3.2561688008,
+        "cost": 39780509049,
+        "budget": 78890710425,
+        "reason": "ok"
+      }
+    },
+    "s200_022.in": {
+      "v8_b": {
+        "testcase": "s200_022.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3467.34,
+        "peak_rss_mb": 12.68,
+        "points": 3.9801994886,
+        "cost": 93095204199,
+        "budget": 127295132935,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_022.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3550.07,
+        "peak_rss_mb": 13.875,
+        "points": 4.0088722046,
+        "cost": 93093443398,
+        "budget": 127295132935,
+        "reason": "ok"
+      }
+    },
+    "s200_023.in": {
+      "v8_b": {
+        "testcase": "s200_023.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3278.32,
+        "peak_rss_mb": 10.438,
+        "points": 0.7103190597,
+        "cost": 89136955719,
+        "budget": 121969878454,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_023.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3285.7,
+        "peak_rss_mb": 13.242,
+        "points": 0.7103190597,
+        "cost": 89136955719,
+        "budget": 121969878454,
+        "reason": "ok"
+      }
+    },
+    "s200_024.in": {
+      "v8_b": {
+        "testcase": "s200_024.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3334.29,
+        "peak_rss_mb": 9.414,
+        "points": 2.4028271734,
+        "cost": 72982655780,
+        "budget": 87925497323,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_024.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3245.72,
+        "peak_rss_mb": 11.461,
+        "points": 2.4206758222,
+        "cost": 72977058514,
+        "budget": 87925497323,
+        "reason": "ok"
+      }
+    },
+    "s200_025.in": {
+      "v8_b": {
+        "testcase": "s200_025.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3310.79,
+        "peak_rss_mb": 10.41,
+        "points": 0.4555137755,
+        "cost": 82260161488,
+        "budget": 91715580303,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_025.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3201.4,
+        "peak_rss_mb": 13.125,
+        "points": 0.4555680628,
+        "cost": 82257848234,
+        "budget": 91715580303,
+        "reason": "ok"
+      }
+    },
+    "s200_026.in": {
+      "v8_b": {
+        "testcase": "s200_026.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3475.97,
+        "peak_rss_mb": 14.457,
+        "points": 18.1809062328,
+        "cost": 94584134069,
+        "budget": 117582036658,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_026.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3505.92,
+        "peak_rss_mb": 13.797,
+        "points": 17.9257597945,
+        "cost": 94505867133,
+        "budget": 117582036658,
+        "reason": "ok"
+      }
+    },
+    "s200_027.in": {
+      "v8_b": {
+        "testcase": "s200_027.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3511.96,
+        "peak_rss_mb": 9.266,
+        "points": 27.7298515392,
+        "cost": 20065134939,
+        "budget": 40564096124,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_027.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3912.08,
+        "peak_rss_mb": 15.016,
+        "points": 28.1267556678,
+        "cost": 20574008626,
+        "budget": 40564096124,
+        "reason": "ok"
+      }
+    },
+    "s200_028.in": {
+      "v8_b": {
+        "testcase": "s200_028.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3299.77,
+        "peak_rss_mb": 10.398,
+        "points": 0.5705499588,
+        "cost": 78861223475,
+        "budget": 130936152002,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_028.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3159.31,
+        "peak_rss_mb": 13.215,
+        "points": 0.5705499588,
+        "cost": 78861223475,
+        "budget": 130936152002,
+        "reason": "ok"
+      }
+    },
+    "s200_029.in": {
+      "v8_b": {
+        "testcase": "s200_029.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4038.48,
+        "peak_rss_mb": 11.574,
+        "points": 21.1370573863,
+        "cost": 93050375684,
+        "budget": 206660946118,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_029.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3917.02,
+        "peak_rss_mb": 30.52,
+        "points": 21.7750409475,
+        "cost": 94503192637,
+        "budget": 206660946118,
+        "reason": "ok"
+      }
+    },
+    "s200_030.in": {
+      "v8_b": {
+        "testcase": "s200_030.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3278.69,
+        "peak_rss_mb": 10.457,
+        "points": 1.1243096084,
+        "cost": 99528434861,
+        "budget": 168955866704,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_030.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3305.92,
+        "peak_rss_mb": 13.258,
+        "points": 1.1243096084,
+        "cost": 99528434861,
+        "budget": 168955866704,
+        "reason": "ok"
+      }
+    },
+    "s200_031.in": {
+      "v8_b": {
+        "testcase": "s200_031.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3258.79,
+        "peak_rss_mb": 7.82,
+        "points": 15.7192919664,
+        "cost": 10070720928,
+        "budget": 17176346537,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_031.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3051.83,
+        "peak_rss_mb": 8.988,
+        "points": 15.7192919664,
+        "cost": 10070720928,
+        "budget": 17176346537,
+        "reason": "ok"
+      }
+    },
+    "s200_032.in": {
+      "v8_b": {
+        "testcase": "s200_032.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3992.79,
+        "peak_rss_mb": 15.191,
+        "points": 17.2684089094,
+        "cost": 104351535886,
+        "budget": 181156074819,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_032.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3917.97,
+        "peak_rss_mb": 18.766,
+        "points": 16.9462775237,
+        "cost": 104983575219,
+        "budget": 181156074819,
+        "reason": "ok"
+      }
+    },
+    "s200_033.in": {
+      "v8_b": {
+        "testcase": "s200_033.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3277.63,
+        "peak_rss_mb": 9.348,
+        "points": 1.2584848187,
+        "cost": 60922365370,
+        "budget": 66043847515,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_033.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3218.09,
+        "peak_rss_mb": 10.926,
+        "points": 1.2584848187,
+        "cost": 60922365370,
+        "budget": 66043847515,
+        "reason": "ok"
+      }
+    },
+    "s200_034.in": {
+      "v8_b": {
+        "testcase": "s200_034.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3259.66,
+        "peak_rss_mb": 7.836,
+        "points": 28.5857056972,
+        "cost": 9249248666,
+        "budget": 15672713503,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_034.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3118.06,
+        "peak_rss_mb": 9.023,
+        "points": 28.5857056972,
+        "cost": 9249248666,
+        "budget": 15672713503,
+        "reason": "ok"
+      }
+    },
+    "s200_035.in": {
+      "v8_b": {
+        "testcase": "s200_035.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3372.64,
+        "peak_rss_mb": 9.949,
+        "points": 1.2481401683,
+        "cost": 73454519115,
+        "budget": 99701305008,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_035.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3491.97,
+        "peak_rss_mb": 11.688,
+        "points": 1.3071208396,
+        "cost": 73450297491,
+        "budget": 99701305008,
+        "reason": "ok"
+      }
+    },
+    "s200_036.in": {
+      "v8_b": {
+        "testcase": "s200_036.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3241.85,
+        "peak_rss_mb": 7.828,
+        "points": 13.1697579784,
+        "cost": 13395068814,
+        "budget": 26507908287,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_036.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3021.77,
+        "peak_rss_mb": 8.766,
+        "points": 13.1697579784,
+        "cost": 13395068814,
+        "budget": 26507908287,
+        "reason": "ok"
+      }
+    },
+    "s200_037.in": {
+      "v8_b": {
+        "testcase": "s200_037.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3261.5,
+        "peak_rss_mb": 7.973,
+        "points": 12.5298148144,
+        "cost": 12194730478,
+        "budget": 22967967211,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_037.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3283.57,
+        "peak_rss_mb": 10.027,
+        "points": 12.5298148144,
+        "cost": 12194730478,
+        "budget": 22967967211,
+        "reason": "ok"
+      }
+    },
+    "s200_038.in": {
+      "v8_b": {
+        "testcase": "s200_038.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3320.24,
+        "peak_rss_mb": 8.902,
+        "points": 15.5753978491,
+        "cost": 14551199634,
+        "budget": 18184479170,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_038.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3275.03,
+        "peak_rss_mb": 10.27,
+        "points": 15.5756064002,
+        "cost": 14559118365,
+        "budget": 18184479170,
+        "reason": "ok"
+      }
+    },
+    "s200_039.in": {
+      "v8_b": {
+        "testcase": "s200_039.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3516.52,
+        "peak_rss_mb": 9.645,
+        "points": 27.481107309,
+        "cost": 15350283043,
+        "budget": 24625438059,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_039.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3832.78,
+        "peak_rss_mb": 11.223,
+        "points": 27.8647655381,
+        "cost": 15311534261,
+        "budget": 24625438059,
+        "reason": "ok"
+      }
+    },
+    "s200_040.in": {
+      "v8_b": {
+        "testcase": "s200_040.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4034.43,
+        "peak_rss_mb": 11.812,
+        "points": 20.1417189952,
+        "cost": 95332264305,
+        "budget": 133611704489,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_040.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3920.3,
+        "peak_rss_mb": 29.594,
+        "points": 21.062429687,
+        "cost": 93451635094,
+        "budget": 133611704489,
+        "reason": "ok"
+      }
+    },
+    "s200_041.in": {
+      "v8_b": {
+        "testcase": "s200_041.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3279.46,
+        "peak_rss_mb": 8.668,
+        "points": 2.7217435851,
+        "cost": 36590572265,
+        "budget": 40756968396,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_041.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3101.94,
+        "peak_rss_mb": 9.914,
+        "points": 2.7217435851,
+        "cost": 36590572265,
+        "budget": 40756968396,
+        "reason": "ok"
+      }
+    },
+    "s200_042.in": {
+      "v8_b": {
+        "testcase": "s200_042.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3362.01,
+        "peak_rss_mb": 11.844,
+        "points": 34.7946943021,
+        "cost": 37988032703,
+        "budget": 64779626157,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_042.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3914.86,
+        "peak_rss_mb": 12.484,
+        "points": 36.0692899744,
+        "cost": 38218354189,
+        "budget": 64779626157,
+        "reason": "ok"
+      }
+    },
+    "s200_043.in": {
+      "v8_b": {
+        "testcase": "s200_043.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3382.11,
+        "peak_rss_mb": 12.453,
+        "points": 0.2857285346,
+        "cost": 84298456425,
+        "budget": 143905139890,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_043.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3323.76,
+        "peak_rss_mb": 13.125,
+        "points": 0.2855180695,
+        "cost": 84337486024,
+        "budget": 143905139890,
+        "reason": "ok"
+      }
+    },
+    "s200_044.in": {
+      "v8_b": {
+        "testcase": "s200_044.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3234.74,
+        "peak_rss_mb": 7.855,
+        "points": 8.0977679571,
+        "cost": 8810776271,
+        "budget": 12270199016,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_044.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3063.55,
+        "peak_rss_mb": 8.785,
+        "points": 8.0977679571,
+        "cost": 8810776271,
+        "budget": 12270199016,
+        "reason": "ok"
+      }
+    },
+    "s200_045.in": {
+      "v8_b": {
+        "testcase": "s200_045.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3502.49,
+        "peak_rss_mb": 12.73,
+        "points": 10.0030943303,
+        "cost": 52622870998,
+        "budget": 61949980976,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_045.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3913.9,
+        "peak_rss_mb": 16.219,
+        "points": 12.6231456496,
+        "cost": 52823931898,
+        "budget": 61949980976,
+        "reason": "ok"
+      }
+    },
+    "s200_046.in": {
+      "v8_b": {
+        "testcase": "s200_046.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3318.21,
+        "peak_rss_mb": 10.922,
+        "points": 12.9485174975,
+        "cost": 43274756011,
+        "budget": 68624184468,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_046.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3379.52,
+        "peak_rss_mb": 11.023,
+        "points": 12.8661303256,
+        "cost": 43331527795,
+        "budget": 68624184468,
+        "reason": "ok"
+      }
+    },
+    "s200_047.in": {
+      "v8_b": {
+        "testcase": "s200_047.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3730.44,
+        "peak_rss_mb": 15.086,
+        "points": 17.0541135392,
+        "cost": 93364064026,
+        "budget": 193665882145,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_047.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3913.03,
+        "peak_rss_mb": 18.602,
+        "points": 15.5875809451,
+        "cost": 93373347186,
+        "budget": 193665882145,
+        "reason": "ok"
+      }
+    },
+    "s200_048.in": {
+      "v8_b": {
+        "testcase": "s200_048.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3388.63,
+        "peak_rss_mb": 11.875,
+        "points": 10.256247926,
+        "cost": 73760229147,
+        "budget": 145499076711,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_048.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3669.21,
+        "peak_rss_mb": 12.09,
+        "points": 9.9210711223,
+        "cost": 73784120223,
+        "budget": 145499076711,
+        "reason": "ok"
+      }
+    },
+    "s200_049.in": {
+      "v8_b": {
+        "testcase": "s200_049.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3383.19,
+        "peak_rss_mb": 8.301,
+        "points": 18.0676424281,
+        "cost": 11703428651,
+        "budget": 13196324020,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_049.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3284.69,
+        "peak_rss_mb": 10.242,
+        "points": 18.1649882044,
+        "cost": 11677969611,
+        "budget": 13196324020,
+        "reason": "ok"
+      }
+    },
+    "s200_050.in": {
+      "v8_b": {
+        "testcase": "s200_050.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3230.74,
+        "peak_rss_mb": 7.633,
+        "points": 40.2088846651,
+        "cost": 6759228313,
+        "budget": 14837240045,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_050.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3039.04,
+        "peak_rss_mb": 8.762,
+        "points": 40.2136332062,
+        "cost": 6770448414,
+        "budget": 14837240045,
+        "reason": "ok"
+      }
+    },
+    "s200_051.in": {
+      "v8_b": {
+        "testcase": "s200_051.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3329.35,
+        "peak_rss_mb": 9.516,
+        "points": 13.4848658851,
+        "cost": 19759774162,
+        "budget": 28982743397,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_051.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3493.38,
+        "peak_rss_mb": 11.008,
+        "points": 14.3382772475,
+        "cost": 19810739751,
+        "budget": 28982743397,
+        "reason": "ok"
+      }
+    },
+    "s200_052.in": {
+      "v8_b": {
+        "testcase": "s200_052.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3256.61,
+        "peak_rss_mb": 7.812,
+        "points": 7.0404323452,
+        "cost": 9265534864,
+        "budget": 10708922374,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_052.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3026.46,
+        "peak_rss_mb": 8.797,
+        "points": 7.0404323452,
+        "cost": 9265534864,
+        "budget": 10708922374,
+        "reason": "ok"
+      }
+    },
+    "s200_053.in": {
+      "v8_b": {
+        "testcase": "s200_053.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3335.25,
+        "peak_rss_mb": 10.957,
+        "points": 3.0486955364,
+        "cost": 67772486686,
+        "budget": 117039194895,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_053.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3287.07,
+        "peak_rss_mb": 11.652,
+        "points": 3.1652954235,
+        "cost": 67851242331,
+        "budget": 117039194895,
+        "reason": "ok"
+      }
+    },
+    "s200_054.in": {
+      "v8_b": {
+        "testcase": "s200_054.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3347.42,
+        "peak_rss_mb": 8.293,
+        "points": 21.0153188583,
+        "cost": 9580680980,
+        "budget": 16004479860,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_054.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3202.83,
+        "peak_rss_mb": 9.711,
+        "points": 20.9804447106,
+        "cost": 9583499271,
+        "budget": 16004479860,
+        "reason": "ok"
+      }
+    },
+    "s200_055.in": {
+      "v8_b": {
+        "testcase": "s200_055.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3235.07,
+        "peak_rss_mb": 8.141,
+        "points": 28.1785037975,
+        "cost": 5090427272,
+        "budget": 11058140571,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_055.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3111.86,
+        "peak_rss_mb": 9.32,
+        "points": 28.1392837912,
+        "cost": 5051703793,
+        "budget": 11058140571,
+        "reason": "ok"
+      }
+    },
+    "s200_056.in": {
+      "v8_b": {
+        "testcase": "s200_056.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3229.2,
+        "peak_rss_mb": 8.023,
+        "points": 5.9094794781,
+        "cost": 23112822107,
+        "budget": 40464967174,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_056.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3035.17,
+        "peak_rss_mb": 9.207,
+        "points": 5.9094794781,
+        "cost": 23112822107,
+        "budget": 40464967174,
+        "reason": "ok"
+      }
+    },
+    "s200_057.in": {
+      "v8_b": {
+        "testcase": "s200_057.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3550.96,
+        "peak_rss_mb": 9.609,
+        "points": 20.3382801412,
+        "cost": 14296987494,
+        "budget": 15530958437,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_057.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3581.47,
+        "peak_rss_mb": 11.668,
+        "points": 20.3402406281,
+        "cost": 14158164635,
+        "budget": 15530958437,
+        "reason": "ok"
+      }
+    },
+    "s200_058.in": {
+      "v8_b": {
+        "testcase": "s200_058.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3304.8,
+        "peak_rss_mb": 8.172,
+        "points": 47.9701075941,
+        "cost": 7644439547,
+        "budget": 15741499833,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_058.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3308.48,
+        "peak_rss_mb": 10.949,
+        "points": 48.2565952858,
+        "cost": 7707274357,
+        "budget": 15741499833,
+        "reason": "ok"
+      }
+    },
+    "s200_059.in": {
+      "v8_b": {
+        "testcase": "s200_059.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3220.41,
+        "peak_rss_mb": 7.66,
+        "points": 6.3773488111,
+        "cost": 6030076292,
+        "budget": 12399185104,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_059.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 2997.62,
+        "peak_rss_mb": 8.543,
+        "points": 6.3773488111,
+        "cost": 6030076292,
+        "budget": 12399185104,
+        "reason": "ok"
+      }
+    },
+    "s200_060.in": {
+      "v8_b": {
+        "testcase": "s200_060.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3273.31,
+        "peak_rss_mb": 10.387,
+        "points": 0.474479464,
+        "cost": 91782765309,
+        "budget": 201347579430,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_060.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3184.54,
+        "peak_rss_mb": 13.219,
+        "points": 0.474479464,
+        "cost": 91782765309,
+        "budget": 201347579430,
+        "reason": "ok"
+      }
+    },
+    "s200_061.in": {
+      "v8_b": {
+        "testcase": "s200_061.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3229.46,
+        "peak_rss_mb": 8.051,
+        "points": 4.409556175,
+        "cost": 16697494590,
+        "budget": 21050886957,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_061.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3066.3,
+        "peak_rss_mb": 9.223,
+        "points": 4.409556175,
+        "cost": 16697494590,
+        "budget": 21050886957,
+        "reason": "ok"
+      }
+    },
+    "s200_062.in": {
+      "v8_b": {
+        "testcase": "s200_062.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3471.16,
+        "peak_rss_mb": 12.453,
+        "points": 5.3221804623,
+        "cost": 101106727395,
+        "budget": 215179972286,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_062.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3893.33,
+        "peak_rss_mb": 13.969,
+        "points": 5.1914006697,
+        "cost": 101048389971,
+        "budget": 215179972286,
+        "reason": "ok"
+      }
+    },
+    "s200_063.in": {
+      "v8_b": {
+        "testcase": "s200_063.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3296.43,
+        "peak_rss_mb": 9.352,
+        "points": 2.4781766063,
+        "cost": 59703497345,
+        "budget": 130353410909,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_063.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3205.08,
+        "peak_rss_mb": 10.781,
+        "points": 2.4781766063,
+        "cost": 59703497345,
+        "budget": 130353410909,
+        "reason": "ok"
+      }
+    },
+    "s200_064.in": {
+      "v8_b": {
+        "testcase": "s200_064.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3374.93,
+        "peak_rss_mb": 9.402,
+        "points": 19.675908113,
+        "cost": 20290500644,
+        "budget": 25917446056,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_064.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3623.48,
+        "peak_rss_mb": 10.68,
+        "points": 19.2098274296,
+        "cost": 20257788172,
+        "budget": 25917446056,
+        "reason": "ok"
+      }
+    },
+    "s200_065.in": {
+      "v8_b": {
+        "testcase": "s200_065.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3249.81,
+        "peak_rss_mb": 7.641,
+        "points": 10.7131018461,
+        "cost": 4195148396,
+        "budget": 4781397860,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_065.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3049.33,
+        "peak_rss_mb": 8.543,
+        "points": 10.7131018461,
+        "cost": 4195148396,
+        "budget": 4781397860,
+        "reason": "ok"
+      }
+    },
+    "s200_066.in": {
+      "v8_b": {
+        "testcase": "s200_066.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3317.65,
+        "peak_rss_mb": 10.383,
+        "points": 8.758972495,
+        "cost": 79613176650,
+        "budget": 124327562227,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_066.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3304.18,
+        "peak_rss_mb": 13.262,
+        "points": 8.758972495,
+        "cost": 79613176650,
+        "budget": 124327562227,
+        "reason": "ok"
+      }
+    },
+    "s200_067.in": {
+      "v8_b": {
+        "testcase": "s200_067.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3548.27,
+        "peak_rss_mb": 14.293,
+        "points": 1.506298,
+        "cost": 96239220991,
+        "budget": 183021769028,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_067.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3919.59,
+        "peak_rss_mb": 13.766,
+        "points": 1.5142782677,
+        "cost": 96179325539,
+        "budget": 183021769028,
+        "reason": "ok"
+      }
+    },
+    "s200_068.in": {
+      "v8_b": {
+        "testcase": "s200_068.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3243.7,
+        "peak_rss_mb": 7.641,
+        "points": 16.0047670604,
+        "cost": 9231221539,
+        "budget": 17076700785,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_068.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3058.73,
+        "peak_rss_mb": 8.562,
+        "points": 16.0047670604,
+        "cost": 9231221539,
+        "budget": 17076700785,
+        "reason": "ok"
+      }
+    },
+    "s200_069.in": {
+      "v8_b": {
+        "testcase": "s200_069.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3386.28,
+        "peak_rss_mb": 9.449,
+        "points": 2.6987138985,
+        "cost": 52626206908,
+        "budget": 67545820470,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_069.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3414.87,
+        "peak_rss_mb": 11.469,
+        "points": 2.6893807539,
+        "cost": 52633923729,
+        "budget": 67545820470,
+        "reason": "ok"
+      }
+    },
+    "s200_070.in": {
+      "v8_b": {
+        "testcase": "s200_070.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3473.11,
+        "peak_rss_mb": 10.797,
+        "points": 2.9647361406,
+        "cost": 95502428468,
+        "budget": 114306986519,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_070.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3577.6,
+        "peak_rss_mb": 13.652,
+        "points": 2.9155204017,
+        "cost": 95507916266,
+        "budget": 114306986519,
+        "reason": "ok"
+      }
+    },
+    "s200_071.in": {
+      "v8_b": {
+        "testcase": "s200_071.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3255.9,
+        "peak_rss_mb": 8.086,
+        "points": 7.8598706507,
+        "cost": 13770444029,
+        "budget": 26089126588,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_071.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3049.91,
+        "peak_rss_mb": 9.242,
+        "points": 7.8598706507,
+        "cost": 13770444029,
+        "budget": 26089126588,
+        "reason": "ok"
+      }
+    },
+    "s200_072.in": {
+      "v8_b": {
+        "testcase": "s200_072.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3266.12,
+        "peak_rss_mb": 8.09,
+        "points": 28.8955527755,
+        "cost": 5094601362,
+        "budget": 8298210977,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_072.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3158.14,
+        "peak_rss_mb": 9.473,
+        "points": 29.7006874023,
+        "cost": 5031192392,
+        "budget": 8298210977,
+        "reason": "ok"
+      }
+    },
+    "s200_073.in": {
+      "v8_b": {
+        "testcase": "s200_073.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3379.17,
+        "peak_rss_mb": 11.672,
+        "points": 13.4671052796,
+        "cost": 30308395058,
+        "budget": 32585760905,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_073.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3688.91,
+        "peak_rss_mb": 11.68,
+        "points": 13.0309826681,
+        "cost": 30571319758,
+        "budget": 32585760905,
+        "reason": "ok"
+      }
+    },
+    "s200_074.in": {
+      "v8_b": {
+        "testcase": "s200_074.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3506.02,
+        "peak_rss_mb": 14.434,
+        "points": 21.0631233325,
+        "cost": 88760182670,
+        "budget": 145891399943,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_074.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3691.4,
+        "peak_rss_mb": 13.773,
+        "points": 20.8937759787,
+        "cost": 88890289913,
+        "budget": 145891399943,
+        "reason": "ok"
+      }
+    },
+    "s200_075.in": {
+      "v8_b": {
+        "testcase": "s200_075.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3799.34,
+        "peak_rss_mb": 15.16,
+        "points": 4.7252407217,
+        "cost": 90485695313,
+        "budget": 134796027882,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_075.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3912.7,
+        "peak_rss_mb": 18.598,
+        "points": 5.1577521013,
+        "cost": 90735021397,
+        "budget": 134796027882,
+        "reason": "ok"
+      }
+    },
+    "s200_076.in": {
+      "v8_b": {
+        "testcase": "s200_076.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3234.63,
+        "peak_rss_mb": 7.645,
+        "points": 15.2564942444,
+        "cost": 4813112485,
+        "budget": 6990144199,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_076.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3004.87,
+        "peak_rss_mb": 8.57,
+        "points": 15.2564942444,
+        "cost": 4813112485,
+        "budget": 6990144199,
+        "reason": "ok"
+      }
+    },
+    "s200_077.in": {
+      "v8_b": {
+        "testcase": "s200_077.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3232.04,
+        "peak_rss_mb": 7.633,
+        "points": 12.9357591496,
+        "cost": 8254932070,
+        "budget": 14958384664,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_077.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3023.91,
+        "peak_rss_mb": 8.605,
+        "points": 12.9357591496,
+        "cost": 8254932070,
+        "budget": 14958384664,
+        "reason": "ok"
+      }
+    },
+    "s200_078.in": {
+      "v8_b": {
+        "testcase": "s200_078.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3256.86,
+        "peak_rss_mb": 7.938,
+        "points": 23.9803935,
+        "cost": 6435010802,
+        "budget": 9832478898,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_078.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3158.45,
+        "peak_rss_mb": 9.25,
+        "points": 23.9803935,
+        "cost": 6435010802,
+        "budget": 9832478898,
+        "reason": "ok"
+      }
+    },
+    "s200_079.in": {
+      "v8_b": {
+        "testcase": "s200_079.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3303.97,
+        "peak_rss_mb": 9.484,
+        "points": 3.4901254773,
+        "cost": 61760822175,
+        "budget": 106896193372,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_079.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3336.9,
+        "peak_rss_mb": 11.547,
+        "points": 3.483474316,
+        "cost": 61780748336,
+        "budget": 106896193372,
+        "reason": "ok"
+      }
+    },
+    "s200_080.in": {
+      "v8_b": {
+        "testcase": "s200_080.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3483.31,
+        "peak_rss_mb": 12.309,
+        "points": 8.479036964,
+        "cost": 71387678683,
+        "budget": 105403005182,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_080.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3919.4,
+        "peak_rss_mb": 12.121,
+        "points": 8.5227230245,
+        "cost": 71341970896,
+        "budget": 105403005182,
+        "reason": "ok"
+      }
+    },
+    "s200_081.in": {
+      "v8_b": {
+        "testcase": "s200_081.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3369.42,
+        "peak_rss_mb": 9.355,
+        "points": 2.6322205952,
+        "cost": 72412641884,
+        "budget": 81109314523,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_081.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3498.71,
+        "peak_rss_mb": 11.516,
+        "points": 2.6148300808,
+        "cost": 72406013968,
+        "budget": 81109314523,
+        "reason": "ok"
+      }
+    },
+    "s200_082.in": {
+      "v8_b": {
+        "testcase": "s200_082.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3315.2,
+        "peak_rss_mb": 9.371,
+        "points": 14.4558033273,
+        "cost": 68852027801,
+        "budget": 117938092054,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_082.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3293.36,
+        "peak_rss_mb": 10.844,
+        "points": 14.4558033273,
+        "cost": 68852027801,
+        "budget": 117938092054,
+        "reason": "ok"
+      }
+    },
+    "s200_083.in": {
+      "v8_b": {
+        "testcase": "s200_083.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3276.61,
+        "peak_rss_mb": 7.934,
+        "points": 4.2081208161,
+        "cost": 20146350993,
+        "budget": 29783280947,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_083.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3251.92,
+        "peak_rss_mb": 9.547,
+        "points": 4.1171144318,
+        "cost": 20153403935,
+        "budget": 29783280947,
+        "reason": "ok"
+      }
+    },
+    "s200_084.in": {
+      "v8_b": {
+        "testcase": "s200_084.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3332.69,
+        "peak_rss_mb": 10.383,
+        "points": 0.5226381608,
+        "cost": 85732448748,
+        "budget": 176930049192,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_084.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3263.59,
+        "peak_rss_mb": 13.23,
+        "points": 0.5226381608,
+        "cost": 85732448748,
+        "budget": 176930049192,
+        "reason": "ok"
+      }
+    },
+    "s200_085.in": {
+      "v8_b": {
+        "testcase": "s200_085.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3447.62,
+        "peak_rss_mb": 8.453,
+        "points": 23.2256158734,
+        "cost": 7478945014,
+        "budget": 12823456583,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_085.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3579.36,
+        "peak_rss_mb": 10.355,
+        "points": 23.6466329784,
+        "cost": 7373472233,
+        "budget": 12823456583,
+        "reason": "ok"
+      }
+    },
+    "s200_086.in": {
+      "v8_b": {
+        "testcase": "s200_086.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3414.96,
+        "peak_rss_mb": 9.773,
+        "points": 11.8918406974,
+        "cost": 39480201495,
+        "budget": 63534382849,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_086.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3471.0,
+        "peak_rss_mb": 11.27,
+        "points": 11.9870621384,
+        "cost": 39475621014,
+        "budget": 63534382849,
+        "reason": "ok"
+      }
+    },
+    "s200_087.in": {
+      "v8_b": {
+        "testcase": "s200_087.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3327.65,
+        "peak_rss_mb": 10.371,
+        "points": 0.6105589574,
+        "cost": 100421874445,
+        "budget": 173269394346,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_087.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3269.68,
+        "peak_rss_mb": 13.27,
+        "points": 0.6105589574,
+        "cost": 100421874445,
+        "budget": 173269394346,
+        "reason": "ok"
+      }
+    },
+    "s200_088.in": {
+      "v8_b": {
+        "testcase": "s200_088.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3456.94,
+        "peak_rss_mb": 11.52,
+        "points": 17.9794841663,
+        "cost": 41914022471,
+        "budget": 56145473347,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_088.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3906.63,
+        "peak_rss_mb": 11.906,
+        "points": 17.736314609,
+        "cost": 41926463864,
+        "budget": 56145473347,
+        "reason": "ok"
+      }
+    },
+    "s200_089.in": {
+      "v8_b": {
+        "testcase": "s200_089.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3324.97,
+        "peak_rss_mb": 10.422,
+        "points": 0.3844822656,
+        "cost": 90713896940,
+        "budget": 98247751371,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_089.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3329.62,
+        "peak_rss_mb": 13.113,
+        "points": 0.3844822656,
+        "cost": 90713896940,
+        "budget": 98247751371,
+        "reason": "ok"
+      }
+    },
+    "s200_090.in": {
+      "v8_b": {
+        "testcase": "s200_090.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3530.1,
+        "peak_rss_mb": 8.273,
+        "points": 34.9271758409,
+        "cost": 6500124154,
+        "budget": 8859473479,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_090.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3902.02,
+        "peak_rss_mb": 12.273,
+        "points": 35.0123536212,
+        "cost": 6694565854,
+        "budget": 8859473479,
+        "reason": "ok"
+      }
+    },
+    "s200_091.in": {
+      "v8_b": {
+        "testcase": "s200_091.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3420.04,
+        "peak_rss_mb": 9.348,
+        "points": 0.7126410352,
+        "cost": 53584441927,
+        "budget": 103909821133,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_091.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3363.83,
+        "peak_rss_mb": 11.613,
+        "points": 0.6780848923,
+        "cost": 53582301451,
+        "budget": 103909821133,
+        "reason": "ok"
+      }
+    },
+    "s200_092.in": {
+      "v8_b": {
+        "testcase": "s200_092.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3270.9,
+        "peak_rss_mb": 9.336,
+        "points": 1.043916875,
+        "cost": 65477113455,
+        "budget": 102087475605,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_092.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3111.96,
+        "peak_rss_mb": 10.777,
+        "points": 1.043916875,
+        "cost": 65477113455,
+        "budget": 102087475605,
+        "reason": "ok"
+      }
+    },
+    "s200_093.in": {
+      "v8_b": {
+        "testcase": "s200_093.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3320.73,
+        "peak_rss_mb": 10.457,
+        "points": 1.4835005259,
+        "cost": 78303922694,
+        "budget": 122856602384,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_093.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3567.74,
+        "peak_rss_mb": 13.801,
+        "points": 1.4996440344,
+        "cost": 78309963225,
+        "budget": 122856602384,
+        "reason": "ok"
+      }
+    },
+    "s200_094.in": {
+      "v8_b": {
+        "testcase": "s200_094.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3294.87,
+        "peak_rss_mb": 10.402,
+        "points": 0.7785512828,
+        "cost": 94132904554,
+        "budget": 122317792079,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_094.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3312.98,
+        "peak_rss_mb": 13.25,
+        "points": 0.7785512828,
+        "cost": 94132904554,
+        "budget": 122317792079,
+        "reason": "ok"
+      }
+    },
+    "s200_095.in": {
+      "v8_b": {
+        "testcase": "s200_095.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3342.46,
+        "peak_rss_mb": 9.605,
+        "points": 4.6738242799,
+        "cost": 72329037115,
+        "budget": 157661795906,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_095.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3451.88,
+        "peak_rss_mb": 11.477,
+        "points": 4.795014991,
+        "cost": 72376514761,
+        "budget": 157661795906,
+        "reason": "ok"
+      }
+    },
+    "s200_096.in": {
+      "v8_b": {
+        "testcase": "s200_096.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4036.47,
+        "peak_rss_mb": 10.746,
+        "points": 21.6482161441,
+        "cost": 82571813540,
+        "budget": 116051497346,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_096.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3928.24,
+        "peak_rss_mb": 50.195,
+        "points": 21.7642121394,
+        "cost": 82822216140,
+        "budget": 116051497346,
+        "reason": "ok"
+      }
+    },
+    "s200_097.in": {
+      "v8_b": {
+        "testcase": "s200_097.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4039.0,
+        "peak_rss_mb": 14.672,
+        "points": 9.6439540671,
+        "cost": 96044532727,
+        "budget": 98196169704,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_097.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3920.75,
+        "peak_rss_mb": 18.508,
+        "points": 12.1583103687,
+        "cost": 95847848392,
+        "budget": 98196169704,
+        "reason": "ok"
+      }
+    },
+    "s200_098.in": {
+      "v8_b": {
+        "testcase": "s200_098.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4041.19,
+        "peak_rss_mb": 10.594,
+        "points": 37.4057375424,
+        "cost": 91727337147,
+        "budget": 168364168477,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_098.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3916.56,
+        "peak_rss_mb": 29.512,
+        "points": 38.3485409612,
+        "cost": 91997221020,
+        "budget": 168364168477,
+        "reason": "ok"
+      }
+    },
+    "s200_099.in": {
+      "v8_b": {
+        "testcase": "s200_099.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3280.82,
+        "peak_rss_mb": 7.809,
+        "points": 8.2440206576,
+        "cost": 13828856892,
+        "budget": 26670471294,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_099.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3159.81,
+        "peak_rss_mb": 9.09,
+        "points": 8.2440206576,
+        "cost": 13828856892,
+        "budget": 26670471294,
+        "reason": "ok"
+      }
+    },
+    "s200_100.in": {
+      "v8_b": {
+        "testcase": "s200_100.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3314.44,
+        "peak_rss_mb": 10.406,
+        "points": 0.6911797279,
+        "cost": 93436274840,
+        "budget": 176581677329,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_100.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3167.92,
+        "peak_rss_mb": 13.27,
+        "points": 0.6911797279,
+        "cost": 93436274840,
+        "budget": 176581677329,
+        "reason": "ok"
+      }
+    },
+    "s200_101.in": {
+      "v8_b": {
+        "testcase": "s200_101.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3312.69,
+        "peak_rss_mb": 7.781,
+        "points": 13.3809409701,
+        "cost": 14980954650,
+        "budget": 19647186664,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_101.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3188.76,
+        "peak_rss_mb": 9.168,
+        "points": 13.3809409701,
+        "cost": 14980954650,
+        "budget": 19647186664,
+        "reason": "ok"
+      }
+    },
+    "s200_102.in": {
+      "v8_b": {
+        "testcase": "s200_102.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3413.15,
+        "peak_rss_mb": 12.93,
+        "points": 6.919663342,
+        "cost": 107167378349,
+        "budget": 227956204712,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_102.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3723.5,
+        "peak_rss_mb": 13.973,
+        "points": 6.7042293265,
+        "cost": 107163867164,
+        "budget": 227956204712,
+        "reason": "ok"
+      }
+    },
+    "s200_103.in": {
+      "v8_b": {
+        "testcase": "s200_103.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3221.69,
+        "peak_rss_mb": 7.672,
+        "points": 14.5583385563,
+        "cost": 3102897157,
+        "budget": 4642538432,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_103.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 2999.01,
+        "peak_rss_mb": 8.648,
+        "points": 14.5583385563,
+        "cost": 3102897157,
+        "budget": 4642538432,
+        "reason": "ok"
+      }
+    },
+    "s200_104.in": {
+      "v8_b": {
+        "testcase": "s200_104.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3262.27,
+        "peak_rss_mb": 8.031,
+        "points": 30.0946961122,
+        "cost": 5615105617,
+        "budget": 8939758212,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_104.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3186.48,
+        "peak_rss_mb": 9.656,
+        "points": 30.7015023304,
+        "cost": 5594541468,
+        "budget": 8939758212,
+        "reason": "ok"
+      }
+    },
+    "s200_105.in": {
+      "v8_b": {
+        "testcase": "s200_105.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4034.42,
+        "peak_rss_mb": 11.004,
+        "points": 19.811720568,
+        "cost": 85150707757,
+        "budget": 101871829402,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_105.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3918.41,
+        "peak_rss_mb": 50.172,
+        "points": 19.1654662922,
+        "cost": 85905653507,
+        "budget": 101871829402,
+        "reason": "ok"
+      }
+    },
+    "s200_106.in": {
+      "v8_b": {
+        "testcase": "s200_106.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3394.99,
+        "peak_rss_mb": 11.125,
+        "points": 18.8550412757,
+        "cost": 88578094725,
+        "budget": 183676008194,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_106.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3613.43,
+        "peak_rss_mb": 13.969,
+        "points": 18.8790916312,
+        "cost": 88562082198,
+        "budget": 183676008194,
+        "reason": "ok"
+      }
+    },
+    "s200_107.in": {
+      "v8_b": {
+        "testcase": "s200_107.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3323.01,
+        "peak_rss_mb": 8.027,
+        "points": 31.9679416299,
+        "cost": 4569607917,
+        "budget": 9740423708,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_107.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3431.69,
+        "peak_rss_mb": 11.109,
+        "points": 32.4891875401,
+        "cost": 4468552247,
+        "budget": 9740423708,
+        "reason": "ok"
+      }
+    },
+    "s200_108.in": {
+      "v8_b": {
+        "testcase": "s200_108.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3296.17,
+        "peak_rss_mb": 10.402,
+        "points": 0.5283715232,
+        "cost": 83157446726,
+        "budget": 176429910211,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_108.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3264.5,
+        "peak_rss_mb": 13.109,
+        "points": 0.5283715232,
+        "cost": 83157446726,
+        "budget": 176429910211,
+        "reason": "ok"
+      }
+    },
+    "s200_109.in": {
+      "v8_b": {
+        "testcase": "s200_109.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3545.72,
+        "peak_rss_mb": 15.055,
+        "points": 9.5050801903,
+        "cost": 90620357817,
+        "budget": 169375179384,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_109.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3920.54,
+        "peak_rss_mb": 13.957,
+        "points": 8.2416586428,
+        "cost": 90923752546,
+        "budget": 169375179384,
+        "reason": "ok"
+      }
+    },
+    "s200_110.in": {
+      "v8_b": {
+        "testcase": "s200_110.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3277.21,
+        "peak_rss_mb": 8.598,
+        "points": 3.5736701987,
+        "cost": 27174265884,
+        "budget": 48215364597,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_110.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3141.73,
+        "peak_rss_mb": 9.789,
+        "points": 3.5736701987,
+        "cost": 27174265884,
+        "budget": 48215364597,
+        "reason": "ok"
+      }
+    },
+    "s200_111.in": {
+      "v8_b": {
+        "testcase": "s200_111.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3299.07,
+        "peak_rss_mb": 8.277,
+        "points": 21.2636675956,
+        "cost": 11277853470,
+        "budget": 17632341840,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_111.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3396.3,
+        "peak_rss_mb": 9.938,
+        "points": 21.7023720911,
+        "cost": 11327655540,
+        "budget": 17632341840,
+        "reason": "ok"
+      }
+    },
+    "s200_112.in": {
+      "v8_b": {
+        "testcase": "s200_112.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3343.15,
+        "peak_rss_mb": 9.496,
+        "points": 19.8465937556,
+        "cost": 15358916843,
+        "budget": 18335554728,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_112.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3391.97,
+        "peak_rss_mb": 10.844,
+        "points": 19.3712334536,
+        "cost": 15181576805,
+        "budget": 18335554728,
+        "reason": "ok"
+      }
+    },
+    "s200_113.in": {
+      "v8_b": {
+        "testcase": "s200_113.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3276.26,
+        "peak_rss_mb": 9.375,
+        "points": 1.4539756225,
+        "cost": 65925131384,
+        "budget": 68226292125,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_113.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3143.73,
+        "peak_rss_mb": 10.836,
+        "points": 1.4539756225,
+        "cost": 65925131384,
+        "budget": 68226292125,
+        "reason": "ok"
+      }
+    },
+    "s200_114.in": {
+      "v8_b": {
+        "testcase": "s200_114.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3623.7,
+        "peak_rss_mb": 15.172,
+        "points": 28.4570027542,
+        "cost": 95638984756,
+        "budget": 138449495482,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_114.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3916.5,
+        "peak_rss_mb": 18.641,
+        "points": 28.9513334873,
+        "cost": 96863427450,
+        "budget": 138449495482,
+        "reason": "ok"
+      }
+    },
+    "s200_115.in": {
+      "v8_b": {
+        "testcase": "s200_115.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3298.92,
+        "peak_rss_mb": 10.465,
+        "points": 0.0230630202,
+        "cost": 89638419436,
+        "budget": 112101775409,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_115.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3225.08,
+        "peak_rss_mb": 13.277,
+        "points": 0.0231551868,
+        "cost": 89649178890,
+        "budget": 112101775409,
+        "reason": "ok"
+      }
+    },
+    "s200_116.in": {
+      "v8_b": {
+        "testcase": "s200_116.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3278.58,
+        "peak_rss_mb": 10.414,
+        "points": 0.5474639742,
+        "cost": 82818539106,
+        "budget": 147381540522,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_116.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3372.43,
+        "peak_rss_mb": 13.133,
+        "points": 0.5474639742,
+        "cost": 82818539106,
+        "budget": 147381540522,
+        "reason": "ok"
+      }
+    },
+    "s200_117.in": {
+      "v8_b": {
+        "testcase": "s200_117.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3261.31,
+        "peak_rss_mb": 7.801,
+        "points": 13.0594148203,
+        "cost": 11935570490,
+        "budget": 15289099407,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_117.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3142.59,
+        "peak_rss_mb": 9.0,
+        "points": 13.135445352,
+        "cost": 11944865548,
+        "budget": 15289099407,
+        "reason": "ok"
+      }
+    },
+    "s200_118.in": {
+      "v8_b": {
+        "testcase": "s200_118.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3259.0,
+        "peak_rss_mb": 7.977,
+        "points": 15.4555416769,
+        "cost": 13690717677,
+        "budget": 28393503320,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_118.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3159.07,
+        "peak_rss_mb": 9.688,
+        "points": 15.5893001006,
+        "cost": 13679573242,
+        "budget": 28393503320,
+        "reason": "ok"
+      }
+    },
+    "s200_119.in": {
+      "v8_b": {
+        "testcase": "s200_119.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3244.33,
+        "peak_rss_mb": 7.836,
+        "points": 18.9852867508,
+        "cost": 14009651760,
+        "budget": 29156580766,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_119.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3052.35,
+        "peak_rss_mb": 8.898,
+        "points": 18.9852867508,
+        "cost": 14009651760,
+        "budget": 29156580766,
+        "reason": "ok"
+      }
+    },
+    "s200_120.in": {
+      "v8_b": {
+        "testcase": "s200_120.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3429.51,
+        "peak_rss_mb": 11.039,
+        "points": 3.9147669202,
+        "cost": 91338136622,
+        "budget": 199226565144,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_120.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3804.18,
+        "peak_rss_mb": 13.867,
+        "points": 3.9339277317,
+        "cost": 91366307828,
+        "budget": 199226565144,
+        "reason": "ok"
+      }
+    },
+    "s200_121.in": {
+      "v8_b": {
+        "testcase": "s200_121.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3306.59,
+        "peak_rss_mb": 9.953,
+        "points": 2.6240775647,
+        "cost": 56472513729,
+        "budget": 59897933233,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_121.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3343.79,
+        "peak_rss_mb": 11.383,
+        "points": 2.6064560448,
+        "cost": 56436530947,
+        "budget": 59897933233,
+        "reason": "ok"
+      }
+    },
+    "s200_122.in": {
+      "v8_b": {
+        "testcase": "s200_122.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3374.66,
+        "peak_rss_mb": 9.488,
+        "points": 17.3534444692,
+        "cost": 66049707242,
+        "budget": 115624662723,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_122.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3261.12,
+        "peak_rss_mb": 11.406,
+        "points": 17.2828726845,
+        "cost": 66034073542,
+        "budget": 115624662723,
+        "reason": "ok"
+      }
+    },
+    "s200_123.in": {
+      "v8_b": {
+        "testcase": "s200_123.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3238.67,
+        "peak_rss_mb": 7.637,
+        "points": 6.450667464,
+        "cost": 9185036290,
+        "budget": 18955447297,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_123.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3027.88,
+        "peak_rss_mb": 8.578,
+        "points": 6.450667464,
+        "cost": 9185036290,
+        "budget": 18955447297,
+        "reason": "ok"
+      }
+    },
+    "s200_124.in": {
+      "v8_b": {
+        "testcase": "s200_124.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3258.3,
+        "peak_rss_mb": 7.812,
+        "points": 13.7434958719,
+        "cost": 14995414920,
+        "budget": 29614850335,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_124.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3048.29,
+        "peak_rss_mb": 8.816,
+        "points": 13.7434958719,
+        "cost": 14995414920,
+        "budget": 29614850335,
+        "reason": "ok"
+      }
+    },
+    "s200_125.in": {
+      "v8_b": {
+        "testcase": "s200_125.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3262.37,
+        "peak_rss_mb": 7.848,
+        "points": 9.9965567552,
+        "cost": 10700781977,
+        "budget": 17294654403,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_125.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3087.2,
+        "peak_rss_mb": 8.914,
+        "points": 9.9965567552,
+        "cost": 10700781977,
+        "budget": 17294654403,
+        "reason": "ok"
+      }
+    },
+    "s200_126.in": {
+      "v8_b": {
+        "testcase": "s200_126.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3262.92,
+        "peak_rss_mb": 7.625,
+        "points": 20.8209252622,
+        "cost": 7075606395,
+        "budget": 8633374834,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_126.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3102.79,
+        "peak_rss_mb": 8.785,
+        "points": 20.8209252622,
+        "cost": 7075606395,
+        "budget": 8633374834,
+        "reason": "ok"
+      }
+    },
+    "s200_127.in": {
+      "v8_b": {
+        "testcase": "s200_127.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3423.66,
+        "peak_rss_mb": 9.258,
+        "points": 25.1994710006,
+        "cost": 12591094764,
+        "budget": 18302403526,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_127.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3887.83,
+        "peak_rss_mb": 13.516,
+        "points": 27.0877055391,
+        "cost": 13058197662,
+        "budget": 18302403526,
+        "reason": "ok"
+      }
+    },
+    "s200_128.in": {
+      "v8_b": {
+        "testcase": "s200_128.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3588.03,
+        "peak_rss_mb": 12.73,
+        "points": 13.3614745627,
+        "cost": 57041381714,
+        "budget": 93034652918,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_128.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3655.02,
+        "peak_rss_mb": 12.766,
+        "points": 12.9025984556,
+        "cost": 57143208509,
+        "budget": 93034652918,
+        "reason": "ok"
+      }
+    },
+    "s200_129.in": {
+      "v8_b": {
+        "testcase": "s200_129.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3237.28,
+        "peak_rss_mb": 7.633,
+        "points": 13.8642528725,
+        "cost": 6132072200,
+        "budget": 6392427720,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_129.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3026.74,
+        "peak_rss_mb": 8.715,
+        "points": 13.8642528725,
+        "cost": 6132072200,
+        "budget": 6392427720,
+        "reason": "ok"
+      }
+    },
+    "s200_130.in": {
+      "v8_b": {
+        "testcase": "s200_130.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3236.24,
+        "peak_rss_mb": 7.82,
+        "points": 29.5130650562,
+        "cost": 10776772037,
+        "budget": 21854868375,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_130.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3038.69,
+        "peak_rss_mb": 8.848,
+        "points": 29.5130650562,
+        "cost": 10776772037,
+        "budget": 21854868375,
+        "reason": "ok"
+      }
+    },
+    "s200_131.in": {
+      "v8_b": {
+        "testcase": "s200_131.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3397.97,
+        "peak_rss_mb": 11.031,
+        "points": 0.5155508809,
+        "cost": 78360621937,
+        "budget": 157072494546,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_131.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3643.8,
+        "peak_rss_mb": 13.875,
+        "points": 0.537862588,
+        "cost": 78364101077,
+        "budget": 157072494546,
+        "reason": "ok"
+      }
+    },
+    "s200_132.in": {
+      "v8_b": {
+        "testcase": "s200_132.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3232.26,
+        "peak_rss_mb": 7.82,
+        "points": 9.3759655168,
+        "cost": 7313550204,
+        "budget": 12927045650,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_132.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3057.91,
+        "peak_rss_mb": 8.785,
+        "points": 9.3759655168,
+        "cost": 7313550204,
+        "budget": 12927045650,
+        "reason": "ok"
+      }
+    },
+    "s200_133.in": {
+      "v8_b": {
+        "testcase": "s200_133.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3368.59,
+        "peak_rss_mb": 10.559,
+        "points": 1.150361597,
+        "cost": 88769018011,
+        "budget": 148703454119,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_133.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3470.17,
+        "peak_rss_mb": 13.164,
+        "points": 1.150361597,
+        "cost": 88769018011,
+        "budget": 148703454119,
+        "reason": "ok"
+      }
+    },
+    "s200_134.in": {
+      "v8_b": {
+        "testcase": "s200_134.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3453.68,
+        "peak_rss_mb": 12.195,
+        "points": 4.961172568,
+        "cost": 98116160845,
+        "budget": 161110116419,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_134.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3696.66,
+        "peak_rss_mb": 13.977,
+        "points": 5.159294996,
+        "cost": 98115816105,
+        "budget": 161110116419,
+        "reason": "ok"
+      }
+    },
+    "s200_135.in": {
+      "v8_b": {
+        "testcase": "s200_135.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3361.24,
+        "peak_rss_mb": 8.609,
+        "points": 21.5305942864,
+        "cost": 15989087230,
+        "budget": 20249656314,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_135.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3633.21,
+        "peak_rss_mb": 10.387,
+        "points": 21.9082313088,
+        "cost": 16056493027,
+        "budget": 20249656314,
+        "reason": "ok"
+      }
+    },
+    "s200_136.in": {
+      "v8_b": {
+        "testcase": "s200_136.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3722.31,
+        "peak_rss_mb": 12.68,
+        "points": 13.6515330301,
+        "cost": 75937563590,
+        "budget": 119974991828,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_136.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3921.82,
+        "peak_rss_mb": 12.281,
+        "points": 13.1095792692,
+        "cost": 75901644331,
+        "budget": 119974991828,
+        "reason": "ok"
+      }
+    },
+    "s200_137.in": {
+      "v8_b": {
+        "testcase": "s200_137.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3327.48,
+        "peak_rss_mb": 9.461,
+        "points": 2.9613196787,
+        "cost": 58853980608,
+        "budget": 60837055002,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_137.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3408.51,
+        "peak_rss_mb": 11.723,
+        "points": 2.9613196787,
+        "cost": 58853980608,
+        "budget": 60837055002,
+        "reason": "ok"
+      }
+    },
+    "s200_138.in": {
+      "v8_b": {
+        "testcase": "s200_138.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3280.47,
+        "peak_rss_mb": 8.617,
+        "points": 21.7023327216,
+        "cost": 28805435008,
+        "budget": 50419597659,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_138.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3222.16,
+        "peak_rss_mb": 10.25,
+        "points": 21.7670353054,
+        "cost": 28796709123,
+        "budget": 50419597659,
+        "reason": "ok"
+      }
+    },
+    "s200_139.in": {
+      "v8_b": {
+        "testcase": "s200_139.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3664.66,
+        "peak_rss_mb": 8.609,
+        "points": 20.7382826996,
+        "cost": 6878819656,
+        "budget": 8646873449,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_139.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3769.71,
+        "peak_rss_mb": 12.473,
+        "points": 20.3070569144,
+        "cost": 6941947340,
+        "budget": 8646873449,
+        "reason": "ok"
+      }
+    },
+    "s200_140.in": {
+      "v8_b": {
+        "testcase": "s200_140.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3248.15,
+        "peak_rss_mb": 7.625,
+        "points": 16.7733016855,
+        "cost": 8930874493,
+        "budget": 18791894739,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_140.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3044.98,
+        "peak_rss_mb": 8.543,
+        "points": 16.7733016855,
+        "cost": 8930874493,
+        "budget": 18791894739,
+        "reason": "ok"
+      }
+    },
+    "s200_141.in": {
+      "v8_b": {
+        "testcase": "s200_141.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3282.77,
+        "peak_rss_mb": 7.77,
+        "points": 14.7874144718,
+        "cost": 9642166641,
+        "budget": 21176475218,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_141.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3152.33,
+        "peak_rss_mb": 9.066,
+        "points": 14.7874144718,
+        "cost": 9642166641,
+        "budget": 21176475218,
+        "reason": "ok"
+      }
+    },
+    "s200_142.in": {
+      "v8_b": {
+        "testcase": "s200_142.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3484.82,
+        "peak_rss_mb": 11.16,
+        "points": 3.3991673787,
+        "cost": 90910958397,
+        "budget": 119426360789,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_142.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3783.01,
+        "peak_rss_mb": 13.699,
+        "points": 3.4762973008,
+        "cost": 90858514041,
+        "budget": 119426360789,
+        "reason": "ok"
+      }
+    },
+    "s200_143.in": {
+      "v8_b": {
+        "testcase": "s200_143.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3566.02,
+        "peak_rss_mb": 12.504,
+        "points": 14.0678248746,
+        "cost": 53795120414,
+        "budget": 116648375155,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_143.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3921.18,
+        "peak_rss_mb": 12.934,
+        "points": 15.0154542258,
+        "cost": 54001877512,
+        "budget": 116648375155,
+        "reason": "ok"
+      }
+    },
+    "s200_144.in": {
+      "v8_b": {
+        "testcase": "s200_144.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3326.54,
+        "peak_rss_mb": 8.629,
+        "points": 3.9094944407,
+        "cost": 41637909569,
+        "budget": 49366725003,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_144.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3128.69,
+        "peak_rss_mb": 10.078,
+        "points": 3.8922272753,
+        "cost": 41642334011,
+        "budget": 49366725003,
+        "reason": "ok"
+      }
+    },
+    "s200_145.in": {
+      "v8_b": {
+        "testcase": "s200_145.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4040.47,
+        "peak_rss_mb": 14.426,
+        "points": 11.1240018065,
+        "cost": 86111297180,
+        "budget": 99961849321,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_145.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3917.73,
+        "peak_rss_mb": 19.23,
+        "points": 13.568068198,
+        "cost": 86129876712,
+        "budget": 99961849321,
+        "reason": "ok"
+      }
+    },
+    "s200_146.in": {
+      "v8_b": {
+        "testcase": "s200_146.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3249.16,
+        "peak_rss_mb": 8.059,
+        "points": 42.6022678628,
+        "cost": 8782275239,
+        "budget": 16065505449,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_146.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3115.33,
+        "peak_rss_mb": 9.742,
+        "points": 42.9657455663,
+        "cost": 8775838779,
+        "budget": 16065505449,
+        "reason": "ok"
+      }
+    },
+    "s200_147.in": {
+      "v8_b": {
+        "testcase": "s200_147.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3364.66,
+        "peak_rss_mb": 12.68,
+        "points": 4.3948375576,
+        "cost": 69144508057,
+        "budget": 142058312778,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_147.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3670.68,
+        "peak_rss_mb": 12.574,
+        "points": 3.9567899534,
+        "cost": 69090547433,
+        "budget": 142058312778,
+        "reason": "ok"
+      }
+    },
+    "s200_148.in": {
+      "v8_b": {
+        "testcase": "s200_148.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3282.74,
+        "peak_rss_mb": 10.406,
+        "points": 0.4646027449,
+        "cost": 79486767789,
+        "budget": 109255637998,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_148.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3142.3,
+        "peak_rss_mb": 13.309,
+        "points": 0.4646027449,
+        "cost": 79486767789,
+        "budget": 109255637998,
+        "reason": "ok"
+      }
+    },
+    "s200_149.in": {
+      "v8_b": {
+        "testcase": "s200_149.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3241.68,
+        "peak_rss_mb": 8.582,
+        "points": 2.8635502921,
+        "cost": 39744294104,
+        "budget": 59414116932,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_149.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3073.65,
+        "peak_rss_mb": 9.793,
+        "points": 2.8635502921,
+        "cost": 39744294104,
+        "budget": 59414116932,
+        "reason": "ok"
+      }
+    },
+    "s200_150.in": {
+      "v8_b": {
+        "testcase": "s200_150.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3309.83,
+        "peak_rss_mb": 9.863,
+        "points": 9.6206646462,
+        "cost": 35260912916,
+        "budget": 51687490732,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_150.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3252.05,
+        "peak_rss_mb": 11.086,
+        "points": 9.9006112455,
+        "cost": 35294731477,
+        "budget": 51687490732,
+        "reason": "ok"
+      }
+    },
+    "s200_151.in": {
+      "v8_b": {
+        "testcase": "s200_151.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3226.26,
+        "peak_rss_mb": 8.094,
+        "points": 8.5277398397,
+        "cost": 23149412278,
+        "budget": 43823122327,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_151.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3023.1,
+        "peak_rss_mb": 9.242,
+        "points": 8.5277398397,
+        "cost": 23149412278,
+        "budget": 43823122327,
+        "reason": "ok"
+      }
+    },
+    "s200_152.in": {
+      "v8_b": {
+        "testcase": "s200_152.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3374.56,
+        "peak_rss_mb": 10.594,
+        "points": 3.2641771022,
+        "cost": 101115972862,
+        "budget": 170843988839,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_152.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3527.94,
+        "peak_rss_mb": 13.887,
+        "points": 3.3004250403,
+        "cost": 101101805378,
+        "budget": 170843988839,
+        "reason": "ok"
+      }
+    },
+    "s200_153.in": {
+      "v8_b": {
+        "testcase": "s200_153.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3338.46,
+        "peak_rss_mb": 10.492,
+        "points": 1.4232295899,
+        "cost": 97716130872,
+        "budget": 104371187958,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_153.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3472.36,
+        "peak_rss_mb": 13.227,
+        "points": 1.4072446416,
+        "cost": 97730029587,
+        "budget": 104371187958,
+        "reason": "ok"
+      }
+    },
+    "s200_154.in": {
+      "v8_b": {
+        "testcase": "s200_154.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3646.7,
+        "peak_rss_mb": 14.953,
+        "points": 25.3194573109,
+        "cost": 108671825246,
+        "budget": 195973943849,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_154.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3787.41,
+        "peak_rss_mb": 14.621,
+        "points": 25.6904255092,
+        "cost": 108939202686,
+        "budget": 195973943849,
+        "reason": "ok"
+      }
+    },
+    "s200_155.in": {
+      "v8_b": {
+        "testcase": "s200_155.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3250.56,
+        "peak_rss_mb": 8.609,
+        "points": 0.5584655251,
+        "cost": 30998417509,
+        "budget": 50099351793,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_155.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3074.51,
+        "peak_rss_mb": 9.934,
+        "points": 0.5584655251,
+        "cost": 30998417509,
+        "budget": 50099351793,
+        "reason": "ok"
+      }
+    },
+    "s200_156.in": {
+      "v8_b": {
+        "testcase": "s200_156.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3233.12,
+        "peak_rss_mb": 7.621,
+        "points": 17.6061557613,
+        "cost": 4452694739,
+        "budget": 8078393660,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_156.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3008.66,
+        "peak_rss_mb": 8.574,
+        "points": 17.6061557613,
+        "cost": 4452694739,
+        "budget": 8078393660,
+        "reason": "ok"
+      }
+    },
+    "s200_157.in": {
+      "v8_b": {
+        "testcase": "s200_157.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3492.54,
+        "peak_rss_mb": 12.785,
+        "points": 10.315548211,
+        "cost": 69802104530,
+        "budget": 124181662652,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_157.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3715.89,
+        "peak_rss_mb": 13.094,
+        "points": 10.6674699852,
+        "cost": 69902032829,
+        "budget": 124181662652,
+        "reason": "ok"
+      }
+    },
+    "s200_158.in": {
+      "v8_b": {
+        "testcase": "s200_158.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3239.76,
+        "peak_rss_mb": 8.039,
+        "points": 8.7690581144,
+        "cost": 21240366269,
+        "budget": 32259559627,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_158.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3041.48,
+        "peak_rss_mb": 9.18,
+        "points": 8.7690581144,
+        "cost": 21240366269,
+        "budget": 32259559627,
+        "reason": "ok"
+      }
+    },
+    "s200_159.in": {
+      "v8_b": {
+        "testcase": "s200_159.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3281.12,
+        "peak_rss_mb": 10.422,
+        "points": 0.9801752064,
+        "cost": 106273855023,
+        "budget": 152052431875,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_159.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3200.3,
+        "peak_rss_mb": 13.18,
+        "points": 0.9801752064,
+        "cost": 106273855023,
+        "budget": 152052431875,
+        "reason": "ok"
+      }
+    },
+    "s200_160.in": {
+      "v8_b": {
+        "testcase": "s200_160.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3399.5,
+        "peak_rss_mb": 10.82,
+        "points": 3.0152487134,
+        "cost": 98454326382,
+        "budget": 138465597937,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_160.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3491.95,
+        "peak_rss_mb": 13.996,
+        "points": 3.0401653289,
+        "cost": 98478040508,
+        "budget": 138465597937,
+        "reason": "ok"
+      }
+    },
+    "s200_161.in": {
+      "v8_b": {
+        "testcase": "s200_161.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3217.1,
+        "peak_rss_mb": 7.641,
+        "points": 13.6148015227,
+        "cost": 6376443987,
+        "budget": 6810143769,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_161.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3010.96,
+        "peak_rss_mb": 8.695,
+        "points": 13.6148015227,
+        "cost": 6376443987,
+        "budget": 6810143769,
+        "reason": "ok"
+      }
+    },
+    "s200_162.in": {
+      "v8_b": {
+        "testcase": "s200_162.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3279.83,
+        "peak_rss_mb": 10.43,
+        "points": 9.8027655152,
+        "cost": 102322840549,
+        "budget": 160219442855,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_162.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3307.73,
+        "peak_rss_mb": 13.121,
+        "points": 9.8027655152,
+        "cost": 102322840549,
+        "budget": 160219442855,
+        "reason": "ok"
+      }
+    },
+    "s200_163.in": {
+      "v8_b": {
+        "testcase": "s200_163.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3354.08,
+        "peak_rss_mb": 10.465,
+        "points": 0.1123356791,
+        "cost": 102556632533,
+        "budget": 206902025890,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_163.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3382.14,
+        "peak_rss_mb": 13.785,
+        "points": 0.1117309504,
+        "cost": 102547692666,
+        "budget": 206902025890,
+        "reason": "ok"
+      }
+    },
+    "s200_164.in": {
+      "v8_b": {
+        "testcase": "s200_164.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3233.89,
+        "peak_rss_mb": 8.02,
+        "points": 7.01671151,
+        "cost": 14795449184,
+        "budget": 24219012766,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_164.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3016.79,
+        "peak_rss_mb": 9.203,
+        "points": 7.01671151,
+        "cost": 14795449184,
+        "budget": 24219012766,
+        "reason": "ok"
+      }
+    },
+    "s200_165.in": {
+      "v8_b": {
+        "testcase": "s200_165.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3239.41,
+        "peak_rss_mb": 7.848,
+        "points": 8.1061871132,
+        "cost": 10533370419,
+        "budget": 16565572935,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_165.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3062.89,
+        "peak_rss_mb": 8.906,
+        "points": 8.1061871132,
+        "cost": 10533370419,
+        "budget": 16565572935,
+        "reason": "ok"
+      }
+    },
+    "s200_166.in": {
+      "v8_b": {
+        "testcase": "s200_166.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3233.94,
+        "peak_rss_mb": 7.848,
+        "points": 13.1482771224,
+        "cost": 9571145032,
+        "budget": 17853058406,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_166.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3059.71,
+        "peak_rss_mb": 8.988,
+        "points": 13.1482771224,
+        "cost": 9571145032,
+        "budget": 17853058406,
+        "reason": "ok"
+      }
+    },
+    "s200_167.in": {
+      "v8_b": {
+        "testcase": "s200_167.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3622.7,
+        "peak_rss_mb": 14.844,
+        "points": 14.8387859028,
+        "cost": 92338741697,
+        "budget": 180274629107,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_167.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3916.28,
+        "peak_rss_mb": 21.547,
+        "points": 16.6359222679,
+        "cost": 93420821223,
+        "budget": 180274629107,
+        "reason": "ok"
+      }
+    },
+    "s200_168.in": {
+      "v8_b": {
+        "testcase": "s200_168.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3235.25,
+        "peak_rss_mb": 7.625,
+        "points": 23.140924153,
+        "cost": 4706091850,
+        "budget": 9591257604,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_168.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3032.22,
+        "peak_rss_mb": 8.637,
+        "points": 23.140924153,
+        "cost": 4706091850,
+        "budget": 9591257604,
+        "reason": "ok"
+      }
+    },
+    "s200_169.in": {
+      "v8_b": {
+        "testcase": "s200_169.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3489.03,
+        "peak_rss_mb": 12.57,
+        "points": 8.5583081611,
+        "cost": 52352785053,
+        "budget": 54190419878,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_169.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3619.11,
+        "peak_rss_mb": 12.801,
+        "points": 8.2470462184,
+        "cost": 52337348310,
+        "budget": 54190419878,
+        "reason": "ok"
+      }
+    },
+    "s200_170.in": {
+      "v8_b": {
+        "testcase": "s200_170.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3294.99,
+        "peak_rss_mb": 10.379,
+        "points": 8.9363733319,
+        "cost": 87062206609,
+        "budget": 149112156082,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_170.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3143.81,
+        "peak_rss_mb": 13.27,
+        "points": 8.9363733319,
+        "cost": 87062206609,
+        "budget": 149112156082,
+        "reason": "ok"
+      }
+    },
+    "s200_171.in": {
+      "v8_b": {
+        "testcase": "s200_171.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3260.08,
+        "peak_rss_mb": 8.621,
+        "points": 0.2926361934,
+        "cost": 35510504229,
+        "budget": 54468882667,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_171.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3072.76,
+        "peak_rss_mb": 9.832,
+        "points": 0.2926361934,
+        "cost": 35510504229,
+        "budget": 54468882667,
+        "reason": "ok"
+      }
+    },
+    "s200_172.in": {
+      "v8_b": {
+        "testcase": "s200_172.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3248.76,
+        "peak_rss_mb": 7.805,
+        "points": 11.2986731331,
+        "cost": 13281103849,
+        "budget": 28336376946,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_172.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3056.53,
+        "peak_rss_mb": 8.902,
+        "points": 11.2986731331,
+        "cost": 13281103849,
+        "budget": 28336376946,
+        "reason": "ok"
+      }
+    },
+    "s200_173.in": {
+      "v8_b": {
+        "testcase": "s200_173.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3224.71,
+        "peak_rss_mb": 8.023,
+        "points": 4.2823535904,
+        "cost": 17815483982,
+        "budget": 22012053788,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_173.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3067.03,
+        "peak_rss_mb": 9.215,
+        "points": 4.2823535904,
+        "cost": 17815483982,
+        "budget": 22012053788,
+        "reason": "ok"
+      }
+    },
+    "s200_174.in": {
+      "v8_b": {
+        "testcase": "s200_174.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3460.24,
+        "peak_rss_mb": 13.883,
+        "points": 6.3116700834,
+        "cost": 85942500669,
+        "budget": 148389982044,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_174.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3914.73,
+        "peak_rss_mb": 13.887,
+        "points": 6.3259041213,
+        "cost": 85937678521,
+        "budget": 148389982044,
+        "reason": "ok"
+      }
+    },
+    "s200_175.in": {
+      "v8_b": {
+        "testcase": "s200_175.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3408.34,
+        "peak_rss_mb": 9.691,
+        "points": 4.58407324,
+        "cost": 67015177492,
+        "budget": 77249988448,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_175.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3479.22,
+        "peak_rss_mb": 11.879,
+        "points": 4.5040492425,
+        "cost": 67008118836,
+        "budget": 77249988448,
+        "reason": "ok"
+      }
+    },
+    "s200_176.in": {
+      "v8_b": {
+        "testcase": "s200_176.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3374.31,
+        "peak_rss_mb": 10.504,
+        "points": 1.8041088002,
+        "cost": 94606173803,
+        "budget": 127104000837,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_176.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3360.81,
+        "peak_rss_mb": 13.82,
+        "points": 1.8131475185,
+        "cost": 94596381327,
+        "budget": 127104000837,
+        "reason": "ok"
+      }
+    },
+    "s200_177.in": {
+      "v8_b": {
+        "testcase": "s200_177.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3292.17,
+        "peak_rss_mb": 8.41,
+        "points": 17.9033533643,
+        "cost": 14130070121,
+        "budget": 14645450671,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_177.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3305.05,
+        "peak_rss_mb": 10.406,
+        "points": 18.2837557675,
+        "cost": 14127501008,
+        "budget": 14645450671,
+        "reason": "ok"
+      }
+    },
+    "s200_178.in": {
+      "v8_b": {
+        "testcase": "s200_178.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3252.82,
+        "peak_rss_mb": 8.125,
+        "points": 41.4128217499,
+        "cost": 8589017652,
+        "budget": 17059835638,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_178.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3100.36,
+        "peak_rss_mb": 9.188,
+        "points": 41.2623776758,
+        "cost": 8590323714,
+        "budget": 17059835638,
+        "reason": "ok"
+      }
+    },
+    "s200_179.in": {
+      "v8_b": {
+        "testcase": "s200_179.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3301.48,
+        "peak_rss_mb": 8.016,
+        "points": 19.794507299,
+        "cost": 6156141023,
+        "budget": 8710454062,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_179.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3127.6,
+        "peak_rss_mb": 9.434,
+        "points": 19.9083480054,
+        "cost": 6133946185,
+        "budget": 8710454062,
+        "reason": "ok"
+      }
+    },
+    "s200_180.in": {
+      "v8_b": {
+        "testcase": "s200_180.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3319.0,
+        "peak_rss_mb": 10.402,
+        "points": 0.6191473449,
+        "cost": 99825948048,
+        "budget": 129758093858,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_180.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3269.54,
+        "peak_rss_mb": 13.113,
+        "points": 0.6191473449,
+        "cost": 99825948048,
+        "budget": 129758093858,
+        "reason": "ok"
+      }
+    },
+    "s200_181.in": {
+      "v8_b": {
+        "testcase": "s200_181.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3400.69,
+        "peak_rss_mb": 10.875,
+        "points": 2.8356898925,
+        "cost": 98201027347,
+        "budget": 146218519569,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_181.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3640.43,
+        "peak_rss_mb": 13.945,
+        "points": 2.7113065021,
+        "cost": 98239841354,
+        "budget": 146218519569,
+        "reason": "ok"
+      }
+    },
+    "s200_182.in": {
+      "v8_b": {
+        "testcase": "s200_182.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3232.71,
+        "peak_rss_mb": 8.023,
+        "points": 7.6576077268,
+        "cost": 21030377684,
+        "budget": 38200218213,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_182.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3024.86,
+        "peak_rss_mb": 9.273,
+        "points": 7.6576077268,
+        "cost": 21030377684,
+        "budget": 38200218213,
+        "reason": "ok"
+      }
+    },
+    "s200_183.in": {
+      "v8_b": {
+        "testcase": "s200_183.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3446.66,
+        "peak_rss_mb": 12.645,
+        "points": 14.48236945,
+        "cost": 63944680912,
+        "budget": 131025104712,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_183.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3688.48,
+        "peak_rss_mb": 12.914,
+        "points": 14.5564487326,
+        "cost": 63928155511,
+        "budget": 131025104712,
+        "reason": "ok"
+      }
+    },
+    "s200_184.in": {
+      "v8_b": {
+        "testcase": "s200_184.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3788.7,
+        "peak_rss_mb": 15.031,
+        "points": 13.4778747876,
+        "cost": 104464404037,
+        "budget": 132144957354,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_184.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3919.06,
+        "peak_rss_mb": 18.289,
+        "points": 12.9512392203,
+        "cost": 105022777968,
+        "budget": 132144957354,
+        "reason": "ok"
+      }
+    },
+    "s200_185.in": {
+      "v8_b": {
+        "testcase": "s200_185.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3238.07,
+        "peak_rss_mb": 7.785,
+        "points": 12.4671109348,
+        "cost": 7034525852,
+        "budget": 7730629212,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_185.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3073.37,
+        "peak_rss_mb": 9.051,
+        "points": 12.4671109348,
+        "cost": 7034525852,
+        "budget": 7730629212,
+        "reason": "ok"
+      }
+    },
+    "s200_186.in": {
+      "v8_b": {
+        "testcase": "s200_186.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3254.05,
+        "peak_rss_mb": 8.086,
+        "points": 39.3847919526,
+        "cost": 4449265202,
+        "budget": 7922810375,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_186.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3143.76,
+        "peak_rss_mb": 9.176,
+        "points": 39.244117235,
+        "cost": 4451985756,
+        "budget": 7922810375,
+        "reason": "ok"
+      }
+    },
+    "s200_187.in": {
+      "v8_b": {
+        "testcase": "s200_187.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3322.24,
+        "peak_rss_mb": 8.492,
+        "points": 1.9658830366,
+        "cost": 27614126964,
+        "budget": 33705640045,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_187.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3273.32,
+        "peak_rss_mb": 10.824,
+        "points": 2.0547665837,
+        "cost": 27631586897,
+        "budget": 33705640045,
+        "reason": "ok"
+      }
+    },
+    "s200_188.in": {
+      "v8_b": {
+        "testcase": "s200_188.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3231.51,
+        "peak_rss_mb": 7.645,
+        "points": 18.3807923274,
+        "cost": 6303090915,
+        "budget": 11292163808,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_188.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3029.92,
+        "peak_rss_mb": 8.598,
+        "points": 18.3807923274,
+        "cost": 6303090915,
+        "budget": 11292163808,
+        "reason": "ok"
+      }
+    },
+    "s200_189.in": {
+      "v8_b": {
+        "testcase": "s200_189.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 4039.16,
+        "peak_rss_mb": 10.812,
+        "points": 20.018112838,
+        "cost": 83154324790,
+        "budget": 137702489920,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_189.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3918.54,
+        "peak_rss_mb": 50.328,
+        "points": 21.9189116626,
+        "cost": 83485681823,
+        "budget": 137702489920,
+        "reason": "ok"
+      }
+    },
+    "s200_190.in": {
+      "v8_b": {
+        "testcase": "s200_190.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3329.04,
+        "peak_rss_mb": 9.66,
+        "points": 5.2212679981,
+        "cost": 67605831308,
+        "budget": 84186941237,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_190.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3486.4,
+        "peak_rss_mb": 11.68,
+        "points": 5.2273965195,
+        "cost": 67609776227,
+        "budget": 84186941237,
+        "reason": "ok"
+      }
+    },
+    "s200_191.in": {
+      "v8_b": {
+        "testcase": "s200_191.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3233.33,
+        "peak_rss_mb": 7.867,
+        "points": 12.2160499788,
+        "cost": 9632776250,
+        "budget": 15005466021,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_191.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3035.4,
+        "peak_rss_mb": 8.91,
+        "points": 12.2160499788,
+        "cost": 9632776250,
+        "budget": 15005466021,
+        "reason": "ok"
+      }
+    },
+    "s200_192.in": {
+      "v8_b": {
+        "testcase": "s200_192.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3324.8,
+        "peak_rss_mb": 11.23,
+        "points": 12.3046984265,
+        "cost": 44738506934,
+        "budget": 70803910530,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_192.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3465.43,
+        "peak_rss_mb": 11.203,
+        "points": 12.7406568268,
+        "cost": 44754559994,
+        "budget": 70803910530,
+        "reason": "ok"
+      }
+    },
+    "s200_193.in": {
+      "v8_b": {
+        "testcase": "s200_193.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3548.03,
+        "peak_rss_mb": 14.949,
+        "points": 7.2521458388,
+        "cost": 93564773696,
+        "budget": 98826318649,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_193.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3917.79,
+        "peak_rss_mb": 14.551,
+        "points": 6.6550222908,
+        "cost": 93438073908,
+        "budget": 98826318649,
+        "reason": "ok"
+      }
+    },
+    "s200_194.in": {
+      "v8_b": {
+        "testcase": "s200_194.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3238.17,
+        "peak_rss_mb": 8.02,
+        "points": 21.3784041065,
+        "cost": 23358939288,
+        "budget": 29945325443,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_194.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3131.6,
+        "peak_rss_mb": 9.383,
+        "points": 21.3784041065,
+        "cost": 23358939288,
+        "budget": 29945325443,
+        "reason": "ok"
+      }
+    },
+    "s200_195.in": {
+      "v8_b": {
+        "testcase": "s200_195.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3824.81,
+        "peak_rss_mb": 15.191,
+        "points": 6.7598425209,
+        "cost": 103854734530,
+        "budget": 222586204041,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_195.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3911.86,
+        "peak_rss_mb": 15.492,
+        "points": 6.6950746781,
+        "cost": 104140183499,
+        "budget": 222586204041,
+        "reason": "ok"
+      }
+    },
+    "s200_196.in": {
+      "v8_b": {
+        "testcase": "s200_196.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3278.2,
+        "peak_rss_mb": 10.391,
+        "points": 0.6558023415,
+        "cost": 93084010969,
+        "budget": 173326647906,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_196.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3165.73,
+        "peak_rss_mb": 13.184,
+        "points": 0.6558023415,
+        "cost": 93084010969,
+        "budget": 173326647906,
+        "reason": "ok"
+      }
+    },
+    "s200_197.in": {
+      "v8_b": {
+        "testcase": "s200_197.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3372.96,
+        "peak_rss_mb": 9.441,
+        "points": 3.7719333683,
+        "cost": 58351533423,
+        "budget": 126072449886,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_197.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3381.39,
+        "peak_rss_mb": 11.523,
+        "points": 3.7409159356,
+        "cost": 58354724229,
+        "budget": 126072449886,
+        "reason": "ok"
+      }
+    },
+    "s200_198.in": {
+      "v8_b": {
+        "testcase": "s200_198.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3303.62,
+        "peak_rss_mb": 8.402,
+        "points": 17.9225843463,
+        "cost": 9534526178,
+        "budget": 12026675881,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_198.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3178.97,
+        "peak_rss_mb": 10.031,
+        "points": 17.8757571735,
+        "cost": 9552550093,
+        "budget": 12026675881,
+        "reason": "ok"
+      }
+    },
+    "s200_199.in": {
+      "v8_b": {
+        "testcase": "s200_199.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3601.41,
+        "peak_rss_mb": 15.027,
+        "points": 8.8548548907,
+        "cost": 116693555696,
+        "budget": 178915064296,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_199.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3737.47,
+        "peak_rss_mb": 14.828,
+        "points": 8.7696884481,
+        "cost": 117010031617,
+        "budget": 178915064296,
+        "reason": "ok"
+      }
+    },
+    "s200_200.in": {
+      "v8_b": {
+        "testcase": "s200_200.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3380.59,
+        "peak_rss_mb": 9.555,
+        "points": 5.940879243,
+        "cost": 58659608507,
+        "budget": 122231427446,
+        "reason": "ok"
+      },
+      "v11_final": {
+        "testcase": "s200_200.in",
+        "valid": true,
+        "status": "OK",
+        "time_ms": 3382.88,
+        "peak_rss_mb": 11.891,
+        "points": 5.965189872,
+        "cost": 58620857591,
+        "budget": 122231427446,
+        "reason": "ok"
+      }
+    }
+  }
+}
