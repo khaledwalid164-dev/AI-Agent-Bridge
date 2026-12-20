@@ -91,7 +91,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     } finally { clearTimeout(timer); }
   };
   const isReadOnly = READ_ONLY_MODES.has(mode);
-  if (provider === 'auto') {
+  if (!provider || provider === 'auto' || provider === 'default') {
     const failures = [];
     const useTelegramCascade = mode !== 'builder-reviewer' && (options.source === 'telegram' || !isReadOnly);
     const autoCandidates = useTelegramCascade
@@ -149,12 +149,13 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         throw err;
       }
       if (runner || options.runProvider) {
+        const { targetAgent: _ignoredTargetAgent, ...forwardOptions } = options;
         const res = await routeTask(task, {
+          ...forwardOptions,
           targetAgent: 'muse',
           mode,
           readOnly: isReadOnly,
           ...(runner ? { runProvider: runner } : {}),
-          ...options,
           env: { ...(options.env ?? {}) },
         });
         return { status: 'succeeded', provider: res.provider ?? 'muse', output: res.output };
@@ -276,15 +277,19 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       };
     }
     try {
+      const { targetAgent: _ignoredTargetAgent, ...forwardOptions } = options;
       const result = await routeTask(task, {
+        ...forwardOptions,
         targetAgent: canonical === 'antigravity' ? 'agy' : canonical,
         mode,
         readOnly: isReadOnly,
         ...(runner ? { runProvider: runner } : {}),
-        ...options,
         env: { ...readOnlyEnv, ...(options.env ?? {}) },
       });
-      return { status: 'succeeded', provider: result.provider, output: result.output };
+      const attributedProvider = canonical === 'antigravity' && result.provider === 'agy'
+        ? 'antigravity'
+        : result.provider;
+      return { status: 'succeeded', provider: attributedProvider, output: result.output };
     } catch (err) {
       const providerFault = /timeout|timed out|quota|429|rate[_ ]?limit|ENOENT|spawn|circuit|CreateProcessWithLogonW|provisioning service|local execution helper|unavailable|cooldown/i.test(err?.message || '');
       if (typeof err?.exitCode === 'number' && err.exitCode !== 0 && !providerFault) {

@@ -11,6 +11,47 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CHEMENG_PYTHON = process.platform === 'win32' ? 'E:\\AI-Workspace\\venvs\\chemeng\\Scripts\\python.exe' : 'python3';
 const DEFAULT_CHEMENG_SERVER = path.join(REPO_ROOT, 'plugins', 'chemeng-core-mcp', 'server.py');
+const DEFAULT_HEX_COMMAND = process.platform === 'win32'
+  ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'hex', 'bin', 'hex.com')
+  : 'hex';
+const DEFAULT_FREEFALL_PYTHON = process.platform === 'win32'
+  ? 'E:\\AI-Workspace\\Portable-AI\\Freefall-0.3.0\\portable\\brain\\python\\python.exe'
+  : 'python3';
+const DEFAULT_FREEFALL_ARGS = ['-I', '-B', '-m', 'freefall.cli', 'mcp'];
+const DEFAULT_LOCAL_MCP_TIMEOUT_MS = 20_000;
+
+export const HEX_READONLY_TOOLS = new Set([
+  'list_meetings',
+  'search_transcripts',
+  'get_transcript',
+  'get_meeting_notes',
+  'get_chapters',
+]);
+export const FREEFALL_READONLY_TOOLS = new Set([
+  'freefall_observe',
+  'freefall_tasks',
+  'freefall_task_status',
+]);
+export const FREEFALL_CONSENT_GATED_TOOLS = new Set([
+  'freefall_act',
+  'freefall_run_task',
+  'freefall_point',
+  'freefall_stop',
+  'freefall_decide',
+]);
+export const LOCAL_MCP_SERVER_CONFIGS = Object.freeze({
+  hex: Object.freeze({
+    command: DEFAULT_HEX_COMMAND,
+    args: Object.freeze(['mcp']),
+    readOnly: true,
+  }),
+  freefall: Object.freeze({
+    command: DEFAULT_FREEFALL_PYTHON,
+    args: Object.freeze([...DEFAULT_FREEFALL_ARGS]),
+    readOnly: true,
+    drive_allowed: false,
+  }),
+});
 
 const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? process.env.BRIDGE_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
@@ -108,6 +149,14 @@ const BUILTIN_CATALOG = [
   { name: 'bridge_record_feedback', server: 'ai-agent-bridge', description: 'Record feedback, mute, or preference updates.', parameters: { user_id: 'string?', feedback: 'object?', mute: 'object?', preferences: 'object?' } },
   { name: 'bridge_chat_read', server: 'ai-agent-bridge', description: 'Read live cross-agent chat log entries with optional sequence and topic filters.', parameters: { limit: 'number?', since_seq: 'number?', topic: 'string?' } },
   { name: 'bridge_chat_post', server: 'ai-agent-bridge', description: 'Post a chat message to the live cross-agent bridge chat stream.', parameters: { message: 'string', harness: 'string?', topic: 'string?', status: 'string?' } },
+  { name: 'list_meetings', server: 'hex', description: 'List locally recorded Hex meetings, newest first (read-only).', parameters: { include_in_progress: 'boolean?', limit: 'number?', query: 'string?', since: 'string?', until: 'string?' } },
+  { name: 'search_transcripts', server: 'hex', description: 'Full-text search across Hex meeting transcripts and stored notes (read-only).', parameters: { query: 'string', fuzzy: 'boolean?', include_in_progress: 'boolean?', limit: 'number?', meeting_id: 'string?', since: 'string?', until: 'string?' } },
+  { name: 'get_transcript', server: 'hex', description: 'Read a Hex meeting transcript as merged You/Them turns (read-only).', parameters: { meeting_id: 'string', cursor: 'string?', end: 'string?', from: 'string?', max_chars: 'number?', speaker: 'string?', start: 'string?', to: 'string?' } },
+  { name: 'get_meeting_notes', server: 'hex', description: 'Read stored title and short summary notes for a Hex meeting (read-only).', parameters: { meeting_id: 'string' } },
+  { name: 'get_chapters', server: 'hex', description: 'Read recorded chapters and time spans for a Hex meeting (read-only).', parameters: { meeting_id: 'string' } },
+  { name: 'freefall_observe', server: 'freefall', description: 'Observe Freefall latest frame sequence, mode, label, and task states (read-only, drive_allowed=false).', parameters: {} },
+  { name: 'freefall_tasks', server: 'freefall', description: 'List Freefall active, queued, done, and stopped tasks (read-only, drive_allowed=false).', parameters: {} },
+  { name: 'freefall_task_status', server: 'freefall', description: 'Look up one Freefall task by numeric id (read-only, drive_allowed=false).', parameters: { id: 'number' } },
 ];
 
 export const MAX_CATALOG_BYTES = 1_048_576;
@@ -120,7 +169,9 @@ export async function loadCatalog(registryPath = DEFAULT_REGISTRY_PATH) {
     if (statSync(registryPath).size > MAX_CATALOG_BYTES) return BUILTIN_CATALOG;
     const custom = JSON.parse(await readFile(registryPath, 'utf8'));
     if (Array.isArray(custom)) {
-      const valid = custom.filter(t => t && typeof t.name === 'string' && typeof t.server === 'string')
+      const builtinNames = new Set(BUILTIN_CATALOG.map(t => t.name));
+      const valid = custom
+        .filter(t => t && typeof t.name === 'string' && typeof t.server === 'string' && !FREEFALL_CONSENT_GATED_TOOLS.has(t.name) && !builtinNames.has(t.name))
         .slice(0, MAX_CATALOG_ENTRIES);
       return [...BUILTIN_CATALOG, ...valid];
     }
@@ -197,10 +248,130 @@ export const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'fetch',
 ]);
 
+function buildStdioChildEnv(extraEntries = []) {
+  const allowKeys = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'PYTHONPATH'];
+  return Object.fromEntries(
+    allowKeys.filter(k => process.env[k]).map(k => [k, process.env[k]]).concat(extraEntries),
+  );
+}
+
+async function callLocalStdioMcp({
+  command,
+  commandArgs = [],
+  toolName,
+  toolArgs = {},
+  env,
+  spawnImpl = spawn,
+  timeoutMs = DEFAULT_LOCAL_MCP_TIMEOUT_MS,
+  serverLabel = 'local-mcp',
+}) {
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let killTimer = null;
+    const clearKillTimer = () => { if (killTimer) { clearTimeout(killTimer); killTimer = null; } };
+    const settleResolve = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
+    const settleReject = err => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } };
+    const child = spawnImpl(command, commandArgs, {
+      shell: false,
+      windowsHide: true,
+      // N147: allowlisted child env only.
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const terminateChild = () => {
+      try { child.kill('SIGTERM'); } catch {}
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {}
+        }, 500);
+        killTimer.unref?.();
+      }
+    };
+    const timer = setTimeout(() => {
+      terminateChild();
+      settleReject(new Error(`${serverLabel} call timed out`));
+    }, timeoutMs);
+    let buffer = '';
+    let stderr = '';
+    let totalStdoutBytes = 0;
+    const MAX_CHILD_OUTPUT = 1_048_576;
+    const processLine = line => {
+      if (!line.trim().startsWith('{')) return false;
+      let msg;
+      try { msg = JSON.parse(line); } catch { return false; }
+      if (msg.id === 1) {
+        child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+        child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: toolArgs } })}\n`);
+        return true;
+      }
+      if (msg.id === 2) {
+        terminateChild();
+        if (msg.error) { settleReject(new Error(msg.error.message || `${serverLabel} error`)); return true; }
+        const content = Array.isArray(msg?.result?.content) ? msg.result.content : [];
+        const text = content.find(c => c?.type === 'text')?.text ?? content[0]?.text ?? '{}';
+        let parsed;
+        try { parsed = JSON.parse(text); } catch { parsed = { text }; }
+        if (msg?.result?.isError) { settleReject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text)); return true; }
+        settleResolve(parsed);
+        return true;
+      }
+      return false;
+    };
+    child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-MAX_CHILD_OUTPUT); });
+    child.on('error', err => { clearKillTimer(); settleReject(err); });
+    child.stdout?.on('data', chunk => {
+      if (settled) return;
+      const textChunk = String(chunk);
+      totalStdoutBytes += Buffer.isBuffer(chunk) ? chunk.byteLength : Buffer.byteLength(textChunk, 'utf8');
+      if (totalStdoutBytes > MAX_CHILD_OUTPUT) {
+        terminateChild();
+        settleReject(new Error(`${serverLabel} output exceeded cap`));
+        return;
+      }
+      buffer += textChunk;
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (settled) return;
+        processLine(line);
+      }
+    });
+    // Settle on 'close' (after stdio streams flush) and flush any trailing
+    // line in buffer; 'exit'-only children get a short grace then settle.
+    let exitGraceTimer = null;
+    const settleOnExit = code => {
+      clearKillTimer();
+      if (!settled && buffer.trim()) { processLine(buffer); buffer = ''; }
+      if (!settled) settleReject(new Error(`${serverLabel} exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
+    };
+    child.on('exit', code => {
+      if (settled || exitGraceTimer) return;
+      exitGraceTimer = setTimeout(() => settleOnExit(code), 250);
+      exitGraceTimer.unref?.();
+    });
+    child.on('close', code => {
+      if (exitGraceTimer) { clearTimeout(exitGraceTimer); exitGraceTimer = null; }
+      clearKillTimer();
+      if (!settled && buffer.trim()) {
+        processLine(buffer);
+        buffer = '';
+      }
+      if (!settled) {
+        settleReject(new Error(`${serverLabel} exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
+      }
+    });
+    child.stdin?.on('error', err => { settleReject(err); });
+    child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'mcp-dynamic-gateway', version: '1.0.0' } } })}\n`);
+  });
+}
+
 export async function executeGatewayTool(toolName, args = {}, options = {}) {
   screenMcpPayload(args);
   if (toolName === 'bridge_control' && process.env.BRIDGE_GATEWAY_ALLOW_CONTROL !== '1') {
     throw new Error('bridge_control is disabled through mcp-dynamic-gateway unless BRIDGE_GATEWAY_ALLOW_CONTROL=1');
+  }
+  if (FREEFALL_CONSENT_GATED_TOOLS.has(toolName)) {
+    throw new Error(`Tool "${toolName}" is blocked in mcp-dynamic-gateway: Freefall desktop actions require explicit user consent (drive_allowed=false)`);
   }
   if ((toolName.startsWith('bridge_') || toolName === 'search' || toolName === 'fetch') && !GATEWAY_BRIDGE_ALLOWLIST.has(toolName) && toolName !== 'bridge_control') {
     throw new Error(`Tool "${toolName}" is not in the mcp-dynamic-gateway allowlist`);
@@ -253,105 +424,53 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     const pyExe = options.chemengCommand ?? (existsSync(DEFAULT_CHEMENG_PYTHON) ? DEFAULT_CHEMENG_PYTHON : (process.platform === 'win32' ? 'py' : 'python3'));
     const serverPath = options.chemengServer ?? DEFAULT_CHEMENG_SERVER;
     if (!existsSync(serverPath)) throw new Error('chemeng-core-mcp server script not found');
-    const runSpawn = options.spawn ?? spawn;
     const rawTimeout = Number(options.chemengTimeoutMs ?? DEFAULT_CHEMENG_TIMEOUT_MS);
     const chemengTimeoutMs = Number.isFinite(rawTimeout) ? Math.max(5000, rawTimeout) : DEFAULT_CHEMENG_TIMEOUT_MS;
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      let killTimer = null;
-      const clearKillTimer = () => { if (killTimer) { clearTimeout(killTimer); killTimer = null; } };
-      const settleResolve = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-      const settleReject = err => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } };
-      const child = runSpawn(pyExe, [serverPath], {
-        shell: false,
-        windowsHide: true,
-        // N147: allowlisted child env only.
-        env: Object.fromEntries(['PATH','Path','HOME','USERPROFILE','TEMP','TMP','SystemRoot','LOCALAPPDATA','APPDATA','PYTHONPATH'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]).concat([['FASTMCP_CHECK_FOR_UPDATES','off'],['PYTHONUNBUFFERED','1']])),
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      const terminateChild = () => {
-        try { child.kill('SIGTERM'); } catch {}
-        if (!killTimer) {
-          killTimer = setTimeout(() => {
-            try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {}
-          }, 500);
-          killTimer.unref?.();
-        }
-      };
-      const timer = setTimeout(() => {
-        terminateChild();
-        settleReject(new Error('chemeng-core-mcp call timed out'));
-      }, chemengTimeoutMs);
-      let buffer = '';
-      let stderr = '';
-      let totalStdoutBytes = 0;
-      const MAX_CHILD_OUTPUT = 1_048_576;
-      const processLine = line => {
-        if (!line.trim().startsWith('{')) return false;
-        let msg;
-        try { msg = JSON.parse(line); } catch { return false; }
-        if (msg.id === 1) {
-          child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-          child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: args } })}\n`);
-          return true;
-        }
-        if (msg.id === 2) {
-          terminateChild();
-          if (msg.error) { settleReject(new Error(msg.error.message || 'chemeng-core-mcp error')); return true; }
-          const text = msg?.result?.content?.[0]?.text ?? '{}';
-          let parsed;
-          try { parsed = JSON.parse(text); } catch { parsed = { text }; }
-          if (msg?.result?.isError) { settleReject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text)); return true; }
-          settleResolve(parsed);
-          return true;
-        }
-        return false;
-      };
-      child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-MAX_CHILD_OUTPUT); });
-      child.on('error', err => { clearKillTimer(); settleReject(err); });
-      child.stdout?.on('data', chunk => {
-        if (settled) return;
-        const textChunk = String(chunk);
-        totalStdoutBytes += Buffer.isBuffer(chunk) ? chunk.byteLength : Buffer.byteLength(textChunk, 'utf8');
-        if (totalStdoutBytes > MAX_CHILD_OUTPUT) {
-          terminateChild();
-          settleReject(new Error('chemeng-core-mcp output exceeded cap'));
-          return;
-        }
-        buffer += textChunk;
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-        for (const line of lines) {
-          if (settled) return;
-          processLine(line);
-        }
-      });
-      // Settle on 'close' (after stdio streams flush) and flush any trailing
-      // line in buffer; 'exit'-only children get a short grace then settle.
-      let exitGraceTimer = null;
-      const settleOnExit = code => {
-        clearKillTimer();
-        if (!settled && buffer.trim()) { processLine(buffer); buffer = ''; }
-        if (!settled) settleReject(new Error(`chemeng-core-mcp exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
-      };
-      child.on('exit', code => {
-        if (settled || exitGraceTimer) return;
-        exitGraceTimer = setTimeout(() => settleOnExit(code), 250);
-        exitGraceTimer.unref?.();
-      });
-      child.on('close', code => {
-        if (exitGraceTimer) { clearTimeout(exitGraceTimer); exitGraceTimer = null; }
-        clearKillTimer();
-        if (!settled && buffer.trim()) {
-          processLine(buffer);
-          buffer = '';
-        }
-        if (!settled) {
-          settleReject(new Error(`chemeng-core-mcp exited ${code ?? 'unknown'} without a tools/call response: ${stderr.slice(0, 160)}`));
-        }
-      });
-      child.stdin?.on('error', err => { settleReject(err); });
-      child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'mcp-dynamic-gateway', version: '1.0.0' } } })}\n`);
+    return await callLocalStdioMcp({
+      command: pyExe,
+      commandArgs: [serverPath],
+      toolName,
+      toolArgs: args,
+      env: buildStdioChildEnv([['FASTMCP_CHECK_FOR_UPDATES', 'off'], ['PYTHONUNBUFFERED', '1']]),
+      spawnImpl: options.spawn ?? spawn,
+      timeoutMs: chemengTimeoutMs,
+      serverLabel: 'chemeng-core-mcp',
+    });
+  }
+  if (HEX_READONLY_TOOLS.has(toolName)) {
+    const hexCmd = options.hexCommand ?? process.env.HEX_MCP_COMMAND ?? DEFAULT_HEX_COMMAND;
+    if (!options.spawn && path.isAbsolute(hexCmd) && !existsSync(hexCmd)) {
+      throw new Error('hex MCP executable not found');
+    }
+    const rawTimeout = Number(options.hexTimeoutMs ?? DEFAULT_LOCAL_MCP_TIMEOUT_MS);
+    const hexTimeoutMs = Number.isFinite(rawTimeout) ? Math.max(2000, rawTimeout) : DEFAULT_LOCAL_MCP_TIMEOUT_MS;
+    return await callLocalStdioMcp({
+      command: hexCmd,
+      commandArgs: options.hexArgs ?? ['mcp'],
+      toolName,
+      toolArgs: args,
+      env: buildStdioChildEnv(),
+      spawnImpl: options.spawn ?? spawn,
+      timeoutMs: hexTimeoutMs,
+      serverLabel: 'hex',
+    });
+  }
+  if (FREEFALL_READONLY_TOOLS.has(toolName)) {
+    const freefallCmd = options.freefallCommand ?? process.env.FREEFALL_MCP_PYTHON ?? DEFAULT_FREEFALL_PYTHON;
+    if (!options.spawn && path.isAbsolute(freefallCmd) && !existsSync(freefallCmd)) {
+      throw new Error('freefall MCP python executable not found');
+    }
+    const rawTimeout = Number(options.freefallTimeoutMs ?? DEFAULT_LOCAL_MCP_TIMEOUT_MS);
+    const freefallTimeoutMs = Number.isFinite(rawTimeout) ? Math.max(2000, rawTimeout) : DEFAULT_LOCAL_MCP_TIMEOUT_MS;
+    return await callLocalStdioMcp({
+      command: freefallCmd,
+      commandArgs: options.freefallArgs ?? DEFAULT_FREEFALL_ARGS,
+      toolName,
+      toolArgs: args,
+      env: buildStdioChildEnv([['FREEFALL_DRIVE_ALLOWED', 'false'], ['PYTHONUNBUFFERED', '1']]),
+      spawnImpl: options.spawn ?? spawn,
+      timeoutMs: freefallTimeoutMs,
+      serverLabel: 'freefall',
     });
   }
   throw new Error(`Upstream tool "${toolName}" requires launching its local MCP server directly`);
