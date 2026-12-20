@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { readDaemonSecret, readVaultSecret } from './lib/vault-secret.mjs';
+import { redactSensitiveText } from '../src/security.mjs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -248,6 +249,36 @@ export const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'fetch',
 ]);
 
+function clampLocalMcpArgs(args = {}) {
+  const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {};
+  if (safeArgs.limit !== undefined) {
+    const n = Number(safeArgs.limit);
+    safeArgs.limit = Number.isFinite(n) ? Math.min(25, Math.max(1, Math.floor(n))) : 25;
+  }
+  if (safeArgs.max_chars !== undefined) {
+    const n = Number(safeArgs.max_chars);
+    safeArgs.max_chars = Number.isFinite(n) ? Math.min(4000, Math.max(1, Math.floor(n))) : 4000;
+  }
+  return safeArgs;
+}
+
+function redactMcpValue(value) {
+  if (typeof value === 'string') {
+    return redactSensitiveText(value, [], Number.POSITIVE_INFINITY);
+  }
+  if (Array.isArray(value)) {
+    return value.map(redactMcpValue);
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactMcpValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 function buildStdioChildEnv(extraEntries = []) {
   const allowKeys = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'PYTHONPATH'];
   return Object.fromEntries(
@@ -264,6 +295,8 @@ async function callLocalStdioMcp({
   spawnImpl = spawn,
   timeoutMs = DEFAULT_LOCAL_MCP_TIMEOUT_MS,
   serverLabel = 'local-mcp',
+  allowImageContent = true,
+  redactOutput = false,
 }) {
   return await new Promise((resolve, reject) => {
     let settled = false;
@@ -306,12 +339,29 @@ async function callLocalStdioMcp({
       }
       if (msg.id === 2) {
         terminateChild();
-        if (msg.error) { settleReject(new Error(msg.error.message || `${serverLabel} error`)); return true; }
-        const content = Array.isArray(msg?.result?.content) ? msg.result.content : [];
+        if (msg.error) { settleReject(new Error(redactSensitiveText(msg.error.message || `${serverLabel} error`, [], 400))); return true; }
+        const rawContent = Array.isArray(msg?.result?.content) ? msg.result.content : [];
+        const content = allowImageContent
+          ? rawContent
+          : rawContent.filter(c => c?.type !== 'image' && c?.type !== 'image_url' && !c?.mimeType?.startsWith?.('image/'));
         const text = content.find(c => c?.type === 'text')?.text ?? content[0]?.text ?? '{}';
+        const safeText = redactOutput ? redactSensitiveText(text, [], Number.POSITIVE_INFINITY) : text;
         let parsed;
-        try { parsed = JSON.parse(text); } catch { parsed = { text }; }
-        if (msg?.result?.isError) { settleReject(new Error(typeof parsed?.error === 'string' && parsed.error ? parsed.error : text)); return true; }
+        try { parsed = JSON.parse(safeText); } catch { parsed = { text: safeText }; }
+        if (redactOutput) {
+          parsed = redactMcpValue(parsed);
+        }
+        if (allowImageContent) {
+          const images = content.filter(c => c?.type === 'image' || c?.type === 'image_url' || c?.mimeType?.startsWith?.('image/'));
+          if (images.length > 0 && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsed.images = images;
+          }
+        }
+        if (msg?.result?.isError) {
+          const errMsg = typeof parsed?.error === 'string' && parsed.error ? parsed.error : safeText;
+          settleReject(new Error(redactSensitiveText(errMsg, [], 400)));
+          return true;
+        }
         settleResolve(parsed);
         return true;
       }
@@ -438,6 +488,12 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     });
   }
   if (HEX_READONLY_TOOLS.has(toolName)) {
+    const callerEnv = options.env ?? process.env;
+    if (callerEnv.BRIDGE_ALLOW_HEX_READ !== '1') {
+      const err = new Error('consent_required: Hex read-only tools require BRIDGE_ALLOW_HEX_READ=1');
+      err.code = 'consent_required';
+      throw err;
+    }
     const hexCmd = options.hexCommand ?? process.env.HEX_MCP_COMMAND ?? DEFAULT_HEX_COMMAND;
     if (!options.spawn && path.isAbsolute(hexCmd) && !existsSync(hexCmd)) {
       throw new Error('hex MCP executable not found');
@@ -448,14 +504,22 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       command: hexCmd,
       commandArgs: options.hexArgs ?? ['mcp'],
       toolName,
-      toolArgs: args,
+      toolArgs: clampLocalMcpArgs(args),
       env: buildStdioChildEnv(),
       spawnImpl: options.spawn ?? spawn,
       timeoutMs: hexTimeoutMs,
       serverLabel: 'hex',
+      allowImageContent: false,
+      redactOutput: true,
     });
   }
   if (FREEFALL_READONLY_TOOLS.has(toolName)) {
+    const callerEnv = options.env ?? process.env;
+    if (callerEnv.BRIDGE_ALLOW_FREEFALL_OBSERVE !== '1') {
+      const err = new Error('consent_required: Freefall observe tools require BRIDGE_ALLOW_FREEFALL_OBSERVE=1');
+      err.code = 'consent_required';
+      throw err;
+    }
     const freefallCmd = options.freefallCommand ?? process.env.FREEFALL_MCP_PYTHON ?? DEFAULT_FREEFALL_PYTHON;
     if (!options.spawn && path.isAbsolute(freefallCmd) && !existsSync(freefallCmd)) {
       throw new Error('freefall MCP python executable not found');
@@ -466,11 +530,13 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       command: freefallCmd,
       commandArgs: options.freefallArgs ?? DEFAULT_FREEFALL_ARGS,
       toolName,
-      toolArgs: args,
+      toolArgs: clampLocalMcpArgs(args),
       env: buildStdioChildEnv([['FREEFALL_DRIVE_ALLOWED', 'false'], ['PYTHONUNBUFFERED', '1']]),
       spawnImpl: options.spawn ?? spawn,
       timeoutMs: freefallTimeoutMs,
       serverLabel: 'freefall',
+      allowImageContent: toolName === 'freefall_observe' ? callerEnv.BRIDGE_ALLOW_FREEFALL_SCREENSHOT === '1' : false,
+      redactOutput: true,
     });
   }
   throw new Error(`Upstream tool "${toolName}" requires launching its local MCP server directly`);

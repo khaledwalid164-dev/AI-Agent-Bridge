@@ -679,7 +679,8 @@ export async function runDaemonMain() {
   while (!stopped) {
     try {
       const now = Date.now();
-      if (wakeRequested || now - lastPoll >= 60_000) {
+      const pollIntervalMs = wsClient.connected === true ? 600_000 : 60_000;
+      if (wakeRequested || now - lastPoll >= pollIntervalMs) {
         wakeRequested = false;
         lastPoll = now;
         void runDrain().catch(error => appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));

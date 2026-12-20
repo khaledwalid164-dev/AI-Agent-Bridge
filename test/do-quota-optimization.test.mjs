@@ -287,3 +287,44 @@ test('status() rowsRead cache: 0 jobs/audit_events re-scans across job inserts, 
     rig.db.close();
   }
 });
+
+test('idle claimNextJob, zero-lease sweep, 60s status detail cache, and warm ctor skip unnecessary DO SQLite writes/invalidations', async () => {
+  const { DEFAULT_STATUS_DETAIL_TTL_MS } = await import('../src/do-quota-guard.mjs');
+  assert.equal(DEFAULT_STATUS_DETAIL_TTL_MS, 60_000, '_statusDetailCache TTL should be 60s');
+
+  const rig = createMeteredRig();
+  try {
+    rig.state.setControlMode('RUNNING');
+    await rig.drain();
+    rig.state.status();
+    assert.ok(rig.state._jobsStatusCounts && !rig.state._jobsStatusCounts.dirty);
+    assert.ok(rig.state._statusDetailCache);
+    const initialJobsCache = rig.state._jobsStatusCounts;
+    const initialDetailCache = rig.state._statusDetailCache;
+
+    rig.reset();
+    const claimed = rig.state.claimNextJob();
+    assert.equal(claimed, null, 'empty queue claimNextJob() returns null');
+    assert.equal(rig.state._jobsStatusCounts, initialJobsCache, 'empty claimNextJob() must not invalidate _jobsStatusCounts');
+    assert.equal(rig.state._statusDetailCache, initialDetailCache, 'empty claimNextJob() must not invalidate _statusDetailCache');
+
+    const swept = rig.state.sweepExpiredLeases(Date.now());
+    assert.deepEqual(swept, { swept: 0, museExpired: 0 });
+    assert.equal(rig.state._jobsStatusCounts, initialJobsCache, 'zero-lease sweepExpiredLeases() must not invalidate _jobsStatusCounts');
+    assert.equal(rig.state._statusDetailCache, initialDetailCache, 'zero-lease sweepExpiredLeases() must not invalidate _statusDetailCache');
+
+    rig.state.status();
+    assert.equal(rig.counters.jobStatusScans, 0, 'status() after empty claim/sweep must not re-scan jobs');
+
+    // Cold-start reconstruction on existing DB must not rewrite stream_epoch in bridge_meta
+    const epochBefore = rig.state.getStreamEpoch();
+    rig.reset();
+    const reconstructed = new BridgeState(rig.state.ctx, { TELEGRAM_BOT_TOKEN: 'test-token' });
+    assert.equal(reconstructed.getStreamEpoch(), epochBefore);
+    const streamEpochWrites = rig.counters.sqlLog.filter(s => /stream_epoch/i.test(s) && /INSERT/i.test(s));
+    assert.equal(streamEpochWrites.length, 0, 'warm/cold-start BridgeState ctor must not write stream_epoch when already present');
+  } finally {
+    await rig.drain();
+    rig.db.close();
+  }
+});
