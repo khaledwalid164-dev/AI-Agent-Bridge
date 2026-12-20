@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { executeLlmMeshCascade, invokeOpenAiMeshProvider, MESH_PROVIDER_CONFIGS } from '../src/llm-mesh.mjs';
 import { readDaemonSecret } from './lib/vault-secret.mjs';
 import { CODEX_CAP_ARGS } from '../local/lib/codex-launch-policy.mjs';
+import { spawnInWinLowIlSandbox } from './lib/win-low-il-sandbox.mjs';
 import { detectFalseSuccessOutput, RUNTIME_FAILURE_RE, validateProviderOutput } from '../src/output-classifier.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped provider bodies
 
@@ -105,12 +106,48 @@ export async function runWorkersAi(task, options = {}) {
   return data.output;
 }
 
+export function isTrustedFreeLlmLoopbackUrl(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:'
+      && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+      && parsed.port === '3131'
+      && !parsed.username
+      && !parsed.password
+      && (parsed.pathname === '/' || parsed.pathname === '')
+      && !parsed.search
+      && !parsed.hash;
+  } catch {
+    return false;
+  }
+}
+
+export function agyArgs(task, _mode = 'ask', options = {}) {
+  if (options?.readOnly) {
+    return [
+      '--no-server',
+      '--disable-slash-commands',
+      '--sandbox',
+      ...(options.agent ? ['--agent', options.agent] : []),
+      '--mode',
+      'plan',
+      '--output-format',
+      'stream-json',
+      `-p=${String(task ?? '')}`,
+    ];
+  }
+  return typeof task === 'string' && /^\s*-/.test(task) ? ['-p', '--', task] : ['-p', task];
+}
+
 export const PROVIDERS = [
   { name: 'codex', command: 'codex', args: codexArgs },
-  { name: 'agy', command: 'agy', args: task => (typeof task === 'string' && /^\s*-/.test(task) ? ['-p', '--', task] : ['-p', task]) },
+  { name: 'agy', command: 'agy', args: agyArgs },
   { name: 'gemini', command: 'gemini', args: () => ['-m', process.env.BRIDGE_GEMINI_MODEL ?? 'gemini-3.1-flash-lite', '-p', ''] },
   { name: 'gemini-api', run: runGeminiApi },
-  { name: 'goose', command: 'goose', args: () => ['run', '--no-profile', '--no-session', '--instructions', '-'] },
+  { name: 'goose', command: 'goose', args: () => ['run', '--no-profile', '--no-session', '--quiet', '--max-turns', '1', '--instructions', '-'] },
   { name: 'local-llm', run: runLocalLlm },
   { name: 'ollama', command: 'ollama', args: () => ['run', 'codellama'] },
   { name: 'workers-ai', run: runWorkersAi },
@@ -282,8 +319,9 @@ export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = f
     if (isolateConfig) {
       env.GOOSE_DISABLE_KEYRING = String(extraEnv.GOOSE_DISABLE_KEYRING ?? env.GOOSE_DISABLE_KEYRING ?? '1');
       const requestedProvider = String(extraEnv.GOOSE_PROVIDER ?? '').trim();
+      const rawOpenAiHost = String(extraEnv.OPENAI_HOST ?? env.OPENAI_HOST ?? '').trim();
       const freellmapiTargeted = requestedProvider.toLowerCase() === 'freellmapi'
-        || String(extraEnv.OPENAI_HOST ?? env.OPENAI_HOST ?? '').includes('127.0.0.1:3131')
+        || isTrustedFreeLlmLoopbackUrl(rawOpenAiHost)
         || Boolean(String(extraEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim());
       if (requestedProvider && !/^(?:codex|chatgpt_codex|freellmapi)$/i.test(requestedProvider)) {
         env.GOOSE_PROVIDER = requestedProvider;
@@ -296,9 +334,10 @@ export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = f
         env.GOOSE_MODEL = 'auto';
       }
       if (env.GOOSE_PROVIDER === 'openai' && (freellmapiTargeted || (!env.OPENAI_HOST && !env.OPENAI_API_KEY))) {
-        env.OPENAI_HOST = env.OPENAI_HOST ?? 'http://127.0.0.1:3131';
+        const targetHost = env.OPENAI_HOST ?? 'http://127.0.0.1:3131';
+        env.OPENAI_HOST = targetHost;
         env.OPENAI_BASE_PATH = env.OPENAI_BASE_PATH ?? 'v1/chat/completions';
-        if (!env.OPENAI_API_KEY && String(env.OPENAI_HOST).includes('127.0.0.1:3131')) {
+        if (!env.OPENAI_API_KEY && isTrustedFreeLlmLoopbackUrl(targetHost)) {
           const freeKey = String(extraEnv.FREELLMAPI_UNIFIED_KEY ?? process.env.FREELLMAPI_UNIFIED_KEY ?? '').trim();
           if (freeKey) env.OPENAI_API_KEY = freeKey;
         }
@@ -318,19 +357,23 @@ export async function runProvider(provider, task, options = {}) {
   const run = options.spawn ?? spawn;
   const platform = options.platform ?? process.platform;
   const tempDir = options.tempDir ?? DEFAULT_TEMP_DIR;
-  let command = provider.command;
-  let args = provider.args(task, options.mode ?? 'ask');
+  let command = options.commandPath || provider.command;
+  let args = provider.args(task, options.mode ?? 'ask', options);
   const shell = false;
   let tempPayloadFile = null;
-  if (platform === 'win32') {
+  if (platform === 'win32' && !options.commandPath) {
     // npm installs both PowerShell and cmd shims; cmd is safe for Codex's
     // non-interactive stdin handling and should win when both are present.
     const extensions = ['.cmd', '.bat', '.exe', '.ps1'];
     const candidates = [];
     const searchDirs = (options.pathValue ?? process.env.PATH ?? '').split(path.win32.delimiter);
     if (provider.name === 'agy') {
-      const root = options.antigravityRoot ?? path.win32.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'antigravity');
+      const localAppData = options.localAppData ?? process.env.LOCALAPPDATA ?? '';
+      const root = options.antigravityRoot ?? path.win32.join(localAppData, 'Programs', 'antigravity');
       searchDirs.unshift(root, path.win32.join(root, 'resources', 'app', 'bin'));
+      if (!options.antigravityRoot && localAppData) {
+        searchDirs.unshift(path.win32.join(localAppData, 'agy', 'bin'));
+      }
     }
     if (provider.name === 'goose') {
       const cliGooseDirs = [
@@ -381,6 +424,90 @@ export async function runProvider(provider, task, options = {}) {
     }
   }
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS));
+  if (provider.name === 'agy' && options.readOnly === true) {
+    if (platform !== 'win32' && typeof options.spawnInLowIlSandbox !== 'function') {
+      throw new Error('Antigravity CLI has no enforced read-only sandbox for read-only modes');
+    }
+    const sandboxRunner = options.spawnInLowIlSandbox ?? spawnInWinLowIlSandbox;
+    let verifiedInit = false;
+    let streamResult = null;
+    let stderrTail = '';
+    const sandboxRes = await sandboxRunner(command, args, {
+      platform,
+      cwd: options.cwd,
+      env,
+      preserveUserProfile: true,
+      timeoutMs,
+      signal: options.signal,
+      sandboxRoot: options.sandboxRoot,
+      activeProcessLimit: options.activeProcessLimit ?? 32,
+      onStderrChunk: (chunk, abortRun) => {
+        stderrTail = (stderrTail + String(chunk)).slice(-4096);
+        if (/Authentication required\.\s*Please visit the URL|Waiting for authentication/i.test(stderrTail)) {
+          abortRun('Antigravity authentication required in isolated Low-IL profile');
+        }
+      },
+      onStdoutLine: (line, abortRun) => {
+        const trimmed = String(line ?? '').trim();
+        if (!trimmed) return;
+        let event;
+        try {
+          event = JSON.parse(trimmed);
+        } catch {
+          abortRun('Antigravity unexpected non-JSON output in read-only sandbox');
+          return;
+        }
+        if (event.event === 'init') {
+          const init = event.init ?? {};
+          if (options.agent && init.agent !== options.agent) {
+            abortRun('Antigravity agent isolation not verified');
+            return;
+          }
+          if (!['plan', 'request-review'].includes(String(init.permission_mode || ''))) {
+            abortRun(`Antigravity permission_mode not read-only: ${init.permission_mode || 'unknown'}`);
+            return;
+          }
+          if (options.requireZeroTools && (!Array.isArray(init.tools) || init.tools.length > 0)) {
+            abortRun('Antigravity zero-tool isolation not verified');
+            return;
+          }
+          verifiedInit = true;
+          return;
+        }
+        if (
+          event.event === 'tool_call'
+          || event.event === 'tool_result'
+          || event.step_type === 'tool'
+          || (event.event === 'step_update' && (
+            event.step_update?.step_type === 'tool'
+            || Boolean(event.step_update?.tool_call)
+            || Boolean(event.step_update?.tool_name)
+          ))
+        ) {
+          abortRun('Antigravity tool invocation blocked in read-only sandbox');
+          return;
+        }
+        if (event.event === 'result') {
+          streamResult = event.result ?? null;
+        }
+      },
+    });
+    if (sandboxRes.exitCode !== 0) {
+      const combined = [streamResult?.error, sandboxRes.stderr?.trim(), sandboxRes.stdout?.trim()].filter(Boolean).join('\n')
+        || `agy exited ${sandboxRes.exitCode}`;
+      const err = new Error(combined);
+      err.exitCode = sandboxRes.exitCode;
+      err.stderr = sandboxRes.stderr ?? '';
+      err.stdout = sandboxRes.stdout ?? '';
+      throw err;
+    }
+    if (!verifiedInit || streamResult?.status !== 'SUCCESS') {
+      throw new Error(streamResult?.error || 'Antigravity read-only sandbox output verification failed');
+    }
+    const responseText = String(streamResult.response ?? '').trim();
+    assertValidOutput(provider.name, responseText, sandboxRes.stderr ?? '');
+    return responseText;
+  }
   const useStdinPipe = ['codex', 'dsh', 'goose', 'gemini', 'ollama', 'claude-code'].includes(provider.name);
   try {
     return await new Promise((resolve, reject) => {

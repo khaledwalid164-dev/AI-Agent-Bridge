@@ -501,10 +501,14 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       for (const sql of MIGRATION_SQL) this.ctx.storage.sql.exec(sql);
       this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'migrations_applied', MIGRATION_STAMP);
     }
-    const streamEpoch = crypto.randomUUID();
-    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
-    this.getStreamEpoch = () => this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch;
-    const stamps = Object.fromEntries(this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('ctor_schema_stamp', 'trigger_schema_stamp')").toArray().map(r => [r.key, r.value]));
+    const stamps = Object.fromEntries(this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('ctor_schema_stamp', 'trigger_schema_stamp', 'stream_epoch')").toArray().map(r => [r.key, r.value]));
+    const streamEpoch = stamps.stream_epoch || crypto.randomUUID();
+    if (stamps.stream_epoch) this._streamEpoch = stamps.stream_epoch;
+    this.getStreamEpoch = () => this._streamEpoch || (this._streamEpoch = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch);
+    if (appliedStamp !== MIGRATION_STAMP || stamps.ctor_schema_stamp !== LEGACY_CTOR_SCHEMA_STAMP || stamps.trigger_schema_stamp !== TRIGGER_SCHEMA_STAMP || !stamps.stream_epoch) {
+      this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
+      this._streamEpoch = streamEpoch;
+    }
     if (stamps.ctor_schema_stamp !== LEGACY_CTOR_SCHEMA_STAMP || stamps.trigger_schema_stamp !== TRIGGER_SCHEMA_STAMP) {
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
@@ -3374,7 +3378,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   status() {
     const now = Date.now();
-    // N140 + rowsRead cache: seeded once per 60s/dirty, updated in-place via trackJobStatusTransition; 15s detail cache; incremental _auditRowCount.
+    // N140 + rowsRead cache: seeded once per 60s/dirty, updated in-place via trackJobStatusTransition; 60s detail cache; incremental _auditRowCount.
     const { jobCounts, email, audits, auditTotalRetained, auditTotalEver } = resolveStatusCaches(this, now);
     const wsConnected = this.activeDaemonSockets().length;
     return {

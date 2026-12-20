@@ -15,7 +15,7 @@ export const DEFAULT_CROSS_CHANNEL_DEDUP_MS = 10 * 60_000;
 export const DEFAULT_CAPPED_INTEREST_WINDOW_MS = 6 * 3600_000;
 export const DEFAULT_TELEMETRY_COALESCE_MS = 60_000;
 export const DEFAULT_JOBS_STATUS_TTL_MS = 60_000;
-export const DEFAULT_STATUS_DETAIL_TTL_MS = 15_000;
+export const DEFAULT_STATUS_DETAIL_TTL_MS = 60_000;
 
 export function seedJobsStatusCounts(rows, now = Date.now()) {
   const data = {};
