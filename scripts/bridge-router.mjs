@@ -207,14 +207,22 @@ const MUSE_PROVIDER = {
 };
 
 export function selectProvidersForTarget(targetAgent = 'auto', providers = PROVIDERS) {
-  if (!targetAgent || targetAgent === 'auto') return providers;
-  if (targetAgent === 'dsh' || targetAgent === 'deepseek-harness') return [DSH_PROVIDER];
-  if (targetAgent === 'claude' || targetAgent === 'claude-code') return [CLAUDE_PROVIDER];
-  if (targetAgent === 'muse') return [MUSE_PROVIDER];
-  if (targetAgent === 'llm-mesh') return [LLM_MESH_PROVIDER];
-  if (MESH_TARGETS.has(targetAgent)) return [MESH_TARGETS.get(targetAgent)];
-  const exact = providers.filter(p => p.name === targetAgent);
-  return exact.length ? exact : providers;
+  const normalized = String(targetAgent ?? '').trim();
+  if (!normalized || normalized === 'auto' || normalized === 'default') return providers;
+  if (normalized === 'dsh' || normalized === 'deepseek-harness') return [DSH_PROVIDER];
+  if (normalized === 'claude' || normalized === 'claude-code') return [CLAUDE_PROVIDER];
+  if (normalized === 'muse') return [MUSE_PROVIDER];
+  if (normalized === 'llm-mesh') return [LLM_MESH_PROVIDER];
+  if (MESH_TARGETS.has(normalized)) return [MESH_TARGETS.get(normalized)];
+  const exact = providers.filter(p => p.name === normalized);
+  if (exact.length) return exact;
+  if (normalized === 'antigravity' || normalized === 'antigravity-cloud') {
+    return providers.filter(p => p.name === 'agy');
+  }
+  if (normalized === 'chatgpt') {
+    return providers.filter(p => p.name === 'codex');
+  }
+  return [];
 }
 
 export function parseArgs(argv) {
@@ -250,27 +258,56 @@ const STRIPPED_CHILD_ENV_RE = /^(?:BRIDGE_SECRET|BRIDGE_MASTER_TOKEN|BRIDGE_DAEM
 const DSH_ONLY_LLM_ENV_RE = /^(?:GROQ_API_KEY|ZAI_API_KEY|NVIDIA_NIM_API_KEY|SAMBANOVA_API_KEY|OPENROUTER_API_KEY|COHERE_API_KEY|CLOUDFLARE_AI_API_TOKEN)$/i;
 const CLAUDE_ONLY_ENV_RE = /^(?:ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY)$/i;
 
+const GOOSE_ONLY_ENV_RE = /^(?:OPENAI_HOST|OPENAI_BASE_PATH|OPENAI_API_KEY)$/i;
+
 const CHILD_ENV_ALLOW_RE = /^(?:PATH|Path|HOME|USERPROFILE|USERNAME|TEMP|TMP|TMPDIR|SystemRoot|WINDIR|COMSPEC|PATHEXT|LOCALAPPDATA|APPDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|LANG|LC_ALL|TERM|SHELL|CODEX_HOME|GOOSE_.*|GEMINI_.*|BRIDGE_(?:STATE_DIR|WORKTREE_DIR|TEMP_DIR|GEMINI_MODEL|ALLOW_WRITE|COOLDOWN_FILE))$/i;
-export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false) {
+export function buildSanitizedChildEnv(providerName, extraEnv = {}, readOnly = false, options = {}) {
   const env = {};
+  const isolateConfig = options.isolateConfig !== false;
   for (const [k, v] of Object.entries({ ...process.env, ...extraEnv })) {
     if (v === undefined) continue;
     // N147: allowlist, not denylist — unknown secrets never reach child.
-    const providerKey = DSH_ONLY_LLM_ENV_RE.test(k) || CLAUDE_ONLY_ENV_RE.test(k) || k === 'FREELLMAPI_UNIFIED_KEY' || k === 'GEMINI_API_KEY';
+    const providerKey = DSH_ONLY_LLM_ENV_RE.test(k) || CLAUDE_ONLY_ENV_RE.test(k) || GOOSE_ONLY_ENV_RE.test(k) || k === 'FREELLMAPI_UNIFIED_KEY' || k === 'GEMINI_API_KEY';
     if (!CHILD_ENV_ALLOW_RE.test(k) && !providerKey) continue;
     if (STRIPPED_CHILD_ENV_RE.test(k)) continue;
     if (DSH_ONLY_LLM_ENV_RE.test(k) && providerName !== 'dsh') continue;
+    if (GOOSE_ONLY_ENV_RE.test(k) && providerName !== 'goose') continue;
     if (k === 'FREELLMAPI_UNIFIED_KEY' && !['dsh', 'claude-code'].includes(providerName)) continue;
     if (CLAUDE_ONLY_ENV_RE.test(k) && providerName !== 'claude-code') continue;
     if (k === 'GEMINI_API_KEY' && !['gemini', 'gemini-api', 'dsh'].includes(providerName)) continue;
     env[k] = v;
   }
   env.GEMINI_CLI_TRUST_WORKSPACE = readOnly ? 'false' : (env.GEMINI_CLI_TRUST_WORKSPACE ?? 'true');
-  if (readOnly && providerName === 'goose') {
-    env.GOOSE_MODE = 'chat';
-    env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
-  } else if (providerName === 'goose') {
-    if (!extraEnv.GOOSE_MODE && (!env.GOOSE_MODE || /^(?:smart_)?approve$/i.test(env.GOOSE_MODE))) {
+  if (providerName === 'goose') {
+    if (isolateConfig) {
+      env.GOOSE_DISABLE_KEYRING = String(extraEnv.GOOSE_DISABLE_KEYRING ?? env.GOOSE_DISABLE_KEYRING ?? '1');
+      const requestedProvider = String(extraEnv.GOOSE_PROVIDER ?? '').trim();
+      const freellmapiTargeted = requestedProvider.toLowerCase() === 'freellmapi'
+        || String(extraEnv.OPENAI_HOST ?? env.OPENAI_HOST ?? '').includes('127.0.0.1:3131')
+        || Boolean(String(extraEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim());
+      if (requestedProvider && !/^(?:codex|chatgpt_codex|freellmapi)$/i.test(requestedProvider)) {
+        env.GOOSE_PROVIDER = requestedProvider;
+      } else if (!env.GOOSE_PROVIDER || /^(?:codex|chatgpt_codex|freellmapi)$/i.test(String(env.GOOSE_PROVIDER).trim())) {
+        env.GOOSE_PROVIDER = 'openai';
+      }
+      if (extraEnv.GOOSE_MODEL) {
+        env.GOOSE_MODEL = extraEnv.GOOSE_MODEL;
+      } else if (env.GOOSE_PROVIDER === 'openai' && (!env.GOOSE_MODEL || /^gpt-6-/i.test(String(env.GOOSE_MODEL).trim()))) {
+        env.GOOSE_MODEL = 'auto';
+      }
+      if (env.GOOSE_PROVIDER === 'openai' && (freellmapiTargeted || (!env.OPENAI_HOST && !env.OPENAI_API_KEY))) {
+        env.OPENAI_HOST = env.OPENAI_HOST ?? 'http://127.0.0.1:3131';
+        env.OPENAI_BASE_PATH = env.OPENAI_BASE_PATH ?? 'v1/chat/completions';
+        if (!env.OPENAI_API_KEY && String(env.OPENAI_HOST).includes('127.0.0.1:3131')) {
+          const freeKey = String(extraEnv.FREELLMAPI_UNIFIED_KEY ?? process.env.FREELLMAPI_UNIFIED_KEY ?? '').trim();
+          if (freeKey) env.OPENAI_API_KEY = freeKey;
+        }
+      }
+    }
+    if (readOnly) {
+      env.GOOSE_MODE = 'chat';
+      env.GOOSE_ENABLE_CODE_EXECUTION = 'false';
+    } else if (!extraEnv.GOOSE_MODE && (!env.GOOSE_MODE || /^(?:smart_)?approve$/i.test(env.GOOSE_MODE))) {
       env.GOOSE_MODE = 'auto';
     }
   }
@@ -336,7 +373,7 @@ export async function runProvider(provider, task, options = {}) {
     } else if (shim) command = shim;
   }
 
-  const env = buildSanitizedChildEnv(provider.name, options.env, options.readOnly === true);
+  const env = buildSanitizedChildEnv(provider.name, options.env, options.readOnly === true, { isolateConfig: options.isolateConfig });
   if (platform === 'win32') {
     delete env.TERM;
     if (provider.name === 'codex' && !env.CODEX_HOME && existsSync('E:\\AI-Workspace\\codex-home')) {
@@ -413,20 +450,35 @@ export async function runProvider(provider, task, options = {}) {
 
 export async function routeTask(task, options = {}) {
   const providers = selectProvidersForTarget(options.targetAgent, options.providers ?? PROVIDERS);
+  if (!providers.length) {
+    throw new Error(`No provider matched targetAgent=${options.targetAgent}`);
+  }
   const cooldownFile = options.cooldownFile ?? process.env.BRIDGE_COOLDOWN_FILE ?? path.join(DEFAULT_STATE_DIR, 'cooldowns.json');
   const now = options.now ?? Date.now();
   const available = await failoverOrder(cooldownFile, now, providers);
+  const providerOptions = {
+    ...(options.providerOptions ?? {}),
+    ...(options.cwd !== undefined && options.providerOptions?.cwd === undefined ? { cwd: options.cwd } : {}),
+  };
+  const mergedEnv = { ...(providerOptions.env ?? {}), ...(options.env ?? {}) };
   const errors = [];
   for (const provider of available) {
     try {
       const output = options.runProvider
         ? await options.runProvider(provider, task)
         : provider.run
-          ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs, mode: options.mode, env: { ...(options.providerOptions?.env ?? {}), ...(options.env ?? {}) } })
+          ? await provider.run(task, {
+              fetch: options.fetch,
+              apiKey: options.apiKey,
+              timeoutMs: options.timeoutMs,
+              mode: options.mode,
+              ...(providerOptions.cwd !== undefined ? { cwd: providerOptions.cwd } : {}),
+              env: mergedEnv,
+            })
           : await runProvider(provider, task, {
-              ...(options.providerOptions ?? {}),
+              ...providerOptions,
               ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
-              env: { ...(options.providerOptions?.env ?? {}), ...(options.env ?? {}) },
+              env: mergedEnv,
             });
       if (!String(output ?? '').trim()) throw new Error(`${provider.name} returned empty output`);
       assertValidOutput(provider.name, output);
@@ -444,12 +496,24 @@ export async function runParallelResearch(task, options = {}) {
   const available = await failoverOrder(cooldownFile, options.now ?? Date.now(), options.providers ?? PROVIDERS);
   const selected = available.slice(0, options.maxProviders ?? 3);
   if (!selected.length) throw new Error('No providers available for parallel-research');
+  const providerOptions = {
+    ...(options.providerOptions ?? {}),
+    ...(options.cwd !== undefined && options.providerOptions?.cwd === undefined ? { cwd: options.cwd } : {}),
+  };
+  const mergedEnv = { ...(providerOptions.env ?? {}), ...(options.env ?? {}) };
   const runs = await Promise.allSettled(selected.map(async provider => {
     const output = options.runProvider
       ? await options.runProvider(provider, task)
       : provider.run
-        ? await provider.run(task, { fetch: options.fetch, apiKey: options.apiKey, timeoutMs: options.timeoutMs, mode: options.mode, env: { ...(options.providerOptions?.env ?? {}), ...(options.env ?? {}) } })
-        : await runProvider(provider, task, options.providerOptions);
+        ? await provider.run(task, {
+            fetch: options.fetch,
+            apiKey: options.apiKey,
+            timeoutMs: options.timeoutMs,
+            mode: options.mode,
+            ...(providerOptions.cwd !== undefined ? { cwd: providerOptions.cwd } : {}),
+            env: mergedEnv,
+          })
+        : await runProvider(provider, task, { ...providerOptions, env: mergedEnv });
     if (!String(output ?? '').trim()) throw new Error(`${provider.name} returned empty output`);
     assertValidOutput(provider.name, output);
     return { provider: provider.name, output };
