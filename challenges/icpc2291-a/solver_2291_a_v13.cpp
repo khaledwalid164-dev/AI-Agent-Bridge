@@ -772,7 +772,7 @@ class SolverV13 {
         }
       }
     }
-#ifndef V13_NO_GAMMA
+#ifdef V13_ENABLE_GAMMA
     if (timer.elapsed() + 0.05 < deadline_sec) {
       secant_gamma_extra(wG_m, wE_m, wC, n, cost_mat, u_pot, v_pot, p, way, minv, used_h,
                          hcnt, edge_legal, eg_mat, inv_mat, gamma_cost, deadline_sec,
@@ -3670,7 +3670,7 @@ class SolverV13 {
 
   // Deterministic best-improvement reversal sweep over every (i, j).
   bool best_reversal_pass(double deadline_sec, int max_len = 0) {
-#ifndef V13_NO_REV
+#ifdef V13_ENABLE_REV
     if (N < 3) return false;
     bool any = false;
     if (max_len <= 0) max_len = is_tour_regime ? N : max(24, N / 2);
@@ -3719,7 +3719,7 @@ class SolverV13 {
 
   // Random reversal trial used inside the SA waves.
   bool sa_try_reverse(double pen_lambda, double T, double cost_mult) {
-#ifndef V13_NO_REV
+#ifdef V13_ENABLE_REV
     if (N < 3) return false;
     int maxL = is_tour_regime ? max(8, N / 3) : 28;
     maxL = min(maxL, N - 1);
@@ -4524,7 +4524,7 @@ class SolverV13 {
       // extra wave.  The score itself always prices cost at 1/B, so a search that
       // only ever uses that price spends its budget on gains it cannot keep; the
       // wave's output is accepted only if it beats the true-score incumbent.
-#ifndef V13_NO_COST
+#ifdef V13_ENABLE_COST
       if (slack_ratio < 0.12 && timer.elapsed() < 2.92) {
         pi = best_pi;
         rebuild_aux();
