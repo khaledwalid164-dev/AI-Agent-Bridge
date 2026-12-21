@@ -1,31 +1,39 @@
 # ICPC 2291-A solver v13 — measured, not claimed
 
-`solver_2291_a_v13.cpp` is v12 plus four changes. **In this branch all four are
-compiled in by default**; each is guarded by a `-DV13_NO_*` switch so it can be
-disabled and measured alone.
+`solver_2291_a_v13.cpp` is v12 plus four changes. **The committed default is the
+DP only**: the narrow-window frontier DP is on, and the reversal move, the
+cost-priced SA wave and the secant gamma step are off, each behind its own opt-in
+switch. The ablation table below was measured on the build with **all four on**,
+which is one `-D` set away from this default.
 
-Build: `g++ -std=gnu++20 -O2 -o v13 solver_2291_a_v13.cpp`
+Build the committed default:
 
-| switch (all changes ON unless the switch is passed) | change |
-| --- | --- |
-| `-DV13_NO_DP` | disables the narrow-window frontier DP |
-| `-DV13_NO_REV` | disables the segment-reversal move (SA branch + phase-3 sweep) |
-| `-DV13_NO_COST` | disables the extra cost-priced SA wave on tight budgets |
-| `-DV13_NO_GAMMA` | disables the secant gamma step in the cycle-cover phase |
+```
+g++ -std=gnu++20 -O2 -o v13 solver_2291_a_v13.cpp
+```
+
+Build the all-four-on configuration the ablation table refers to:
+
+```
+g++ -std=gnu++20 -O2 -DV13_ENABLE_REV -DV13_ENABLE_COST -DV13_ENABLE_GAMMA -o v13_all solver_2291_a_v13.cpp
+```
+
+| switch | effect | default |
+| --- | --- | --- |
+| `-DV13_NO_DP` | disables the narrow-window frontier DP | DP **on** |
+| `-DV13_ENABLE_REV` | enables the segment-reversal move (SA branch + phase-3 sweep) | off |
+| `-DV13_ENABLE_COST` | enables the extra cost-priced SA wave on tight budgets | off |
+| `-DV13_ENABLE_GAMMA` | enables the secant gamma step in the cycle-cover phase | off |
 
 ## Baseline
 
-The v12 source this is compared against is **not in this branch**. It is pinned to
+`v12_b_full.cpp` is **in this directory**, byte-identical to
 `challenges/icpc2291-a/v12_b_full.cpp` on branch
 `antigravity/icpc2291-solver-v2-20261217` at commit
 `e2d9402753f79e57d34229d3e1964723a8f63db5`, sha256
-`c713425022b344cfa5675d4507407cf305916618bf3c252d741dda3bc024f1f3` (also recorded in
-that directory's `SHA256.txt`). Rebuild it with:
-
-```
-git show e2d9402753f79e57d34229d3e1964723a8f63db5:challenges/icpc2291-a/v12_b_full.cpp > v12_b_full.cpp
-g++ -std=gnu++20 -O2 -o v12 v12_b_full.cpp
-```
+`c713425022b344cfa5675d4507407cf305916618bf3c252d741dda3bc024f1f3` (recorded in that
+directory's `SHA256.txt`). Rebuild it with
+`g++ -std=gnu++20 -O2 -o v12 v12_b_full.cpp`.
 
 ## The four changes
 
@@ -62,12 +70,13 @@ Families: `sparse` (few edges, wide windows, loose budget), `dense` (≈3N edges
 
 ## Ablation: N = 250, four instances per family, two repeats (32 paired samples per cell)
 
-Each row is the paired delta against v12 on the same instance and the same repeat,
-so instance-to-instance spread cancels and only run-to-run noise remains.
+Measured on the **all-four-on** build. Each row is the paired delta against v12 on
+the same instance and the same repeat, so instance-to-instance spread cancels and
+only run-to-run noise remains.
 
 | configuration | mean delta | median | min | max |
 | --- | --- | --- | --- | --- |
-| all four on (what this branch builds) | −0.017 | 0.000 | −0.508 | +0.701 |
+| all four on | −0.017 | 0.000 | −0.508 | +0.701 |
 | DP removed | +0.029 | 0.000 | −0.453 | +0.600 |
 | reversal removed | +0.043 | 0.000 | −0.567 | +0.673 |
 | cost wave removed | +0.017 | 0.000 | −0.400 | +0.599 |
@@ -77,15 +86,18 @@ Run-to-run spread of the same binary on the same instance: median 0.049, max 0.5
 points. **Every delta in the table is smaller than that spread**, and the median is
 exactly 0.000 for every configuration: on most instances all five configurations
 return the same point. The honest reading is that none of the four changes is
-separable from noise at this sample size, and that the all-four-on build this branch
-produces is the worst of the five by 0.02–0.06 points, which is itself inside noise.
+separable from noise at this sample size, and that the all-four-on build is the
+worst of the five by 0.02–0.06 points, which is itself inside noise. That is why
+the committed default keeps only the DP, the one change with a correctness
+property rather than a hoped-for gain.
+
+Committed default (DP only) against v12, four N = 250 instances, one per family,
+one repeat each: sparse +0.315, dense +0.098, narrow 0.000, tight −0.024; net
++0.389 over four instances, again inside the noise.
 
 ## Known gaps
 
-- A defaults change (DP on, the other three off behind `-DV13_ENABLE_*`) was
-  prepared after the ablation but is **not in this branch**; this branch builds all
-  four on. If that change lands, this section and the switch table must be updated
-  with it.
-- Two repeats per cell, not five.
+- Two repeats per cell, not five. The reviewer's independent noise figure is 0.96
+  points across three runs; this table's own spread is median 0.049, max 0.566.
 - No link to a live Codeforces score: v12 itself was never submitted, so nothing
   here has been measured against the 878.233 that v11_final scored.
