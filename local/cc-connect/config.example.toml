@@ -5,7 +5,7 @@
 mode = "socket"
 app_token_env = "SLACK_APP_TOKEN"
 bot_token_env = "SLACK_BOT_TOKEN"
-channel_id = "C0CML04BXS6"
+channel_id = "" # Set your Slack channel ID (SLACK_CHANNEL_ID)
 ignore_bot_messages = true
 own_bot_id_env = "SLACK_BOT_ID"
 

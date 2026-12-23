@@ -182,8 +182,8 @@ $prevBridgeToken = $env:BRIDGE_MASTER_TOKEN
 $prevAutoDpapi = $env:BRIDGE_AUTO_DPAPI
 try {
   if (-not [string]::IsNullOrWhiteSpace($bridgeToken)) {
-    if ([string]::IsNullOrWhiteSpace($env:BRIDGE_URL)) {
-      $env:BRIDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev'
+    if ([string]::IsNullOrWhiteSpace($env:BRIDGE_URL) -and -not [string]::IsNullOrWhiteSpace($env:BRIDGE_WORKER_URL)) {
+      $env:BRIDGE_URL = $env:BRIDGE_WORKER_URL
     }
     $env:BRIDGE_MASTER_TOKEN = $bridgeToken
     $env:BRIDGE_AUTO_DPAPI = '1'

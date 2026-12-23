@@ -56,7 +56,12 @@ export function telegramContactSavedReply(from, displayName) {
 export const DEFAULT_RETENTION_DAYS = 30;
 
 export function resolveTelegramPrivacyState(profile = null) {
-  const memoryEnabled = Boolean(profile?.memory_opt_in === true || profile?.memory_enabled === true);
+  const memoryEnabled = Boolean(
+    profile?.memory_opt_in === true
+    || profile?.memory_opt_in === 1
+    || profile?.memory_enabled === true
+    || profile?.memory_enabled === 1
+  );
   return {
     mode: memoryEnabled ? 'memory' : 'guest',
     ephemeral: !memoryEnabled,

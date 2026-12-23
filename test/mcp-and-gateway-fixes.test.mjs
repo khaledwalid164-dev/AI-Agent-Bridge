@@ -92,7 +92,7 @@ test('gateway catalog and allowlist include all requested Bridge tools', async (
 
 test('Slack manifest is valid and enables the actions endpoint; local agent roster is complete', async () => {
   const manifest = JSON.parse(await readFile(new URL('../local/slack/manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(manifest.settings.interactivity, { is_enabled: true, request_url: 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/slack/actions' });
+  assert.deepEqual(manifest.settings.interactivity, { is_enabled: true, request_url: 'https://<your-worker>.workers.dev/webhooks/slack/actions' });
   const roster = await readFile(new URL('../local/cc-connect/config.example.toml', import.meta.url), 'utf8');
   for (const agent of ['codex', 'antigravity', 'claude_code', 'goose', 'gemini', 'chatgpt', 'muse']) assert.match(roster, new RegExp(`\\[agents\\.${agent}\\]`));
   assert.doesNotMatch(roster, /placeholder|api[_-]?key|secret\s*=/i);

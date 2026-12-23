@@ -99,26 +99,37 @@ test('public Telegram opt-in isolates users and preserves multimodal media field
   assert.equal(jobs[3].payload.document_excerpt, undefined);
 });
 
-test('Telegram /start stores identity and instantly welcomes without dispatching a job', async () => {
-  const stored = []; const sent = []; const dispatched = [];
+test('Telegram /start stays ephemeral for guests and persists identity only after /memory on', async () => {
+  const stored = []; const sent = []; const dispatched = []; const optedIn = new Set();
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return Response.json({ ok: true }); };
-  const state = { recordTelegramUserActivity: async value => stored.push(value), dispatchEvent: async (...args) => dispatched.push(args) };
+  const state = {
+    getMemoryOptIn: async (uid, cid) => ({ opted_in: optedIn.has(`${uid}:${cid}`), memory_opt_in: optedIn.has(`${uid}:${cid}`) ? 1 : 0 }),
+    setMemoryOptIn: async (uid, cid, enabled) => { if (enabled) optedIn.add(`${uid}:${cid}`); else optedIn.delete(`${uid}:${cid}`); return { user_id: uid, chat_id: cid, memory_opt_in: enabled ? 1 : 0 }; },
+    recordTelegramUserActivity: async value => stored.push(value),
+    dispatchEvent: async (...args) => dispatched.push(args),
+  };
+  const tgEnv = { TELEGRAM_WEBHOOK_SECRET: 'start-secret', TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_BOT_TOKEN: 'fixture', BRIDGE_STATE: { getByName: () => state } };
+  const postTg = (update_id, message) => handleIngress(new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'start-secret' }, body: JSON.stringify({ update_id, message }) }), tgEnv);
   try {
-    const request = new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'start-secret' }, body: JSON.stringify({ update_id: 501, message: { message_id: 7, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, text: '/start@khaled_bridge_2026_bot welcome' } }) });
-    const response = await handleIngress(request, { TELEGRAM_WEBHOOK_SECRET: 'start-secret', TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_BOT_TOKEN: 'fixture', BRIDGE_STATE: { getByName: () => state } });
+    const response = await postTg(501, { message_id: 7, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, text: '/start@khaled_bridge_2026_bot welcome' });
     assert.equal(response.status, 200); assert.equal(dispatched.length, 0);
+    assert.equal(stored.length, 0);
+    assert.match(sent[0].text, /ليلى علي/); assert.match(sent[0].text, /لا تحتاج إلى تسجيل دخول/); assert.match(sent[0].text, /\/memory on/);
+
+    await postTg(5015, { message_id: 75, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, text: '/memory on' });
+    await postTg(5016, { message_id: 76, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, text: '/start@khaled_bridge_2026_bot welcome' });
     assert.equal(stored[0].display_name, 'ليلى علي'); assert.equal(stored[0].telegram_number, '44');
-    assert.match(sent[0].text, /ليلى علي/); assert.match(sent[0].text, /لا تحتاج إلى تسجيل دخول/);
-    const contactRes = await handleIngress(new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'start-secret' }, body: JSON.stringify({ update_id: 502, message: { message_id: 8, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, contact: { phone_number: '+201001112223', user_id: 44 } } }) }), { TELEGRAM_WEBHOOK_SECRET: 'start-secret', TELEGRAM_ALLOW_PUBLIC_USERS: '1', TELEGRAM_BOT_TOKEN: 'fixture', BRIDGE_STATE: { getByName: () => state } });
+
+    const contactRes = await postTg(502, { message_id: 8, chat: { id: 44 }, from: { id: 44, first_name: 'ليلى', last_name: 'علي', language_code: 'ar' }, contact: { phone_number: '+201001112223', user_id: 44 } });
     assert.equal(contactRes.status, 200); assert.equal(dispatched.length, 0);
-    assert.equal(stored[1].phone_number, '+201001112223'); assert.match(sent[1].text, /تم حفظ رقمك واسمك/);
+    assert.equal(stored[1].phone_number, '+201001112223'); assert.match(sent.at(-1).text, /تم حفظ رقمك واسمك/);
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('Telegram captures only self-shared contacts and gives captionless media a natural instruction', async () => {
+test('Telegram captures only self-shared contacts when opted in and gives captionless media a natural instruction', async () => {
   const activities = []; const payloads = []; const background = [];
-  const state = { recordTelegramUserActivity: async value => activities.push(value), dispatchEvent: async (_id, _source, payload) => { payloads.push(payload); return {}; } };
+  const state = { getMemoryOptIn: async () => ({ opted_in: true, memory_opt_in: 1 }), recordTelegramUserActivity: async value => activities.push(value), dispatchEvent: async (_id, _source, payload) => { payloads.push(payload); return {}; } };
   const send = message => handleIngress(new Request('https://example.test/webhooks/telegram', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'contact-secret' }, body: JSON.stringify({ update_id: 600 + message.message_id, message }) }), { TELEGRAM_WEBHOOK_SECRET: 'contact-secret', TELEGRAM_ALLOW_PUBLIC_USERS: '1', BRIDGE_STATE: { getByName: () => state } }, { waitUntil: promise => background.push(promise) });
   await send({ message_id: 1, chat: { id: 7 }, from: { id: 7, first_name: 'Sam' }, contact: { phone_number: '+111222333', user_id: 7 }, photo: [{ file_id: 'photo' }] });
   await send({ message_id: 2, chat: { id: 7 }, from: { id: 7, username: 'sammy' }, contact: { phone_number: '+999888777', user_id: 8 }, voice: { file_id: 'voice' } });

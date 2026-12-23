@@ -15,7 +15,7 @@ import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped pro
 
 export const COOLDOWN_MS = 16 * 60 * 1000;
 export const MAX_FIX_ITERATIONS = 2;
-const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const DEFAULT_ENDPOINT = String(process.env.BRIDGE_WORKER_URL || process.env.BRIDGE_URL || '').trim().replace(/\/+$/, '');
 const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
 const DEFAULT_WORKTREE_DIR = process.env.BRIDGE_WORKTREE_DIR ?? 'E:\\AI-Workspace\\worktrees';
 const DEFAULT_TEMP_DIR = process.env.BRIDGE_TEMP_DIR ?? 'E:\\AI-Workspace\\tmp';
@@ -93,8 +93,10 @@ export async function runWorkersAi(task, options = {}) {
     try { secret = readDaemonSecret({ env: runtimeEnv, platform: options.platform ?? process.platform }); } catch {}
   }
   if (!secret) throw new Error('workers-ai bridge secret is not configured');
+  const endpoint = String(options.endpoint ?? DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
+  if (!endpoint) throw new Error('BRIDGE_WORKER_URL or BRIDGE_URL is required for workers-ai requests');
   const request = options.fetch ?? fetch;
-  const response = await request(`${options.endpoint ?? DEFAULT_ENDPOINT}/ai/complete`, {
+  const response = await request(`${endpoint}/ai/complete`, {
     method: 'POST',
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
     body: JSON.stringify({ task, model: options.model }),

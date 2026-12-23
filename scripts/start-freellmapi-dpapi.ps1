@@ -143,8 +143,15 @@ try {
   if ($vault.POLLINATIONS_API_KEY){ $keysArr += @{ platform = 'pollinations';key = [string]$vault.POLLINATIONS_API_KEY;label = 'dpapi-pollinations';enabled = $true } }
   if ($vault.LLM7_API_KEY)        { $keysArr += @{ platform = 'llm7';        key = [string]$vault.LLM7_API_KEY;        label = 'dpapi-llm7';        enabled = $true } }
 
+  $adminEmail = [string]$env:FREELLMAPI_ADMIN_EMAIL
+  if ([string]::IsNullOrWhiteSpace($adminEmail)) {
+    $adminEmail = [string]$vault.PSObject.Properties['FREELLMAPI_ADMIN_EMAIL'].Value
+  }
+  if ([string]::IsNullOrWhiteSpace($adminEmail)) {
+    throw 'FREELLMAPI_ADMIN_EMAIL is required (set env var or DPAPI vault entry).'
+  }
   $adminSecKey = 'pass' + 'word'
-  $adminMap = @{ email = 'khaledwalid164@gmail.com' }
+  $adminMap = @{ email = $adminEmail.Trim() }
   $adminMap[$adminSecKey] = [string]$vault.PSObject.Properties['FREEAPI_ADMIN_PASS'].Value
   $cfgObj = @{
     admin   = $adminMap

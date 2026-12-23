@@ -10,13 +10,14 @@ import { recommendModelForUser, renderClientAnalyticsReport } from './client-int
 import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
 import { PUBLIC_REACH_MCP_TOOL, publicReachStatus, runPublicReachTool } from './public-reach.mjs';
 import { attachPreparedArtifacts, prepareCloudArtifacts } from './cloud-artifact-attachment.mjs';
+import { resolveWorkspaceDoName } from './sync-catchup.mjs';
 
 const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
 
-async function callBridgeState(env, path, init = {}) {
+async function callBridgeState(env, path, init = {}, request = null) {
   const namespace = env?.BRIDGE_STATE;
   if (!namespace || typeof namespace.getByName !== 'function') throw new Error('BridgeState is unavailable');
-  const state = namespace.getByName('project');
+  const state = namespace.getByName(resolveWorkspaceDoName(env, request));
   if (!state || typeof state.fetch !== 'function') throw new Error('BridgeState analytics endpoint is unavailable');
   const headers = new Headers(init.headers ?? {});
   // N110 + scoped tokens: internal DO calls carry only the
@@ -814,10 +815,10 @@ export async function handleMcpRequest({
         if (args.activity_status) query.set('activity_status', args.activity_status);
         if (args.limit !== undefined) query.set('limit', String(args.limit));
         if (args.topic) query.set('topic', args.topic);
-        value = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`);
+        value = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`, {}, request);
       } else if (name === 'bridge_telegram_user_profile') {
         if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id is required');
-        value = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`);
+        value = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`, {}, request);
       } else if (name === 'bridge_client_report') {
         if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
         if (args.activity_status !== undefined && typeof args.activity_status !== 'string') throw new Error('activity_status must be a string');
@@ -827,13 +828,13 @@ export async function handleMcpRequest({
 
         let raw;
         if (args.user_id) {
-          raw = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`);
+          raw = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`, {}, request);
         } else {
           const query = new URLSearchParams();
           if (args.activity_status) query.set('activity_status', args.activity_status);
           if (args.limit !== undefined) query.set('limit', String(args.limit));
           if (args.topic) query.set('topic', args.topic);
-          raw = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`);
+          raw = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`, {}, request);
         }
         if (raw && !Array.isArray(raw) && raw.error) throw new Error(raw.error);
         const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.users) ? raw.users : (raw && typeof raw === 'object' ? [raw] : []));
@@ -860,7 +861,7 @@ export async function handleMcpRequest({
           if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id must be a non-empty string');
           query.set('user_id', args.user_id.trim());
         }
-        value = await callBridgeState(env, `/analytics/preferences${query.size ? `?${query}` : ''}`);
+        value = await callBridgeState(env, `/analytics/preferences${query.size ? `?${query}` : ''}`, {}, request);
       } else if (name === 'bridge_user_recommendations') {
         const query = new URLSearchParams();
         if (args.user_id !== undefined) {
@@ -871,11 +872,11 @@ export async function handleMcpRequest({
           if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50) throw new Error('limit must be an integer from 1 to 50');
           query.set('limit', String(args.limit));
         }
-        value = await callBridgeState(env, `/analytics/recommendations${query.size ? `?${query}` : ''}`);
+        value = await callBridgeState(env, `/analytics/recommendations${query.size ? `?${query}` : ''}`, {}, request);
       } else if (name === 'bridge_record_feedback') {
         if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
         if (!args.feedback && !args.mute && !args.preferences) throw new Error('feedback, mute, or preferences is required');
-        value = await callBridgeState(env, '/analytics/preferences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) });
+        value = await callBridgeState(env, '/analytics/preferences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) }, request);
       } else if (name === 'bridge_chat_read') {
         if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) {
           throw new Error('limit must be an integer from 1 to 100');
@@ -890,7 +891,7 @@ export async function handleMcpRequest({
         if (args.limit !== undefined) query.set('limit', String(args.limit));
         if (args.since_seq !== undefined) query.set('since_seq', String(args.since_seq));
         if (args.topic !== undefined && args.topic.trim()) query.set('topic', args.topic.trim());
-        value = await callBridgeState(env, '/chat/sync' + (query.size ? '?' + query : ''));
+        value = await callBridgeState(env, '/chat/sync' + (query.size ? '?' + query : ''), {}, request);
       } else if (name === 'bridge_chat_post') {
         if (typeof args.message !== 'string' || !args.message.trim()) {
           throw new Error('message must be a non-empty string');
@@ -926,7 +927,7 @@ export async function handleMcpRequest({
             ...(args.topic ? { topic: String(args.topic).trim() } : {}),
             ...(args.status ? { status: String(args.status).trim() } : {}),
           }),
-        });
+        }, request);
       } else if (name === 'bridge_control') {
         if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
         value = args.mode !== undefined ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };

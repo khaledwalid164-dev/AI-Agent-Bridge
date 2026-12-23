@@ -107,6 +107,10 @@ export function resolveBridgeMcpSecret({
   return readDaemonSecretImpl ? readDaemonSecretImpl({ env, platform }) : readDaemonSecret({ env, platform });
 }
 
+function resolveBridgeBaseUrl(env = process.env) {
+  return String(env?.BRIDGE_WORKER_URL || env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+}
+
 export async function probeBridgeDaemonStatus({
   platform = process.platform,
   env = process.env,
@@ -115,11 +119,13 @@ export async function probeBridgeDaemonStatus({
   readDaemonSecretImpl,
 } = {}) {
   if (platform !== 'win32') return { ok: true, skipped: true };
+  const baseUrl = resolveBridgeBaseUrl(env);
+  if (!baseUrl) return { ok: false, reason: 'missing_bridge_url' };
   let secret;
   try { secret = resolveBridgeMcpSecret({ env, platform, readVaultSecretImpl, readDaemonSecretImpl }); } // N133 + Phase 3 scoped MCP/master/daemon surface
   catch { return { ok: false, reason: 'dpapi_secret_unavailable' }; }
   try {
-    const response = await fetchImpl('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {
+    const response = await fetchImpl(`${baseUrl}/mcp`, {
       ...buildBridgeStatusRequest(secret),
       signal: AbortSignal.timeout(8000),
     });
@@ -135,8 +141,10 @@ export async function probeBridgeDaemonStatus({
 }
 
 async function probeHttp(pathname) {
+  const baseUrl = resolveBridgeBaseUrl(process.env);
+  if (!baseUrl) return { ok: false, status: 'missing_bridge_url' };
   try {
-    const response = await fetch(`https://ai-agent-bridge.khaledwalid164.workers.dev${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+    const response = await fetch(`${baseUrl}${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
     if (!response.ok) return { ok: false, status: response.status };
     if (pathname === '/health') {
       const body = await readBoundedJsonBody(response, 262144) /* round14 was unbounded */;
@@ -341,21 +349,30 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   if (daemonState === 'NOT_REGISTERED' || daemonState === 'Disabled' || daemonState === 'UNKNOWN') {
     failures.push({ id: 'daemon_unavailable', repairable: false, detail: `scheduled daemon state: ${daemonState}` });
   }
-  const bridgeDaemon = await probeBridgeDaemonStatus();
+  const hasBridgeUrl = Boolean(resolveBridgeBaseUrl(process.env));
+  const skipRemoteProbesCi = ci && !hasBridgeUrl;
+  const bridgeDaemon = skipRemoteProbesCi
+    ? { ok: true, skipped: true, reason: 'missing_bridge_url_ci' }
+    : await probeBridgeDaemonStatus();
   if (!bridgeDaemon.ok) failures.push({ id: 'bridge_mcp_unavailable', repairable: false, detail: `authenticated bridge status unavailable (${bridgeDaemon.reason})` });
   else if (!bridgeDaemon.skipped) {
     const disconnected = classifyDaemonHealth(daemonState, bridgeDaemon.status);
     if (disconnected) failures.push(disconnected);
   }
 
-  for (const pathname of ['/health', '/.well-known/agent-card.json']) {
-    let result;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      result = await probeHttp(pathname);
-      if (result.ok) break;
-      if (attempt < 2) await delay(500 * (attempt + 1));
+  let liveProbes = { skipped: false };
+  if (skipRemoteProbesCi) {
+    liveProbes = { skipped: true, status: 'skipped', reason: 'missing_bridge_url_ci' };
+  } else {
+    for (const pathname of ['/health', '/.well-known/agent-card.json']) {
+      let result;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        result = await probeHttp(pathname);
+        if (result.ok) break;
+        if (attempt < 2) await delay(500 * (attempt + 1));
+      }
+      if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
     }
-    if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
   }
 
   const skipNestedTests = Number(process.env.BRIDGE_SELF_HEAL_DEPTH || 0) >= 1 || Boolean(process.env.NODE_TEST_CONTEXT);
@@ -389,6 +406,7 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
       daemon_task_state: daemonState,
       bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null,
       control_mode: bridgeDaemon.status?.control_mode ?? null,
+      live_probes: liveProbes,
       ...(skipNestedTests ? { tests_skipped_nested: true } : {}),
       ...maintenance.data,
     },

@@ -424,7 +424,7 @@ test('self-heal enforces N133 BRIDGE_INTERNAL_MCP_TOKEN priority without BRIDGE_
   let seenAuth = '';
   const probe = await probeBridgeDaemonStatus({
     platform: 'win32',
-    env: {},
+    env: { BRIDGE_WORKER_URL: 'https://bridge.example.test' },
     readVaultSecretImpl: (name) => {
       if (name === 'BRIDGE_INTERNAL_MCP_TOKEN') return 'dpapi-mcp-tok';
       throw new Error('missing');

@@ -5,14 +5,13 @@ import { pathToFileURL } from 'node:url';
 import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
 import { readVaultSecret } from './lib/vault-secret.mjs';
 
-const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
 const CANONICAL_EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 
 export function resolveOutlookEndpoint(env = process.env) {
   const direct = typeof env?.BRIDGE_EMAIL_WEBHOOK_URL === 'string' ? env.BRIDGE_EMAIL_WEBHOOK_URL.trim() : '';
   if (direct) return direct;
-  const workerBase = typeof env?.BRIDGE_WORKER_URL === 'string' ? env.BRIDGE_WORKER_URL.trim().replace(/\/+$/, '') : '';
-  return workerBase ? `${workerBase}/webhooks/email` : DEFAULT_ENDPOINT;
+  const workerBase = String(env?.BRIDGE_WORKER_URL || env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  return workerBase ? `${workerBase}/webhooks/email` : '';
 }
 
 export function extractCanonicalOutlookSender(payload) {
@@ -115,6 +114,9 @@ export function signOutlookAlert(payload, secret, now = Date.now()) {
 }
 
 export async function forwardOutlookAlert(payload, { secret, request = fetch, now, endpoint = resolveOutlookEndpoint(), allowedSenders, env = process.env } = {}) {
+  if (!String(endpoint || '').trim()) {
+    throw new Error('BRIDGE_EMAIL_WEBHOOK_URL, BRIDGE_WORKER_URL, or BRIDGE_URL is required');
+  }
   let safeEndpoint;
   try {
     const parsed = new URL(endpoint);

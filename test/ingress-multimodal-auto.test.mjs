@@ -271,7 +271,16 @@ test('Telegram transparent first-use onboarding, preferred name update, personal
   }), env);
 
   try {
-    // First-ever message without /start sends transparent onboarding notice + invites name
+    // B25: guest message before /memory on does not auto-save a profile
+    await sendTg(100, { message_id: 0, chat: { id: 500 }, from: { id: 500, language_code: 'ar' }, text: 'مرحبا' });
+    assert.equal(profiles.has('500:500'), false);
+
+    // Explicit opt-in enables onboarding profile, preferred name, and scheduled plans
+    await sendTg(1000, { message_id: 1000, chat: { id: 500 }, from: { id: 500, language_code: 'ar' }, text: '/memory on' });
+    assert.equal(profiles.get('500:500')?.memory_opt_in, true);
+    sentMessages.length = 0;
+
+    // First-ever opted-in message without /start sends transparent onboarding notice + invites name
     await sendTg(101, { message_id: 1, chat: { id: 500 }, from: { id: 500, language_code: 'ar' }, text: 'مرحبا' });
     assert.equal(sentMessages.length, 1);
     assert.match(sentMessages[0].text, /بدون تسجيل دخول/);
