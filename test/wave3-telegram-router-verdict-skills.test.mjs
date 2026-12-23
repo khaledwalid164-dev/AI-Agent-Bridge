@@ -28,6 +28,7 @@ import {
 import {
   KNOWN_TELEGRAM_COMMANDS,
   resolveTelegramCommandPlane,
+  resolveTelegramDispatchRoute,
 } from '../src/telegram-command-plane.mjs';
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 
@@ -246,6 +247,33 @@ test('smart-task-router covers all 11 domains 100% cloud-first when laptop is OF
   assert.equal(emptyPlan.selected, null);
   assert.equal(emptyPlan.attribution, null);
   assert.equal(emptyPlan.reason, 'no_healthy_zero_cost_cloud_provider');
+
+  // Wired live into telegram-command-plane (/route + resolveTelegramDispatchRoute)
+  assert.ok(KNOWN_TELEGRAM_COMMANDS.route);
+  const routeUsage = resolveTelegramCommandPlane('/route', { isOwner: true, env: fullCloudEnv });
+  assert.equal(routeUsage.handled, true);
+  assert.equal(routeUsage.command, 'route');
+  assert.match(routeUsage.text, /Usage: \/route/);
+
+  const routePreview = resolveTelegramCommandPlane('/route compute CSTR enthalpy balance with CoolProp', { isOwner: true, env: fullCloudEnv, doStatus: { daemons_connected: 0 } });
+  assert.equal(routePreview.handled, true);
+  assert.equal(routePreview.command, 'route');
+  assert.equal(routePreview.plan.domain, 'chemeng');
+  assert.match(routePreview.text, /Route plan \(chemeng\)/);
+  assert.match(routePreview.text, /offline/i);
+
+  const routeAr = resolveTelegramCommandPlane('/route احسب اتزان حراري لمفاعل', { isOwner: false, arabic: true, env: fullCloudEnv });
+  assert.equal(routeAr.handled, true);
+  assert.match(routeAr.text, /خطة التوجيه \(chemeng\)/);
+
+  const dispatchPlan = resolveTelegramDispatchRoute({
+    effectiveText: 'Fix this TypeScript bug',
+    env: fullCloudEnv,
+    mediaType: 'text',
+    daemonsConnected: 0,
+  });
+  assert.equal(dispatchPlan.smartRoute.domain, 'code');
+  assert.equal(dispatchPlan.smartRoute.laptop_online, false);
 });
 
 // ---- 3. Telegram privacy commands (/memory, /mydata) ----
