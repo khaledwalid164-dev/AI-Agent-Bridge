@@ -237,7 +237,10 @@ test('webhook e2e: /fx /weather /define /paper /holiday /remind /reminders /remi
     }
 
     // Mocked keyless public APIs
-    if (url.includes('api.frankfurter.app')) {
+    if (url.includes('open.er-api.com/v6/latest/USD')) {
+      return Response.json({ result: 'success', base_code: 'USD', time_last_update_utc: 'Wed, 23 Dec 2026 00:00:00 +0000', rates: { EGP: 50.25, USD: 1 } });
+    }
+    if (url.includes('api.frankfurter.dev')) {
       return Response.json({ amount: 100, base: 'USD', date: '2026-12-23', rates: { EGP: 5025.0 } });
     }
     if (url.includes('geocoding-api.open-meteo.com')) {
@@ -346,7 +349,7 @@ test('webhook e2e: /fx /weather /define /paper /holiday /remind /reminders /remi
     assert.doesNotMatch(call.payload.text || '', /deferred from the synchronous command plane/i);
     assert.doesNotMatch(call.payload.text || '', /when wired with doState/i);
   }
-  assert.ok(fetchedUrls.some(u => u.includes('api.frankfurter.app')));
+  assert.ok(fetchedUrls.some(u => u.includes('open.er-api.com')));
   assert.ok(fetchedUrls.some(u => u.includes('api.open-meteo.com')));
 });
 

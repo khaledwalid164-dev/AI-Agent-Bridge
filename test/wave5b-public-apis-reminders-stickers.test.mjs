@@ -74,6 +74,8 @@ function makeDoSqlShim(db) {
 
 test('public-apis: safePublicApiFetch enforces allowlist, https, redirect:manual, timeout, redaction, and byte cap', async () => {
   assert.ok(PUBLIC_API_ALLOWED_HOSTS.includes('api.open-meteo.com'));
+  assert.ok(PUBLIC_API_ALLOWED_HOSTS.includes('open.er-api.com'));
+  assert.ok(PUBLIC_API_ALLOWED_HOSTS.includes('api.frankfurter.dev'));
   assert.ok(PUBLIC_API_ALLOWED_HOSTS.includes('api.frankfurter.app'));
   assert.ok(PUBLIC_API_ALLOWED_HOSTS.includes('api.nasa.gov'));
   assert.ok(PUBLIC_API_ALLOWED_HOSTS.includes('api.openalex.org'));
@@ -157,7 +159,10 @@ test('public-apis: parses and formats weather, FX, NASA APOD, OpenAlex, dictiona
         daily: { temperature_2m_max: [24.0], temperature_2m_min: [13.2] },
       });
     }
-    if (u.includes('api.frankfurter.app')) {
+    if (u.includes('open.er-api.com/v6/latest/USD')) {
+      return Response.json({ result: 'success', base_code: 'USD', time_last_update_utc: 'Wed, 23 Dec 2026 00:00:00 +0000', rates: { EGP: 49.5025, USD: 1 } });
+    }
+    if (u.includes('api.frankfurter.dev')) {
       return Response.json({ amount: 100, base: 'USD', date: '2026-12-23', rates: { EGP: 4950.25 } });
     }
     if (u.includes('api.nasa.gov/planetary/apod')) {
