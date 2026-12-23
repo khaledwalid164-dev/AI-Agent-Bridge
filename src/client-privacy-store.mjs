@@ -219,6 +219,7 @@ export function exportClientPrivacyData(target, userId, chatId) {
 }
 
 const PRIVACY_DELETE_TABLES = [
+  'telegram_reminders',
   'telegram_user_events',
   'telegram_user_interests',
   'client_memory_notes',

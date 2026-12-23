@@ -1,6 +1,6 @@
 # Owner Change Log (Khaled) — PRs #121..#212
 
-**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `78dd8c1f` (`PR #209`, `#210`, `#212`, `#211`+`#207`) | **Live Worker:** `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87` (rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
+**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `64358e55` (`PR #209..#222`) | **Live Worker:** `e60d6a18` (prior: `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87`, rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
 
 > **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
 
@@ -25,6 +25,7 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | `5203060d-57a6-4d19-858b-d4db11596c46` | 2026-12-17T22:28:37.70778Z | — (read back via `/status`) | `f0f796f` (post-`#200` merge `22:25:03Z`) | Observed live on `GET /status` (`ok: true`, `budget: "$0"`). Carries PR `#200` Telegram vision models, thumbnail fallback, `media_unreadable` telemetry, and `*-connector` handoff isolation. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on PR `#203`). |
 | `c22a15a8-6aa9-4792-8528-31f096e24794` (`v515`) | 2026-12-19T04:57:01.331117Z | — (from 2026-12-23 audit snapshot) | `ce4b828` (audited `main`, `PR #206`; exact bundle tag pending) | Live Worker during 2026-12-19 DO `rowsRead` incident and 2026-12-23 `Bridge-All` 38-item audit; current rollback target for `a752ee5b`. See Section 7 below. |
 | `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87` | 2026-12-23 (UTC) | — | `78dd8c1f` (`78dd8c1f5e7b4818d338a017df77c14c16c6d5e4`, `5/5` CI) | Production deploy carrying all 4 merged Slice A–D PRs (`#209` `f4ff7f76`, `#210` `4c94f4d9`, `#212` `3eb3710f`, `#211`+`#207` `78dd8c1f`). Rollback target: `c22a15a8-6aa9-4792-8528-31f096e24794`. |
+| `e60d6a18` | 2026-12-23 (UTC) | — | `64358e55` (`#221` `6cc01cb`, `#222` `64358e5`) | Wave 5 deploy + telemetry: 17h CF `-92%` idle `rowsRead`, `opencode-deepseek-free.cmd`, `15/15` configs synced to `bridge-main`, Antigravity `18,354/20,000` budget. |
 
 ---
 

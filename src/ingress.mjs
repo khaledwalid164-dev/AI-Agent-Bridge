@@ -36,6 +36,7 @@ const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its
 import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
 import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
 import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './telegram-privacy-commands.mjs';
+import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-life-handlers.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -1274,6 +1275,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     typingHeartbeat?.stop();
     resetMediaCtx();
     await recAct({ media_type: media.type, text });
+    if (isTelegramLifeCommand(cmdPlane)) { await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } }); return; }
     await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
     return;
   }

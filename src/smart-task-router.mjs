@@ -31,9 +31,39 @@ export const SMART_TASK_DOMAINS = Object.freeze([
 export const LOCAL_HARNESS_BOOSTS = Object.freeze({
   dsh: Object.freeze({ id: 'dsh', gate: 'DSH_ENABLED', strengths: Object.freeze(['code', 'math-physics', 'chemeng', 'deep-research']) }),
   'claude-code': Object.freeze({ id: 'claude-code', gate: 'CLAUDE_CODE_ENABLED', strengths: Object.freeze(['code', 'deep-research', 'file-gen']) }),
-  codex: Object.freeze({ id: 'codex', gate: 'CODEX_ENABLED', strengths: Object.freeze(['code', 'file-gen']) }),
+  codex: Object.freeze({ id: 'codex', gate: 'CODEX_ENABLED', model_ceiling: 'gpt-6-luna low', strengths: Object.freeze(['code', 'file-gen']) }),
   goose: Object.freeze({ id: 'goose', gate: 'GOOSE_ENABLED', strengths: Object.freeze(['code', 'file-gen']) }),
-  opencode: Object.freeze({ id: 'opencode', gate: 'OPENCODE_ENABLED', strengths: Object.freeze(['code']) }),
+  opencode: Object.freeze({ id: 'opencode', gate: 'OPENCODE_ENABLED', model: 'opencode/deepseek-v4.1-flash-free', cost_tier: 'free', strengths: Object.freeze(['code', 'math-physics', 'deep-research']) }),
+  openbot: Object.freeze({ id: 'openbot', gate: 'OPENBOT_ENABLED', cost_tier: 'free', strengths: Object.freeze(['code', 'deep-research', 'url-analysis', 'fast-chat']) }),
+  freefall: Object.freeze({ id: 'freefall', gate: 'FREEFALL_ENABLED', altGate: 'BRIDGE_ALLOW_FREEFALL_OBSERVE', read_only: true, mode: 'read-only', cost_tier: 'free', strengths: Object.freeze(['deep-research', 'url-analysis']) }),
+});
+
+export const HARD_PROBLEM_REASONING = Object.freeze({
+  'math-physics': Object.freeze({
+    deeper_reasoning: true,
+    verifier: 'verifyPhysicsConsistency',
+    hint: 'Derive step-by-step, check SI base dimensions, conservation laws, and numeric tolerance before answering.',
+  }),
+  chemeng: Object.freeze({
+    deeper_reasoning: true,
+    verifier: 'verifyPhysicsConsistency',
+    hint: 'Verify mass/energy balance closure (< 1e-6), SI units, and thermodynamic consistency before answering.',
+  }),
+  code: Object.freeze({
+    deeper_reasoning: true,
+    verifier: 'deterministic_test_or_static_check',
+    hint: 'Plan minimal change, trace edge cases & failure modes, and verify with focused tests before claiming pass.',
+  }),
+  'medical-literature': Object.freeze({
+    deeper_reasoning: true,
+    verifier: 'guardMedicalResponse',
+    hint: 'Cite peer-reviewed PMID/DOI/OpenAlex sources, block ungrounded dosing or definitive diagnosis, and add emergency red-flag framing.',
+  }),
+  'deep-research': Object.freeze({
+    deeper_reasoning: true,
+    verifier: 'claim_source_contradiction_check',
+    hint: 'Cross-check primary sources, separate verified facts from unverified links, and surface contradictions explicitly.',
+  }),
 });
 
 const FREE_ROUTE = (provider, model, extra = {}) => Object.freeze({
@@ -58,7 +88,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('ovhcloud', 'Qwen3.8-27B'),
       FREE_ROUTE('llm7', 'default'),
     ]),
-    localHarnessBoost: Object.freeze([]),
+    localHarnessBoost: Object.freeze(['openbot']),
     laptopOnlyTools: Object.freeze([]),
     cloudFallbackStrategy: 'direct-edge-reply',
     timeoutMs: 9_000,
@@ -73,9 +103,10 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('ovhcloud', 'Qwen3.5-397B-A17B'),
       FREE_ROUTE('kilo', 'nvidia/nemotron-3.5-lightning:free'),
       FREE_ROUTE('workers-ai', '@cf/qwen/qwen2.5-coder-32b-instruct'),
+      FREE_ROUTE('llm7', 'default'),
       FREE_ROUTE('github-runner', 'actions-code-runner', { plane: 'github-actions' }),
     ]),
-    localHarnessBoost: Object.freeze(['dsh', 'claude-code', 'codex', 'goose', 'opencode']),
+    localHarnessBoost: Object.freeze(['dsh', 'claude-code', 'codex', 'goose', 'opencode', 'openbot']),
     laptopOnlyTools: Object.freeze(['local-fs-edit', 'local-git-worktree', 'local-test-shell']),
     cloudFallbackStrategy: 'cloud-code-patch-or-github-runner',
     timeoutMs: 25_000,
@@ -91,7 +122,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('workers-ai', '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'),
       FREE_ROUTE('github-runner', 'actions-sympy-verifier', { plane: 'github-actions' }),
     ]),
-    localHarnessBoost: Object.freeze(['dsh', 'claude-code']),
+    localHarnessBoost: Object.freeze(['dsh', 'claude-code', 'opencode']),
     laptopOnlyTools: Object.freeze(['local-python-scipy']),
     cloudFallbackStrategy: 'step-by-step-derivation-with-dimensional-check',
     timeoutMs: 30_000,
@@ -121,6 +152,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('groq', 'openai/gpt-oss-120b'),
       FREE_ROUTE('ovhcloud', 'Qwen3.8-27B'),
       FREE_ROUTE('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+      FREE_ROUTE('llm7', 'default'),
     ]),
     localHarnessBoost: Object.freeze([]),
     laptopOnlyTools: Object.freeze([]),
@@ -137,8 +169,9 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('ovhcloud', 'DeepSeek-V4.1-Flash-1017'),
       FREE_ROUTE('kilo', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'),
       FREE_ROUTE('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+      FREE_ROUTE('llm7', 'default'),
     ]),
-    localHarnessBoost: Object.freeze(['dsh', 'claude-code']),
+    localHarnessBoost: Object.freeze(['dsh', 'claude-code', 'opencode', 'openbot', 'freefall']),
     laptopOnlyTools: Object.freeze(['local-browser-cdp']),
     cloudFallbackStrategy: 'cloud-openalex-and-multi-provider-synthesis',
     timeoutMs: 35_000,
@@ -152,7 +185,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('cohere', 'command-a-plus-05-2026'),
       FREE_ROUTE('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
     ]),
-    localHarnessBoost: Object.freeze([]),
+    localHarnessBoost: Object.freeze(['openbot', 'freefall']),
     laptopOnlyTools: Object.freeze(['local-browser-cdp']),
     cloudFallbackStrategy: 'safe-https-443-fetch-and-summarize',
     timeoutMs: 20_000,
@@ -204,6 +237,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
       FREE_ROUTE('groq', 'qwen/qwen3.8-27b'),
       FREE_ROUTE('ovhcloud', 'Qwen3.8-27B'),
       FREE_ROUTE('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+      FREE_ROUTE('llm7', 'default'),
     ]),
     localHarnessBoost: Object.freeze([]),
     laptopOnlyTools: Object.freeze([]),
@@ -218,7 +252,7 @@ function hasNonEmptyKey(env, key) {
 
 export function isCloudRouteConfigured(provider, env = {}) {
   if (!provider) return false;
-  if (provider === 'workers-ai') return Boolean(env?.AI);
+  if (provider === 'workers-ai' || provider === 'cloudflare-ai') return Boolean(env?.AI);
   if (provider === 'gemini') return hasNonEmptyKey(env, 'GEMINI_API_KEY');
   if (provider === 'github-runner') return hasNonEmptyKey(env, 'GITHUB_TOKEN') || hasNonEmptyKey(env, 'GH_TOKEN');
   const meshCfg = MESH_PROVIDER_CONFIGS[provider];
@@ -366,9 +400,14 @@ export function planSmartTaskRoute({
   const eligibleLocalBoosts = isLaptopUp
     ? entry.localHarnessBoost
         .map(id => LOCAL_HARNESS_BOOSTS[id])
-        .filter(h => h && (env?.LOCAL_AGENT_EXEC_ENABLED === '1' || env?.[h.gate] === '1'))
+        .filter(h => h && (env?.LOCAL_AGENT_EXEC_ENABLED === '1' || env?.[h.gate] === '1' || (h.altGate && env?.[h.altGate] === '1')))
         .map(h => h.id)
     : [];
+  const hardReasoning = HARD_PROBLEM_REASONING[classified.domain] ?? null;
+  const honestAgentGates = Object.freeze({
+    muse: env?.MUSE_ENABLED === '1' ? 'enabled' : 'paused_by_owner',
+    hex: 'temp_mic_locked',
+  });
 
   const selected = healthyChain[0] ?? null;
   const missingLaptopTools = isLaptopUp ? [] : [...entry.laptopOnlyTools];
@@ -409,6 +448,8 @@ export function planSmartTaskRoute({
     timeout_ms: entry.timeoutMs,
     attribution,
     attribution_badge: formatAttributionBadge(attribution, { arabic }),
+    hard_problem_reasoning: hardReasoning,
+    honest_agent_gates: honestAgentGates,
     reason: selected ? 'routed_cloud_first' : 'no_healthy_zero_cost_cloud_provider',
   };
 }
