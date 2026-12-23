@@ -1710,7 +1710,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (request.method === 'POST') {
       if (typeof doState.postLiveChat !== 'function') return Response.json({ error: 'chat_sync_unavailable' }, { status: 503 });
-      return Response.json(await doState.postLiveChat(parsedPost.data));
+      const r=await doState.postLiveChat(parsedPost.data);return Response.json(r,{status:r?.conflict?409:200});
     }
     if (typeof doState.getLiveChat === 'function') {
       const q = parseCatchupQuery(url.searchParams);

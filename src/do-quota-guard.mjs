@@ -7,6 +7,7 @@
 // 5. Noisy audit metadata pruning + low-priority maintenance telemetry coalescing.
 // 6. Optional $0 offload hook (R2 / KV / Turso / gated local daemon) when configured.
 
+import { pruneExpiredReminders } from './client-privacy-store.mjs';
 import { assertPublicUrl } from './security.mjs';
 import { clampInt, maskPhone, safeJsonParse } from './worker-helpers.mjs';
 
@@ -45,6 +46,7 @@ export const RETENTION_POLICY = Object.freeze({
   hitl_approvals_ms: 14 * 86_400_000,
   provider_health_ms: 14 * 86_400_000,
   scheduled_timers_ms: 14 * 86_400_000,
+  reminders_terminal_ms: 30 * 86_400_000,
   staged_artifacts_ms: 24 * 3_600_000,
   audit_events_max_rows: 1000,
 });
@@ -784,9 +786,10 @@ export function executePruneExpired(sql, {
   try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch {}
   try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch {}
   try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch {}
+  const reminders = pruneExpiredReminders(sql, { now, retentionMs: Math.max(retentionMs, RETENTION_POLICY.reminders_terminal_ms), limit });
   const chatContexts = pruneDurableChatContext(sql, now);
   const { oauthCodes, oauthTokens } = pruneOAuthStorage(sql, now, nowIso);
-  return { inbound, slack, emailLogs, jobs, outboxSent, outboxFailed, liveChat, audits, oauthCodes, oauthTokens, chatContexts, retention: { tombstone_ms: effectiveTombstoneMs } };
+  return { inbound, slack, emailLogs, jobs, outboxSent, outboxFailed, liveChat, audits, oauthCodes, oauthTokens, chatContexts, reminders, retention: { tombstone_ms: effectiveTombstoneMs } };
 }
 
 export function queryTelegramUserAnalytics(sql, { activity_status = null, topic = null, limit = 100 } = {}) {

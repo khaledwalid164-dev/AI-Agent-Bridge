@@ -1022,7 +1022,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (url.pathname === '/chat/sync') {
         if (this._quotaGuard?.currentQuotaState?.(Date.now()) === 'exhausted') return buildQuotaExhaustedResponse(this._quotaGuard);
         if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode') }));
-        if (request.method === 'POST') return Response.json(this.postLiveChat(await readJsonBody()));
+        if (request.method === 'POST') { const r = this.postLiveChat(await readJsonBody()); return Response.json(r, { status: r?.conflict ? 409 : 200 }); }
       }
       if (url.pathname.startsWith('/mesh/')) {
         // Decentralized mesh consensus: internal-auth (above) AND
@@ -1340,12 +1340,17 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 
   postLiveChat({ id, client_seq = null, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
-    // Stable client id: retries of the same outbox payload dedup on
-    // the PRIMARY KEY instead of minting a fresh server id per retry.
+    // Stable client id: retries dedup on PK; conflicting payload returns 409.
     const stableId = id || (client_seq ? `live:${String(harness).slice(0, 40)}:${String(client_seq).slice(0, 100)}` : null);
     const safe = [String(stableId || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
-    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO live_chat_messages(id,harness,status,topic,message,peer_id,hlc_ms,created_at) VALUES(?,?,?,?,?,?,?,?)', ...safe);
-    return this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
+    const ins = this.ctx.storage.sql.exec('INSERT OR IGNORE INTO live_chat_messages(id,harness,status,topic,message,peer_id,hlc_ms,created_at) VALUES(?,?,?,?,?,?,?,?)', ...safe);
+    const row = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
+    const n = ins?.rowsWritten ?? ins?.changes;
+    if (row && (n === 0 || row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2])) {
+      if (row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2]) return { ok: false, conflict: true, error: 'live_chat_seq_conflict', existing_entry: row.message, seq: row.seq, id: row.id };
+      return { ...row, ok: true, deduped: true };
+    }
+    return row;
   }
 
   getLiveChat({ since_seq = 0, limit = 100, mode = null } = {}) {
