@@ -16,6 +16,95 @@ export const DEFAULT_CAPPED_INTEREST_WINDOW_MS = 6 * 3600_000;
 export const DEFAULT_TELEMETRY_COALESCE_MS = 60_000;
 export const DEFAULT_JOBS_STATUS_TTL_MS = 60_000;
 export const DEFAULT_STATUS_DETAIL_TTL_MS = 15_000;
+export const DEFAULT_QUOTA_BACKOFF_BASE_MS = 30_000;
+export const DEFAULT_QUOTA_BACKOFF_MAX_MS = 15 * 60_000;
+export const DEFAULT_QUOTA_RESERVE_RATIO = 0.15;
+
+export const CRITICAL_ROUTE_CLASSES = new Set([
+  'sync',
+  'chat_sync',
+  'complete',
+  'fail',
+  'heartbeat',
+  'health',
+  'result_ack',
+  'alarm_critical',
+]);
+
+export const RETENTION_POLICY = Object.freeze({
+  jobs_terminal_ms: 14 * 86_400_000,
+  delivery_outbox_sent_ms: 14 * 86_400_000,
+  delivery_outbox_failed_ms: 30 * 86_400_000,
+  live_chat_messages_ms: 14 * 86_400_000,
+  inbound_events_tombstone_ms: 30 * 86_400_000,
+  slack_inbox_ms: 14 * 86_400_000,
+  email_send_log_ms: 14 * 86_400_000,
+  telegram_album_dead_letter_ms: 14 * 86_400_000,
+  telegram_inbox_dead_letter_ms: 14 * 86_400_000,
+  hitl_approvals_ms: 14 * 86_400_000,
+  provider_health_ms: 14 * 86_400_000,
+  scheduled_timers_ms: 14 * 86_400_000,
+  staged_artifacts_ms: 24 * 3_600_000,
+  audit_events_max_rows: 1000,
+});
+
+const QUOTA_EXHAUSTED_RE = /(?:rows?\s*read|rowsread|rows_read|quota\s+exceeded|exceeded\s+.*(?:limit|quota|rows)|daily\s+limit|sqlite_full|storage\s+limit|too\s+many\s+rows)/i;
+
+export function isQuotaExhaustedError(err) {
+  const msg = String(err?.message ?? err ?? '');
+  return QUOTA_EXHAUSTED_RE.test(msg);
+}
+
+export function computeQuotaBackoffMs(attempt = 1, {
+  baseMs = DEFAULT_QUOTA_BACKOFF_BASE_MS,
+  maxMs = DEFAULT_QUOTA_BACKOFF_MAX_MS,
+  random = Math.random,
+} = {}) {
+  const exp = Math.max(0, Math.min(10, Math.trunc(Number(attempt) || 1) - 1));
+  const raw = Math.min(maxMs, baseMs * (2 ** exp));
+  const jitter = 0.5 + (Math.max(0, Math.min(1, Number(random()) || 0)) * 0.5);
+  return Math.max(1000, Math.round(raw * jitter));
+}
+
+export const JOB_STATUS_COUNTS_DDL = `
+CREATE TABLE IF NOT EXISTS job_status_counts (
+  status TEXT PRIMARY KEY,
+  n INTEGER NOT NULL CHECK(n >= 0)
+);
+CREATE TRIGGER IF NOT EXISTS trg_job_status_counts_insert
+AFTER INSERT ON jobs
+BEGIN
+  INSERT INTO job_status_counts (status, n) VALUES (NEW.status, 1)
+  ON CONFLICT(status) DO UPDATE SET n = n + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_job_status_counts_delete
+AFTER DELETE ON jobs
+BEGIN
+  UPDATE job_status_counts SET n = MAX(0, n - 1) WHERE status = OLD.status;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_job_status_counts_update
+AFTER UPDATE OF status ON jobs
+WHEN OLD.status <> NEW.status
+BEGIN
+  UPDATE job_status_counts SET n = MAX(0, n - 1) WHERE status = OLD.status;
+  INSERT INTO job_status_counts (status, n) VALUES (NEW.status, 1)
+  ON CONFLICT(status) DO UPDATE SET n = n + 1;
+END;`;
+
+export function ensureJobStatusCountsTable(sql) {
+  sql.exec(JOB_STATUS_COUNTS_DDL);
+  const existing = sql.exec('SELECT COUNT(*) AS c FROM job_status_counts').toArray()[0]?.c ?? 0;
+  if (Number(existing) === 0) {
+    const hasJobs = sql.exec('SELECT 1 AS x FROM jobs LIMIT 1').toArray().length > 0;
+    if (hasJobs) reconcileJobStatusCounts(sql);
+  }
+}
+
+export function reconcileJobStatusCounts(sql) {
+  sql.exec('DELETE FROM job_status_counts');
+  sql.exec('INSERT INTO job_status_counts (status, n) SELECT status, COUNT(*) FROM jobs GROUP BY status');
+  return sql.exec('SELECT status, n AS count FROM job_status_counts WHERE n > 0').toArray();
+}
 
 export function seedJobsStatusCounts(rows, now = Date.now()) {
   const data = {};
@@ -44,16 +133,31 @@ export function applyJobStatusTransition(cache, oldStatus, newStatus) {
   return cache;
 }
 
-export function resolveStatusCaches(state, now = Date.now()) {
+export function resolveStatusCaches(state, now = Date.now(), { light = false } = {}) {
   const guard = state._quotaGuard;
   const sql = state.ctx.storage.sql;
   let jobsCache = state._jobsStatusCounts;
   if (!jobsCache || jobsCache.dirty || (now - (jobsCache.at ?? jobsCache.seededAt ?? 0)) >= DEFAULT_JOBS_STATUS_TTL_MS) {
-    const rows = sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+    let rows;
+    if (state._hasJobStatusCountsTable !== false) {
+      try {
+        rows = sql.exec('SELECT status, n AS count FROM job_status_counts WHERE n > 0').toArray();
+        state._hasJobStatusCountsTable = true;
+      } catch {
+        state._hasJobStatusCountsTable = false;
+        rows = sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+      }
+    } else {
+      rows = sql.exec('SELECT status,COUNT(*) AS count FROM jobs GROUP BY status').toArray();
+    }
     jobsCache = seedJobsStatusCounts(rows, now);
     state._jobsStatusCounts = jobsCache;
   } else {
     guard?.recordRowsReadCacheHit?.();
+  }
+  const jobCounts = { ...jobsCache.data };
+  if (light) {
+    return { jobCounts, email: state._statusDetailCache?.email ?? [], audits: [], auditTotalRetained: state._auditRowCount ?? 0, auditTotalEver: state._auditTotalEver ?? state._auditRowCount ?? 0 };
   }
   let detailCache = state._statusDetailCache;
   if (!detailCache || (now - detailCache.at) >= DEFAULT_STATUS_DETAIL_TTL_MS) {
@@ -70,7 +174,6 @@ export function resolveStatusCaches(state, now = Date.now()) {
   } else {
     guard?.recordRowsReadCacheHit?.();
   }
-  const jobCounts = { ...jobsCache.data };
   const auditTotalRetained = state._auditRowCount;
   const auditTotalEver = detailCache.auditTotalEver ?? auditTotalRetained;
   return { jobCounts, email: detailCache.email, audits: detailCache.audits, auditTotalRetained, auditTotalEver };
@@ -136,11 +239,19 @@ export function createDoQuotaGuard({
   crossChannelDedupMs = DEFAULT_CROSS_CHANNEL_DEDUP_MS,
   cappedInterestWindowMs = DEFAULT_CAPPED_INTEREST_WINDOW_MS,
   telemetryCoalesceMs = DEFAULT_TELEMETRY_COALESCE_MS,
+  quotaReserveRatio = DEFAULT_QUOTA_RESERVE_RATIO,
+  quotaBackoffBaseMs = DEFAULT_QUOTA_BACKOFF_BASE_MS,
+  quotaBackoffMaxMs = DEFAULT_QUOTA_BACKOFF_MAX_MS,
+  random = Math.random,
 } = {}) {
   const userStatsAt = new Map();
   const crossChannelSeen = new Map();
   const throttledAt = new Map();
   const telemetrySeen = new Map();
+  let consecutiveQuotaErrors = 0;
+  let quotaBackoffUntil = 0;
+  let lastQuotaErrorAt = null;
+  let quotaState = 'normal';
   const stats = {
     coalesced_user_stats: 0,
     coalesced_cross_channel: 0,
@@ -153,7 +264,81 @@ export function createDoQuotaGuard({
     offloaded_batches: 0,
     estimated_rows_written_saved: 0,
     rows_read_cache_hits: 0,
+    quota_exhausted_events: 0,
+    skipped_non_critical_polls: 0,
+    critical_routes_allowed: 0,
   };
+
+  function isCriticalRoute(routeClass = '') {
+    return CRITICAL_ROUTE_CLASSES.has(String(routeClass || '').trim().toLowerCase());
+  }
+
+  function recordQuotaError(err, now = Date.now()) {
+    if (!isQuotaExhaustedError(err)) return { quota_error: false, retry_after_sec: 0, backoff_until: quotaBackoffUntil };
+    consecutiveQuotaErrors += 1;
+    stats.quota_exhausted_events += 1;
+    lastQuotaErrorAt = now;
+    quotaState = 'exhausted';
+    const delayMs = computeQuotaBackoffMs(consecutiveQuotaErrors, {
+      baseMs: quotaBackoffBaseMs,
+      maxMs: quotaBackoffMaxMs,
+      random,
+    });
+    quotaBackoffUntil = Math.max(quotaBackoffUntil, now + delayMs);
+    return {
+      quota_error: true,
+      retry_after_sec: Math.max(1, Math.ceil((quotaBackoffUntil - now) / 1000)),
+      backoff_until: quotaBackoffUntil,
+      consecutive_quota_errors: consecutiveQuotaErrors,
+    };
+  }
+
+  function recordQuotaSuccess(now = Date.now()) {
+    if (now >= quotaBackoffUntil) {
+      consecutiveQuotaErrors = 0;
+      quotaBackoffUntil = 0;
+      quotaState = 'normal';
+    }
+  }
+
+  function currentQuotaState(now = Date.now(), { rowsReadUsed = 0, rowsReadLimit = 0 } = {}) {
+    if (quotaBackoffUntil > now) return 'exhausted';
+    if (quotaState === 'exhausted' && now >= quotaBackoffUntil) {
+      quotaState = 'normal';
+      consecutiveQuotaErrors = 0;
+    }
+    if (rowsReadLimit > 0 && rowsReadUsed >= rowsReadLimit * (1 - quotaReserveRatio)) {
+      return 'pressure';
+    }
+    return quotaState;
+  }
+
+  function shouldAllowRoute(routeClass, now = Date.now(), usage = {}) {
+    if (isCriticalRoute(routeClass)) {
+      stats.critical_routes_allowed += 1;
+      return { allowed: true, critical: true, quota_state: currentQuotaState(now, usage), retry_after_sec: 0 };
+    }
+    const stateName = currentQuotaState(now, usage);
+    if (stateName === 'exhausted') {
+      stats.skipped_non_critical_polls += 1;
+      return {
+        allowed: false,
+        critical: false,
+        quota_state: 'exhausted',
+        retry_after_sec: Math.max(1, Math.ceil((quotaBackoffUntil - now) / 1000)),
+      };
+    }
+    if (stateName === 'pressure') {
+      stats.skipped_non_critical_polls += 1;
+      return {
+        allowed: false,
+        critical: false,
+        quota_state: 'pressure',
+        retry_after_sec: 60,
+      };
+    }
+    return { allowed: true, critical: false, quota_state: 'normal', retry_after_sec: 0 };
+  }
 
   function shouldCoalesceUserStats({
     userId,
@@ -260,9 +445,15 @@ export function createDoQuotaGuard({
     stats.rows_read_cache_hits += Number(count) || 1;
   }
 
-  function snapshot() {
+  function snapshot(now = Date.now()) {
     return {
       ...stats,
+      quota_state: currentQuotaState(now),
+      consecutive_quota_errors: consecutiveQuotaErrors,
+      backoff_until: quotaBackoffUntil || null,
+      retry_after_sec: quotaBackoffUntil > now ? Math.max(1, Math.ceil((quotaBackoffUntil - now) / 1000)) : 0,
+      last_quota_error_at: lastQuotaErrorAt,
+      reserve_ratio: quotaReserveRatio,
       cached_user_stats_keys: userStatsAt.size,
       cached_cross_channel_keys: crossChannelSeen.size,
       cached_throttles: throttledAt.size,
@@ -283,6 +474,11 @@ export function createDoQuotaGuard({
     pruneAuditExtra,
     recordOffloadBatch,
     recordRowsReadCacheHit,
+    isCriticalRoute,
+    recordQuotaError,
+    recordQuotaSuccess,
+    currentQuotaState,
+    shouldAllowRoute,
     snapshot,
   };
 }
@@ -380,10 +576,14 @@ export async function offloadTelemetryBatch({
 
 export function executePruneExpired(sql, {
   now = Date.now(),
-  retentionMs,
+  retentionMs = RETENTION_POLICY.jobs_terminal_ms,
+  tombstoneRetentionMs = null,
+  outboxSentRetentionMs = null,
+  outboxFailedRetentionMs = null,
+  liveChatRetentionMs = null,
   albumDeadLetterRetentionMs,
   inboxDeadLetterRetentionMs,
-  maxAuditRows,
+  maxAuditRows = RETENTION_POLICY.audit_events_max_rows,
   syncEmailInflight,
   invalidateJobsStatusCounts,
   checkpointAuditPrune,
@@ -391,16 +591,37 @@ export function executePruneExpired(sql, {
   pruneDurableChatContext,
 } = {}) {
   const cutoff = now - retentionMs;
+  // Separate dedup tombstone TTL from content TTL so pruned jobs cannot be replayed.
+  const effectiveTombstoneMs = tombstoneRetentionMs ?? Math.max(retentionMs, RETENTION_POLICY.inbound_events_tombstone_ms);
+  const tombstoneCutoff = now - effectiveTombstoneMs;
+  const outboxSentCutoff = now - (outboxSentRetentionMs ?? retentionMs);
+  const outboxFailedCutoff = now - (outboxFailedRetentionMs ?? Math.max(retentionMs, RETENTION_POLICY.delivery_outbox_failed_ms));
+  const liveChatCutoff = now - (liveChatRetentionMs ?? retentionMs);
   const nowIso = new Date(now).toISOString();
   syncEmailInflight(now);
   sql.exec('DELETE FROM notion_verification WHERE expires_at <= ?', now);
-  const inbound = sql.exec('DELETE FROM inbound_events WHERE received_at < ?', cutoff).rowsWritten;
+  const inbound = sql.exec('DELETE FROM inbound_events WHERE received_at < ?', tombstoneCutoff).rowsWritten;
   sql.exec("DELETE FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ?", now - albumDeadLetterRetentionMs);
   sql.exec("DELETE FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ?", now - inboxDeadLetterRetentionMs);
   const slack = sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
   const emailLogs = sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
   const jobs = sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
   if (jobs > 0) invalidateJobsStatusCounts();
+  // Prune completed outbox rows and expired non-pending failed rows; protect pending/sending/ambiguous.
+  let outboxSent = 0;
+  let outboxFailed = 0;
+  try {
+    outboxSent = sql.exec("DELETE FROM delivery_outbox WHERE status='sent' AND COALESCE(sent_at, updated_at) < ?", outboxSentCutoff).rowsWritten;
+    outboxFailed = sql.exec("DELETE FROM delivery_outbox WHERE status='failed' AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key=delivery_outbox.job_key AND j.status IN ('queued','running','retry_wait'))", outboxFailedCutoff).rowsWritten;
+  } catch {}
+  let liveChat = 0;
+  try {
+    const floor = sql.exec('SELECT MAX(seq) AS max_seq FROM live_chat_messages WHERE created_at < ?', liveChatCutoff).toArray()[0]?.max_seq;
+    liveChat = sql.exec('DELETE FROM live_chat_messages WHERE created_at < ?', liveChatCutoff).rowsWritten;
+    if (liveChat > 0 && floor != null) {
+      sql.exec("INSERT INTO bridge_meta(key, value) VALUES ('pruned_sync_floor_seq', ?) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN CAST(excluded.value AS INTEGER) > CAST(bridge_meta.value AS INTEGER) THEN excluded.value ELSE bridge_meta.value END", String(floor));
+    }
+  } catch {}
   sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
   const auditFloor = sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', maxAuditRows - 1).toArray()[0]?.seq;
   if (auditFloor != null) checkpointAuditPrune(sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC', auditFloor).toArray(), now);
@@ -413,7 +634,7 @@ export function executePruneExpired(sql, {
   try { sql.exec('DELETE FROM scheduled_timers WHERE due_ms < ?', now - retentionMs); } catch {}
   const chatContexts = pruneDurableChatContext(sql, now);
   const { oauthCodes, oauthTokens } = pruneOAuthStorage(sql, now, nowIso);
-  return { inbound, slack, emailLogs, jobs, audits, oauthCodes, oauthTokens, chatContexts };
+  return { inbound, slack, emailLogs, jobs, outboxSent, outboxFailed, liveChat, audits, oauthCodes, oauthTokens, chatContexts, retention: { tombstone_ms: effectiveTombstoneMs } };
 }
 
 export function queryTelegramUserAnalytics(sql, { activity_status = null, topic = null, limit = 100 } = {}) {
@@ -446,6 +667,15 @@ export async function handleScheduled(_controller, env = {}, _ctx = null) {
     return { ok: true, mode: 'idle_noop', reason: 'no_bridge_state' };
   }
   const stub = ns.getByName('default');
-  if (typeof stub?.alarm === 'function') await stub.alarm();
+  if (typeof stub?.alarm === 'function') {
+    try {
+      await stub.alarm();
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        return { ok: false, mode: 'quota_backoff', retry_after_sec: Math.ceil(computeQuotaBackoffMs(1) / 1000) };
+      }
+      throw err;
+    }
+  }
   return { ok: true, mode: 'alarm_pinged' };
 }
