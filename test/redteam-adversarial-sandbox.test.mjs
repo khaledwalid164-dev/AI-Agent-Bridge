@@ -279,13 +279,24 @@ test('RT-SSRF-03: mcp-dynamic-gateway blocks SSRF endpoints and disables redirec
 });
 
 test('RT-SSRF-04: readBridgeSecret does not crash with ReferenceError on missing env tokens', async () => {
-  const res = await readBridgeSecret({
+  // Default vaultExists must never throw ReferenceError (DEFAULT_DPAPI_VAULT_PATH defined).
+  const defaultRes = await readBridgeSecret({
     env: {},
     platform: 'win32',
     readVaultSecretImpl: () => 'mock-vault-token',
     readDaemonSecretImpl: () => 'mock-daemon-token',
   });
-  assert.equal(res, 'mock-vault-token');
+  assert.ok(defaultRes === 'mock-vault-token' || defaultRes === 'mock-daemon-token');
+
+  // When vault file exists on disk, DPAPI vault is preferred over daemon fallback.
+  const vaultRes = await readBridgeSecret({
+    env: {},
+    platform: 'win32',
+    vaultExists: () => true,
+    readVaultSecretImpl: () => 'mock-vault-token',
+    readDaemonSecretImpl: () => 'mock-daemon-token',
+  });
+  assert.equal(vaultRes, 'mock-vault-token');
 });
 
 // =========================================================================
