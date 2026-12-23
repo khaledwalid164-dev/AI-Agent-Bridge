@@ -174,3 +174,17 @@ All `39` target names in `registry/agents.json` stay parity-locked with `VALID_T
 - **Flowsheet & Governance Doc (`docs/SYSTEM-FLOWSHEET-AND-RULES.md`):** Three Mermaid diagrams (end-to-end request flow, job lifecycle state machine with `lease_generation` & B14 `output_fingerprint`, bidirectional 8-agent mesh topology), plus tables for all 17 classes, tier rules, MUST/MUST-NOT invariants, security/privacy matrix, and escalation/rollback playbook.
 - **Global GitHub OSS Launch Kit:** Polished `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1), `.github/ISSUE_TEMPLATE/{bug_report,feature_request,config}.yml`, and `.github/PULL_REQUEST_TEMPLATE.md` (strict MIT/Apache-2.0 hygiene, zero GPL/AGPL bundling, zero owner secrets or emails).
 
+---
+
+## 13. Wave 8 (`v3.6.1`, `81be4b90`, `GL-01..GL-11`) & Wave 9 W9-D (`feat/w9d-a2a-oss-dx`)
+
+- **Wave 8 (`v3.6.1`, `origin/main` `81be4b90`, reported ref `b6c80bbf`, `1,502` tests):**
+  - **Wave 8A (`PR #227`, `81be4b90`):** Exposed DO RPCs, live alarm flushing, 20-cap reminder limit, and GDPR export (`GL-01..GL-04`).
+  - **Wave 8B (`PR #226`, `da8fb363`):** FX `open.er-api.com`, NASA cache/key support, rate limiting, holiday bounds, and multilingual notifications (`GL-05`, `GL-06`, `GL-07`, `GL-10`, `GL-11`).
+  - **Wave 8C (`PR #225`, `599e1681`):** Mixed Arabic tech language detection and XML 1.0 SVG sanitization (`GL-08`, `GL-09`).
+- **Wave 9 W9-D (Branch `feat/w9d-a2a-oss-dx`):**
+  - Added `GET /.well-known/agent.json` alias in `src/antigravity-adapter.mjs:160` (main Worker route `src/ingress.mjs:1862` deferred to avoid conflict with W9-A).
+  - Polished `package.json` OSS metadata (`license: "MIT"`, `repository`, `homepage`, `bugs`, `keywords`; `"version": "3.3.0"` preserved).
+  - Fixed `docs/CLAIMS.md` link (`../scripts/run-dsh-dpapi.ps1`), expanded `.env.example` with empty self-host env var placeholders (NAMES only, zero leaks), and created [docs/ARCHITECTURE-STATUS.md](ARCHITECTURE-STATUS.md) documenting the unwired module inventory (`agent-mesh.mjs`, `providers.mjs`, `registry.mjs`, `skill-patterns.mjs`, plus `protocol.mjs`).
+  - Added `test/wave9d-a2a-oss-dx.test.mjs`; `AGENTS.md` kept `< 8,192 B` (`7,145 B`).
+
