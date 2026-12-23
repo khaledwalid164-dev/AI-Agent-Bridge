@@ -156,7 +156,7 @@ async function resolveOAuthClient(clientId, redirectUri, state, env, opts = {}) 
   if (!cacheable) return resolveOAuthClientUncached(clientId, redirectUri, state, env, opts);
   let cache = cimdCaches.get(env);
   if (!cache) { cache = new Map(); cimdCaches.set(env, cache); }
-  const key = `${clientId}\n${opts.skipRedirectCheck ? '' : (redirectUri ?? '')}`;
+  const key = `${clientId}\n${opts.skipRedirectCheck ? '1' : '0'}\n${String(redirectUri ?? '')}`;
   const now = Date.now();
   const hit = cache.get(key);
   if (hit && hit.expiresAt > now) return hit.promise;
@@ -452,6 +452,15 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   // token or an OAuth-allowlisted scope. Static is checked first so
   // even if values collided the reduced scope wins — and a purpose
   // token colliding with another surface fails closed entirely.
+  const requestedWs = String(request.headers.get('x-bridge-workspace') ?? '').trim();
+  const checkWsMismatch = (boundRaw) => {
+    const bound = String(boundRaw ?? '').trim().replace(/^ws:/, '');
+    if (!bound) return null;
+    if (requestedWs && requestedWs !== bound) {
+      return { authorized: false, status: 403, error: 'workspace_mismatch', bound_workspace: bound, requested_workspace: requestedWs };
+    }
+    return bound;
+  };
   const anyMcpPurposeIssued = ['BRIDGE_DAEMON_TOKEN', 'BRIDGE_INTERNAL_MCP_TOKEN']
     .some(name => typeof env[name] === 'string' && env[name].trim());
   for (const purpose of ['daemon', 'internal-mcp']) {
@@ -459,12 +468,23 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
     // Once either MCP purpose token exists, the legacy shared secret
     // no longer enters MCP through the other purpose's fallback.
     if (verdict.authorized && !(anyMcpPurposeIssued && verdict.source === 'legacy-shared')) {
-      return { authorized: true, method: 'static', scope: verdict.scope, actor: verdict.actor, purpose, source: verdict.source };
+      const boundEnv = verdict.workspace
+        ?? (purpose === 'daemon' ? env?.BRIDGE_DAEMON_WORKSPACE : env?.BRIDGE_INTERNAL_MCP_WORKSPACE)
+        ?? env?.BRIDGE_TOKEN_WORKSPACE
+        ?? (env?.BRIDGE_MULTI_WORKSPACE === '1' ? (env?.BRIDGE_WORKSPACE_ID ?? env?.BRIDGE_DO_NAME) : null);
+      const ws = checkWsMismatch(boundEnv);
+      if (ws && typeof ws === 'object') return ws;
+      return { authorized: true, method: 'static', scope: verdict.scope, actor: verdict.actor, purpose, source: verdict.source, ...(ws ? { workspace: ws } : {}) };
     }
   }
   const masterVerdict = verifyPurposeToken(env, 'operator', token);
   if (masterVerdict.authorized) {
-    return { authorized: true, method: 'master', scope: masterVerdict.scope, actor: masterVerdict.actor, purpose: 'operator', source: masterVerdict.source };
+    const boundEnv = masterVerdict.workspace
+      ?? env?.BRIDGE_MASTER_WORKSPACE
+      ?? (env?.BRIDGE_MULTI_WORKSPACE === '1' ? (env?.BRIDGE_WORKSPACE_ID ?? env?.BRIDGE_DO_NAME) : null);
+    const ws = checkWsMismatch(boundEnv);
+    if (ws && typeof ws === 'object') return ws;
+    return { authorized: true, method: 'master', scope: masterVerdict.scope, actor: masterVerdict.actor, purpose: 'operator', source: masterVerdict.source, ...(ws ? { workspace: ws } : {}) };
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
@@ -475,7 +495,11 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
     const expectedNorm = normalizeResourceUrl(expectedAudience);
     const verifiedNorm = normalizeResourceUrl(verified?.audience);
     if (verified?.valid && (!expectedNorm || verifiedNorm === expectedNorm)) {
-      return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id };
+      const boundEnv = verified.workspace
+        ?? (env?.BRIDGE_MULTI_WORKSPACE === '1' ? (env?.BRIDGE_WORKSPACE_ID ?? env?.BRIDGE_DO_NAME) : null);
+      const ws = checkWsMismatch(boundEnv);
+      if (ws && typeof ws === 'object') return ws;
+      return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id, ...(ws ? { workspace: ws } : {}) };
     }
   }
   return { authorized: false };
@@ -507,10 +531,14 @@ async function parseOAuthBody(request) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
   const raw = await readBoundedTextBody(request, 32768); // round5/6 streaming cap (was full-buffer then check)
   let parsed;
-  if (contentType.includes('application/x-www-form-urlencoded') || (raw.trim() && !raw.trim().startsWith('{') && !raw.trim().startsWith('['))) {
+  const trimmed = raw.trim();
+  if (contentType.includes('application/x-www-form-urlencoded') || (!contentType.includes('application/json') && trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('['))) {
     parsed = Object.fromEntries(new URLSearchParams(raw).entries());
   } else {
     parsed = JSON.parse(raw || '{}');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Request body must be a JSON object');
   }
   const auth = request.headers.get('authorization') || '';
   if (auth.toLowerCase().startsWith('basic ')) {
@@ -889,6 +917,9 @@ export async function handleOAuthRequest(request, env, getState) {
     try { body = await parseOAuthBody(request); } catch {
       return oauthJson({ error: 'invalid_request' }, 400);
     }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return oauthJson({ error: 'invalid_request', error_description: 'Request body must be a JSON object' }, 400);
+    }
     const token = typeof body?.token === 'string' ? body.token.trim() : '';
     if (!token) {
       return oauthJson({ error: 'invalid_request', error_description: 'token is required' }, 400);
@@ -918,6 +949,9 @@ export async function handleOAuthRequest(request, env, getState) {
     let body;
     try { body = await parseOAuthBody(request); } catch {
       return oauthJson({ error: 'invalid_request' }, 400);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return oauthJson({ error: 'invalid_request', error_description: 'Request body must be a JSON object' }, 400);
     }
     const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, doState, env);
     if (!assertionCheck.ok) {
