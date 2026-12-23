@@ -41,6 +41,7 @@ function createMeteredRig() {
     const sql = String(query).trim();
     counters.sqlLog.push(sql);
     if (/SELECT\s+status\s*,\s*COUNT\(\*\)\s+AS\s+count\s+FROM\s+jobs\s+GROUP\s+BY\s+status/i.test(sql)) counters.jobStatusScans += 1;
+    if (/SELECT\s+status\s*,\s*n\s+AS\s+count\s+FROM\s+job_status_counts/i.test(sql)) counters.jobStatusCounterReads = (counters.jobStatusCounterReads ?? 0) + 1;
     if (/SELECT\s+COUNT\(\*\)\s+AS\s+(?:c|total)\s+FROM\s+audit_events\b/i.test(sql) && !/WHERE/i.test(sql)) counters.auditCountScans += 1;
     if (sql.includes(';') && sql.split(';').filter(Boolean).length > 1 && params.length === 0) {
       db.exec(sql);
@@ -76,7 +77,7 @@ function createMeteredRig() {
   const state = new BridgeState(ctx, {});
   return {
     db, state, pending, counters,
-    reset() { counters.rowsRead = 0; counters.rowsWritten = 0; counters.writesByTable = {}; counters.jobStatusScans = 0; counters.auditCountScans = 0; counters.sqlLog.length = 0; },
+    reset() { counters.rowsRead = 0; counters.rowsWritten = 0; counters.writesByTable = {}; counters.jobStatusScans = 0; counters.jobStatusCounterReads = 0; counters.auditCountScans = 0; counters.sqlLog.length = 0; },
     drain: () => Promise.allSettled(pending.splice(0)),
   };
 }
@@ -216,11 +217,12 @@ test('status() rowsRead cache: 0 jobs/audit_events re-scans across job inserts, 
     rig.state.setControlMode('RUNNING');
     rig.reset();
 
-    // Cold status() seeds _jobsStatusCounts (1 scan) and _auditRowCount (1 scan)
+    // Cold status() seeds _jobsStatusCounts from durable O(1) job_status_counts (0 full jobs scans) and _auditRowCount (1 scan)
     const cold = rig.state.status();
     assert.equal(cold.jobs.queued ?? 0, 0);
     assert.equal(cold.audit_window.retained, 0);
-    assert.equal(rig.counters.jobStatusScans, 1);
+    assert.equal(rig.counters.jobStatusScans, 0);
+    assert.equal(rig.counters.jobStatusCounterReads, 1);
     assert.equal(rig.counters.auditCountScans, 1);
     rig.reset();
 
@@ -278,7 +280,8 @@ test('status() rowsRead cache: 0 jobs/audit_events re-scans across job inserts, 
     assert.equal(rig.state._jobsStatusCounts.dirty, true);
     rig.reset();
     rig.state.status();
-    assert.equal(rig.counters.jobStatusScans, 1, 'dirty cache triggers one clean re-seed');
+    assert.equal(rig.counters.jobStatusScans, 0, 'dirty cache must never trigger full jobs GROUP BY scan');
+    assert.equal(rig.counters.jobStatusCounterReads, 1, 'dirty cache re-seeds from O(1) job_status_counts');
   } finally {
     await rig.drain();
     rig.db.close();

@@ -22,7 +22,8 @@ import { withConsensusSweep } from './consensus-sweep.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { loadDurableChatContext, pruneExpiredDurableChatContext, recordDurableChatTurn } from './telegram-context-durable.mjs';
-import { applyJobStatusTransition, createDoQuotaGuard, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics, resolveStatusCaches } from './do-quota-guard.mjs';
+import { applyJobStatusTransition, createDoQuotaGuard, ensureJobStatusCountsTable, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics, reconcileJobStatusCounts, resolveStatusCaches } from './do-quota-guard.mjs';
+import { DEFAULT_PREFLIGHT_WAIT_MS, computeWindowedHealth, evaluateDispatchPreflight, executePurgeJobs, resumeBlockedJob, selectEligibleOutboxBatch, sweepExpiredPreflightJobs } from './worker-quota-maintenance.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
@@ -629,6 +630,14 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (stamps.legacyIndex ?? this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_blocked_notice'").toArray().length) {
       this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
     }
+    const sliceAStamp = this.ctx.storage.sql.exec("SELECT value FROM bridge_meta WHERE key='slice_a_schema_stamp'").toArray()[0]?.value;
+    if (sliceAStamp !== 'slice-a-v1') {
+      ensureJobStatusCountsTable(this.ctx.storage.sql);
+      this.ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS idx_delivery_outbox_eligible ON delivery_outbox(status, attempts, updated_at, created_at, id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_outbox_status_sent ON delivery_outbox(status, sent_at, updated_at);
+        INSERT INTO bridge_meta(key, value) VALUES ('slice_a_schema_stamp', 'slice-a-v1') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`);
+    }
+    this._hasJobStatusCountsTable = true;
     // DOT-3 named scopes: attribute SQL by entry point without
     // touching method bodies. Innermost scope wins for nesting
     // (e.g. recordHopTelemetry inside claimNextJob).
@@ -1922,7 +1931,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 
   async expireOfflineTelegramJobs(now = Date.now()) {
-    if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: 0, notified: 0 };
+    const preflightSweep = sweepExpiredPreflightJobs(this, now);
+    if (this.controlMode() !== 'RUNNING' || this.activeDaemonSockets(now).length > 0) return { blocked: preflightSweep.blocked, notified: 0 };
     const handoffAgents = EXTERNAL_HANDOFF_AGENTS.filter(a => /^[a-z0-9-]+$/.test(a));
     const expired = this.ctx.storage.sql.exec(
       handoffAgents.length
@@ -1946,7 +1956,13 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       await recordTelegramReplyDelivery(this, row.idempotency_key, row.reply_target, notice, 'bridge');
       if (sent) notified++;
     }
-    return { blocked: expired.length, notified };
+    return { blocked: preflightSweep.blocked + expired.length, notified };
+  }
+  resumeBlockedJob(key, now = Date.now()) { return resumeBlockedJob(this, key, now); }
+  reconcileJobStatusCounts() { return reconcileJobStatusCounts(this.ctx.storage.sql); }
+  windowedHealth(now = Date.now()) {
+    const { jobCounts, email } = resolveStatusCaches(this, now);
+    return computeWindowedHealth(this.ctx.storage.sql, { now, controlMode: this.controlMode(), daemonsConnected: this.activeDaemonSockets(now).length, email, totalJobs: jobCounts, quotaState: this._quotaGuard?.currentQuotaState?.(now) ?? 'normal' });
   }
 
   controlMode() {
@@ -2226,12 +2242,18 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         'INSERT OR IGNORE INTO inbound_events (transport,event_id,received_at) VALUES (?,?,?)',
         replay.source, replay.id, timestamp,
       );
+      const preflight = evaluateDispatchPreflight({ targetAgent, fallback: decision?.fallback, env: this.env });
+      const preflightDeadline = !preflight.eligible ? timestamp + (Number.isFinite(Number(options.preflightDeadlineMs)) && Number(options.preflightDeadlineMs) >= 0 ? Number(options.preflightDeadlineMs) : DEFAULT_PREFLIGHT_WAIT_MS) : null;
+      const offlineDeadline = preflightDeadline ?? (source === 'telegram' && !isHandoffTarget && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null);
+      const waitMsg = !preflight.eligible ? `Waiting for missing condition: ${preflight.missing_condition}` : null;
+      const initStatus = (!preflight.eligible && preflightDeadline === timestamp) ? 'blocked' : 'queued';
       this.ctx.storage.sql.exec(
-        "INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at) VALUES (?,?,?,'queued',?,?,?,?,?,?,?,?)",
-        key, payloadJson, decisionJson, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp,
-        source === 'telegram' && !isHandoffTarget && /^telegram:-?\d+/.test(String(replyTarget || '')) ? timestamp + (mediaReferenceQueued ? mediaReferenceTtlMs : TELEGRAM_OFFLINE_DEADLINE_MS) : null,
+        'INSERT INTO jobs (idempotency_key,payload_json,decision_json,status,target_agent,reply_target,correlation_id,execution_plane,handoff_expires_at,created_at,updated_at,offline_deadline_at,last_error,last_error_code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        key, payloadJson, decisionJson, initStatus, targetAgent, replyTarget, correlationId, executionPlane, handoffExpiresAt, timestamp, timestamp, offlineDeadline,
+        initStatus === 'blocked' ? `Blocked: missing ${preflight.missing_condition}` : waitMsg,
+        !preflight.eligible ? (initStatus === 'blocked' ? 'MISSING_CONDITION' : 'WAITING_MISSING_CONDITION') : null,
       );
-      this.trackJobStatusTransition(null, 'queued');
+      this.trackJobStatusTransition(null, initStatus);
       this.recordHopTelemetry(key, 'enqueued', { agent: targetAgent ?? 'auto', status: 'queued', source, extra: { trace_id: trace.trace_id, span_id: trace.span_id, ...(trace.parent_span_id ? { parent_span_id: trace.parent_span_id } : {}), ...(isHandoffTarget ? { handoff_expires_at: handoffExpiresAt } : {}), ...(mediaUnreadable ? { media_unreadable: true, media_unreadable_reason: mediaUnreadableReason } : {}) } }, timestamp);
       const rawMediaAttempts = Array.isArray(payload?.media?.media_understanding_attempts)
         ? payload.media.media_understanding_attempts
@@ -2246,7 +2268,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       return {
         deduplicated: false,
         idempotency_key: key,
-        status: 'queued',
+        status: initStatus,
+        ...(!preflight.eligible ? { missing_condition: preflight.missing_condition, waiting_reason: preflight.reason, preflight_deadline_at: preflightDeadline } : {}),
         trace_id: trace.trace_id,
         span_id: trace.span_id,
         traceparent: trace.traceparent,
@@ -2417,62 +2440,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     };
   }
 
-  purgeJobs({ statuses, prefixes, status, prefix, olderThan = null, olderThanMs = null, confirmAll = false, actor = 'admin' } = {}) {
-    const allowedStatuses = new Set(['queued', 'running', 'retry_wait', 'blocked', 'succeeded', 'dead_letter']);
-    const rawStatuses = statuses ?? (status !== undefined ? [status] : undefined);
-    const hasExplicitStatusFilter = rawStatuses !== undefined;
-    const requestedStatuses = rawStatuses ?? (confirmAll ? [...allowedStatuses] : ['dead_letter', 'retry_wait', 'running', 'queued']);
-    const validStatuses = (Array.isArray(requestedStatuses) ? requestedStatuses : [requestedStatuses])
-      .filter(s => typeof s === 'string' && allowedStatuses.has(s));
-    const rawPrefixes = prefixes ?? (prefix !== undefined ? [prefix] : undefined);
-    const hasExplicitPrefixFilter = rawPrefixes !== undefined;
-    const safePrefixes = (Array.isArray(rawPrefixes) ? rawPrefixes : rawPrefixes !== undefined ? [rawPrefixes] : [])
-      .filter(p => typeof p === 'string' && p.length > 0 && !/^[%_\\]+$/.test(p));
-    const now = Date.now();
-    let cutoffTs = null;
-    if (olderThanMs !== null && olderThanMs !== undefined && Number.isFinite(Number(olderThanMs)) && Number(olderThanMs) >= 0) {
-      cutoffTs = now - Number(olderThanMs);
-    } else if (olderThan !== null && olderThan !== undefined && olderThan !== '') {
-      const m = typeof olderThan === 'string' ? olderThan.trim().match(/^(\d+)\s*(ms|s|m|h|d)$/i) : null;
-      if (m) {
-        const mult = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2].toLowerCase()];
-        cutoffTs = now - Number(m[1]) * mult;
-      } else if (Number.isFinite(Number(olderThan))) {
-        cutoffTs = Number(olderThan);
-      } else {
-        const parsedTs = Date.parse(String(olderThan));
-        if (Number.isFinite(parsedTs)) cutoffTs = parsedTs;
-      }
-    }
-    const auditId = crypto.randomUUID();
-    return this.tx(() => {
-      const all = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,provider,target_agent,reply_target,last_error,execution_plane,updated_at FROM jobs ORDER BY updated_at ASC LIMIT 2000').toArray();
-      const matched = ((hasExplicitStatusFilter && validStatuses.length === 0) || (hasExplicitPrefixFilter && safePrefixes.length === 0))
-        ? []
-        : all.filter(row => {
-            const statusOk = validStatuses.length === 0 || validStatuses.includes(row.status);
-            const prefixOk = safePrefixes.length === 0 || safePrefixes.some(p => row.idempotency_key.startsWith(p));
-            const ageOk = cutoffTs === null || row.updated_at <= cutoffTs;
-            return statusOk && prefixOk && ageOk;
-          });
-      for (const row of matched) {
-        const del = this.ctx.storage.sql.exec('DELETE FROM jobs WHERE idempotency_key=?', row.idempotency_key);
-        if (del.rowsWritten) this.trackJobStatusTransition(row.status, null);
-        // N146: keep inbound_events tombstones so purge cannot enable replay.
-      }
-      this.recordHopTelemetry(null, 'admin_purge', {
-        agent: actor,
-        status: 'completed',
-        source: actor,
-        extra: {
-          audit_id: auditId,
-          deleted_count: matched.length,
-          filter: { statuses: validStatuses, prefixes: safePrefixes, older_than_cutoff: cutoffTs },
-          ts: now,
-        },
-      }, now);
-      return { purged: matched.length, audit_id: auditId, archived: matched.map(({ idempotency_key, status }) => ({ idempotency_key, status })) }; // N146 counts/ids only, no reply_target/last_error
-    });
+  purgeJobs(opts = {}, legacyActor = null) {
+    return executePurgeJobs(this, legacyActor ? { ...opts, actor: opts.actor ?? legacyActor } : opts);
   }
 
   listAudits({ limit = 50, offset = 0, eventType = null } = {}) {
@@ -2573,7 +2542,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       const targetFilter = targetAgent
         ? `((target_agent IS NULL OR target_agent='auto' OR target_agent=?) AND ${planeFilter})`
         : `((target_agent IS NULL OR target_agent NOT IN (${cloudListSql})) AND ${planeFilter})`;
-      const branch = statusClause => `SELECT idempotency_key, updated_at, status FROM (SELECT idempotency_key, updated_at, status FROM jobs INDEXED BY jobs_status_updated_key WHERE ${statusClause} AND attempts<3 AND ${targetFilter} ORDER BY updated_at, idempotency_key LIMIT 1)`;
+      const branch = statusClause => `SELECT idempotency_key, updated_at, status FROM (SELECT idempotency_key, updated_at, status FROM jobs INDEXED BY jobs_status_updated_key WHERE ${statusClause} AND attempts<3 AND (last_error_code IS NULL OR last_error_code<>'WAITING_MISSING_CONDITION') AND ${targetFilter} ORDER BY updated_at, idempotency_key LIMIT 1)`;
       const selectSql = `SELECT idempotency_key, status FROM (${branch("status='queued'")} UNION ALL ${branch("status='retry_wait' AND next_run_at<=?")}) ORDER BY updated_at, idempotency_key LIMIT 1`;
       const selectParams = targetAgent ? [targetAgent, now, targetAgent] : [now];
       const picked = this.ctx.storage.sql.exec(selectSql, ...selectParams).toArray()[0];
@@ -2898,29 +2867,21 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   // channel on every alarm tick.
   async drainPendingDeliveries(now = Date.now(), limit = 10) {
     if (this.controlMode() !== 'RUNNING') return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0 };
-    const safeLimit = clampInt(limit, 10, 1, 50);
-    const pending = this.ctx.storage.sql.exec(
-      "SELECT id,job_key,channel,part,reply_target,status,attempts FROM delivery_outbox WHERE status IN ('pending','failed') AND attempts<3 AND updated_at<=? ORDER BY created_at ASC LIMIT ?",
-      now - 60_000, safeLimit,
-    ).toArray();
-    let drained = 0; let sent = 0; let failed = 0; let ambiguous = 0; let skipped = 0;
+    const { rows: pending, orphanSkipped } = selectEligibleOutboxBatch(this.ctx.storage.sql, { cutoffMs: now - 60_000, limit });
+    let drained = 0; let sent = 0; let failed = 0; let ambiguous = 0; let skipped = orphanSkipped;
     for (const row of pending) {
       if (this.controlMode() !== 'RUNNING') break;
-      const job = this.ctx.storage.sql.exec(
-        'SELECT payload_json,result_json,last_error,status,provider,target_agent,reply_target FROM jobs WHERE idempotency_key=?',
-        row.job_key,
-      ).toArray()[0];
-      const replyTarget = row.reply_target || job?.reply_target || null;
-      if (!job || !replyTarget) { skipped += 1; continue; }
+      const replyTarget = row.reply_target || row.job_reply_target || null;
+      if (!replyTarget) { skipped += 1; continue; }
       const claimed = this.claimDeliveryIntent(row.id, now);
       if (!claimed) continue;
-      const payload = safeJsonParse(job.payload_json, {});
+      const payload = safeJsonParse(row.payload_json, {});
       const rawTask = payload?.task ?? row.job_key;
       const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), this.sensitiveValues ?? []).slice(0, 180);
-      const parsedRes = safeJsonParse(job.result_json, job.result_json);
+      const parsedRes = safeJsonParse(row.result_json, row.result_json);
       const rawOutput = typeof parsedRes === 'string'
         ? parsedRes
-        : (parsedRes != null ? JSON.stringify(parsedRes) : (job.last_error || ''));
+        : (parsedRes != null ? JSON.stringify(parsedRes) : (row.last_error || ''));
       const resultSummary = redactSensitiveText(String(rawOutput), this.sensitiveValues ?? [], 16000);
       let replyStatus;
       try {
@@ -2930,10 +2891,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           idempotencyKey: row.job_key,
           taskSummary,
           resultSummary,
-          ok: job.status === 'succeeded',
-          provider: job.provider ?? job.target_agent ?? 'bridge',
-          jobStatus: job.status,
-          body: {}, trustedAuthorAgent: job.target_agent ?? null,
+          ok: row.job_status === 'succeeded',
+          provider: row.provider ?? row.target_agent ?? 'bridge',
+          jobStatus: row.job_status,
+          body: {}, trustedAuthorAgent: row.target_agent ?? null,
           secrets: this.sensitiveValues ?? [],
           state: this,
         });
@@ -3372,16 +3333,15 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     return this._quotaMeter?.snapshot() ?? { metering_installed: false };
   }
 
-  status() {
+  status(options = {}) {
     const now = Date.now();
-    // N140 + rowsRead cache: seeded once per 60s/dirty, updated in-place via trackJobStatusTransition; 15s detail cache; incremental _auditRowCount.
-    const { jobCounts, email, audits, auditTotalRetained, auditTotalEver } = resolveStatusCaches(this, now);
+    // N140 + durable O(1) job_status_counts cache (60s TTL); 15s detail cache; incremental _auditRowCount.
+    const { jobCounts, email, audits, auditTotalRetained, auditTotalEver } = resolveStatusCaches(this, now, { light: options?.light === true });
     const wsConnected = this.activeDaemonSockets().length;
+    const quotaState = this._quotaGuard?.currentQuotaState?.(now) ?? 'normal';
     return {
       control_mode: this.controlMode(),
-      // Degraded-mode verdict derived from already-read rows only:
-      // polling health must not burn rows-read quota (zero extra SQL).
-      health: deriveBridgeHealth({ controlMode: this.controlMode(), daemonsConnected: wsConnected, jobs: jobCounts, email, now }),
+      health: deriveBridgeHealth({ controlMode: this.controlMode(), daemonsConnected: wsConnected, jobs: jobCounts, email, now, quotaState }),
       daemons_connected: wsConnected,
       // N117: daemon inventory (count + socket ages; no identity exists)
       daemons: this.activeDaemonSockets().map(ws => {
@@ -3570,14 +3530,17 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       try {
         return await fn();
       } catch (err) {
-        try {
-          this.recordHopTelemetry(null, 'alarm_handler_error', {
-            agent: 'bridge',
-            status: 'error',
-            source: 'alarm',
-            extra: { handler: label, message: String(err?.message ?? err).slice(0, 200) },
-          }, Date.now());
-        } catch {}
+        const quotaInfo = this._quotaGuard?.recordQuotaError?.(err, Date.now());
+        if (!quotaInfo?.quota_error) {
+          try {
+            this.recordHopTelemetry(null, 'alarm_handler_error', {
+              agent: 'bridge',
+              status: 'error',
+              source: 'alarm',
+              extra: { handler: label, message: String(err?.message ?? err).slice(0, 200) },
+            }, Date.now());
+          } catch {}
+        }
         return null;
       }
     };
@@ -3595,11 +3558,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (this.controlMode() === 'RUNNING') {
         await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));
       }
-      if (this.shouldRunThrottled('last_recommendations_at', RECOMMENDATIONS_INTERVAL_MS, now)) {
+      if (this.shouldRunThrottled('last_recommendations_at', RECOMMENDATIONS_INTERVAL_MS, now) && (this._quotaGuard?.shouldAllowRoute?.('recommendations', now)?.allowed ?? true)) {
         const r = await runIsolated('generateDueRecommendations', () => this.generateDueRecommendations(now));
         if (r !== null) this.markThrottled('last_recommendations_at', now, { didWork: Number(r) > 0 });
       }
-      if (this.shouldRunThrottled('last_client_alarms_at', CLIENT_ALARMS_INTERVAL_MS, now)) {
+      if (this.shouldRunThrottled('last_client_alarms_at', CLIENT_ALARMS_INTERVAL_MS, now) && (this._quotaGuard?.shouldAllowRoute?.('client_alarms', now)?.allowed ?? true)) {
         const r = await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
         if (r !== null) this.markThrottled('last_client_alarms_at', now, { didWork: Boolean(r && (r.plans > 0 || r.plans_missed > 0 || r.digests > 0)) });
       }
@@ -3641,7 +3604,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           }
         }
       });
-      if (this.shouldRunThrottled('last_prune_at', PRUNE_INTERVAL_MS, now)) {
+      if (this.shouldRunThrottled('last_prune_at', PRUNE_INTERVAL_MS, now) && (this._quotaGuard?.shouldAllowRoute?.('prune', now)?.allowed ?? true)) {
         const r = await runIsolated('pruneExpired', () => this.pruneExpired(now));
         if (r !== null) this.markThrottled('last_prune_at', now, { didWork: Boolean(r && Object.values(r).some(v => Number(v) > 0)) });
       }
@@ -3655,7 +3618,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         }, Date.now());
       } catch {}
     } finally {
-      await this.reconcileAlarm(Date.now(), null, { force: true }).catch(err => {
+      const qBackoff = this._quotaGuard?.snapshot?.(Date.now())?.backoff_until;
+      await this.reconcileAlarm(Date.now(), qBackoff && qBackoff > Date.now() ? qBackoff : null, { force: true }).catch(err => {
         try { this.recordHopTelemetry(null, 'alarm_rearm_error', { agent: 'bridge', status: 'error', source: 'alarm', extra: { message: String(err?.message ?? err).slice(0, 200) } }, Date.now()); } catch {}
       });
     }

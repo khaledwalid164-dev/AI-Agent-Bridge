@@ -1,0 +1,625 @@
+// Slice A maintenance, health, preflight, purge, and outbox-fairness helpers.
+// Extracted from src/worker.mjs so the Worker monolith stays below its line/byte ratchets.
+
+import { MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
+import { deriveBridgeHealth } from './resilience.mjs';
+import { clampInt, safeJsonParse } from './worker-helpers.mjs';
+
+export const ALLOWED_PURGE_STATUSES = Object.freeze(['queued', 'running', 'retry_wait', 'blocked', 'succeeded', 'dead_letter']);
+const ALLOWED_PURGE_STATUS_SET = new Set(ALLOWED_PURGE_STATUSES);
+const DEFAULT_PURGE_STATUSES = Object.freeze(['dead_letter', 'retry_wait', 'queued']);
+export const DEFAULT_PREFLIGHT_WAIT_MS = 15 * 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const WEEK_MS = 7 * DAY_MS;
+
+const TEST_SOURCE_RE = /^(?:test|smoke|canary|fixture|eval|synthetic|dry[-_]?run)$/i;
+
+export function escapeLikePrefix(prefix) {
+  return String(prefix).replace(/[\\%_]/g, ch => `\\${ch}`);
+}
+
+export function parseStrictOlderThan({ olderThan = null, olderThanMs = null, now = Date.now() } = {}) {
+  const hasMs = olderThanMs !== null && olderThanMs !== undefined;
+  const hasRaw = olderThan !== null && olderThan !== undefined && olderThan !== '';
+
+  if (hasMs) {
+    if (typeof olderThanMs === 'boolean' || (typeof olderThanMs === 'string' && !olderThanMs.trim())) {
+      return { ok: false, error: 'invalid_older_than_ms', message: 'olderThanMs must be a non-negative finite number' };
+    }
+    const ms = Number(olderThanMs);
+    if (!Number.isFinite(ms) || ms < 0) {
+      return { ok: false, error: 'invalid_older_than_ms', message: 'olderThanMs must be a non-negative finite number' };
+    }
+    return { ok: true, cutoffTs: Math.trunc(now - ms), explicit: true };
+  }
+
+  if (!hasRaw) {
+    return { ok: true, cutoffTs: null, explicit: false };
+  }
+
+  if (typeof olderThan === 'number') {
+    if (!Number.isFinite(olderThan) || olderThan < 0) {
+      return { ok: false, error: 'invalid_older_than', message: 'olderThan numeric timestamp must be non-negative and finite' };
+    }
+    return { ok: true, cutoffTs: Math.trunc(olderThan), explicit: true };
+  }
+
+  if (typeof olderThan !== 'string') {
+    return { ok: false, error: 'invalid_older_than', message: 'olderThan must be a duration string, ISO date, or non-negative timestamp' };
+  }
+
+  const trimmed = olderThan.trim();
+  if (!trimmed) return { ok: true, cutoffTs: null, explicit: false };
+  if (/^-/.test(trimmed)) {
+    return { ok: false, error: 'invalid_older_than', message: 'olderThan must not be negative' };
+  }
+
+  const durationMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i);
+  if (durationMatch) {
+    const amount = Number(durationMatch[1]);
+    const mult = { ms: 1, s: 1000, m: 60_000, h: HOUR_MS, d: DAY_MS }[durationMatch[2].toLowerCase()];
+    const delta = amount * mult;
+    if (!Number.isFinite(delta) || delta < 0) {
+      return { ok: false, error: 'invalid_older_than', message: 'olderThan duration is out of range' };
+    }
+    return { ok: true, cutoffTs: Math.trunc(now - delta), explicit: true };
+  }
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const ts = Number(trimmed);
+    if (!Number.isFinite(ts) || ts < 0) {
+      return { ok: false, error: 'invalid_older_than', message: 'olderThan numeric timestamp is invalid' };
+    }
+    return { ok: true, cutoffTs: Math.trunc(ts), explicit: true };
+  }
+
+  // ISO-8601 / RFC date strings only — reject partial garbage that Date.parse coerces weirdly in V8.
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.test(trimmed)) {
+    return { ok: false, error: 'invalid_older_than', message: 'olderThan could not be parsed as a valid duration, timestamp, or ISO date' };
+  }
+  const parsedTs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedTs) || parsedTs < 0) {
+    return { ok: false, error: 'invalid_older_than', message: 'olderThan date is invalid' };
+  }
+  return { ok: true, cutoffTs: Math.trunc(parsedTs), explicit: true };
+}
+
+export function normalizePurgeFilter({
+  statuses,
+  prefixes,
+  status,
+  prefix,
+  olderThan = null,
+  olderThanMs = null,
+  confirmAll = false,
+  includeRunning = false,
+  now = Date.now(),
+} = {}) {
+  const cutoff = parseStrictOlderThan({ olderThan, olderThanMs, now });
+  if (!cutoff.ok) return { ok: false, error: cutoff.error, message: cutoff.message };
+
+  const rawStatuses = statuses ?? (status !== undefined ? [status] : undefined);
+  const hasExplicitStatusFilter = rawStatuses !== undefined;
+  const requestedStatuses = rawStatuses ?? (confirmAll
+    ? ALLOWED_PURGE_STATUSES.filter(s => includeRunning || s !== 'running')
+    : [...DEFAULT_PURGE_STATUSES]);
+  const validStatuses = (Array.isArray(requestedStatuses) ? requestedStatuses : [requestedStatuses])
+    .filter(s => typeof s === 'string' && ALLOWED_PURGE_STATUS_SET.has(s));
+
+  const excludeRunning = !includeRunning && !(hasExplicitStatusFilter && validStatuses.includes('running'));
+  const finalStatuses = excludeRunning ? validStatuses.filter(s => s !== 'running') : validStatuses;
+
+  const rawPrefixes = prefixes ?? (prefix !== undefined ? [prefix] : undefined);
+  const hasExplicitPrefixFilter = rawPrefixes !== undefined;
+  const safePrefixes = (Array.isArray(rawPrefixes) ? rawPrefixes : rawPrefixes !== undefined ? [rawPrefixes] : [])
+    .filter(p => typeof p === 'string' && p.length > 0 && !/^[%_\\]+$/.test(p));
+
+  const emptyFilter = (hasExplicitStatusFilter && finalStatuses.length === 0)
+    || (hasExplicitPrefixFilter && safePrefixes.length === 0)
+    || (!hasExplicitStatusFilter && finalStatuses.length === 0);
+
+  const filterKey = JSON.stringify({
+    statuses: [...finalStatuses].sort(),
+    prefixes: [...safePrefixes].sort(),
+    cutoff_ts: cutoff.cutoffTs,
+    exclude_running: excludeRunning,
+  });
+
+  return {
+    ok: true,
+    statuses: finalStatuses,
+    prefixes: safePrefixes,
+    cutoffTs: cutoff.cutoffTs,
+    cutoffExplicit: cutoff.explicit,
+    excludeRunning,
+    emptyFilter,
+    filterKey,
+  };
+}
+
+export function buildPurgeJobsWhere(filter, cursor = null) {
+  const clauses = [];
+  const params = [];
+
+  if (filter.statuses.length > 0) {
+    clauses.push(`status IN (${filter.statuses.map(() => '?').join(',')})`);
+    params.push(...filter.statuses);
+  }
+  if (filter.prefixes.length > 0) {
+    clauses.push(`(${filter.prefixes.map(() => "idempotency_key LIKE ? ESCAPE '\\'").join(' OR ')})`);
+    params.push(...filter.prefixes.map(p => `${escapeLikePrefix(p)}%`));
+  }
+  if (filter.cutoffTs !== null) {
+    clauses.push('updated_at <= ?');
+    params.push(filter.cutoffTs);
+  }
+  if (cursor && cursor.updated_at !== undefined && cursor.updated_at !== null && typeof cursor.idempotency_key === 'string') {
+    clauses.push('(updated_at > ? OR (updated_at = ? AND idempotency_key > ?))');
+    params.push(Number(cursor.updated_at), Number(cursor.updated_at), cursor.idempotency_key);
+  }
+
+  return {
+    where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+    params,
+  };
+}
+
+export function executePurgeJobs(state, opts = {}) {
+  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+  const actor = opts.actor || 'admin';
+  const preview = opts.preview === true;
+  const safeLimit = clampInt(opts.limit, 500, 1, 2000);
+  const filter = normalizePurgeFilter({ ...opts, now });
+  const auditId = crypto.randomUUID();
+
+  if (!filter.ok) {
+    return {
+      ok: false,
+      error: filter.error,
+      message: filter.message,
+      purged: 0,
+      deleted: 0,
+      audit_id: auditId,
+      archived: [],
+      has_more: false,
+      next_cursor: null,
+    };
+  }
+
+  if (opts.expectedCutoffTs !== undefined && opts.expectedCutoffTs !== null && Number(opts.expectedCutoffTs) !== Number(filter.cutoffTs)) {
+    return {
+      ok: false,
+      error: 'preview_cutoff_mismatch',
+      message: 'cutoff_ts does not match the previewed filter cutoff',
+      purged: 0,
+      audit_id: auditId,
+      archived: [],
+      has_more: false,
+      next_cursor: null,
+    };
+  }
+  if (opts.expectedFilterKey && opts.expectedFilterKey !== filter.filterKey) {
+    return {
+      ok: false,
+      error: 'preview_filter_mismatch',
+      message: 'filter parameters do not match the previewed filter',
+      purged: 0,
+      audit_id: auditId,
+      archived: [],
+      has_more: false,
+      next_cursor: null,
+    };
+  }
+
+  if (filter.emptyFilter) {
+    return {
+      ok: true,
+      preview,
+      purged: 0,
+      count: 0,
+      cutoff_ts: filter.cutoffTs,
+      filter_key: filter.filterKey,
+      exclude_running: filter.excludeRunning,
+      audit_id: auditId,
+      archived: [],
+      has_more: false,
+      next_cursor: null,
+    };
+  }
+
+  const cursor = opts.cursor && typeof opts.cursor === 'object' ? opts.cursor : null;
+  const { where, params } = buildPurgeJobsWhere(filter, cursor);
+  const sql = state.ctx.storage.sql;
+
+  const run = () => {
+    // Push status/prefix/age/cursor strictly into SQL BEFORE LIMIT.
+    const fetched = sql.exec(
+      `SELECT idempotency_key, status, updated_at FROM jobs ${where} ORDER BY updated_at ASC, idempotency_key ASC LIMIT ?`,
+      ...params,
+      safeLimit + 1,
+    ).toArray();
+    const hasMore = fetched.length > safeLimit;
+    const matched = hasMore ? fetched.slice(0, safeLimit) : fetched;
+    const last = matched.length ? matched[matched.length - 1] : null;
+    const nextCursor = hasMore && last
+      ? { updated_at: Number(last.updated_at), idempotency_key: String(last.idempotency_key) }
+      : null;
+
+    if (preview) {
+      const range = matched.length
+        ? { min_updated_at: Number(matched[0].updated_at), max_updated_at: Number(last.updated_at) }
+        : null;
+      return {
+        ok: true,
+        preview: true,
+        purged: 0,
+        count: matched.length,
+        cutoff_ts: filter.cutoffTs,
+        filter_key: filter.filterKey,
+        exclude_running: filter.excludeRunning,
+        statuses: filter.statuses,
+        prefixes: filter.prefixes,
+        range,
+        sample_keys: matched.slice(0, 20).map(r => r.idempotency_key),
+        has_more: hasMore,
+        next_cursor: nextCursor,
+      };
+    }
+
+    const archived = [];
+    for (const row of matched) {
+      const del = sql.exec('DELETE FROM jobs WHERE idempotency_key=?', row.idempotency_key);
+      if (del.rowsWritten) {
+        state.trackJobStatusTransition?.(row.status, null);
+        archived.push({ idempotency_key: row.idempotency_key, status: row.status });
+      }
+      // Keep inbound_events tombstones so purge cannot enable replay.
+    }
+    state.recordHopTelemetry?.(null, 'admin_purge', {
+      agent: actor,
+      status: 'completed',
+      source: actor,
+      extra: {
+        audit_id: auditId,
+        deleted_count: archived.length,
+        filter: { statuses: filter.statuses, prefixes: filter.prefixes, older_than_cutoff: filter.cutoffTs, exclude_running: filter.excludeRunning },
+        has_more: hasMore,
+        ts: now,
+      },
+    }, now);
+    return {
+      ok: true,
+      purged: archived.length,
+      cutoff_ts: filter.cutoffTs,
+      filter_key: filter.filterKey,
+      exclude_running: filter.excludeRunning,
+      audit_id: auditId,
+      archived,
+      has_more: hasMore,
+      next_cursor: nextCursor,
+    };
+  };
+
+  return preview ? run() : state.tx(run);
+}
+
+// B35: SQL-pushed eligible outbox query with channel fairness.
+// Orphan intents (no matching job row, or no resolvable reply_target) are
+// filtered out in SQL BEFORE LIMIT and left untouched (0 attempts burned).
+export function selectEligibleOutboxBatch(sql, { cutoffMs, limit = 10 } = {}) {
+  const safeLimit = clampInt(limit, 10, 1, 50);
+  // Starts with SELECT (not WITH) so legacy sqlite test mocks checking /^(SELECT|PRAGMA)/i return rows.
+  const rows = sql.exec(
+    `SELECT id, job_key, channel, part, reply_target, status, attempts,
+            payload_json, result_json, last_error, job_status, provider, target_agent, job_reply_target
+     FROM (
+       SELECT o.id, o.job_key, o.channel, o.part, o.reply_target, o.status, o.attempts, o.created_at,
+              j.payload_json, j.result_json, j.last_error, j.status AS job_status,
+              j.provider, j.target_agent, j.reply_target AS job_reply_target,
+              ROW_NUMBER() OVER (PARTITION BY o.channel ORDER BY o.created_at ASC, o.id ASC) AS ch_rank
+       FROM delivery_outbox o
+       INNER JOIN jobs j ON j.idempotency_key = o.job_key
+       WHERE o.status IN ('pending', 'failed')
+         AND o.attempts < 3
+         AND o.updated_at <= ?
+         AND COALESCE(NULLIF(o.reply_target, ''), NULLIF(j.reply_target, '')) IS NOT NULL
+     ) eligible
+     ORDER BY ch_rank ASC, created_at ASC, id ASC
+     LIMIT ?`,
+    cutoffMs,
+    safeLimit,
+  ).toArray();
+
+  // Only inspect orphan/ineligible count when the eligible batch didn't fill limit
+  // (keeps steady-state quota burn near zero while preserving skipped telemetry).
+  let orphanSkipped = 0;
+  if (rows.length < safeLimit) {
+    orphanSkipped = sql.exec(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT 1 FROM delivery_outbox o
+         WHERE o.status IN ('pending', 'failed')
+           AND o.attempts < 3
+           AND o.updated_at <= ?
+           AND NOT EXISTS (
+             SELECT 1 FROM jobs j
+             WHERE j.idempotency_key = o.job_key
+               AND COALESCE(NULLIF(o.reply_target, ''), NULLIF(j.reply_target, '')) IS NOT NULL
+           )
+         LIMIT ?
+       )`,
+      cutoffMs,
+      safeLimit,
+    ).toArray()[0]?.c ?? 0;
+  }
+
+  return { rows, orphanSkipped: Number(orphanSkipped) || 0 };
+}
+
+// B12: Pre-flight eligibility check for explicit target + fallback=false.
+// Never returns secret values — only the missing condition / binding NAME.
+export function evaluateDispatchPreflight({ targetAgent = null, fallback = true, env = {} } = {}) {
+  if (fallback !== false) return { eligible: true, missing_condition: null, reason: null };
+  const target = typeof targetAgent === 'string' ? targetAgent.trim().toLowerCase() : '';
+  if (!target || target === 'auto') return { eligible: true, missing_condition: null, reason: null };
+
+  if (target === 'workers-ai') {
+    return env?.AI
+      ? { eligible: true, missing_condition: null, reason: null }
+      : { eligible: false, missing_condition: 'AI', reason: 'missing_binding', provider: target };
+  }
+
+  if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
+    const cfg = MESH_PROVIDER_CONFIGS[target];
+    const hasKey = Boolean(cfg.envKey && typeof env?.[cfg.envKey] === 'string' && env[cfg.envKey].trim());
+    const hasKeyless = Boolean(cfg.allowKeyless && cfg.keylessFlag && String(env?.[cfg.keylessFlag] || '') === '1');
+    if (hasKey || hasKeyless) return { eligible: true, missing_condition: null, reason: null };
+    return {
+      eligible: false,
+      missing_condition: cfg.envKey || `${target.toUpperCase()}_API_KEY`,
+      reason: 'missing_provider_key',
+      provider: target,
+    };
+  }
+
+  if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
+    if ((typeof env?.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) || env?.AI) {
+      return { eligible: true, missing_condition: null, reason: null };
+    }
+    return { eligible: false, missing_condition: 'GEMINI_API_KEY', reason: 'missing_provider_key', provider: target };
+  }
+
+  if (target === 'github-runner' || target === 'antigravity-runner' || target === 'chemeng-cloud') {
+    if (!env?.GITHUB_DISPATCH_TOKEN) return { eligible: false, missing_condition: 'GITHUB_DISPATCH_TOKEN', reason: 'missing_provider_key', provider: target };
+    if (!env?.GITHUB_REPO) return { eligible: false, missing_condition: 'GITHUB_REPO', reason: 'missing_binding', provider: target };
+    return { eligible: true, missing_condition: null, reason: null };
+  }
+
+  return { eligible: true, missing_condition: null, reason: null };
+}
+
+export function sweepExpiredPreflightJobs(state, now = Date.now()) {
+  const sql = state.ctx.storage.sql;
+  const rows = sql.exec(
+    `SELECT idempotency_key, status, target_agent, decision_json
+     FROM jobs
+     WHERE status IN ('queued', 'retry_wait')
+       AND offline_deadline_at IS NOT NULL
+       AND offline_deadline_at <= ?
+       AND (last_error_code = 'WAITING_MISSING_CONDITION' OR json_extract(decision_json, '$.fallback') = 0)
+     LIMIT 50`,
+    now,
+  ).toArray();
+  let blocked = 0;
+  for (const row of rows) {
+    const decision = safeJsonParse(row.decision_json, {});
+    const preflight = evaluateDispatchPreflight({
+      targetAgent: decision?.target_agent ?? row.target_agent,
+      fallback: decision?.fallback,
+      env: state.env ?? {},
+    });
+    if (preflight.eligible) continue;
+    const msg = `Blocked: missing ${preflight.missing_condition}`;
+    const changed = sql.exec(
+      "UPDATE jobs SET status='blocked', next_run_at=NULL, last_error=?, last_error_code='MISSING_CONDITION', updated_at=? WHERE idempotency_key=? AND status IN ('queued','retry_wait')",
+      msg, now, row.idempotency_key,
+    );
+    if (changed.rowsWritten) {
+      state.trackJobStatusTransition?.(row.status, 'blocked');
+      state.recordHopTelemetry?.(row.idempotency_key, 'preflight_blocked', {
+        agent: preflight.provider ?? row.target_agent ?? 'bridge',
+        status: 'blocked',
+        source: 'bridge-preflight',
+        extra: { missing_condition: preflight.missing_condition },
+      }, now);
+      blocked += 1;
+    }
+  }
+  return { blocked };
+}
+
+export function resumeBlockedJob(state, key, now = Date.now()) {
+  return state.tx(() => {
+    const sql = state.ctx.storage.sql;
+    const row = sql.exec(
+      'SELECT idempotency_key, status, target_agent, decision_json FROM jobs WHERE idempotency_key=?',
+      String(key),
+    ).toArray()[0];
+    if (!row) return { ok: false, resumed: false, error: 'job_not_found' };
+    if (row.status !== 'blocked') return { ok: false, resumed: false, error: 'job_not_blocked', status: row.status };
+    const decision = safeJsonParse(row.decision_json, {});
+    const preflight = evaluateDispatchPreflight({
+      targetAgent: decision?.target_agent ?? row.target_agent,
+      fallback: decision?.fallback,
+      env: state.env ?? {},
+    });
+    if (!preflight.eligible) {
+      return {
+        ok: false,
+        resumed: false,
+        status: 'blocked',
+        missing_condition: preflight.missing_condition,
+        reason: preflight.reason,
+      };
+    }
+    const upd = sql.exec(
+      "UPDATE jobs SET status='queued', next_run_at=NULL, offline_deadline_at=NULL, last_error=NULL, last_error_code=NULL, updated_at=? WHERE idempotency_key=? AND status='blocked'",
+      now, row.idempotency_key,
+    );
+    if (upd.rowsWritten) {
+      state.trackJobStatusTransition?.('blocked', 'queued');
+      state.recordHopTelemetry?.(row.idempotency_key, 'preflight_resumed', {
+        agent: row.target_agent ?? 'auto',
+        status: 'queued',
+        source: 'bridge-preflight',
+      }, now);
+    }
+    return { ok: true, resumed: upd.rowsWritten === 1, status: 'queued', idempotency_key: row.idempotency_key };
+  });
+}
+
+// B11: Windowed 1h/24h/7d health metrics per channel and traffic type.
+// Separates test traffic from real user traffic; old dead_letter does not keep
+// live health permanently degraded; empty sample is 'no_data', never success.
+function channelFromRow(row) {
+  const rt = String(row.reply_target || '').toLowerCase();
+  if (rt.startsWith('telegram:')) return 'telegram';
+  if (rt.startsWith('slack:')) return 'slack';
+  if (rt.startsWith('linear:')) return 'linear';
+  if (rt.startsWith('github:')) return 'github';
+  if (rt.startsWith('http')) return 'webhook';
+  return 'internal';
+}
+
+function isTestTrafficRow(row) {
+  if (row.is_test === 1 || row.is_test === true) return true;
+  const src = String(row.source || '').trim();
+  if (TEST_SOURCE_RE.test(src)) return true;
+  const key = String(row.idempotency_key || '');
+  return /^(?:test|smoke|canary|fixture|eval)[:_-]/i.test(key);
+}
+
+function finalizeBucket(b) {
+  const terminal = b.succeeded + b.dead_letter;
+  return {
+    succeeded: b.succeeded,
+    dead_letter: b.dead_letter,
+    blocked: b.blocked,
+    queued: b.queued,
+    running: b.running,
+    terminal,
+    sample_status: terminal === 0 ? 'no_data' : 'sampled',
+    success_ratio: terminal === 0 ? null : b.succeeded / terminal,
+  };
+}
+
+function emptyMetricBucket() {
+  return { succeeded: 0, dead_letter: 0, blocked: 0, queued: 0, running: 0 };
+}
+
+export function computeWindowedHealth(sql, {
+  now = Date.now(),
+  controlMode = 'RUNNING',
+  daemonsConnected = 0,
+  email = [],
+  totalJobs = {},
+  quotaState = 'normal',
+  maxSampleRows = 2000,
+} = {}) {
+  const weekCutoff = now - WEEK_MS;
+  const dayCutoff = now - DAY_MS;
+  const hourCutoff = now - HOUR_MS;
+
+  const recentRows = sql.exec(
+    `SELECT idempotency_key, status, reply_target, updated_at, created_at,
+            json_extract(payload_json, '$.is_test') AS is_test,
+            json_extract(payload_json, '$.source') AS source
+     FROM jobs
+     WHERE updated_at >= ?
+     ORDER BY updated_at DESC
+     LIMIT ?`,
+    weekCutoff,
+    clampInt(maxSampleRows, 2000, 100, 10_000),
+  ).toArray();
+
+  const windowDefs = [['1h', hourCutoff], ['24h', dayCutoff], ['7d', weekCutoff]];
+  const windows = {};
+  for (const [label] of windowDefs) {
+    windows[label] = {
+      user: emptyMetricBucket(),
+      test: emptyMetricBucket(),
+      by_channel: {},
+    };
+  }
+
+  for (const row of recentRows) {
+    const ts = Number(row.updated_at || 0);
+    const kind = isTestTrafficRow(row) ? 'test' : 'user';
+    const ch = channelFromRow(row);
+    const statusKey = row.status === 'succeeded' || row.status === 'dead_letter' || row.status === 'blocked' || row.status === 'running'
+      ? row.status
+      : 'queued';
+
+    for (const [label, cutoff] of windowDefs) {
+      if (ts < cutoff) continue;
+      const w = windows[label];
+      w[kind][statusKey] += 1;
+      if (!w.by_channel[ch]) w.by_channel[ch] = { user: emptyMetricBucket(), test: emptyMetricBucket() };
+      w.by_channel[ch][kind][statusKey] += 1;
+    }
+  }
+
+  const finalizedWindows = {};
+  for (const [label] of windowDefs) {
+    const w = windows[label];
+    const byChannel = {};
+    for (const [ch, buckets] of Object.entries(w.by_channel)) {
+      byChannel[ch] = { user: finalizeBucket(buckets.user), test: finalizeBucket(buckets.test) };
+    }
+    finalizedWindows[label] = {
+      user: finalizeBucket(w.user),
+      test: finalizeBucket(w.test),
+      by_channel: byChannel,
+    };
+  }
+
+  const oldestUnfinishedRow = sql.exec(
+    "SELECT MIN(COALESCE(created_at, updated_at)) AS oldest_ts FROM jobs WHERE status IN ('queued','retry_wait','running')",
+  ).toArray()[0];
+  const oldestUnfinishedAgeMs = oldestUnfinishedRow?.oldest_ts != null
+    ? Math.max(0, now - Number(oldestUnfinishedRow.oldest_ts))
+    : null;
+
+  let partialDeliveryFailures = 0;
+  try {
+    partialDeliveryFailures = Number(sql.exec(
+      "SELECT COUNT(*) AS c FROM delivery_outbox WHERE status IN ('failed','ambiguous') AND updated_at >= ?",
+      dayCutoff,
+    ).toArray()[0]?.c ?? 0);
+  } catch { /* table absent in legacy test rigs */ }
+
+  const recentUserDeadLetter = finalizedWindows['24h'].user.dead_letter;
+  const totalDeadLetter = Number(totalJobs?.dead_letter) || 0;
+  const historicalDeadLetter = Math.max(0, totalDeadLetter - recentUserDeadLetter - finalizedWindows['24h'].test.dead_letter);
+
+  const liveHealth = deriveBridgeHealth({
+    controlMode,
+    daemonsConnected,
+    jobs: totalJobs,
+    email,
+    now,
+    recentDeadLetter: recentUserDeadLetter,
+    quotaState,
+  });
+
+  return {
+    ...liveHealth,
+    windows: finalizedWindows,
+    oldest_unfinished_age_ms: oldestUnfinishedAgeMs,
+    partial_delivery_failures_24h: partialDeliveryFailures,
+    recent_dead_letter_24h: recentUserDeadLetter,
+    historical_dead_letter_count: historicalDeadLetter,
+    unresolved_incidents_alert: totalDeadLetter > 0,
+    quota_state: quotaState,
+  };
+}
