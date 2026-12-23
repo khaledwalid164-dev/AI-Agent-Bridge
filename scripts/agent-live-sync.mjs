@@ -874,17 +874,9 @@ async function verifyChatSyncAck(res, expectedId = null) {
   }
   let data = null;
   try {
-    if (typeof res.text === 'function') {
-      const text = await res.text();
-      if (!text || !text.trim()) return { ok: false, status: Number(res.status) || 200, reason: 'empty_ack_body' };
-      data = JSON.parse(text);
-    } else if (typeof res.json === 'function') {
-      data = await res.json();
-    } else {
-      return { ok: false, status: Number(res.status) || 200, reason: 'unreadable_ack_body' };
-    }
+    data = await readBoundedJsonBody(res, 16_384);
   } catch {
-    return { ok: false, status: Number(res.status) || 200, reason: 'invalid_ack_json' };
+    return { ok: false, status: Number(res?.status) || 200, reason: 'invalid_ack_json' };
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return { ok: false, status: Number(res.status) || 200, reason: 'invalid_ack_payload' };

@@ -142,7 +142,7 @@ test('LOC-04 & LOC-10: daemon allowlists pillow-clip env and guards stale lock r
     isAlive: p => p === process.pid,
   });
   const lockContent = readFileSync(lockPath, 'utf8');
-  assert.match(lockContent, new RegExp(`^${process.pid} \\d+ [0-9a-f-]{36}\\n$`));
+  assert.equal(lockContent, `${process.pid}\n`);
 
   // Same-pid re-acquire is rejected.
   await assert.rejects(

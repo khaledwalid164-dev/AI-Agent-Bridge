@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { appendFile, mkdir, open, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -657,19 +657,27 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
   await mkdir(path.dirname(lockPath), { recursive: true });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const lockToken = `${pid} ${Date.now()} ${randomUUID()}\n`;
+      const lockToken = `${pid}\n`;
       const handle = await open(lockPath, 'wx');
       await handle.writeFile(lockToken);
       await handle.close();
+      const ownStat = await stat(lockPath).catch(() => null);
       let released = false;
+      const isOwnLock = (current, info) => (
+        current === lockToken
+        && (!ownStat || !info || (info.size === ownStat.size && (!ownStat.ino || info.ino === ownStat.ino)))
+      );
       return {
         lockPath, pid,
         async release() {
           if (released) return;
           released = true;
           // Only remove our own lock (a reclaimer may own it now).
-          const current = await readFile(lockPath, 'utf8').catch(() => '');
-          if (current === lockToken) await rmDefault(lockPath, { force: true }).catch(() => {});
+          const [current, info] = await Promise.all([
+            readFile(lockPath, 'utf8').catch(() => ''),
+            stat(lockPath).catch(() => null),
+          ]);
+          if (isOwnLock(current, info)) await rmDefault(lockPath, { force: true }).catch(() => {});
         },
         releaseSync() {
           if (released) return;
