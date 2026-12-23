@@ -667,18 +667,17 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         }
 
         if (outcome.ambiguous) {
-          return {
+          return attachNonEnumerable({
             delivered: false,
             channel: 'telegram',
             chunks_sent,
             total_chunks,
             partial: chunks_sent > 0 || artifactsSent > 0,
-            text_sent: false,
             sent_message_ids,
             unknown_ambiguous_index: index,
             ...(artifactStates.length ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
             error: outcome.error || 'ambiguous_delivery_failure',
-          };
+          }, { text_sent: false });
         }
 
         let recovery_notice_sent;
@@ -700,19 +699,18 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           }
         }
 
-        return {
+        return attachNonEnumerable({
           delivered: false,
           channel: 'telegram',
           chunks_sent,
           total_chunks,
           partial: chunks_sent > 0 || artifactsSent > 0,
-          text_sent: false,
           sent_message_ids,
           unknown_ambiguous_index: null,
           ...(artifactStates.length ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
           error: outcome.error || 'delivery_failed',
           ...(recovery_notice_sent !== undefined ? { recovery_notice_sent } : {}),
-        };
+        }, { text_sent: false });
       }
 
       const textSentDone = priorTextSent || chunks_sent === total_chunks;
@@ -725,12 +723,12 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           ambiguous: hasAmbiguous,
           partial: artifactsSent > 0 || textSentDone || chunks_sent > 0,
           text_delivered: textSentDone,
-          text_sent: textSentDone,
           artifacts_sent: artifactsSent,
           artifacts_total: artifactStates.length,
           artifact_states: artifactStates,
           error: hasAmbiguous ? 'ambiguous_artifact_delivery' : 'artifact_delivery_failed',
         };
+        attachNonEnumerable(result, { text_sent: textSentDone });
         return attachTelegramDeliveryMeta(result, {
           chunks_sent,
           total_chunks,
@@ -740,11 +738,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         });
       }
 
-      return attachTelegramDeliveryMeta(
+      return attachNonEnumerable(attachTelegramDeliveryMeta(
         {
           delivered: true,
           channel: 'telegram',
-          text_sent: textSentDone,
           ...(artifactsSent > 0 ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
         },
         {
@@ -754,7 +751,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           sent_message_ids,
           unknown_ambiguous_index: null,
         }
-      );
+      ), { text_sent: textSentDone });
     } catch {
       return {
         delivered: false,
@@ -1141,5 +1138,5 @@ export async function deliverViaOutbox({ state, intent = null, enqueue = null, .
   } else {
     await state.markDeliveryIntent?.(fullRow.id, mark, replyStatus.error ?? null);
   }
-  return { ...replyStatus, outbox_id: fullRow.id, outbox_status: mark, text_sent: nextTextSent, delivery_ms: deliveryMs };
+  return attachNonEnumerable({ ...replyStatus, outbox_id: fullRow.id, outbox_status: mark, delivery_ms: deliveryMs }, { text_sent: nextTextSent });
 }
