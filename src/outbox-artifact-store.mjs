@@ -1,7 +1,7 @@
 // Durable partial-delivery outbox state + server-side completion fingerprint helpers (B02 + B14 + B01 schema).
 // Pure JS (zero Node-only imports) so it runs synchronously inside DO transactionSync in both workerd and Node.
 
-import { normalizeArtifacts } from './telegram-artifacts.mjs';
+import { MAX_ARTIFACTS, normalizeArtifacts } from './telegram-artifacts.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_PERSISTED_ARTIFACT_BYTES = 512 * 1024;
@@ -119,21 +119,55 @@ export function computeServerOutputFingerprint({
 
 export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], priorEntries = [] } = {}) {
   if (!Array.isArray(rawArtifacts) || rawArtifacts.length === 0) return Array.isArray(priorEntries) ? priorEntries : [];
-  const normalized = normalizeArtifacts(rawArtifacts);
   const priorList = Array.isArray(priorEntries) ? priorEntries : [];
-  return normalized.map((art, i) => {
-    const part = i + 1;
+  const hasPlaceholders = rawArtifacts.some(item =>
+    item && typeof item === 'object' && (item.missing_payload === true || (item.persisted === false && typeof item.base64 !== 'string')),
+  );
+  const items = hasPlaceholders
+    ? rawArtifacts.slice(0, MAX_ARTIFACTS).map((raw, i) => ({ raw, art: typeof raw?.base64 === 'string' ? normalizeArtifacts([raw], { maxFiles: 1 })[0] ?? null : null, i }))
+    : normalizeArtifacts(rawArtifacts).map((art, i) => ({ raw: rawArtifacts[i], art, i }));
+
+  return items.map(({ raw, art, i }) => {
+    const part = Number.isInteger(raw?.part) && raw.part > 0 ? raw.part : i + 1;
+    const partIndex = Number.isInteger(raw?.part_index) && raw.part_index >= 0 ? raw.part_index : part - 1;
+    if (!art) {
+      const prior = priorList.find(p =>
+        p && typeof p === 'object' && (
+          (raw?.sha256 && p.sha256 && p.sha256 === raw.sha256 && (!raw.filename || p.filename === raw.filename)) ||
+          (p.part === part && (!raw?.filename || p.filename === raw.filename)) ||
+          (p.part_index === partIndex && (!raw?.filename || p.filename === raw.filename))
+        )
+      ) || null;
+      return {
+        part,
+        part_index: partIndex,
+        filename: raw?.filename ?? prior?.filename ?? `artifact-${part}.bin`,
+        mimeType: raw?.mimeType ?? prior?.mimeType ?? 'application/octet-stream',
+        kind: raw?.kind ?? prior?.kind ?? 'document',
+        required: raw?.required !== undefined ? raw.required !== false : (prior?.required !== false),
+        sha256: raw?.sha256 ?? prior?.sha256 ?? null,
+        byteLength: raw?.byteLength ?? prior?.byteLength ?? null,
+        fingerprint: raw?.fingerprint ?? prior?.fingerprint ?? null,
+        persisted: false,
+        status: prior?.status ?? raw?.status ?? 'too_large',
+        message_id: prior?.message_id ?? raw?.message_id ?? null,
+        error: prior?.error ?? raw?.error ?? 'artifact_too_large_for_replay',
+      };
+    }
+
     const sha256 = sha256HexSync(art.bytes);
     const prior = priorList.find(p =>
       p && typeof p === 'object' && (
         (p.sha256 && p.sha256 === sha256 && p.filename === art.filename) ||
-        (p.part === part && p.filename === art.filename && p.byteLength === art.bytes.byteLength)
+        (p.part === part && p.filename === art.filename && p.byteLength === art.bytes.byteLength) ||
+        (p.part_index === partIndex && p.filename === art.filename)
       )
     ) || null;
 
     let contentRedacted = prior?.content_redacted ?? null;
     let base64 = prior?.base64 ?? null;
-    if (base64 == null && art.bytes.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES) {
+    const withinCap = art.bytes.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
+    if (base64 == null && withinCap) {
       if (isTextArtifact(art.filename, art.mimeType) && secrets.length > 0) {
         const decoded = new TextDecoder().decode(art.bytes);
         const redacted = redactSensitiveText(decoded, secrets, MAX_PERSISTED_ARTIFACT_BYTES);
@@ -143,10 +177,11 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
         base64 = bytesToBase64(art.bytes);
       }
     }
+    const persisted = base64 !== null;
 
     return {
       part,
-      part_index: i,
+      part_index: partIndex,
       filename: art.filename,
       mimeType: art.mimeType,
       kind: art.kind,
@@ -154,9 +189,11 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
       sha256,
       byteLength: art.bytes.byteLength,
       fingerprint: prior?.fingerprint ?? sha256.slice(0, 16),
+      persisted,
       status: prior?.status ?? 'pending',
       message_id: prior?.message_id ?? null,
       error: prior?.error ?? null,
+      ...(persisted ? {} : { persisted_reason: 'exceeds_inline_cap' }),
       ...(contentRedacted !== null ? { content_redacted: contentRedacted } : {}),
       ...(base64 !== null ? { base64 } : {}),
     };
@@ -169,13 +206,15 @@ export function mergeArtifactStates(persistedEntries, returnedStates = []) {
   if (!base.length) return updates.map(s => ({ ...s }));
   if (!updates.length) return base.map(e => ({ ...e }));
 
-  return base.map((entry, idx) => {
-    const match = updates.find(u =>
-      u && typeof u === 'object' && (
-        (u.part != null && u.part === entry.part) ||
-        (u.filename && u.filename === entry.filename && u.fingerprint && u.fingerprint === entry.fingerprint)
-      )
-    ) || updates[idx] || null;
+  return base.map((entry) => {
+    const match = updates.find(u => {
+      if (!u || typeof u !== 'object') return false;
+      if (entry.filename && u.filename && u.filename !== entry.filename) return false;
+      if (entry.fingerprint && u.fingerprint && u.fingerprint === entry.fingerprint) return true;
+      if (entry.part != null && u.part != null && u.part === entry.part) return true;
+      if (entry.part_index != null && u.part_index != null && u.part_index === entry.part_index) return true;
+      return false;
+    }) || null;
     if (!match) return { ...entry };
     const nextStatus = entry.status === 'sent'
       ? 'sent'
@@ -184,7 +223,9 @@ export function mergeArtifactStates(persistedEntries, returnedStates = []) {
         : (match.status || entry.status || 'pending');
     return {
       ...entry,
-      fingerprint: match.fingerprint ?? entry.fingerprint ?? null,
+      part_index: entry.part_index ?? match.part_index ?? (entry.part != null ? entry.part - 1 : null),
+      fingerprint: entry.fingerprint ?? match.fingerprint ?? null,
+      persisted: entry.persisted !== undefined ? entry.persisted : (match.persisted !== undefined ? match.persisted : undefined),
       required: match.required !== undefined ? match.required !== false : entry.required !== false,
       status: nextStatus,
       message_id: match.message_id ?? entry.message_id ?? null,
@@ -212,15 +253,43 @@ export function parsePersistedOutboxState(row) {
     } catch { textMessageIds = []; }
   }
   const artifacts = parsed
-    .filter(a => a && typeof a === 'object' && (typeof a.base64 === 'string' || typeof a.content_redacted === 'string'))
-    .map(a => ({
-      filename: a.filename,
-      mimeType: a.mimeType || 'application/octet-stream',
-      required: a.required !== false,
-      base64: typeof a.base64 === 'string'
-        ? a.base64
-        : bytesToBase64(new TextEncoder().encode(String(a.content_redacted ?? ''))),
-    }));
+    .filter(a => a && typeof a === 'object')
+    .map((a, idx) => {
+      const hasContent = typeof a.base64 === 'string' || typeof a.content_redacted === 'string';
+      const part = Number.isInteger(a.part) && a.part > 0 ? a.part : idx + 1;
+      const part_index = Number.isInteger(a.part_index) && a.part_index >= 0 ? a.part_index : part - 1;
+      if (!hasContent) {
+        return {
+          part,
+          part_index,
+          filename: a.filename,
+          mimeType: a.mimeType || 'application/octet-stream',
+          kind: a.kind || 'document',
+          required: a.required !== false,
+          sha256: a.sha256 ?? null,
+          byteLength: a.byteLength ?? null,
+          fingerprint: a.fingerprint ?? null,
+          status: a.status ?? 'pending',
+          error: a.error ?? null,
+          persisted: false,
+          missing_payload: true,
+        };
+      }
+      return {
+        part,
+        part_index,
+        filename: a.filename,
+        mimeType: a.mimeType || 'application/octet-stream',
+        required: a.required !== false,
+        sha256: a.sha256 ?? null,
+        byteLength: a.byteLength ?? null,
+        fingerprint: a.fingerprint ?? null,
+        persisted: a.persisted !== false,
+        base64: typeof a.base64 === 'string'
+          ? a.base64
+          : bytesToBase64(new TextEncoder().encode(String(a.content_redacted ?? ''))),
+      };
+    });
   return {
     artifacts,
     artifactStates: parsed,

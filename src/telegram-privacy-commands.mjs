@@ -218,22 +218,55 @@ export async function handleTelegramPrivacyCommand(text, {
     const enable = parsed.action === 'on';
     let persisted = false;
     let storedProfile = null;
+    let writeError = null;
+    const isWriteOk = (res) => !(res === false || res?.ok === false || res?.persisted === false);
     if (typeof doState?.setMemoryOptIn === 'function' && userId && chatId) {
-      storedProfile = await Promise.resolve()
-        .then(() => doState.setMemoryOptIn(userId, chatId, enable, { retentionDays }))
-        .then(res => { persisted = true; return res; })
-        .catch(() => null);
+      try {
+        storedProfile = await Promise.resolve(doState.setMemoryOptIn(userId, chatId, enable, { retentionDays }));
+        persisted = isWriteOk(storedProfile);
+        if (!persisted && storedProfile?.error) writeError = String(storedProfile.error).slice(0, 200);
+      } catch (err) {
+        persisted = false;
+        writeError = String(err?.message ?? err).slice(0, 200);
+      }
     } else if (hasSqlStorage(doState) && userId && chatId) {
-      storedProfile = setClientMemoryOptIn(doState, userId, chatId, enable, { retentionDays });
-      persisted = storedProfile?.persisted !== false;
+      try {
+        storedProfile = setClientMemoryOptIn(doState, userId, chatId, enable, { retentionDays });
+        persisted = isWriteOk(storedProfile);
+        if (!persisted && storedProfile?.error) writeError = String(storedProfile.error).slice(0, 200);
+      } catch (err) {
+        persisted = false;
+        writeError = String(err?.message ?? err).slice(0, 200);
+      }
     } else if (typeof doState?.upsertClientProfile === 'function' && userId && chatId) {
-      await Promise.resolve().then(() => doState.upsertClientProfile({
-        user_id: userId,
-        chat_id: chatId,
-        memory_opt_in: enable,
-        retention_days: retentionDays,
-        ...(enable ? {} : { preferred_name: null, preferred_model: null, digest_enabled: false }),
-      })).then(res => { persisted = true; storedProfile = res ?? null; }).catch(() => { persisted = false; });
+      try {
+        storedProfile = await Promise.resolve(doState.upsertClientProfile({
+          user_id: userId,
+          chat_id: chatId,
+          memory_opt_in: enable,
+          retention_days: retentionDays,
+          ...(enable ? {} : { preferred_name: null, preferred_model: null, digest_enabled: false }),
+        }));
+        persisted = isWriteOk(storedProfile);
+        if (!persisted && storedProfile?.error) writeError = String(storedProfile.error).slice(0, 200);
+      } catch (err) {
+        persisted = false;
+        writeError = String(err?.message ?? err).slice(0, 200);
+      }
+    }
+    if (!persisted) {
+      return {
+        handled: true,
+        ok: false,
+        command: 'memory',
+        action: parsed.action,
+        persisted: false,
+        ...(writeError ? { error: writeError } : {}),
+        privacyState: resolveTelegramPrivacyState(currentProfile),
+        text: arabic
+          ? `تعذّر تحديث إعداد الذاكرة حالياً (${enable ? 'التفعيل' : 'الإيقاف'}). لم يتم تغيير حالتك المحفوظة. حاول مرة أخرى لاحقاً.`
+          : `Could not update memory setting right now (${enable ? 'enable' : 'disable'}). Your saved privacy state was not changed. Please try again later.`,
+      };
     }
     const nextProfile = {
       ...(currentProfile ?? {}),
@@ -246,9 +279,10 @@ export async function handleTelegramPrivacyCommand(text, {
     };
     return {
       handled: true,
+      ok: true,
       command: 'memory',
       action: parsed.action,
-      persisted,
+      persisted: true,
       privacyState: resolveTelegramPrivacyState(nextProfile),
       text: buildTelegramPrivacyReply({
         action: enable ? 'enable' : 'disable',
@@ -304,34 +338,113 @@ export async function handleTelegramPrivacyCommand(text, {
   if (parsed.command === 'mydata' && parsed.action === 'delete') {
     let deleted = false;
     let persisted = false;
+    let ok = false;
+    let partial = false;
+    let remaining = 0;
     let counts = null;
+    let failedTables = [];
+    let deleteError = null;
+    const applyDeleteResult = (res) => {
+      if (res === null || res === undefined || res === false) {
+        ok = false;
+        persisted = false;
+        deleted = false;
+        deleteError = deleteError ?? 'delete_unavailable';
+        return;
+      }
+      if (typeof res === 'object') {
+        counts = res.counts ?? null;
+        remaining = Number(res.remaining ?? 0) || 0;
+        failedTables = Array.isArray(res.failed_tables) ? res.failed_tables : [];
+        partial = Boolean(res.partial);
+        if (res.error) deleteError = String(res.error).slice(0, 200);
+        const failed = res.ok === false || partial || remaining > 0 || failedTables.length > 0;
+        ok = !failed;
+        persisted = ok;
+        deleted = ok && Boolean(res.deleted ?? res.ok ?? false);
+        return;
+      }
+      ok = true;
+      persisted = true;
+      deleted = Boolean(res);
+    };
+
     if (typeof doState?.deleteClientData === 'function' && userId && chatId) {
-      const res = await Promise.resolve().then(() => doState.deleteClientData(userId, chatId)).catch(() => null);
-      deleted = Boolean(res?.deleted ?? res?.ok ?? res);
-      counts = res?.counts ?? null;
-      persisted = true;
+      try {
+        const res = await Promise.resolve(doState.deleteClientData(userId, chatId));
+        applyDeleteResult(res);
+      } catch (err) {
+        ok = false;
+        persisted = false;
+        deleted = false;
+        deleteError = String(err?.message ?? err).slice(0, 200);
+      }
     } else if (hasSqlStorage(doState) && userId && chatId) {
-      const res = deleteClientPrivacyData(doState, userId, chatId);
-      deleted = Boolean(res?.deleted);
-      counts = res?.counts ?? null;
-      persisted = true;
+      try {
+        const res = deleteClientPrivacyData(doState, userId, chatId);
+        applyDeleteResult(res);
+      } catch (err) {
+        ok = false;
+        persisted = false;
+        deleted = false;
+        deleteError = String(err?.message ?? err).slice(0, 200);
+      }
     } else if (typeof doState?.upsertClientProfile === 'function' && userId && chatId) {
-      await Promise.resolve().then(() => doState.upsertClientProfile({
-        user_id: userId,
-        chat_id: chatId,
-        memory_opt_in: false,
-        preferred_name: null,
-        preferred_model: null,
-        digest_enabled: false,
-      })).then(() => {
-        persisted = true;
-        deleted = Boolean(currentProfile);
-      }).catch(() => { persisted = false; });
+      try {
+        const res = await Promise.resolve(doState.upsertClientProfile({
+          user_id: userId,
+          chat_id: chatId,
+          memory_opt_in: false,
+          preferred_name: null,
+          preferred_model: null,
+          digest_enabled: false,
+        }));
+        if (res === false || res?.ok === false || res?.persisted === false) {
+          ok = false;
+          persisted = false;
+          deleted = false;
+        } else {
+          ok = true;
+          persisted = true;
+          deleted = Boolean(currentProfile);
+        }
+      } catch (err) {
+        ok = false;
+        persisted = false;
+        deleted = false;
+        deleteError = String(err?.message ?? err).slice(0, 200);
+      }
     } else {
       deleted = Boolean(currentProfile && shouldAutoSaveIdentity(currentProfile));
     }
+    if (!ok && (typeof doState?.deleteClientData === 'function' || hasSqlStorage(doState) || typeof doState?.upsertClientProfile === 'function')) {
+      const detail = failedTables.length ? ` (${failedTables.join(', ')})` : '';
+      const text = partial || remaining > 0
+        ? (arabic
+          ? `تعذّر إكمال حذف جميع بياناتك (حذف جزئي — لا تزال بعض السجلات محفوظة${detail}). يرجى إعادة المحاولة عبر /mydata delete لاحقاً.`
+          : `Could not completely delete your stored data (partial deletion — ${remaining || 'some'} record(s) remain${detail}). Please try /mydata delete again later.`)
+        : (arabic
+          ? `تعذّر حذف بياناتك المحفوظة حالياً بسبب خطأ في التخزين${detail}. قد تبقى بياناتك محفوظة — يرجى المحاولة عبر /mydata delete لاحقاً.`
+          : `Could not delete your stored data right now due to a storage failure${detail}. Your data may still be stored — please try /mydata delete again later.`);
+      return {
+        handled: true,
+        ok: false,
+        command: 'mydata',
+        action: 'delete',
+        persisted: false,
+        deleted: false,
+        partial: Boolean(partial || remaining > 0),
+        remaining,
+        ...(failedTables.length ? { failed_tables: failedTables } : {}),
+        ...(deleteError ? { error: deleteError } : {}),
+        ...(counts ? { counts } : {}),
+        privacyState: resolveTelegramPrivacyState(currentProfile),
+        text,
+      };
+    }
     return {
       handled: true,
+      ok: true,
       command: 'mydata',
       action: 'delete',
       persisted,
