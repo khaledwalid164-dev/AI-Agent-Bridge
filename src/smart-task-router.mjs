@@ -13,6 +13,7 @@
 
 import { MESH_PROVIDER_CONFIGS, isMeshProviderCostAllowed } from './llm-mesh.mjs';
 import { orderProvidersWithHalfOpen } from './resilience.mjs';
+import { classifyTask, evaluateTaskPolicy } from './task-taxonomy.mjs';
 
 export const SMART_TASK_DOMAINS = Object.freeze([
   'fast-chat',
@@ -376,6 +377,21 @@ export function planSmartTaskRoute({
   const lang = String(userContext?.preferred_lang || userContext?.language || '').toLowerCase();
   const arabic = lang.startsWith('ar') || /[\u0600-\u06FF]/u.test(String(text ?? ''));
   const classified = classifySmartTaskDomain({ text, mediaType, hasUrls, requestedCommand });
+  const taxonomy = classifyTask({ text, mediaType, hasUrls, requestedCommand, smartDomain: classified.domain });
+  const policyEval = evaluateTaskPolicy(taxonomy.taskClass, {
+    target: userContext?.requested_target ?? userContext?.target ?? null,
+    model: userContext?.preferred_model ?? null,
+    reasoning: userContext?.reasoning_effort ?? null,
+    isOwner: userContext?.is_owner ?? true,
+    isGuest: Boolean(userContext?.is_guest),
+    optedIn: userContext?.memory_opt_in,
+    explicitCommand: Boolean(requestedCommand),
+    selfServicePrivacy: Boolean(userContext?.self_service_privacy),
+    freefallObserveEnabled: env?.BRIDGE_ALLOW_FREEFALL_OBSERVE === '1',
+    laptopOnline: isLaptopUp,
+    daemonsConnected,
+    humanApproved: userContext?.human_approved === true,
+  });
   const entry = SMART_TASK_ROUTING_TABLE[classified.domain] ?? SMART_TASK_ROUTING_TABLE['fast-chat'];
 
   const configured = entry.cloudChain.filter(route => isCloudRouteConfigured(route.provider, env));
@@ -409,7 +425,8 @@ export function planSmartTaskRoute({
     hex: 'temp_mic_locked',
   });
 
-  const selected = healthyChain[0] ?? null;
+  const selected = policyEval.allowed ? (healthyChain[0] ?? null) : null;
+  const effectiveChain = policyEval.allowed ? healthyChain : [];
   const missingLaptopTools = isLaptopUp ? [] : [...entry.laptopOnlyTools];
   const fallbackNotice = buildFallbackNotice({
     domain: classified.domain,
@@ -430,18 +447,28 @@ export function planSmartTaskRoute({
     : null;
 
   return {
-    ok: selected !== null,
+    ok: policyEval.allowed && selected !== null,
     domain: classified.domain,
     confidence: classified.confidence,
     matched_signals: classified.matchedSignals,
+    task_taxonomy: Object.freeze({
+      task_class: taxonomy.taskClass,
+      tier: policyEval.tier,
+      sensitivity: taxonomy.sensitivity,
+      required_verifier: policyEval.requiredVerifier,
+      policy_allowed: policyEval.allowed,
+      policy_reason: policyEval.reason,
+      fallback_allowed: policyEval.fallbackAllowed,
+      escalation: policyEval.escalation,
+    }),
     laptop_online: isLaptopUp,
     language: arabic ? 'ar' : 'en',
     user_interests: Array.isArray(userContext?.interests) ? userContext.interests.slice(0, 8) : [],
     muted_topics: Array.isArray(userContext?.muted_topics) ? userContext.muted_topics.slice(0, 8) : [],
     selected,
-    cloud_chain: healthyChain,
-    fallback_chain: healthyChain.slice(1),
-    local_boost_available: eligibleLocalBoosts,
+    cloud_chain: effectiveChain,
+    fallback_chain: effectiveChain.slice(1),
+    local_boost_available: policyEval.allowed ? eligibleLocalBoosts : [],
     missing_laptop_tools: missingLaptopTools,
     cloud_fallback_strategy: entry.cloudFallbackStrategy,
     fallback_notice: fallbackNotice,
@@ -450,6 +477,8 @@ export function planSmartTaskRoute({
     attribution_badge: formatAttributionBadge(attribution, { arabic }),
     hard_problem_reasoning: hardReasoning,
     honest_agent_gates: honestAgentGates,
-    reason: selected ? 'routed_cloud_first' : 'no_healthy_zero_cost_cloud_provider',
+    reason: !policyEval.allowed
+      ? policyEval.reason
+      : (selected ? 'routed_cloud_first' : 'no_healthy_zero_cost_cloud_provider'),
   };
 }

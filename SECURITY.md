@@ -1,14 +1,39 @@
 # Security Policy
 
+## Supported Versions
+
+| Version / Branch | Support Status | Notes |
+|---|---|---|
+| `main` (`>= c5a17926`, Wave 6/7) | Supported | Active security patches and hardening |
+| Self-hosted forks from latest `main` | Supported (best effort) | Must use neutral [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) |
+| Legacy pre-Wave-3 commits (`< 78dd8c1f`) | End of life | Upgrade to latest `main` for B01–B38 and B25 privacy fixes |
+
 ## Reporting a Vulnerability
-Please do **not** open public issues containing exploit details, secrets, webhook signing keys, personal data, or raw stack traces. Use GitHub's private vulnerability reporting for this repository when available; otherwise contact the repository owner (`@khaledwalid164-dev`) privately. Include the affected commit or version, impact, and reproducible steps, but redact credentials and customer data. The maintainer will acknowledge reports and coordinate a fix and disclosure timeline with the reporter.
 
-Never commit credentials, tokens, OAuth files, `.env` files, or local runtime state. If a credential is exposed, revoke or rotate it immediately; removing it from the current tree does not remove it from Git history.
+Please do **not** open public issues containing exploit details, secrets, webhook signing keys, personal data, or raw stack traces.
 
-## Security Controls Enforced
-- **Fail-Closed Ingress:** All webhook endpoints validate cryptographic HMAC signatures (`verifyBridgeHmac`, `verifySlackSignature`, `verifyNotionSignature`, Linear SHA-256 hex) and 32 KiB body caps before Durable Object storage.
-- **SSRF Protection:** `assertPublicUrl()` + manual redirects reject private, loopback, link-local, metadata, and IPv4-mapped IPv6 targets.
-- **Monotonic Lease Fencing:** `claimNextJob()` issues a monotonically increasing `lease_token` verified on `/jobs/complete` to prevent stale daemon attempts from overwriting reclaimed jobs.
-- **B4 residual risk (open):** live prompt-injection probing (B4) has not been performed and is not performed without the owner's explicit order; injection defense is verified from code/unit tests only. B4 awaits the owner's accepted-risk decision (score ceiling 99 until recorded).
-- **Notion delivery paused:** Notion webhook delivery has been paused since 2026-12-12 11:11 EET (quota outage); Resume only after the 2026-12-13 02:00 EET quota reset + endpoint verification. HMAC validation above applies when delivery resumes.
-- **Secret Hygiene:** `redactSensitiveText()` strips tokens/keys from SQLite error records, Slack completion posts, and rotating logs on `E:\AI-Workspace\logs`.
+1. Use **GitHub Private Vulnerability Reporting** (`Security` tab -> `Report a vulnerability`) when available.
+2. Otherwise contact the repository maintainer (`@khaledwalid164-dev`) privately through GitHub.
+3. Include the affected commit SHA, component, impact assessment, and redacted reproduction steps.
+
+The maintainer will acknowledge reports, coordinate triage, and agree on a remediation and disclosure timeline with the reporter.
+
+Never commit credentials, tokens, OAuth files, `.env` files, DPAPI vaults, or local runtime state. If a credential is exposed, **revoke or rotate it immediately**; deleting it from HEAD does not purge it from Git history.
+
+## Security Architecture & Enforced Invariants
+
+For the full machine-readable rules and diagrams, see [docs/SYSTEM-FLOWSHEET-AND-RULES.md](docs/SYSTEM-FLOWSHEET-AND-RULES.md) and [`src/task-taxonomy.mjs`](src/task-taxonomy.mjs).
+
+- **Scoped Per-Purpose Tokens (`SCOPED_TOKENS_STRICT=1`):** 8 distinct per-purpose tokens (`BRIDGE_DAEMON_TOKEN`, `BRIDGE_JOB_CALLBACK_TOKEN`, `BRIDGE_INTERNAL_DO_TOKEN`, `BRIDGE_INTERNAL_MCP_TOKEN`, `CLOUD_CALLBACK_SECRET`, `BRIDGE_MESH_RELAY_TOKEN`, `OPENCLAW_API_TOKEN`, `BRIDGE_MASTER_TOKEN`). Legacy shared-secret fallbacks are disabled under strict mode.
+- **Fail-Closed Ingress & HMAC:** All webhook endpoints verify constant-time cryptographic HMAC signatures (`verifyBridgeHmac`, `verifySlackSignature`, `verifyNotionSignature`, Linear SHA-256 hex) **before** `JSON.parse()`, enforcing `32 KiB` ingress and `256 KiB` callback body caps prior to Durable Object storage.
+- **SSRF & Prompt-Injection Isolation:** `assertPublicUrl()` permits `https:` port `443` only, uses `redirect: 'manual'`, blocks private/loopback/link-local/metadata and IPv4-mapped IPv6 addresses, strips cookies/auth headers, and wraps fetched web text in `<untrusted_web_content>` tags.
+- **Monotonic Lease Fencing & B14 Conflict Rejection:** `claimNextJob()` issues monotonic `lease_token` and `lease_generation` values; stale completions and conflicting duplicate `output_fingerprint` submissions are rejected with `409`.
+- **Guest-First Privacy (B25):** Non-owner chats default to ephemeral mode with zero auto-save. Persistent memory and reminders require explicit opt-in (`/memory on`, `/remind`), and `/mydata delete` wipes all 10 user-scoped tables including `telegram_reminders`.
+- **Per-Job Sandbox & Secret Hygiene:** Local daemon jobs execute in isolated per-job directories excluding `.env`, `.key`, `.pem`, and `.dpapi` artifacts. `redactSensitiveText()` strips tokens/keys from SQLite error records, outbound notifications, and logs.
+- **Enforceable Policy Blocks:** `src/task-taxonomy.mjs` hard-blocks `muse` (`paused_by_owner`) and `hex` (`temp_mic_locked`) and caps Codex at `<= gpt-6-luna` `medium` (prefer `low`).
+
+## Known Open Security / Operational Items
+
+- **B4 residual risk (open):** Live prompt-injection probing (B4) has not been executed and is not performed without explicit owner authorization; injection defenses are currently verified by code review and automated unit tests only.
+- **Notion inbound webhook (HOLD):** Paused since `2026-12-12 11:11 EET` pending endpoint verification and explicit resume.
+- **Single-tenant Durable Object:** Deploy separate Workers for lab/testing vs. personal/production workloads (see [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)).

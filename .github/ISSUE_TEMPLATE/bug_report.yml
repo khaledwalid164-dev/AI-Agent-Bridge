@@ -1,18 +1,44 @@
 name: Bug Report
-description: Report a bug in AI-Agent-Bridge Worker, daemon, router, or plugins.
+description: Report a bug in the AI-Agent-Bridge Worker, router, taxonomy, daemon, or Telegram layer.
 title: "[Bug]: "
+labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please **never paste secrets, API keys, OAuth PINs, tokens, or private emails**.
+        For security vulnerabilities, use GitHub Private Vulnerability Reporting instead (see `SECURITY.md`).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Cloudflare Worker / Durable Object
+        - Ingress / Webhooks / OAuth MCP
+        - Task Taxonomy / Smart Router
+        - Telegram Bot / Multilingual / Life APIs
+        - Local Daemon / CLI Harnesses
+        - Docs / Scripts / CI
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit SHA or Version
+      placeholder: "e.g. c5a17926"
+    validations:
+      required: false
   - type: textarea
     id: description
     attributes:
-      label: Description
-      description: Clear description of the bug and affected component.
+      label: Description & Reproduction Steps
+      description: Clear description of expected vs. actual behavior and steps to reproduce.
     validations:
       required: true
   - type: textarea
     id: evidence
     attributes:
       label: Observed Output / Logs (Redacted)
-      description: Paste redacted command output (`node --test`, `bridge-doctor.mjs --json`). Never paste secrets.
+      description: Paste redacted command output (`npm test`, `node examples/demo.mjs`, `npm run doctor`).
     validations:
       required: true

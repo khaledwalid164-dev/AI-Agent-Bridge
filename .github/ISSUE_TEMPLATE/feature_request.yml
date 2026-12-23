@@ -1,11 +1,26 @@
 name: Feature Request
-description: Propose a $0-budget capability or OSS drop-in integration.
+description: Propose a $0-budget capability, task class, skill, or MIT/Apache-2.0 integration.
 title: "[Feature]: "
+labels: ["enhancement"]
 body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Core Durable Object / Outbox
+        - Task Taxonomy / Smart Router
+        - Telegram / Multilingual / Public APIs
+        - Security / Privacy (B25) / Verifiers
+        - Portable Agent Skill (`skills/`)
+        - Docs / OSS Developer Experience
+    validations:
+      required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Proposal
+      label: Proposal & Use Case
+      description: Describe the problem, proposed design, and how it fits the system flowsheet (`docs/SYSTEM-FLOWSHEET-AND-RULES.md`).
     validations:
       required: true
   - type: checkboxes
@@ -13,7 +28,11 @@ body:
     attributes:
       label: Guardrails
       options:
-        - label: Strictly $0 recurring cost (no paid APIs or CF Paid plans)
+        - label: Strictly $0 recurring cost (no paid APIs or Cloudflare Paid plans)
           required: true
-        - label: Zero new files or caches written to C:\ on Windows
+        - label: Compatible license (MIT / Apache-2.0 / BSD / ISC only; zero GPL/AGPL bundling)
           required: true
+        - label: Zero new project runtime files or caches written to `C:\` on Windows
+          required: true
+        - label: Preserves B25 guest-first privacy (no unconsented auto-save)
+          required: false
