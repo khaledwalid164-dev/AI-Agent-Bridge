@@ -225,13 +225,18 @@ export function orderProvidersWithHalfOpen(candidates, healthMap = {}, now = Dat
 
 // Pure derivation from status() inputs — zero extra SQL, so polling
 // the degraded state cannot burn the quota it reports on.
-export function deriveBridgeHealth({ controlMode = null, daemonsConnected = 0, jobs = {}, email = [], now = Date.now() } = {}) {
+export function deriveBridgeHealth({ controlMode = null, daemonsConnected = 0, jobs = {}, email = [], now = Date.now(), recentDeadLetter = null, quotaState = null } = {}) {
   const reasons = [];
   if (controlMode === 'PAUSED') reasons.push('control_paused');
   if (controlMode === 'STOPPED') reasons.push('control_stopped');
   const waiting = (Number(jobs?.queued) || 0) + (Number(jobs?.retry_wait) || 0);
   if (waiting > 0 && !(Number(daemonsConnected) > 0)) reasons.push('queued_work_without_daemon');
-  if ((Number(jobs?.dead_letter) || 0) > 0) reasons.push('dead_letter_present');
+  const effectiveDeadLetter = recentDeadLetter !== null && recentDeadLetter !== undefined
+    ? Number(recentDeadLetter) || 0
+    : Number(jobs?.dead_letter) || 0;
+  if (effectiveDeadLetter > 0) reasons.push('dead_letter_present');
+  if (quotaState === 'exhausted') reasons.push('quota_exhausted');
+  else if (quotaState === 'pressure') reasons.push('quota_pressure');
   const providers = Array.isArray(email) ? email : [];
   if (providers.length > 0) {
     const unavailable = providers.filter(p =>

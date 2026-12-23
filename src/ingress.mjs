@@ -1951,14 +1951,12 @@ export async function handleIngress(request, env, ctx = null) {
     if (!hasFilter) {
       return Response.json({ error: 'purge-jobs requires an explicit filter or confirm_all=true' }, { status: 400 });
     }
-    return Response.json(await state().purgeJobs({
-      statuses,
-      prefixes,
-      olderThan: d.older_than ?? d.before ?? null,
-      olderThanMs,
-      confirmAll: d.confirm_all === true,
-      actor: 'admin-api',
-    }));
+    const purgeOut = await state().purgeJobs({
+      statuses, prefixes, olderThan: d.older_than ?? d.before ?? null, olderThanMs,
+      confirmAll: d.confirm_all === true, includeRunning: d.include_running === true, preview: d.preview === true,
+      limit: d.limit, cursor: d.cursor ?? null, expectedCutoffTs: d.expected_cutoff_ts ?? null, expectedFilterKey: d.expected_filter_key ?? null, actor: 'admin-api',
+    });
+    return Response.json(purgeOut, { status: purgeOut?.ok === false ? 400 : 200 });
   }
   if (request.method === 'POST' && path === '/admin/notion-verification') {
     if (!masterAuthorized()) return new Response('Unauthorized', { status: 401 }); // N134 operator surface
