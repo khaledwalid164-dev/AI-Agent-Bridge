@@ -27,7 +27,7 @@ function balanceTelegramChunk(chunk, maxChars) {
     if (lt > gt) cut = lt;
     const amp = s.lastIndexOf('&', cut); const semi = s.lastIndexOf(';', cut);
     if (amp > semi && cut - amp < 10) cut = amp;
-    if (cut > 1 && /[\uD800-\uDBFF]/.test(s[cut - 1])) cut -= 1;
+    if (cut > 0 && /[\uD800-\uDBFF]/.test(s[cut - 1])) cut -= 1;
     s = `${s.slice(0, Math.max(cut, 0))}…`;
     // Truncation may have removed a closer balanced above; re-balance
     // the shortened body once (closers then fit by construction).
@@ -65,7 +65,7 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
       if (lt > gt) cut = lt;
       const amp = line.lastIndexOf('&', cut); const semi = line.lastIndexOf(';', cut);
       if (amp > semi && cut - amp < 10) cut = amp;
-      if (cut > 1 && /[\uD800-\uDBFF]/.test(line[cut - 1])) cut -= 1;
+      if (cut > 0 && /[\uD800-\uDBFF]/.test(line[cut - 1])) cut -= 1;
       if (cut <= 0) {
         // Expand-0144: the line starts with a tag longer than a whole
         // chunk (e.g. a huge link href). Cutting at 0 looped forever;
@@ -74,6 +74,8 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
         const tagEnd = line.indexOf('>');
         if (line.startsWith('<') && tagEnd >= 0) { line = line.slice(tagEnd + 1); continue; }
         cut = maxChars - 16;
+        if (cut > 0 && /[\uD800-\uDBFF]/.test(line[cut - 1])) cut -= 1;
+        if (cut <= 0) cut = /[\uD800-\uDBFF]/.test(line[0]) && line.length >= 2 ? 2 : 1;
       }
       const part = line.slice(0, cut);
       if (cur && cur.length + part.length + 1 > maxChars) push();
@@ -121,7 +123,7 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
     if (lt > gt) cut = lt;
     const amp = bounded[i].lastIndexOf('&', cut); const semi = bounded[i].lastIndexOf(';', cut);
     if (amp > semi && cut - amp < 10) cut = amp;
-    if (cut > 1 && /[\uD800-\uDBFF]/.test(bounded[i][cut - 1])) cut -= 1;
+    if (cut > 0 && /[\uD800-\uDBFF]/.test(bounded[i][cut - 1])) cut -= 1;
     bounded[i] = `${bounded[i].slice(0, cut)}…${close}`;
   }
   for (let i = 0; i < bounded.length; i += 1) bounded[i] = balanceTelegramChunk(bounded[i], maxChars);

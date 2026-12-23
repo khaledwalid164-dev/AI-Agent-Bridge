@@ -37,6 +37,11 @@ function hashCacheTag(raw) {
   return (h >>> 0).toString(16);
 }
 
+function truncateCodePoints(value, maxCodePoints) {
+  const points = Array.from(String(value ?? ''));
+  return points.length > maxCodePoints ? points.slice(0, maxCodePoints).join('') : points.join('');
+}
+
 function normalizeLangCode(raw) {
   const base = String(raw ?? '').trim().toLowerCase().split(/[-_]/)[0];
   if (base === 'ms') return 'id';
@@ -63,6 +68,7 @@ const API_LABELS = Object.freeze({
     citations: 'citations',
     holidayHeader: (c, y) => `Public holidays — ${c} (${y}):`,
     holidayEmpty: (c, y) => `No public holidays listed for ${c} in ${y}.`,
+    holidayShowing: (shown, total) => `Showing ${shown} of ${total} holidays.`,
     capital: 'Capital', region: 'Region', population: 'Population', currencies: 'Currencies',
     source: 'Source',
   },
@@ -78,6 +84,7 @@ const API_LABELS = Object.freeze({
     citations: 'الاستشهادات',
     holidayHeader: (c, y) => `العطلات الرسمية — ${c} (${y}):`,
     holidayEmpty: (c, y) => `لا توجد عطلات مسجلة لـ ${c} في ${y}.`,
+    holidayShowing: (shown, total) => `يتم عرض ${shown} من أصل ${total} عطلة.`,
     capital: 'العاصمة', region: 'الإقليم', population: 'السكان', currencies: 'العملات',
     source: 'المصدر',
   },
@@ -93,6 +100,7 @@ const API_LABELS = Object.freeze({
     citations: 'citations',
     holidayHeader: (c, y) => `Jours fériés — ${c} (${y}) :`,
     holidayEmpty: (c, y) => `Aucun jour férié trouvé pour ${c} en ${y}.`,
+    holidayShowing: (shown, total) => `Affichage de ${shown} sur ${total} jours fériés.`,
     capital: 'Capitale', region: 'Région', population: 'Population', currencies: 'Devises',
     source: 'Source',
   },
@@ -108,6 +116,7 @@ const API_LABELS = Object.freeze({
     citations: 'citas',
     holidayHeader: (c, y) => `Días festivos — ${c} (${y}):`,
     holidayEmpty: (c, y) => `No hay días festivos registrados para ${c} en ${y}.`,
+    holidayShowing: (shown, total) => `Mostrando ${shown} de ${total} días festivos.`,
     capital: 'Capital', region: 'Región', population: 'Población', currencies: 'Monedas',
     source: 'Fuente',
   },
@@ -123,6 +132,7 @@ const API_LABELS = Object.freeze({
     citations: 'Zitate',
     holidayHeader: (c, y) => `Feiertage — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Keine Feiertage für ${c} im Jahr ${y} gefunden.`,
+    holidayShowing: (shown, total) => `Zeige ${shown} von ${total} Feiertagen.`,
     capital: 'Hauptstadt', region: 'Region', population: 'Bevölkerung', currencies: 'Währungen',
     source: 'Quelle',
   },
@@ -138,6 +148,7 @@ const API_LABELS = Object.freeze({
     citations: 'цитирований',
     holidayHeader: (c, y) => `Праздники — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Праздники для ${c} в ${y} не найдены.`,
+    holidayShowing: (shown, total) => `Показано ${shown} из ${total} праздников.`,
     capital: 'Столица', region: 'Регион', population: 'Население', currencies: 'Валюты',
     source: 'Источник',
   },
@@ -153,6 +164,7 @@ const API_LABELS = Object.freeze({
     citations: 'atıf',
     holidayHeader: (c, y) => `Resmi tatiller — ${c} (${y}):`,
     holidayEmpty: (c, y) => `${y} yılında ${c} için tatil bulunamadı.`,
+    holidayShowing: (shown, total) => `Toplam ${total} tatilden ${shown} tanesi gösteriliyor.`,
     capital: 'Başkent', region: 'Bölge', population: 'Nüfus', currencies: 'Para birimleri',
     source: 'Kaynak',
   },
@@ -168,6 +180,7 @@ const API_LABELS = Object.freeze({
     citations: 'citações',
     holidayHeader: (c, y) => `Feriados — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Nenhum feriado listado para ${c} em ${y}.`,
+    holidayShowing: (shown, total) => `Mostrando ${shown} de ${total} feriados.`,
     capital: 'Capital', region: 'Região', population: 'População', currencies: 'Moedas',
     source: 'Fonte',
   },
@@ -183,6 +196,7 @@ const API_LABELS = Object.freeze({
     citations: 'citazioni',
     holidayHeader: (c, y) => `Festività — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Nessuna festività trovata per ${c} nel ${y}.`,
+    holidayShowing: (shown, total) => `Mostrati ${shown} di ${total} giorni festivi.`,
     capital: 'Capitale', region: 'Regione', population: 'Popolazione', currencies: 'Valute',
     source: 'Fonte',
   },
@@ -198,6 +212,7 @@ const API_LABELS = Object.freeze({
     citations: '引用',
     holidayHeader: (c, y) => `公共假期 — ${c} (${y})：`,
     holidayEmpty: (c, y) => `未找到 ${c} 在 ${y} 年的假期。`,
+    holidayShowing: (shown, total) => `显示 ${total} 个假期中的前 ${shown} 个。`,
     capital: '首都', region: '地区', population: '人口', currencies: '货币',
     source: '来源',
   },
@@ -213,6 +228,7 @@ const API_LABELS = Object.freeze({
     citations: '被引用',
     holidayHeader: (c, y) => `祝日 — ${c} (${y}):`,
     holidayEmpty: (c, y) => `${y}年の${c}の祝日は見つかりませんでした。`,
+    holidayShowing: (shown, total) => `${total}件中${shown}件の祝日を表示しています。`,
     capital: '首都', region: '地域', population: '人口', currencies: '通貨',
     source: '出典',
   },
@@ -228,6 +244,7 @@ const API_LABELS = Object.freeze({
     citations: '인용',
     holidayHeader: (c, y) => `공휴일 — ${c} (${y}):`,
     holidayEmpty: (c, y) => `${y}년 ${c}의 공휴일 정보가 없습니다.`,
+    holidayShowing: (shown, total) => `총 ${total}개의 공휴일 중 ${shown}개 표시.`,
     capital: '수도', region: '지역', population: '인구', currencies: '통화',
     source: '출처',
   },
@@ -243,6 +260,7 @@ const API_LABELS = Object.freeze({
     citations: 'उद्धरण',
     holidayHeader: (c, y) => `सार्वजनिक अवकाश — ${c} (${y}):`,
     holidayEmpty: (c, y) => `${y} में ${c} के लिए कोई अवकाश नहीं मिला।`,
+    holidayShowing: (shown, total) => `${total} में से ${shown} अवकाश दिखाए जा रहे हैं।`,
     capital: 'राजधानी', region: 'क्षेत्र', population: 'जनसंख्या', currencies: 'मुद्राएँ',
     source: 'स्रोत',
   },
@@ -258,6 +276,7 @@ const API_LABELS = Object.freeze({
     citations: 'حوالہ جات',
     holidayHeader: (c, y) => `عام تعطیلات — ${c} (${y}):`,
     holidayEmpty: (c, y) => `${y} میں ${c} کے لیے کوئی تعطیل نہیں ملی۔`,
+    holidayShowing: (shown, total) => `${total} میں سے ${shown} تعطیلات دکھائی جا رہی ہیں۔`,
     capital: 'دارالحکومت', region: 'خطہ', population: 'آبادی', currencies: 'کرنسیاں',
     source: 'ماخذ',
   },
@@ -273,6 +292,7 @@ const API_LABELS = Object.freeze({
     citations: 'استنادها',
     holidayHeader: (c, y) => `تعطیلات رسمی — ${c} (${y}):`,
     holidayEmpty: (c, y) => `تعطیلی برای ${c} در سال ${y} یافت نشد.`,
+    holidayShowing: (shown, total) => `نمایش ${shown} از ${total} تعطیل رسمی.`,
     capital: 'پایتخت', region: 'منطقه', population: 'جمعیت', currencies: 'ارزها',
     source: 'منبع',
   },
@@ -288,6 +308,7 @@ const API_LABELS = Object.freeze({
     citations: 'ציטוטים',
     holidayHeader: (c, y) => `חגים — ${c} (${y}):`,
     holidayEmpty: (c, y) => `לא נמצאו חגים עבור ${c} בשנת ${y}.`,
+    holidayShowing: (shown, total) => `מציג ${shown} מתוך ${total} חגים.`,
     capital: 'בירה', region: 'אזור', population: 'אוכלוסייה', currencies: 'מטבעות',
     source: 'מקור',
   },
@@ -303,6 +324,7 @@ const API_LABELS = Object.freeze({
     citations: 'παραπομπές',
     holidayHeader: (c, y) => `Αργίες — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Δεν βρέθηκαν αργίες για ${c} το ${y}.`,
+    holidayShowing: (shown, total) => `Εμφάνιση ${shown} από ${total} αργίες.`,
     capital: 'Πρωτεύουσα', region: 'Περιοχή', population: 'Πληθυσμός', currencies: 'Νομίσματα',
     source: 'Πηγή',
   },
@@ -318,6 +340,7 @@ const API_LABELS = Object.freeze({
     citations: 'การอ้างอิง',
     holidayHeader: (c, y) => `วันหยุด — ${c} (${y}):`,
     holidayEmpty: (c, y) => `ไม่พบวันหยุดสำหรับ ${c} ในปี ${y}`,
+    holidayShowing: (shown, total) => `แสดง ${shown} จากทั้งหมด ${total} วันหยุด`,
     capital: 'เมืองหลวง', region: 'ภูมิภาค', population: 'ประชากร', currencies: 'สกุลเงิน',
     source: 'แหล่งที่มา',
   },
@@ -333,6 +356,7 @@ const API_LABELS = Object.freeze({
     citations: 'sitasi',
     holidayHeader: (c, y) => `Hari libur — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Tidak ada hari libur untuk ${c} pada ${y}.`,
+    holidayShowing: (shown, total) => `Menampilkan ${shown} dari ${total} hari libur.`,
     capital: 'Ibu kota', region: 'Wilayah', population: 'Populasi', currencies: 'Mata uang',
     source: 'Sumber',
   },
@@ -348,6 +372,7 @@ const API_LABELS = Object.freeze({
     citations: 'citaties',
     holidayHeader: (c, y) => `Feestdagen — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Geen feestdagen gevonden voor ${c} in ${y}.`,
+    holidayShowing: (shown, total) => `${shown} van ${total} feestdagen weergegeven.`,
     capital: 'Hoofdstad', region: 'Regio', population: 'Bevolking', currencies: 'Valuta',
     source: 'Bron',
   },
@@ -363,6 +388,7 @@ const API_LABELS = Object.freeze({
     citations: 'cytowań',
     holidayHeader: (c, y) => `Święta — ${c} (${y}):`,
     holidayEmpty: (c, y) => `Brak świąt dla ${c} w ${y}.`,
+    holidayShowing: (shown, total) => `Wyświetlono ${shown} z ${total} świąt.`,
     capital: 'Stolica', region: 'Region', population: 'Populacja', currencies: 'Waluty',
     source: 'Źródło',
   },
@@ -555,12 +581,12 @@ export function parsePublicApiCommand(text, expectedBotUsername) {
 
   if (cmd === 'define') {
     if (!arg) return { kind: 'define', command: 'define', arg: '', needsArg: true };
-    return { kind: 'define', command: 'define', arg, word: arg.split(/\s+/)[0].slice(0, 64) };
+    return { kind: 'define', command: 'define', arg, word: truncateCodePoints(arg.split(/\s+/)[0], 64) };
   }
 
   if (cmd === 'paper') {
     if (!arg) return { kind: 'paper', command: 'paper', arg: '', needsArg: true };
-    return { kind: 'paper', command: 'paper', arg, query: arg.slice(0, 160) };
+    return { kind: 'paper', command: 'paper', arg, query: truncateCodePoints(arg, 160) };
   }
 
   if (cmd === 'holiday') {
@@ -571,7 +597,7 @@ export function parsePublicApiCommand(text, expectedBotUsername) {
 
   if (cmd === 'country') {
     if (!arg) return { kind: 'country', command: 'country', arg: '', needsArg: true };
-    return { kind: 'country', command: 'country', arg, query: arg.slice(0, 80) };
+    return { kind: 'country', command: 'country', arg, query: truncateCodePoints(arg, 80) };
   }
 
   return null;
@@ -587,7 +613,10 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=en&format=json`;
     const geo = await safePublicApiFetch(geoUrl, opts);
     if (!geo.ok) return { kind: 'weather', ok: false, error: geo.error };
-    const first = geo.data?.results?.[0];
+    if (!geo.data || typeof geo.data !== 'object' || Array.isArray(geo.data) || !Array.isArray(geo.data.results)) {
+      return { kind: 'weather', ok: false, error: 'invalid_upstream_payload' };
+    }
+    const first = geo.data.results[0];
     if (!first) return { kind: 'weather', ok: false, error: `Location not found: ${q}` };
     targetLat = first.latitude;
     targetLon = first.longitude;
@@ -596,7 +625,12 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(targetLat)}&longitude=${encodeURIComponent(targetLon)}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'weather', ok: false, error: res.error };
-  const cur = res.data?.current ?? {};
+  const cur = res.data?.current;
+  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)
+    || !cur || typeof cur !== 'object' || Array.isArray(cur)
+    || typeof cur.temperature_2m !== 'number' || !Number.isFinite(cur.temperature_2m)) {
+    return { kind: 'weather', ok: false, error: 'invalid_upstream_payload' };
+  }
   const daily = res.data?.daily ?? {};
   return {
     kind: 'weather',
@@ -605,9 +639,9 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     location: resolvedName,
     latitude: targetLat,
     longitude: targetLon,
-    temperatureC: cur.temperature_2m ?? null,
-    humidityPct: cur.relative_humidity_2m ?? null,
-    windKmh: cur.wind_speed_10m ?? null,
+    temperatureC: cur.temperature_2m,
+    humidityPct: typeof cur.relative_humidity_2m === 'number' && Number.isFinite(cur.relative_humidity_2m) ? cur.relative_humidity_2m : null,
+    windKmh: typeof cur.wind_speed_10m === 'number' && Number.isFinite(cur.wind_speed_10m) ? cur.wind_speed_10m : null,
     tempMaxC: daily.temperature_2m_max?.[0] ?? null,
     tempMinC: daily.temperature_2m_min?.[0] ?? null,
   };
@@ -638,51 +672,67 @@ export async function fetchFxRate({ amount = 1, from, to } = {}, opts = {}) {
   }
 
   // Primary: open.er-api.com (keyless, 166 currencies incl. EGP/SAR/AED, no 301 redirect)
+  let validationError = null;
   const primaryUrl = `https://open.er-api.com/v6/latest/${encodeURIComponent(f)}`;
   const primary = await safePublicApiFetch(primaryUrl, opts);
-  if (primary.ok && primary.data?.result !== 'error') {
-    const unitRate = primary.data?.rates?.[t];
-    if (typeof unitRate === 'number' && Number.isFinite(unitRate) && unitRate > 0) {
-      return {
-        kind: 'fx',
-        ok: true,
-        source: 'open.er-api.com',
-        amount,
-        from: f,
-        to: t,
-        rate: unitRate,
-        unitRate,
-        converted: amount * unitRate,
-        date: parseErApiDate(primary.data?.time_last_update_utc),
-      };
+  if (primary.ok && primary.data && typeof primary.data === 'object' && !Array.isArray(primary.data) && primary.data.result !== 'error') {
+    const primaryBase = primary.data.base_code ?? primary.data.base;
+    if (typeof primaryBase !== 'string' || primaryBase.toUpperCase() !== f) {
+      validationError = 'fx_base_mismatch';
+    } else {
+      const unitRate = primary.data.rates?.[t];
+      if (typeof unitRate === 'number' && Number.isFinite(unitRate) && unitRate > 0) {
+        return {
+          kind: 'fx',
+          ok: true,
+          source: 'open.er-api.com',
+          amount,
+          from: f,
+          to: t,
+          rate: unitRate,
+          unitRate,
+          converted: amount * unitRate,
+          date: parseErApiDate(primary.data?.time_last_update_utc),
+        };
+      }
+      validationError = 'invalid_upstream_payload';
     }
   }
 
   // Fallback: api.frankfurter.dev/v1/latest (clean non-redirecting host)
   const fallbackUrl = `https://api.frankfurter.dev/v1/latest?amount=${encodeURIComponent(amount)}&from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`;
   const fallback = await safePublicApiFetch(fallbackUrl, opts);
-  if (fallback.ok) {
-    const converted = fallback.data?.rates?.[t];
-    if (typeof converted === 'number' && Number.isFinite(converted)) {
-      const unitRate = converted / amount;
-      return {
-        kind: 'fx',
-        ok: true,
-        source: 'api.frankfurter.dev',
-        amount,
-        from: f,
-        to: t,
-        rate: unitRate,
-        unitRate,
-        converted,
-        date: fallback.data?.date ?? null,
-      };
+  if (fallback.ok && fallback.data && typeof fallback.data === 'object' && !Array.isArray(fallback.data)) {
+    const fallbackBase = fallback.data.base ?? fallback.data.base_code;
+    if (typeof fallbackBase !== 'string' || fallbackBase.toUpperCase() !== f) {
+      validationError = validationError ?? 'fx_base_mismatch';
+    } else {
+      const rawConverted = fallback.data.rates?.[t];
+      if (typeof rawConverted === 'number' && Number.isFinite(rawConverted) && rawConverted > 0) {
+        const reportedAmount = typeof fallback.data.amount === 'number' && Number.isFinite(fallback.data.amount) && fallback.data.amount > 0
+          ? fallback.data.amount
+          : amount;
+        const unitRate = rawConverted / reportedAmount;
+        const converted = unitRate * amount;
+        return {
+          kind: 'fx',
+          ok: true,
+          source: 'api.frankfurter.dev',
+          amount,
+          from: f,
+          to: t,
+          rate: unitRate,
+          unitRate,
+          converted,
+          date: typeof fallback.data?.date === 'string' && fallback.data.date.trim() ? fallback.data.date.trim() : null,
+        };
+      }
+      validationError = validationError ?? 'invalid_upstream_payload';
     }
   }
 
-  const errMsg = !primary.ok
-    ? primary.error
-    : (!fallback.ok ? fallback.error : `Rate unavailable for ${f} -> ${t}`);
+  const errMsg = validationError
+    ?? (!primary.ok ? primary.error : (!fallback.ok ? fallback.error : `Rate unavailable for ${f} -> ${t}`));
   return { kind: 'fx', ok: false, error: errMsg };
 }
 
@@ -717,15 +767,21 @@ export async function fetchNasaApod(opts = {}) {
     return { kind: 'nasa', ok: false, status: res.status, error: res.error };
   }
 
+  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)
+    || typeof res.data.title !== 'string' || !res.data.title.trim()
+    || typeof res.data.explanation !== 'string' || !res.data.explanation.trim()) {
+    return { kind: 'nasa', ok: false, error: 'invalid_upstream_payload' };
+  }
+
   const value = {
     kind: 'nasa',
     ok: true,
     source: 'api.nasa.gov',
-    title: res.data?.title ?? 'Astronomy Picture of the Day',
-    date: res.data?.date ?? null,
-    explanation: String(res.data?.explanation ?? '').slice(0, 420),
-    mediaUrl: res.data?.url ?? null,
-    mediaType: res.data?.media_type ?? 'image',
+    title: res.data.title.trim(),
+    date: res.data.date ?? null,
+    explanation: truncateCodePoints(res.data.explanation.trim(), 420),
+    mediaUrl: res.data.url ?? null,
+    mediaType: res.data.media_type ?? 'image',
   };
 
   if (ttlMs > 0) {
@@ -752,11 +808,14 @@ export async function fetchPapers({ query, limit = 3 } = {}, opts = {}) {
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(q)}&per-page=${perPage}&select=display_name,doi,cited_by_count,publication_year`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'paper', ok: false, error: res.error };
-  const items = (res.data?.results ?? []).slice(0, perPage).map(w => ({
-    title: w.display_name ?? 'Untitled',
-    doi: w.doi ?? null,
-    citations: typeof w.cited_by_count === 'number' ? w.cited_by_count : 0,
-    year: w.publication_year ?? null,
+  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data) || !Array.isArray(res.data.results)) {
+    return { kind: 'paper', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const items = res.data.results.slice(0, perPage).map(w => ({
+    title: w?.display_name ?? 'Untitled',
+    doi: w?.doi ?? null,
+    citations: typeof w?.cited_by_count === 'number' ? w.cited_by_count : 0,
+    year: w?.publication_year ?? null,
   }));
   return { kind: 'paper', ok: true, source: 'api.openalex.org', query: q, items };
 }
@@ -767,7 +826,8 @@ export async function fetchDefinition({ word } = {}, opts = {}) {
   const url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(w)}`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'define', ok: false, error: res.error };
-  const entry = Array.isArray(res.data) ? res.data[0] : null;
+  if (!Array.isArray(res.data)) return { kind: 'define', ok: false, error: 'invalid_upstream_payload' };
+  const entry = res.data[0] ?? null;
   if (!entry) return { kind: 'define', ok: false, error: `No definition found for "${w}"` };
   const meanings = (entry.meanings ?? []).slice(0, 2).map(m => ({
     partOfSpeech: m.partOfSpeech ?? '',
@@ -794,12 +854,25 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
   const url = `https://date.nager.at/api/v3/PublicHolidays/${encodeURIComponent(parsedYear)}/${encodeURIComponent(code)}`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'holiday', ok: false, error: res.error };
-  const items = (Array.isArray(res.data) ? res.data : []).slice(0, 8).map(h => ({
-    date: h.date ?? '',
+  if (!Array.isArray(res.data) || !res.data.every(h => h && typeof h === 'object' && !Array.isArray(h) && typeof h.date === 'string' && h.date.length > 0 && (typeof h.name === 'string' || typeof h.localName === 'string'))) {
+    return { kind: 'holiday', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const totalCount = res.data.length;
+  const items = res.data.slice(0, 8).map(h => ({
+    date: h.date,
     name: h.name ?? h.localName ?? '',
     localName: h.localName ?? '',
   }));
-  return { kind: 'holiday', ok: true, source: 'date.nager.at', countryCode: code, year: parsedYear, items };
+  return {
+    kind: 'holiday',
+    ok: true,
+    source: 'date.nager.at',
+    countryCode: code,
+    year: parsedYear,
+    items,
+    totalCount,
+    truncated: totalCount > items.length,
+  };
 }
 
 export async function fetchCountryInfo({ query } = {}, opts = {}) {
@@ -808,7 +881,8 @@ export async function fetchCountryInfo({ query } = {}, opts = {}) {
   const url = `https://restcountries.com/v3.1/name/${encodeURIComponent(q)}?fields=name,capital,population,region,currencies,cca2`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'country', ok: false, error: res.error };
-  const c = Array.isArray(res.data) ? res.data[0] : null;
+  if (!Array.isArray(res.data)) return { kind: 'country', ok: false, error: 'invalid_upstream_payload' };
+  const c = res.data[0] ?? null;
   if (!c) return { kind: 'country', ok: false, error: `Country not found: ${q}` };
   const currencies = Object.entries(c.currencies ?? {}).map(([code, meta]) => `${code} (${meta?.name ?? code})`);
   return {
@@ -863,7 +937,8 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
     }
     case 'fx': {
       const unitRate = result.unitRate ?? result.rate ?? (result.amount ? result.converted / result.amount : result.converted);
-      return `${labels.fxLabel(result.date ?? 'live')}: ${result.amount} ${result.from} = ${result.converted.toFixed(2)} ${result.to} (1 ${result.from} = ${unitRate.toFixed(4)} ${result.to})\n${labels.source}: ${result.source}`;
+      const dateStr = typeof result.date === 'string' && result.date.trim() ? result.date.trim() : 'date unknown';
+      return `${labels.fxLabel(dateStr)}: ${result.amount} ${result.from} = ${result.converted.toFixed(2)} ${result.to} (1 ${result.from} = ${unitRate.toFixed(4)} ${result.to})\n${labels.source}: ${result.source}`;
     }
     case 'nasa':
       return `${labels.nasaLabel(result.date ?? '')}: ${result.title}\n${result.explanation}${result.mediaUrl ? `\n${result.mediaUrl}` : ''}`;
@@ -884,7 +959,11 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
         return labels.holidayEmpty(result.countryCode, result.year);
       }
       const lines = result.items.map(h => `- ${h.date}: ${h.name}`);
-      return [labels.holidayHeader(result.countryCode, result.year), ...lines, `${labels.source}: ${result.source}`].join('\n');
+      const total = typeof result.totalCount === 'number' ? result.totalCount : result.items.length;
+      const truncatedNote = result.truncated || total > result.items.length
+        ? [(labels.holidayShowing ?? API_LABELS.en.holidayShowing)(result.items.length, total)]
+        : [];
+      return [labels.holidayHeader(result.countryCode, result.year), ...lines, ...truncatedNote, `${labels.source}: ${result.source}`].join('\n');
     }
     case 'country':
       return `${result.name} (${result.code}) | ${labels.capital}: ${result.capital} | ${labels.region}: ${result.region} | ${labels.population}: ${result.population?.toLocaleString?.('en-US') ?? 'n/a'} | ${labels.currencies}: ${result.currencies.join(', ')}\n${labels.source}: ${result.source}`;
@@ -907,12 +986,12 @@ export function publicApiUsageText(cmd, { arabic = false } = {}) {
   return arabic ? entry.ar : entry.en;
 }
 
-export function resolvePublicApiCommandSync(text, { arabic = false, expectedBotUsername, now = Date.now() } = {}) {
+export function resolvePublicApiCommandSync(text, { arabic = false, langCode = null, expectedBotUsername, now = Date.now() } = {}) {
   const parsed = parsePublicApiCommand(text, expectedBotUsername);
   if (!parsed) return null;
   if (parsed.kind === 'time') {
     const clock = buildWorldClock({ now });
-    return { handled: true, command: 'time', result: clock, text: formatPublicApiResult(clock, { arabic }) };
+    return { handled: true, command: 'time', result: clock, text: formatPublicApiResult(clock, { arabic, langCode }) };
   }
   if (parsed.needsArg || parsed.invalid) {
     return { handled: true, command: parsed.command, parsed, text: publicApiUsageText(parsed.command, { arabic }) };

@@ -37,11 +37,14 @@ const HEBREW_RE = /[\u0590-\u05FF]/g;
 const GREEK_RE = /[\u0370-\u03FF\u1F00-\u1FFF]/g;
 const THAI_RE = /[\u0E00-\u0E7F]/g;
 
-const URDU_SPECIFIC_CHAR_RE = /[ٹڈڑںےھۃ]/g;
-const URDU_WORD_RE = /(?:^|\s)(?:ہے|ہیں|نہیں|آپ|کیسے|کریں|براہ|مجھے|بہت|شکریہ|کیا|میرا|میری|میرے|اور|کے|کو|کا|کی|میں|سے|پر|تھا|تھی|ہوگا)(?=$|\s|[،۔؟!.,?])/g;
+const URDU_SPECIFIC_CHAR_RE = /[ٹڈڑںےھۃہ]/g;
+const URDU_WORD_RE = /(?:^|\s)(?:ہے|ہیں|نہیں|آپ|کیسے|کریں|براہ|مجھے|بہت|شکریہ|مہربانی|کیا|میرا|میری|میرے|اور|کے|کو|کا|کی|میں|سے|پر|تھا|تھی|ہوگا)(?=$|\s|[،۔؟!.,?])/g;
+const URDU_SHORT_PHRASE_RE = /(?:^|\s)(?:شکریہ|مہربانی|خوش\s+آمدید|مجھے|نہیں|براہ\s+کرم|السلام\s+علیکم)(?=$|\s|[،۔؟!.,?])/g;
 const PERSIAN_SPECIFIC_CHAR_RE = /[پچژگ]/g;
-const PERSIAN_WORD_RE = /(?:^|\s)(?:است|برای|شما|می‌|می\s|خوب|نیست|ممنون|لطفاً|لطفا|خواهش|چطور|دارم|دارید|هست|هستم|بود|شود|کنید|را|از|این|آن|که|به|با|در)(?=$|\s|[،۔؟!.,?])/g;
+const PERSIAN_WORD_RE = /(?:^|\s)(?:است|برای|شما|می‌|می\s|خوب|نیست|ممنون|مرسی|متشکرم|سپاس|خداحافظ|لطفاً|لطفا|خواهش|چطور|دارم|دارید|هست|هستم|بود|شود|کنید|را|از|این|آن|که|به|با|در)(?=$|\s|[،۔؟!.,?])/g;
+const PERSIAN_SHORT_PHRASE_RE = /(?:^|\s)(?:ممنون|مرسی|متشکرم|سپاس|خداحافظ|خواهش\s+می‌?کنم|لطفاً|لطفا|چطور)(?=$|\s|[،۔؟!.,?])/g;
 const PERSIAN_YEH_KAF_RE = /[یک]/g;
+const JAPANESE_ONLY_KANJI_RE = /[駅働込畑枠辻峠笹栃雫凪匂鰯躾喰榊樫鱈]/g;
 
 const ARABIC_WORD_TOKEN_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g;
 const ARABIC_TECH_PROMPT_MARKER_RE = /(?:^|\s)(?:اشرحلي|اشرح\s+لي|اشرح|شرح|في|ازاي|إزاي|ليه|اعمل|إعمل|اعمللي|ممكن|عايز|عاوز|هل|كيف|ماهو|ما\s+هو|ازيك|إزيك|عايزين|صلح|حل|مشكلة|خطأ|كود|ابعت|قولي|قلي|اكتبلي|اكتب|شغل|اختبر|راجع|ترجم|لخص|قارن|الفرق|بين|مع|عن|على|عشان|علشان|بتاع|ال)(?=$|\s|[،؟!.,?:;()[\]"'«»])/g;
@@ -65,43 +68,50 @@ const LATIN_PROFILES = Object.freeze([
     code: 'fr',
     diacritics: /[œæçÇéèêëîïôùûüÿÉÈÊËÎÏÔÙÛÜŸ]/g,
     softDiacritics: null,
-    words: /(?:^|[\s.,!?;:()"'«»])(bonjour|salut|merci|comment|pourquoi|quand|avec|pour|dans|sur|les|des|une|est|sont|vous|nous|je|tu|pas|plus|mais|très|bien|oui|non|demain|aujourd|explique|résume|pouvez|suis|être)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(merci\s+beaucoup|s'il\s+vous\s+pla[iî]t|s’il\s+vous\s+pla[iî]t|de\s+rien|au\s+revoir)(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(bonjour|bonsoir|salut|merci|beaucoup|pardon|excusez|d'accord|comment|pourquoi|quand|avec|pour|dans|sur|les|des|une|est|sont|vous|nous|je|tu|pas|plus|mais|très|bien|oui|non|demain|aujourd|explique|résume|pouvez|suis|être)(?=$|[\s.,!?;:()"'«»])/gi,
   },
   {
     code: 'es',
     diacritics: /[ñÑ¿¡]/g,
     softDiacritics: /[áéíóúÁÉÍÓÚ]/g,
-    words: /(?:^|[\s.,!?;:()"'«»])(hola|gracias|por\s+favor|cómo|como|qué|que|cuándo|dónde|por\s+qué|para|con|las|los|una|uno|del|está|están|son|eres|puedes|quiero|necesito|muy|bien|mañana|hoy|sobre|explica|resume|ayuda|buenos|días|sí)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(muchas\s+gracias|por\s+favor|de\s+nada|buenas\s+(?:tardes|noches)|buenos\s+d[ií]as)(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(hola|gracias|muchas|adi[oó]s|perd[oó]n|disculpa|cómo|como|qué|que|cuándo|dónde|por\s+qué|para|con|las|los|una|uno|del|está|están|son|eres|puedes|quiero|necesito|muy|bien|mañana|hoy|sobre|explica|resume|ayuda|sí)(?=$|[\s.,!?;:()"'«»])/gi,
   },
   {
     code: 'de',
     diacritics: /[ßäöüÄÖÜ]/g,
     softDiacritics: null,
-    words: /(?:^|[\s.,!?;:()"'«»])(hallo|guten|danke|bitte|wie|was|warum|wann|nicht|ist|sind|und|der|die|das|den|dem|ein|eine|ich|du|wir|sie|kannst|mir|für|mit|über|heute|morgen|sehr|gut|erkläre|zusammenfassen|hilfe)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(vielen\s+dank|bitte\s+sehr|guten\s+(?:tag|morgen|abend)|gute\s+nacht|auf\s+wiedersehen)(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(hallo|guten|danke|vielen|bitte|tsch[uü]ss|entschuldigung|wie|was|warum|wann|nicht|ist|sind|und|der|die|das|den|dem|ein|eine|ich|du|wir|sie|kannst|mir|für|mit|über|heute|morgen|sehr|gut|erkläre|zusammenfassen|hilfe)(?=$|[\s.,!?;:()"'«»])/gi,
   },
   {
     code: 'pt',
     diacritics: /[ãõÃÕçÇ]/g,
     softDiacritics: /[áéíóúâêôÁÉÍÓÚÂÊÔ]/g,
-    words: /(?:^|[\s.,!?;:()"'«»])(olá|ola|obrigado|obrigada|por\s+favor|você|voce|não|nao|como|quando|onde|por\s+que|para|com|uma|uns|das|dos|está|estão|são|pode|quero|muito|bem|hoje|amanhã|explica|resuma|ajuda|bom\s+dia|tudo)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(muito\s+obrigad[oa]|por\s+favor|de\s+nada|bom\s+dia|boa\s+(?:tarde|noite))(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(olá|ola|obrigado|obrigada|tchau|desculpa|você|voce|não|nao|como|quando|onde|por\s+que|para|com|uma|uns|das|dos|está|estão|são|pode|quero|muito|bem|hoje|amanhã|explica|resuma|ajuda|tudo)(?=$|[\s.,!?;:()"'«»])/gi,
   },
   {
     code: 'it',
     diacritics: /[ìòÌÒ]/g,
     softDiacritics: /[àèéùÀÈÉÙ]/g,
-    words: /(?:^|[\s.,!?;:()"'«»])(ciao|grazie|per\s+favore|buongiorno|come|cosa|perché|quando|dove|non|sono|siamo|degli|della|delle|nella|con|per|una|molto|bene|puoi|voglio|oggi|domani|spiega|riassumi|aiuto|questo|questa|che)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(grazie\s+mille|per\s+favore)(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(ciao|grazie|mille|prego|arrivederci|buonasera|buonanotte|scusa|scusi|buongiorno|come|cosa|perché|quando|dove|non|sono|siamo|degli|della|delle|nella|con|per|una|molto|bene|puoi|voglio|oggi|domani|spiega|riassumi|aiuto|questo|questa|che)(?=$|[\s.,!?;:()"'«»])/gi,
   },
   {
     code: 'nl',
     diacritics: null,
     softDiacritics: /[ëïé]/g,
-    words: /(?:^|[\s.,!?;:()"'«»])(hallo|dank|dankjewel|alsjeblieft|goedemorgen|hoe|waarom|wanneer|waar|niet|een|het|van|met|voor|naar|zijn|worden|kunt|kun|mij|mijn|jouw|vandaag|morgen|heel|goed|leg\s+uit|samenvatten|hulp|deze|dat)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(dank\s+(?:je|u)(?:\s+wel)?|graag\s+gedaan|tot\s+ziens)(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(hallo|dank|dankjewel|dankuwel|bedankt|alsjeblieft|alstublieft|goedemorgen|goedemiddag|goedenavond|welterusten|hoe|waarom|wanneer|waar|niet|een|het|van|met|voor|naar|zijn|worden|kunt|kun|mij|mijn|jouw|vandaag|morgen|heel|goed|leg\s+uit|samenvatten|hulp|deze|dat)(?=$|[\s.,!?;:()"'«»])/gi,
   },
   {
     code: 'id',
     diacritics: null,
     softDiacritics: null,
-    words: /(?:^|[\s.,!?;:()"'«»])(halo|terima\s+kasih|makasih|tolong|silakan|bagaimana|mengapa|kenapa|kapan|dimana|tidak|bukan|yang|dan|untuk|dengan|dari|pada|ini|itu|saya|aku|kamu|anda|bisa|mau|hari\s+ini|besok|sekarang|sangat|baik|jelaskan|ringkas|bantu|selamat)(?=$|[\s.,!?;:()"'«»])/gi,
+    phrases: /(?:^|[\s.,!?;:()"'«»])(terima\s+kasih|sama-sama|hari\s+ini)(?=$|[\s.,!?;:()"'«»])/gi,
+    words: /(?:^|[\s.,!?;:()"'«»])(halo|terima|kasih|makasih|tolong|silakan|permisi|maaf|bagaimana|mengapa|kenapa|kapan|dimana|tidak|bukan|yang|dan|untuk|dengan|dari|pada|ini|itu|saya|aku|kamu|anda|bisa|mau|besok|sekarang|sangat|baik|jelaskan|ringkas|bantu|selamat)(?=$|[\s.,!?;:()"'«»])/gi,
   },
 ]);
 
@@ -154,9 +164,9 @@ function detectArabicDialect(text) {
   return 'msa';
 }
 
-export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = {}) {
+export function detectUserLanguage(text, { fallbackCode = 'en', from = null, hintLang = null, telegramLanguageCode = null } = {}) {
   const clean = stripNoiseForDetection(text);
-  const fromCode = normalizeIsoCode(from?.language_code);
+  const fromCode = normalizeIsoCode(hintLang ?? telegramLanguageCode ?? from?.language_code);
   const defaultCode = normalizeIsoCode(fallbackCode) ?? 'en';
 
   if (!clean) {
@@ -191,8 +201,14 @@ export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = 
     if (koRatio >= 0.25) return buildMeta('ko', { confidence: 0.96, mixed: counts.latin > 2, ratio: koRatio });
   }
   if (counts.cjk > 0) {
-    const zhRatio = counts.cjk / totalLetters;
-    if (zhRatio >= 0.25) return buildMeta('zh', { confidence: 0.95, mixed: counts.latin > 2, ratio: zhRatio });
+    const jpKanjiHits = countMatches(clean, JAPANESE_ONLY_KANJI_RE);
+    const cjkRatio = counts.cjk / totalLetters;
+    if (cjkRatio >= 0.25) {
+      if (jpKanjiHits > 0 || fromCode === 'ja') {
+        return buildMeta('ja', { confidence: jpKanjiHits > 0 ? 0.9 : 0.78, mixed: counts.latin > 2, ratio: cjkRatio });
+      }
+      return buildMeta('zh', { confidence: 0.95, mixed: counts.latin > 2, ratio: cjkRatio });
+    }
   }
   if (counts.deva > 0) {
     const hiRatio = counts.deva / totalLetters;
@@ -221,15 +237,21 @@ export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = 
     const arRatio = arabPlusLatin > 0 ? counts.arab / arabPlusLatin : 1;
     const urduChars = countMatches(clean, URDU_SPECIFIC_CHAR_RE);
     const urduWords = countMatches(clean, URDU_WORD_RE);
+    const urduShort = countMatches(clean, URDU_SHORT_PHRASE_RE);
     const persianChars = countMatches(clean, PERSIAN_SPECIFIC_CHAR_RE);
     const persianWords = countMatches(clean, PERSIAN_WORD_RE);
+    const persianShort = countMatches(clean, PERSIAN_SHORT_PHRASE_RE);
     const persianYehKaf = countMatches(clean, PERSIAN_YEH_KAF_RE);
 
     let arabCode = 'ar';
-    if (urduChars > 0 || urduWords >= 2) {
+    if (urduChars > 0 || urduWords >= 2 || (urduShort >= 1 && persianChars === 0 && !/[ةىإأآ]/.test(clean))) {
       arabCode = 'ur';
-    } else if (persianChars > 0 || persianWords >= 2 || (persianYehKaf > 0 && persianWords >= 1)) {
+    } else if (persianChars > 0 || persianWords >= 2 || (persianYehKaf > 0 && persianWords >= 1) || (persianShort >= 1 && !/[ةىإأآ]/.test(clean))) {
       arabCode = 'fa';
+    } else if (fromCode === 'ur' || fromCode === 'fa') {
+      const arabOnlyChars = /[ةىإأآ]/.test(clean);
+      const arabMarkersEarly = countMatches(clean.replace(/\u0640/g, '').replace(/[\u064B-\u065F\u0670]/g, ''), ARABIC_TECH_PROMPT_MARKER_RE);
+      if (!arabOnlyChars && arabMarkersEarly === 0) arabCode = fromCode;
     }
 
     const enHits = countMatches(clean, ENGLISH_WORD_RE);
@@ -269,7 +291,8 @@ export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = 
   for (const profile of LATIN_PROFILES) {
     const diacritics = countMatches(clean, profile.diacritics);
     const soft = countMatches(clean, profile.softDiacritics);
-    const words = countMatches(clean, profile.words);
+    const phrases = countMatches(clean, profile.phrases);
+    const words = countMatches(clean, profile.words) + phrases * 2;
     const score = diacritics * 3 + soft * 1 + words * 2;
     if (score > best.score) {
       best = { code: profile.code, score, diacritics, words };
@@ -294,12 +317,17 @@ export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = 
     });
   }
 
+  // Tie-breaker for ambiguous short Latin strings when a hint is provided.
+  if (best.code && best.words >= 1 && enHits === 0 && fromCode && fromCode === best.code) {
+    return buildMeta(best.code, { confidence: 0.72, ratio: 1 });
+  }
+
   if (enHits >= 1) {
     return buildMeta('en', { confidence: Math.min(0.92, 0.72 + enHits * 0.04), ratio: 1 });
   }
 
-  // Ambiguous short ASCII falls back cleanly to 'en' (or Telegram locale if non-empty).
-  return buildMeta(defaultCode, { confidence: 0.5, ratio: 1 });
+  // Ambiguous short ASCII falls back cleanly to hint (if provided) or 'en'.
+  return buildMeta(fromCode ?? defaultCode, { confidence: fromCode ? 0.55 : 0.5, ratio: 1 });
 }
 
 export function buildSameLanguageSystemDirective(langMeta) {
@@ -496,6 +524,110 @@ const LOCALIZED_COPY = Object.freeze({
     api_failed: 'درخواست API عمومی ناموفق بود ({kind}): {error}',
     privacy_hint: 'حالت مهمان: بدون ذخیره خودکار. /memory on یا /mydata delete.',
     error_generic: 'هنگام پردازش درخواست شما خطایی رخ داد.',
+  }),
+  it: Object.freeze({
+    reminder_saved: 'Promemoria salvato ({id}): "{text}"\nOrario: {schedule} | UTC: {dueIso}\nElimina: /remind delete {id}',
+    reminder_empty: 'Nessun promemoria attivo. Creane uno con /remind in 30m <testo>.',
+    reminder_list_header: 'I tuoi promemoria attivi ({count}):',
+    reminder_deleted: 'Promemoria {id} eliminato.',
+    reminder_not_found: 'Promemoria {id} non trovato.',
+    reminder_storage_unavailable: 'Archiviazione promemoria non disponibile.',
+    sticker_delivered: 'Sticker SVG inviato ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'Impossibile inviare lo sticker SVG ({filename}).',
+    api_failed: 'Richiesta API pubblica non riuscita ({kind}): {error}',
+    privacy_hint: 'Modalità ospite: nessun salvataggio automatico. /memory on o /mydata delete.',
+    error_generic: 'Si è verificato un errore. Riprova.',
+  }),
+  pt: Object.freeze({
+    reminder_saved: 'Lembrete salvo ({id}): "{text}"\nHorário: {schedule} | UTC: {dueIso}\nExcluir: /remind delete {id}',
+    reminder_empty: 'Você não tem lembretes ativos. Crie um com /remind in 30m <texto>.',
+    reminder_list_header: 'Seus lembretes ativos ({count}):',
+    reminder_deleted: 'Lembrete {id} excluído.',
+    reminder_not_found: 'Lembrete {id} não encontrado.',
+    reminder_storage_unavailable: 'Armazenamento de lembretes indisponível.',
+    sticker_delivered: 'Sticker SVG enviado ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'Não foi possível enviar o sticker SVG ({filename}).',
+    api_failed: 'Falha na API pública ({kind}): {error}',
+    privacy_hint: 'Modo convidado: sem salvamento automático. /memory on ou /mydata delete.',
+    error_generic: 'Ocorreu um erro ao processar sua solicitação.',
+  }),
+  he: Object.freeze({
+    reminder_saved: 'התזכורת נשמרה ({id}): "{text}"\nמועד: {schedule} | UTC: {dueIso}\nמחיקה: /remind delete {id}',
+    reminder_empty: 'אין לך תזכורות פעילות. צור אחת עם /remind in 30m <טקסט>.',
+    reminder_list_header: 'התזכורות הפעילות שלך ({count}):',
+    reminder_deleted: 'התזכורת {id} נמחקה.',
+    reminder_not_found: 'התזכורת {id} לא נמצאה.',
+    reminder_storage_unavailable: 'אחסון התזכורות אינו זמין כרגע.',
+    sticker_delivered: 'מדבקת SVG נשלחה ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'שליחת מדבקת SVG ({filename}) נכשלה.',
+    api_failed: 'בקשת ה-API הציבורית נכשלה ({kind}): {error}',
+    privacy_hint: 'מצב אורח: ללא שמירה אוטומטית. /memory on או /mydata delete.',
+    error_generic: 'אירעה שגיאה בעיבוד הבקשה.',
+  }),
+  el: Object.freeze({
+    reminder_saved: 'Η υπενθύμιση αποθηκεύτηκε ({id}): "{text}"\nΏρα: {schedule} | UTC: {dueIso}\nΔιαγραφή: /remind delete {id}',
+    reminder_empty: 'Δεν έχετε ενεργές υπενθυμίσεις. Δημιουργήστε με /remind in 30m <κείμενο>.',
+    reminder_list_header: 'Οι ενεργές υπενθυμίσεις σας ({count}):',
+    reminder_deleted: 'Η υπενθύμιση {id} διαγράφηκε.',
+    reminder_not_found: 'Η υπενθύμιση {id} δεν βρέθηκε.',
+    reminder_storage_unavailable: 'Η αποθήκευση υπενθυμίσεων δεν είναι διαθέσιμη.',
+    sticker_delivered: 'Στάλθηκε αυτοκόλλητο SVG ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'Αποτυχία αποστολής αυτοκόλλητου SVG ({filename}).',
+    api_failed: 'Αποτυχία δημόσιου API ({kind}): {error}',
+    privacy_hint: 'Λειτουργία επισκέπτη: χωρίς αυτόματη αποθήκευση. /memory on ή /mydata delete.',
+    error_generic: 'Παρουσιάστηκε σφάλμα κατά την επεξεργασία.',
+  }),
+  th: Object.freeze({
+    reminder_saved: 'บันทึกการแจ้งเตือนแล้ว ({id}): "{text}"\nกำหนด: {schedule} | UTC: {dueIso}\nลบ: /remind delete {id}',
+    reminder_empty: 'คุณไม่มีการแจ้งเตือนที่ใช้งานอยู่ สร้างด้วย /remind in 30m <ข้อความ>',
+    reminder_list_header: 'การแจ้งเตือนที่ใช้งานอยู่ ({count}):',
+    reminder_deleted: 'ลบการแจ้งเตือน {id} แล้ว',
+    reminder_not_found: 'ไม่พบการแจ้งเตือน {id}',
+    reminder_storage_unavailable: 'พื้นที่จัดเก็บการแจ้งเตือนไม่พร้อมใช้งาน',
+    sticker_delivered: 'ส่งสติกเกอร์ SVG แล้ว ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'ไม่สามารถส่งสติกเกอร์ SVG ({filename}) ได้',
+    api_failed: 'คำขอ API สาธารณะล้มเหลว ({kind}): {error}',
+    privacy_hint: 'โหมดผู้เยี่ยมชม: ไม่บันทึกอัตโนมัติ /memory on หรือ /mydata delete',
+    error_generic: 'เกิดข้อผิดพลาดในการดำเนินการ',
+  }),
+  id: Object.freeze({
+    reminder_saved: 'Pengingat disimpan ({id}): "{text}"\nJadwal: {schedule} | UTC: {dueIso}\nHapus: /remind delete {id}',
+    reminder_empty: 'Tidak ada pengingat aktif. Buat dengan /remind in 30m <teks>.',
+    reminder_list_header: 'Pengingat aktif Anda ({count}):',
+    reminder_deleted: 'Pengingat {id} dihapus.',
+    reminder_not_found: 'Pengingat {id} tidak ditemukan.',
+    reminder_storage_unavailable: 'Penyimpanan pengingat sedang tidak tersedia.',
+    sticker_delivered: 'Stiker SVG terkirim ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'Gagal mengirim stiker SVG ({filename}).',
+    api_failed: 'Permintaan API publik gagal ({kind}): {error}',
+    privacy_hint: 'Mode tamu: tanpa simpan otomatis. /memory on atau /mydata delete.',
+    error_generic: 'Terjadi kesalahan saat memproses permintaan.',
+  }),
+  nl: Object.freeze({
+    reminder_saved: 'Herinnering opgeslagen ({id}): "{text}"\nPlanning: {schedule} | UTC: {dueIso}\nVerwijderen: /remind delete {id}',
+    reminder_empty: 'Je hebt geen actieve herinneringen. Maak er een met /remind in 30m <tekst>.',
+    reminder_list_header: 'Je actieve herinneringen ({count}):',
+    reminder_deleted: 'Herinnering {id} verwijderd.',
+    reminder_not_found: 'Herinnering {id} niet gevonden.',
+    reminder_storage_unavailable: 'Herinneringenopslag is momenteel niet beschikbaar.',
+    sticker_delivered: 'SVG-sticker verzonden ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'Kon SVG-sticker ({filename}) niet verzenden.',
+    api_failed: 'Openbare API-aanvraag mislukt ({kind}): {error}',
+    privacy_hint: 'Gastmodus: niets automatisch opgeslagen. /memory on of /mydata delete.',
+    error_generic: 'Er is een fout opgetreden bij het verwerken.',
+  }),
+  pl: Object.freeze({
+    reminder_saved: 'Przypomnienie zapisane ({id}): "{text}"\nHarmonogram: {schedule} | UTC: {dueIso}\nUsuń: /remind delete {id}',
+    reminder_empty: 'Nie masz aktywnych przypomnień. Utwórz: /remind in 30m <tekst>.',
+    reminder_list_header: 'Twoje aktywne przypomnienia ({count}):',
+    reminder_deleted: 'Przypomnienie {id} usunięte.',
+    reminder_not_found: 'Nie znaleziono przypomnienia {id}.',
+    reminder_storage_unavailable: 'Magazyn przypomnień jest obecnie niedostępny.',
+    sticker_delivered: 'Naklejka SVG wysłana ({width}x{height}, {theme}): {filename}',
+    sticker_failed: 'Nie udało się wysłać naklejki SVG ({filename}).',
+    api_failed: 'Żądanie publicznego API nie powiodło się ({kind}): {error}',
+    privacy_hint: 'Tryb gościa: brak automatycznego zapisu. /memory on lub /mydata delete.',
+    error_generic: 'Wystąpił błąd podczas przetwarzania żądania.',
   }),
 });
 

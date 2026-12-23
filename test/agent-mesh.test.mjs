@@ -65,11 +65,11 @@ test('route planning fails closed: mesh off, gate closed, unknown, self', () => 
   assert.equal(planRoute({ registry, from: 'muse', to: 'muse', env: ON }).reason, 'self_route');
 });
 
-test('reachability matrix matches registry truth (27 direct / 12 intermediary)', () => {
+test('reachability matrix matches registry truth (27 direct / 15 intermediary)', () => {
   const reach = meshReachability(registry);
-  assert.equal(reach.total, 39);
+  assert.equal(reach.total, 42);
   assert.equal(reach.direct, 27);
-  assert.equal(reach.intermediary_only, 12);
+  assert.equal(reach.intermediary_only, 15);
 });
 
 test('signed envelope verifies; tamper, expiry, wrong secret rejected', async () => {
