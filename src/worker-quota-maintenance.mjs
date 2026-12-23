@@ -747,13 +747,17 @@ export function setClientMemoryOptIn(sql, userId, chatId, enabled, { retentionDa
 export function exportClientPrivacyData(sql, userId, chatId) {
   const u = String(userId ?? '').trim().slice(0, 128);
   const c = String(chatId ?? '').trim().slice(0, 128);
-  if (!u || !c) return { user_id: u, chat_id: c, memory_opt_in: false, profile: null, telegram_user: null, memory_notes: [], conversation_turns: [], chat_context: null };
+  if (!u || !c) return {};
   const safeAll = (q, ...args) => { try { return sql.exec(q, ...args).toArray(); } catch { return []; } };
   const profile = normalizeClientProfileRow(safeAll('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', u, c)[0] ?? null);
   const telegram_user = safeAll('SELECT user_id,chat_id,handle_masked,display_name,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status FROM telegram_users WHERE user_id=? AND chat_id=?', u, c)[0] ?? null;
   const memory_notes = safeAll('SELECT id,memory_type,content,confidence_score,is_verified,created_at,expires_at FROM client_memory_notes WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 200', u, c);
   const conversation_turns = safeAll('SELECT id,role,content,provider,execution_plane,created_at FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 200', u, c);
   const chat_context = safeAll('SELECT summary_text,recent_turns_json,active_tasks_json,media_refs_json,turn_count,updated_at,expires_at FROM telegram_chat_context WHERE user_id=? AND chat_id=?', u, c)[0] ?? null;
+  const reminders = safeAll('SELECT id,user_id,chat_id,text,due_at,created_at,is_guest,status,fired_at FROM telegram_reminders WHERE user_id=? AND chat_id=? ORDER BY due_at ASC LIMIT 100', u, c);
+  if (!profile && !telegram_user && memory_notes.length === 0 && conversation_turns.length === 0 && !chat_context && reminders.length === 0) {
+    return {};
+  }
   return {
     user_id: u,
     chat_id: c,
@@ -764,6 +768,7 @@ export function exportClientPrivacyData(sql, userId, chatId) {
     memory_notes,
     conversation_turns,
     chat_context,
+    reminders,
   };
 }
 
