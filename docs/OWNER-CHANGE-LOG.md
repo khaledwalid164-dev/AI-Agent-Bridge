@@ -298,3 +298,19 @@ Audited against `main` `ce4b828a2b378e7e03bad613721f7d71f4d1d040` (`PR #206`) an
   - Added enforceable 17-class task taxonomy & policy engine (`src/task-taxonomy.mjs`), wired live into `src/smart-task-router.mjs` (passing `0243` dead-module inventory).
   - Added `docs/SYSTEM-FLOWSHEET-AND-RULES.md` with 3 Mermaid diagrams, 17-class matrix, `T0`–`T3` rules, MUST/MUST-NOT invariants, security/privacy matrix, and escalation/rollback playbook.
   - Shipped Global GitHub OSS Launch Kit: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1), `.github/ISSUE_TEMPLATE/{bug_report,feature_request,config}.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, polished `README.md`, and `test/wave7-task-taxonomy-and-oss.test.mjs`.
+
+---
+
+## 10. Wave 8 (`v3.6.1`, `81be4b90`, `GL-01..GL-11`) & Wave 9 W9-D (`feat/w9d-a2a-oss-dx`)
+
+- **Wave 8 (`v3.6.1`, `81be4b90`, reported ref `b6c80bbf`, `1,502` tests):**
+  - `PR #225` (`599e1681`, Wave 8C): Fixed mixed Arabic tech detection & XML 1.0 SVG sanitization (`GL-08`, `GL-09`).
+  - `PR #226` (`da8fb363`, Wave 8B): Switched FX to `open.er-api.com`, NASA cache/key handling, rate limiting, holiday bounds, and multilingual notifications (`GL-05`, `GL-06`, `GL-07`, `GL-10`, `GL-11`).
+  - `PR #227` (`81be4b90`, Wave 8A, tag `v3.6.1`): Exposed DO RPCs, live alarm flushing, 20-cap reminders, and GDPR export (`GL-01..GL-04`).
+- **Wave 9 W9-D (`feat/w9d-a2a-oss-dx`, pending PR review/merge):**
+  - Added `GET /.well-known/agent.json` alias to standalone handler in `src/antigravity-adapter.mjs:160`; left `src/ingress.mjs:1862` untouched to avoid conflict with W9-A (documented follow-up in `docs/ARCHITECTURE-STATUS.md`).
+  - Added `license: "MIT"`, `repository`, `homepage`, `bugs`, and `keywords` to `package.json` while keeping `"version": "3.3.0"` intact.
+  - Fixed broken `docs/CLAIMS.md` link (`scripts/run-dsh-dpapi.ps1` -> `../scripts/run-dsh-dpapi.ps1`).
+  - Expanded `.env.example` with empty self-host env var placeholders (**NAMES only**, zero secrets/URLs/IDs) including `A2A_JWS_PRIVATE_JWK`, `A2A_JWS_PUBLIC_JWK`, `ADMISSION_CONTROL_ENABLED`, `SUBJECT_ROUTER_ENABLED`, `GEMINI_MODEL`, `GROQ_MODEL`, `NASA_API_KEY`, `BRIDGE_ALLOW_FREEFALL_OBSERVE`, and `FREEFALL_DRIVE_ALLOWED`.
+  - Created `docs/ARCHITECTURE-STATUS.md` documenting `src/agent-mesh.mjs`, `src/providers.mjs`, `src/registry.mjs`, `src/skill-patterns.mjs` (plus `src/protocol.mjs` to match `test/expand-0243-wave.test.mjs`).
+  - Added `test/wave9d-a2a-oss-dx.test.mjs`; `AGENTS.md` kept `< 8,192 B` (`7,145 B`).
