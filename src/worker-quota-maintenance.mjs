@@ -401,11 +401,41 @@ export function evaluateDispatchPreflight({ targetAgent = null, fallback = true,
   return { eligible: true, missing_condition: null, reason: null };
 }
 
-export function sweepExpiredPreflightJobs(state, now = Date.now(), { maxQueueTtlMs = DEFAULT_MAX_QUEUE_TTL_MS } = {}) {
+const PREFLIGHT_CURSOR_KEY = 'preflight_sweep_cursor';
+
+function readPreflightCursor(sql) {
+  try {
+    const raw = sql.exec('SELECT value FROM bridge_meta WHERE key=?', PREFLIGHT_CURSOR_KEY).toArray()[0]?.value;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Number.isFinite(Number(parsed.sort_ts)) && typeof parsed.idempotency_key === 'string') {
+      return { sort_ts: Number(parsed.sort_ts), idempotency_key: parsed.idempotency_key };
+    }
+  } catch {}
+  return null;
+}
+
+function writePreflightCursor(sql, cursor) {
+  try {
+    if (!cursor) {
+      sql.exec('DELETE FROM bridge_meta WHERE key=?', PREFLIGHT_CURSOR_KEY);
+    } else {
+      sql.exec(
+        'INSERT INTO bridge_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        PREFLIGHT_CURSOR_KEY,
+        JSON.stringify(cursor),
+      );
+    }
+  } catch {}
+}
+
+export function sweepExpiredPreflightJobs(state, now = Date.now(), { maxQueueTtlMs = DEFAULT_MAX_QUEUE_TTL_MS, limit = 50 } = {}) {
   const sql = state.ctx.storage.sql;
   const legacyCutoff = now - Math.max(0, Number(maxQueueTtlMs) || DEFAULT_MAX_QUEUE_TTL_MS);
-  const rows = sql.exec(
-    `SELECT idempotency_key, status, target_agent, decision_json
+  const safeLimit = clampInt(limit, 50, 1, 200);
+  const queryBatch = (cursor) => sql.exec(
+    `SELECT idempotency_key, status, target_agent, decision_json,
+            COALESCE(offline_deadline_at, created_at, updated_at) AS sort_ts
      FROM jobs
      WHERE status IN ('queued', 'retry_wait')
        AND (
@@ -413,10 +443,26 @@ export function sweepExpiredPreflightJobs(state, now = Date.now(), { maxQueueTtl
          OR (offline_deadline_at IS NULL AND COALESCE(created_at, updated_at) <= ?)
        )
        AND (last_error_code = 'WAITING_MISSING_CONDITION' OR json_extract(decision_json, '$.fallback') = 0)
-     LIMIT 50`,
+       AND (? IS NULL OR COALESCE(offline_deadline_at, created_at, updated_at) > ? OR (COALESCE(offline_deadline_at, created_at, updated_at) = ? AND idempotency_key > ?))
+     ORDER BY sort_ts ASC, idempotency_key ASC
+     LIMIT ?`,
     now,
     legacyCutoff,
+    cursor ? cursor.sort_ts : null,
+    cursor ? cursor.sort_ts : null,
+    cursor ? cursor.sort_ts : null,
+    cursor ? cursor.idempotency_key : '',
+    safeLimit,
   ).toArray();
+
+  const initialCursor = readPreflightCursor(sql);
+  let rows = queryBatch(initialCursor);
+  if (rows.length === 0 && initialCursor !== null) {
+    rows = queryBatch(null);
+  }
+  const last = rows.length === safeLimit ? rows[rows.length - 1] : null;
+  writePreflightCursor(sql, last ? { sort_ts: Number(last.sort_ts), idempotency_key: String(last.idempotency_key) } : null);
+
   let blocked = 0;
   for (const row of rows) {
     const decision = safeJsonParse(row.decision_json, {});
@@ -442,7 +488,7 @@ export function sweepExpiredPreflightJobs(state, now = Date.now(), { maxQueueTtl
       blocked += 1;
     }
   }
-  return { blocked };
+  return { blocked, scanned: rows.length };
 }
 
 export function resumeBlockedJob(state, key, now = Date.now()) {
@@ -672,14 +718,30 @@ export function setClientMemoryOptIn(sql, userId, chatId, enabled, { retentionDa
       u, c, 1, days, optInAt, now,
     );
   } else {
-    sql.exec(
-      `INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,digest_enabled,memory_opt_in,retention_days,memory_opt_in_at,updated_at)
-       VALUES(?,?,NULL,NULL,0,0,?,NULL,?)
-       ON CONFLICT(user_id,chat_id) DO UPDATE SET preferred_name=NULL,preferred_model=NULL,digest_enabled=0,memory_opt_in=0,retention_days=excluded.retention_days,memory_opt_in_at=NULL,updated_at=excluded.updated_at`,
-      u, c, days, now,
+    const upd = sql.exec(
+      `UPDATE client_profiles
+       SET preferred_name=NULL,preferred_model=NULL,digest_enabled=0,memory_opt_in=0,retention_days=?,memory_opt_in_at=NULL,updated_at=?
+       WHERE user_id=? AND chat_id=?`,
+      days, now, u, c,
     );
+    const updated = Number(upd?.rowsWritten ?? 0) > 0;
+    if (!updated) {
+      return {
+        ok: true,
+        user_id: u,
+        chat_id: c,
+        memory_opt_in: false,
+        memory_enabled: false,
+        retention_days: days,
+        memory_opt_in_at: null,
+        updated: false,
+        created: false,
+        persisted: true,
+      };
+    }
+    return { ...getClientMemoryOptIn(sql, u, c), ok: true, updated: true, created: false, persisted: true };
   }
-  return getClientMemoryOptIn(sql, u, c);
+  return { ...getClientMemoryOptIn(sql, u, c), ok: true, persisted: true };
 }
 
 export function exportClientPrivacyData(sql, userId, chatId) {
@@ -705,23 +767,68 @@ export function exportClientPrivacyData(sql, userId, chatId) {
   };
 }
 
+const PRIVACY_DELETE_TABLES_MAINT = [
+  'telegram_user_events',
+  'telegram_user_interests',
+  'client_memory_notes',
+  'client_plans',
+  'sent_digests',
+  'conversation_turns',
+  'telegram_chat_context',
+  'telegram_users',
+  'client_profiles',
+];
+
 export function deleteClientPrivacyData(sql, userId, chatId) {
   const u = String(userId ?? '').trim().slice(0, 128);
   const c = String(chatId ?? '').trim().slice(0, 128);
-  if (!u || !c) return { ok: false, deleted: false, counts: {} };
-  const del = table => {
-    try { return Number(sql.exec(`DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, u, c).rowsWritten) || 0; }
-    catch { return 0; }
+  if (!u || !c) return { ok: false, deleted: false, partial: false, remaining: 0, counts: {} };
+  const isMissing = err => /no such table|no such column/i.test(String(err?.message ?? err ?? ''));
+  const counts = {};
+  const failedTables = [];
+  const remainingByTable = {};
+  let lastError = null;
+  let totalDeleted = 0;
+  let remaining = 0;
+  for (const table of PRIVACY_DELETE_TABLES_MAINT) {
+    try {
+      const deletedRows = Number(sql.exec(`DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, u, c).rowsWritten) || 0;
+      counts[table] = deletedRows;
+      totalDeleted += deletedRows;
+    } catch (err) {
+      if (isMissing(err)) {
+        counts[table] = 0;
+        continue;
+      }
+      counts[table] = 0;
+      failedTables.push(table);
+      lastError = String(err?.message ?? err).slice(0, 200);
+    }
+    try {
+      const left = Number(sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=? AND chat_id=?`, u, c).toArray()[0]?.n ?? 0) || 0;
+      if (left > 0) {
+        remainingByTable[table] = left;
+        remaining += left;
+      }
+    } catch (err) {
+      if (!isMissing(err)) {
+        if (!failedTables.includes(table)) failedTables.push(table);
+        lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
+      }
+    }
+  }
+  const ok = failedTables.length === 0 && remaining === 0;
+  return {
+    ok,
+    deleted: ok && totalDeleted > 0,
+    partial: !ok && totalDeleted > 0,
+    total_deleted: totalDeleted,
+    remaining,
+    counts,
+    ...(failedTables.length ? { failed_tables: failedTables } : {}),
+    ...(Object.keys(remainingByTable).length ? { remaining_by_table: remainingByTable } : {}),
+    ...(lastError ? { error: lastError } : {}),
   };
-  const counts = {
-    client_memory_notes: del('client_memory_notes'),
-    conversation_turns: del('conversation_turns'),
-    telegram_chat_context: del('telegram_chat_context'),
-    client_profiles: del('client_profiles'),
-    telegram_users: del('telegram_users'),
-  };
-  const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  return { ok: true, deleted: total > 0, total_deleted: total, counts };
 }
 
 export function executeUpsertClientProfile(state, profile = {}, {

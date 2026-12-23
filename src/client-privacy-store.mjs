@@ -123,23 +123,48 @@ export function setClientMemoryOptIn(target, userId, chatId, enabled, {
       safeDays,
     );
   } else {
-    execSafe(
+    const upd = execSafe(
       sql,
-      `INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,onboarding_stage,digest_enabled,updated_at,memory_opt_in,retention_days)
-       VALUES(?,?,NULL,NULL,'new',0,?,?,?)
-       ON CONFLICT(user_id,chat_id) DO UPDATE SET
-         memory_opt_in=0,
-         preferred_name=NULL,
-         preferred_model=NULL,
-         digest_enabled=0,
-         retention_days=excluded.retention_days,
-         updated_at=excluded.updated_at`,
+      `UPDATE client_profiles
+       SET memory_opt_in=0,
+           preferred_name=NULL,
+           preferred_model=NULL,
+           digest_enabled=0,
+           retention_days=?,
+           updated_at=?
+       WHERE user_id=? AND chat_id=?`,
+      safeDays,
+      now,
       uid,
       cid,
-      now,
-      optVal,
-      safeDays,
     );
+    const updated = Number(upd?.rowsWritten ?? upd?.changes ?? 0) > 0;
+    if (!updated) {
+      return {
+        ok: true,
+        user_id: uid,
+        chat_id: cid,
+        memory_opt_in: false,
+        memory_enabled: false,
+        retention_days: safeDays,
+        updated: false,
+        created: false,
+        persisted: true,
+      };
+    }
+    const rows = queryRows(
+      sql,
+      'SELECT * FROM client_profiles WHERE user_id=? AND chat_id=? LIMIT 1',
+      uid,
+      cid,
+    );
+    return {
+      ...(rows?.[0] ?? { user_id: uid, chat_id: cid, memory_opt_in: 0, retention_days: safeDays }),
+      ok: true,
+      updated: true,
+      created: false,
+      persisted: true,
+    };
   }
   const rows = queryRows(
     sql,
@@ -147,7 +172,7 @@ export function setClientMemoryOptIn(target, userId, chatId, enabled, {
     uid,
     cid,
   );
-  return rows?.[0] ?? { user_id: uid, chat_id: cid, memory_opt_in: optVal, retention_days: safeDays };
+  return { ...(rows?.[0] ?? { user_id: uid, chat_id: cid, memory_opt_in: optVal, retention_days: safeDays }), ok: true, persisted: true };
 }
 
 export function exportClientPrivacyData(target, userId, chatId) {
@@ -209,18 +234,51 @@ export function deleteClientPrivacyData(target, userId, chatId) {
   const uid = normalizeId(userId);
   const cid = normalizeId(chatId);
   const sql = resolveSql(target);
-  if (!sql || !uid || !cid) return { deleted: false, counts: {} };
+  if (!sql || !uid || !cid) return { ok: false, deleted: false, partial: false, remaining: 0, counts: {} };
   ensurePrivacySchema(sql);
 
   const counts = {};
-  let total = 0;
+  const failedTables = [];
+  const remainingByTable = {};
+  let lastError = null;
+  let totalDeleted = 0;
+  let remaining = 0;
   for (const table of PRIVACY_DELETE_TABLES) {
-    const before = countRows(sql, table, uid, cid);
-    if (before > 0) {
-      execSafe(sql, `DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
+    let before = 0;
+    try {
+      before = countRows(sql, table, uid, cid);
+      if (before > 0) {
+        execSafe(sql, `DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
+      }
+      counts[table] = before;
+    } catch (err) {
+      counts[table] = 0;
+      failedTables.push(table);
+      lastError = String(err?.message ?? err).slice(0, 200);
     }
-    counts[table] = before;
-    total += before;
+    try {
+      const after = countRows(sql, table, uid, cid);
+      if (after > 0) {
+        remainingByTable[table] = after;
+        remaining += after;
+        counts[table] = Math.max(0, before - after);
+      }
+      totalDeleted += counts[table];
+    } catch (err) {
+      if (!failedTables.includes(table)) failedTables.push(table);
+      lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
+    }
   }
-  return { deleted: total > 0, counts };
+  const ok = failedTables.length === 0 && remaining === 0;
+  return {
+    ok,
+    deleted: ok && totalDeleted > 0,
+    partial: !ok && totalDeleted > 0,
+    total_deleted: totalDeleted,
+    remaining,
+    counts,
+    ...(failedTables.length ? { failed_tables: failedTables } : {}),
+    ...(Object.keys(remainingByTable).length ? { remaining_by_table: remainingByTable } : {}),
+    ...(lastError ? { error: lastError } : {}),
+  };
 }

@@ -73,14 +73,16 @@ function artifactFingerprint(bytes, filename, part) {
   return hash.toString(16).padStart(16, '0');
 }
 
-function findPriorArtifactState(priorStates, { part, fingerprint, filename }) {
+function findPriorArtifactState(priorStates, { part, partIndex = null, fingerprint = null, filename = null }) {
   if (!Array.isArray(priorStates) || priorStates.length === 0) return null;
-  return priorStates.find(s =>
-    s && typeof s === 'object' && (
-      (s.fingerprint && s.fingerprint === fingerprint) ||
-      (s.part === part && (!s.filename || s.filename === filename))
-    )
-  ) || null;
+  return priorStates.find(s => {
+    if (!s || typeof s !== 'object') return false;
+    if (filename && s.filename && s.filename !== filename) return false;
+    if (fingerprint && s.fingerprint && s.fingerprint === fingerprint) return true;
+    if (s.part === part && (!s.filename || s.filename === filename)) return true;
+    if (partIndex != null && s.part_index === partIndex && (!s.filename || s.filename === filename)) return true;
+    return false;
+  }) || null;
 }
 
 export function buildTelegramProgressNotice({ phase = 'working', attempt = 1, maxAttempts = 2, elapsedMs = 0, jobKey = '', arabic = false } = {}) {
@@ -553,17 +555,82 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         ? body.artifacts
         : (ok ? [maybeBuildResearchReportArtifact(resultSummary, { prompt: taskSummary })].filter(Boolean) : []);
       if (ok && rawArtifacts.length > 0) {
-        const artifacts = normalizeArtifacts(rawArtifacts);
-        for (let i = 0; i < artifacts.length; i += 1) {
-          const art = artifacts[i];
-          const part = i + 1;
-          const required = art.required !== false;
+        const hasPlaceholders = rawArtifacts.some(item =>
+          item && typeof item === 'object' && (item.missing_payload === true || (item.persisted === false && typeof item.base64 !== 'string')),
+        );
+        const slotList = hasPlaceholders
+          ? rawArtifacts.slice(0, 3).map((raw, idx) => ({
+            part: Number.isInteger(raw?.part) && raw.part > 0 ? raw.part : idx + 1,
+            partIndex: Number.isInteger(raw?.part_index) && raw.part_index >= 0 ? raw.part_index : idx,
+            raw,
+            art: typeof raw?.base64 === 'string' ? normalizeArtifacts([raw], { maxFiles: 1 })[0] ?? null : null,
+          }))
+          : normalizeArtifacts(rawArtifacts).map((art, idx) => ({
+            part: idx + 1,
+            partIndex: idx,
+            raw: rawArtifacts[idx],
+            art,
+          }));
+
+        for (const { part, partIndex, raw, art } of slotList) {
+          const required = raw?.required !== undefined ? raw.required !== false : (art?.required !== false);
+          const filename = art?.filename ?? raw?.filename ?? `artifact-${part}.bin`;
+          if (!art) {
+            const prior = findPriorArtifactState(priorArtifactStates, { part, partIndex, fingerprint: raw?.fingerprint ?? null, filename });
+            if (prior?.status === 'sent') {
+              artifactsSent += 1;
+              artifactStates.push({
+                part,
+                part_index: partIndex,
+                filename,
+                fingerprint: raw?.fingerprint ?? prior.fingerprint ?? null,
+                required,
+                persisted: false,
+                status: 'sent',
+                message_id: prior.message_id ?? null,
+                error: null,
+                skipped_already_sent: true,
+              });
+              continue;
+            }
+            if (prior?.status === 'ambiguous') {
+              if (required) ambiguousRequiredArtifacts += 1;
+              artifactStates.push({
+                part,
+                part_index: partIndex,
+                filename,
+                fingerprint: raw?.fingerprint ?? prior.fingerprint ?? null,
+                required,
+                persisted: false,
+                status: 'ambiguous',
+                message_id: prior.message_id ?? null,
+                error: prior.error || 'ambiguous_delivery_requires_verification',
+                needs_verification: true,
+              });
+              continue;
+            }
+            if (required) failedRequiredArtifacts += 1;
+            artifactStates.push({
+              part,
+              part_index: partIndex,
+              filename,
+              fingerprint: raw?.fingerprint ?? prior?.fingerprint ?? null,
+              required,
+              persisted: false,
+              status: 'too_large',
+              message_id: null,
+              error: 'artifact_too_large_for_replay',
+            });
+            continue;
+          }
+
           const fingerprint = artifactFingerprint(art.bytes, art.filename, part);
-          const prior = findPriorArtifactState(priorArtifactStates, { part, fingerprint, filename: art.filename });
+          const prior = findPriorArtifactState(priorArtifactStates, { part, partIndex, fingerprint, filename: art.filename });
           if (prior?.status === 'sent') {
             artifactsSent += 1;
             artifactStates.push({
               part,
+              part_index: partIndex,
               filename: art.filename,
               fingerprint,
               required,
@@ -578,6 +645,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
             if (required) ambiguousRequiredArtifacts += 1;
             artifactStates.push({
               part,
+              part_index: partIndex,
               filename: art.filename,
               fingerprint,
               required,
@@ -588,17 +656,18 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
             });
             continue;
           }
-          const artCaption = i === 0 && !String(resultSummary ?? '').trim() ? art.filename : '';
+          const artCaption = partIndex === 0 && !String(resultSummary ?? '').trim() ? art.filename : '';
           const artRes = await sendTelegramMedia(env, chatId, {
             kind: art.kind,
             bytes: art.bytes,
             contentType: art.mimeType,
             filename: art.filename,
-          }, threadId, i === 0 ? messageId : null, artCaption);
+          }, threadId, partIndex === 0 ? messageId : null, artCaption);
           if (artRes.delivered) {
             artifactsSent += 1;
             artifactStates.push({
               part,
+              part_index: partIndex,
               filename: art.filename,
               fingerprint,
               required,
@@ -614,6 +683,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
             }
             artifactStates.push({
               part,
+              part_index: partIndex,
               filename: art.filename,
               fingerprint,
               required,
@@ -717,6 +787,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       // B02: Never report delivered=true or outbox='sent' when any required artifact failed or is ambiguous.
       if (failedRequiredArtifacts > 0 || ambiguousRequiredArtifacts > 0) {
         const hasAmbiguous = ambiguousRequiredArtifacts > 0;
+        const hasTooLarge = artifactStates.some(s => s && s.required !== false && (s.status === 'too_large' || s.status === 'unpersisted_oversized'));
         const result = {
           delivered: false,
           channel: 'telegram',
@@ -726,7 +797,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           artifacts_sent: artifactsSent,
           artifacts_total: artifactStates.length,
           artifact_states: artifactStates,
-          error: hasAmbiguous ? 'ambiguous_artifact_delivery' : 'artifact_delivery_failed',
+          error: hasAmbiguous ? 'ambiguous_artifact_delivery' : (hasTooLarge ? 'artifact_too_large_for_replay' : 'artifact_delivery_failed'),
         };
         attachNonEnumerable(result, { text_sent: textSentDone });
         return attachTelegramDeliveryMeta(result, {
