@@ -9,6 +9,8 @@ import { commandSuffixAllowed } from './telegram-agents.mjs';
 export const PUBLIC_API_ALLOWED_HOSTS = Object.freeze([
   'api.open-meteo.com',
   'geocoding-api.open-meteo.com',
+  'open.er-api.com',
+  'api.frankfurter.dev',
   'api.frankfurter.app',
   'api.nasa.gov',
   'api.openalex.org',
@@ -16,6 +18,355 @@ export const PUBLIC_API_ALLOWED_HOSTS = Object.freeze([
   'date.nager.at',
   'restcountries.com',
 ]);
+
+export const APOD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const APOD_CACHE_MAX_ENTRIES = 16;
+const apodCache = new Map();
+
+export function clearNasaApodCache() {
+  apodCache.clear();
+}
+
+function hashCacheTag(raw) {
+  let h = 2166136261;
+  const s = String(raw ?? '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function normalizeLangCode(raw) {
+  const base = String(raw ?? '').trim().toLowerCase().split(/[-_]/)[0];
+  if (base === 'ms') return 'id';
+  if (base === 'iw') return 'he';
+  return base || null;
+}
+
+function parseErApiDate(raw) {
+  if (!raw) return null;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : String(raw);
+}
+
+const API_LABELS = Object.freeze({
+  en: {
+    failed: (k, e) => `Public API request failed (${k}): ${e}`,
+    timeHeader: 'World Clock (0 network calls):',
+    weatherLabel: (loc) => `Weather — ${loc}`,
+    humidity: 'Humidity', wind: 'Wind', minMax: 'Min/Max',
+    fxLabel: (d) => `FX (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Academic papers for "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `No papers found for "${q}".`,
+    citations: 'citations',
+    holidayHeader: (c, y) => `Public holidays — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `No public holidays listed for ${c} in ${y}.`,
+    capital: 'Capital', region: 'Region', population: 'Population', currencies: 'Currencies',
+    source: 'Source',
+  },
+  ar: {
+    failed: (k, e) => `تعذر تنفيذ الطلب (${k}): ${e}`,
+    timeHeader: 'الوقت العالمي الآن (0 طلبات شبكة):',
+    weatherLabel: (loc) => `الطقس في ${loc}`,
+    humidity: 'الرطوبة', wind: 'الرياح', minMax: 'الصغرى/العظمى',
+    fxLabel: (d) => `سعر الصرف (${d})`,
+    nasaLabel: (d) => `ناسا APOD (${d})`,
+    paperHeader: (q) => `أبحاث علمية لـ "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `لا توجد أبحاث مطابقة لـ "${q}".`,
+    citations: 'الاستشهادات',
+    holidayHeader: (c, y) => `العطلات الرسمية — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `لا توجد عطلات مسجلة لـ ${c} في ${y}.`,
+    capital: 'العاصمة', region: 'الإقليم', population: 'السكان', currencies: 'العملات',
+    source: 'المصدر',
+  },
+  fr: {
+    failed: (k, e) => `Échec de la requête API publique (${k}) : ${e}`,
+    timeHeader: 'Horloge mondiale (0 appel réseau) :',
+    weatherLabel: (loc) => `Météo — ${loc}`,
+    humidity: 'Humidité', wind: 'Vent', minMax: 'Min/Max',
+    fxLabel: (d) => `Change (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Articles académiques pour "${q}" (OpenAlex) :`,
+    paperEmpty: (q) => `Aucun article trouvé pour "${q}".`,
+    citations: 'citations',
+    holidayHeader: (c, y) => `Jours fériés — ${c} (${y}) :`,
+    holidayEmpty: (c, y) => `Aucun jour férié trouvé pour ${c} en ${y}.`,
+    capital: 'Capitale', region: 'Région', population: 'Population', currencies: 'Devises',
+    source: 'Source',
+  },
+  es: {
+    failed: (k, e) => `Error en la API pública (${k}): ${e}`,
+    timeHeader: 'Reloj mundial (0 llamadas de red):',
+    weatherLabel: (loc) => `Clima — ${loc}`,
+    humidity: 'Humedad', wind: 'Viento', minMax: 'Mín/Máx',
+    fxLabel: (d) => `Tipo de cambio (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Artículos académicos para "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `No se encontraron artículos para "${q}".`,
+    citations: 'citas',
+    holidayHeader: (c, y) => `Días festivos — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `No hay días festivos registrados para ${c} en ${y}.`,
+    capital: 'Capital', region: 'Región', population: 'Población', currencies: 'Monedas',
+    source: 'Fuente',
+  },
+  de: {
+    failed: (k, e) => `Öffentliche API fehlgeschlagen (${k}): ${e}`,
+    timeHeader: 'Weltuhr (0 Netzwerkanfragen):',
+    weatherLabel: (loc) => `Wetter — ${loc}`,
+    humidity: 'Luftfeuchtigkeit', wind: 'Wind', minMax: 'Min/Max',
+    fxLabel: (d) => `Wechselkurs (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Wissenschaftliche Arbeiten zu "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Keine Arbeiten gefunden für "${q}".`,
+    citations: 'Zitate',
+    holidayHeader: (c, y) => `Feiertage — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Keine Feiertage für ${c} im Jahr ${y} gefunden.`,
+    capital: 'Hauptstadt', region: 'Region', population: 'Bevölkerung', currencies: 'Währungen',
+    source: 'Quelle',
+  },
+  ru: {
+    failed: (k, e) => `Ошибка публичного API (${k}): ${e}`,
+    timeHeader: 'Мировое время (0 сетевых запросов):',
+    weatherLabel: (loc) => `Погода — ${loc}`,
+    humidity: 'Влажность', wind: 'Ветер', minMax: 'Мин/Макс',
+    fxLabel: (d) => `Курс валют (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Научные статьи по запросу "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Статьи по запросу "${q}" не найдены.`,
+    citations: 'цитирований',
+    holidayHeader: (c, y) => `Праздники — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Праздники для ${c} в ${y} не найдены.`,
+    capital: 'Столица', region: 'Регион', population: 'Население', currencies: 'Валюты',
+    source: 'Источник',
+  },
+  tr: {
+    failed: (k, e) => `Genel API isteği başarısız (${k}): ${e}`,
+    timeHeader: 'Dünya Saati (0 ağ çağrısı):',
+    weatherLabel: (loc) => `Hava Durumu — ${loc}`,
+    humidity: 'Nem', wind: 'Rüzgar', minMax: 'En düşük/En yüksek',
+    fxLabel: (d) => `Döviz Kuru (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `"${q}" için akademik makaleler (OpenAlex):`,
+    paperEmpty: (q) => `"${q}" için makale bulunamadı.`,
+    citations: 'atıf',
+    holidayHeader: (c, y) => `Resmi tatiller — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `${y} yılında ${c} için tatil bulunamadı.`,
+    capital: 'Başkent', region: 'Bölge', population: 'Nüfus', currencies: 'Para birimleri',
+    source: 'Kaynak',
+  },
+  pt: {
+    failed: (k, e) => `Falha na API pública (${k}): ${e}`,
+    timeHeader: 'Relógio mundial (0 chamadas de rede):',
+    weatherLabel: (loc) => `Clima — ${loc}`,
+    humidity: 'Umidade', wind: 'Vento', minMax: 'Mín/Máx',
+    fxLabel: (d) => `Câmbio (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Artigos acadêmicos para "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Nenhum artigo encontrado para "${q}".`,
+    citations: 'citações',
+    holidayHeader: (c, y) => `Feriados — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Nenhum feriado listado para ${c} em ${y}.`,
+    capital: 'Capital', region: 'Região', population: 'População', currencies: 'Moedas',
+    source: 'Fonte',
+  },
+  it: {
+    failed: (k, e) => `Richiesta API pubblica non riuscita (${k}): ${e}`,
+    timeHeader: 'Orologio mondiale (0 chiamate di rete):',
+    weatherLabel: (loc) => `Meteo — ${loc}`,
+    humidity: 'Umidità', wind: 'Vento', minMax: 'Min/Max',
+    fxLabel: (d) => `Cambio (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Articoli accademici per "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Nessun articolo trovato per "${q}".`,
+    citations: 'citazioni',
+    holidayHeader: (c, y) => `Festività — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Nessuna festività trovata per ${c} nel ${y}.`,
+    capital: 'Capitale', region: 'Regione', population: 'Popolazione', currencies: 'Valute',
+    source: 'Fonte',
+  },
+  zh: {
+    failed: (k, e) => `公共 API 请求失败 (${k})：${e}`,
+    timeHeader: '世界时钟（0 次网络请求）：',
+    weatherLabel: (loc) => `天气 — ${loc}`,
+    humidity: '湿度', wind: '风速', minMax: '最低/最高',
+    fxLabel: (d) => `汇率 (${d})`,
+    nasaLabel: (d) => `NASA 每日天文图 (${d})`,
+    paperHeader: (q) => `“${q}” 的学术论文 (OpenAlex)：`,
+    paperEmpty: (q) => `未找到与 “${q}” 相关的论文。`,
+    citations: '引用',
+    holidayHeader: (c, y) => `公共假期 — ${c} (${y})：`,
+    holidayEmpty: (c, y) => `未找到 ${c} 在 ${y} 年的假期。`,
+    capital: '首都', region: '地区', population: '人口', currencies: '货币',
+    source: '来源',
+  },
+  ja: {
+    failed: (k, e) => `公開APIリクエストに失敗しました (${k}): ${e}`,
+    timeHeader: '世界時計 (ネットワーク呼び出し0回):',
+    weatherLabel: (loc) => `天気 — ${loc}`,
+    humidity: '湿度', wind: '風速', minMax: '最低/最高',
+    fxLabel: (d) => `為替 (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `「${q}」の学術論文 (OpenAlex):`,
+    paperEmpty: (q) => `「${q}」に一致する論文はありません。`,
+    citations: '被引用',
+    holidayHeader: (c, y) => `祝日 — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `${y}年の${c}の祝日は見つかりませんでした。`,
+    capital: '首都', region: '地域', population: '人口', currencies: '通貨',
+    source: '出典',
+  },
+  ko: {
+    failed: (k, e) => `공개 API 요청 실패 (${k}): ${e}`,
+    timeHeader: '세계 시계 (네트워크 호출 0회):',
+    weatherLabel: (loc) => `날씨 — ${loc}`,
+    humidity: '습도', wind: '풍속', minMax: '최저/최고',
+    fxLabel: (d) => `환율 (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `"${q}" 학술 논문 (OpenAlex):`,
+    paperEmpty: (q) => `"${q}"에 대한 논문이 없습니다.`,
+    citations: '인용',
+    holidayHeader: (c, y) => `공휴일 — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `${y}년 ${c}의 공휴일 정보가 없습니다.`,
+    capital: '수도', region: '지역', population: '인구', currencies: '통화',
+    source: '출처',
+  },
+  hi: {
+    failed: (k, e) => `पब्लिक API अनुरोध विफल (${k}): ${e}`,
+    timeHeader: 'विश्व घड़ी (0 नेटवर्क कॉल):',
+    weatherLabel: (loc) => `मौसम — ${loc}`,
+    humidity: 'नमी', wind: 'हवा', minMax: 'न्यूनतम/अधिकतम',
+    fxLabel: (d) => `मुद्रा दर (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `"${q}" के लिए शोध पत्र (OpenAlex):`,
+    paperEmpty: (q) => `"${q}" के लिए कोई शोध पत्र नहीं मिला।`,
+    citations: 'उद्धरण',
+    holidayHeader: (c, y) => `सार्वजनिक अवकाश — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `${y} में ${c} के लिए कोई अवकाश नहीं मिला।`,
+    capital: 'राजधानी', region: 'क्षेत्र', population: 'जनसंख्या', currencies: 'मुद्राएँ',
+    source: 'स्रोत',
+  },
+  ur: {
+    failed: (k, e) => `پبلک API درخواست ناکام (${k}): ${e}`,
+    timeHeader: 'عالمی وقت (0 نیٹ ورک کالز):',
+    weatherLabel: (loc) => `موسم — ${loc}`,
+    humidity: 'نمی', wind: 'ہوا', minMax: 'کم/زیادہ',
+    fxLabel: (d) => `شرح مبادلہ (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `"${q}" کے تحقیقی مقالے (OpenAlex):`,
+    paperEmpty: (q) => `"${q}" کے لیے کوئی مقالہ نہیں ملا۔`,
+    citations: 'حوالہ جات',
+    holidayHeader: (c, y) => `عام تعطیلات — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `${y} میں ${c} کے لیے کوئی تعطیل نہیں ملی۔`,
+    capital: 'دارالحکومت', region: 'خطہ', population: 'آبادی', currencies: 'کرنسیاں',
+    source: 'ماخذ',
+  },
+  fa: {
+    failed: (k, e) => `درخواست API عمومی ناموفق بود (${k}): ${e}`,
+    timeHeader: 'ساعت جهانی (0 درخواست شبکه):',
+    weatherLabel: (loc) => `آب‌وهوا — ${loc}`,
+    humidity: 'رطوبت', wind: 'باد', minMax: 'کمینه/بیشینه',
+    fxLabel: (d) => `نرخ ارز (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `مقالات علمی برای "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `مقاله‌ای برای "${q}" یافت نشد.`,
+    citations: 'استنادها',
+    holidayHeader: (c, y) => `تعطیلات رسمی — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `تعطیلی برای ${c} در سال ${y} یافت نشد.`,
+    capital: 'پایتخت', region: 'منطقه', population: 'جمعیت', currencies: 'ارزها',
+    source: 'منبع',
+  },
+  he: {
+    failed: (k, e) => `בקשת ה-API הציבורית נכשלה (${k}): ${e}`,
+    timeHeader: 'שעון עולמי (0 קריאות רשת):',
+    weatherLabel: (loc) => `מזג אוויר — ${loc}`,
+    humidity: 'לחות', wind: 'רוח', minMax: 'מינ׳/מקס׳',
+    fxLabel: (d) => `שער חליפין (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `מאמרים אקדמיים עבור "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `לא נמצאו מאמרים עבור "${q}".`,
+    citations: 'ציטוטים',
+    holidayHeader: (c, y) => `חגים — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `לא נמצאו חגים עבור ${c} בשנת ${y}.`,
+    capital: 'בירה', region: 'אזור', population: 'אוכלוסייה', currencies: 'מטבעות',
+    source: 'מקור',
+  },
+  el: {
+    failed: (k, e) => `Αποτυχία δημόσιου API (${k}): ${e}`,
+    timeHeader: 'Παγκόσμιο ρολόι (0 κλήσεις δικτύου):',
+    weatherLabel: (loc) => `Καιρός — ${loc}`,
+    humidity: 'Υγρασία', wind: 'Άνεμος', minMax: 'Ελάχ./Μέγ.',
+    fxLabel: (d) => `Ισοτιμία (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Επιστημονικές δημοσιεύσεις για "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Δεν βρέθηκαν δημοσιεύσεις για "${q}".`,
+    citations: 'παραπομπές',
+    holidayHeader: (c, y) => `Αργίες — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Δεν βρέθηκαν αργίες για ${c} το ${y}.`,
+    capital: 'Πρωτεύουσα', region: 'Περιοχή', population: 'Πληθυσμός', currencies: 'Νομίσματα',
+    source: 'Πηγή',
+  },
+  th: {
+    failed: (k, e) => `คำขอ API สาธารณะล้มเหลว (${k}): ${e}`,
+    timeHeader: 'นาฬิกาโลก (0 คำขอเครือข่าย):',
+    weatherLabel: (loc) => `สภาพอากาศ — ${loc}`,
+    humidity: 'ความชื้น', wind: 'ลม', minMax: 'ต่ำสุด/สูงสุด',
+    fxLabel: (d) => `อัตราแลกเปลี่ยน (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `งานวิจัยสำหรับ "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `ไม่พบงานวิจัยสำหรับ "${q}"`,
+    citations: 'การอ้างอิง',
+    holidayHeader: (c, y) => `วันหยุด — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `ไม่พบวันหยุดสำหรับ ${c} ในปี ${y}`,
+    capital: 'เมืองหลวง', region: 'ภูมิภาค', population: 'ประชากร', currencies: 'สกุลเงิน',
+    source: 'แหล่งที่มา',
+  },
+  id: {
+    failed: (k, e) => `Permintaan API publik gagal (${k}): ${e}`,
+    timeHeader: 'Jam dunia (0 panggilan jaringan):',
+    weatherLabel: (loc) => `Cuaca — ${loc}`,
+    humidity: 'Kelembapan', wind: 'Angin', minMax: 'Min/Maks',
+    fxLabel: (d) => `Kurs (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Makalah akademik untuk "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Tidak ada makalah untuk "${q}".`,
+    citations: 'sitasi',
+    holidayHeader: (c, y) => `Hari libur — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Tidak ada hari libur untuk ${c} pada ${y}.`,
+    capital: 'Ibu kota', region: 'Wilayah', population: 'Populasi', currencies: 'Mata uang',
+    source: 'Sumber',
+  },
+  nl: {
+    failed: (k, e) => `Openbare API-aanvraag mislukt (${k}): ${e}`,
+    timeHeader: 'Wereldklok (0 netwerkaanroepen):',
+    weatherLabel: (loc) => `Weer — ${loc}`,
+    humidity: 'Luchtvochtigheid', wind: 'Wind', minMax: 'Min/Max',
+    fxLabel: (d) => `Wisselkoers (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Wetenschappelijke artikelen voor "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Geen artikelen gevonden voor "${q}".`,
+    citations: 'citaties',
+    holidayHeader: (c, y) => `Feestdagen — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Geen feestdagen gevonden voor ${c} in ${y}.`,
+    capital: 'Hoofdstad', region: 'Regio', population: 'Bevolking', currencies: 'Valuta',
+    source: 'Bron',
+  },
+  pl: {
+    failed: (k, e) => `Żądanie publicznego API nie powiodło się (${k}): ${e}`,
+    timeHeader: 'Zegar światowy (0 wywołań sieciowych):',
+    weatherLabel: (loc) => `Pogoda — ${loc}`,
+    humidity: 'Wilgotność', wind: 'Wiatr', minMax: 'Min/Maks',
+    fxLabel: (d) => `Kurs waluty (${d})`,
+    nasaLabel: (d) => `NASA APOD (${d})`,
+    paperHeader: (q) => `Artykuły naukowe dla "${q}" (OpenAlex):`,
+    paperEmpty: (q) => `Nie znaleziono artykułów dla "${q}".`,
+    citations: 'cytowań',
+    holidayHeader: (c, y) => `Święta — ${c} (${y}):`,
+    holidayEmpty: (c, y) => `Brak świąt dla ${c} w ${y}.`,
+    capital: 'Stolica', region: 'Region', population: 'Populacja', currencies: 'Waluty',
+    source: 'Źródło',
+  },
+});
 
 const ALLOWED_HOST_SET = new Set(PUBLIC_API_ALLOWED_HOSTS);
 
@@ -263,36 +614,110 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
 }
 
 export async function fetchFxRate({ amount = 1, from, to } = {}, opts = {}) {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
+    return { kind: 'fx', ok: false, error: 'invalid_amount' };
+  }
   const f = String(from ?? '').toUpperCase();
   const t = String(to ?? '').toUpperCase();
   if (!/^[A-Z]{3}$/.test(f) || !/^[A-Z]{3}$/.test(t)) {
     return { kind: 'fx', ok: false, error: 'Valid 3-letter currency codes required (e.g. 100 USD to EGP)' };
   }
-  const url = `https://api.frankfurter.app/latest?amount=${encodeURIComponent(amount)}&from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`;
-  const res = await safePublicApiFetch(url, opts);
-  if (!res.ok) return { kind: 'fx', ok: false, error: res.error };
-  const converted = res.data?.rates?.[t];
-  if (typeof converted !== 'number') {
-    return { kind: 'fx', ok: false, error: `Rate unavailable for ${f} -> ${t}` };
+  if (f === t) {
+    return {
+      kind: 'fx',
+      ok: true,
+      source: 'local (0 network calls)',
+      amount,
+      from: f,
+      to: t,
+      rate: 1,
+      unitRate: 1,
+      converted: amount,
+      date: new Date(opts.now ?? Date.now()).toISOString().slice(0, 10),
+    };
   }
-  return {
-    kind: 'fx',
-    ok: true,
-    source: 'api.frankfurter.app',
-    amount,
-    from: f,
-    to: t,
-    converted,
-    unitRate: amount ? converted / amount : converted,
-    date: res.data?.date ?? null,
-  };
+
+  // Primary: open.er-api.com (keyless, 166 currencies incl. EGP/SAR/AED, no 301 redirect)
+  const primaryUrl = `https://open.er-api.com/v6/latest/${encodeURIComponent(f)}`;
+  const primary = await safePublicApiFetch(primaryUrl, opts);
+  if (primary.ok && primary.data?.result !== 'error') {
+    const unitRate = primary.data?.rates?.[t];
+    if (typeof unitRate === 'number' && Number.isFinite(unitRate) && unitRate > 0) {
+      return {
+        kind: 'fx',
+        ok: true,
+        source: 'open.er-api.com',
+        amount,
+        from: f,
+        to: t,
+        rate: unitRate,
+        unitRate,
+        converted: amount * unitRate,
+        date: parseErApiDate(primary.data?.time_last_update_utc),
+      };
+    }
+  }
+
+  // Fallback: api.frankfurter.dev/v1/latest (clean non-redirecting host)
+  const fallbackUrl = `https://api.frankfurter.dev/v1/latest?amount=${encodeURIComponent(amount)}&from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`;
+  const fallback = await safePublicApiFetch(fallbackUrl, opts);
+  if (fallback.ok) {
+    const converted = fallback.data?.rates?.[t];
+    if (typeof converted === 'number' && Number.isFinite(converted)) {
+      const unitRate = converted / amount;
+      return {
+        kind: 'fx',
+        ok: true,
+        source: 'api.frankfurter.dev',
+        amount,
+        from: f,
+        to: t,
+        rate: unitRate,
+        unitRate,
+        converted,
+        date: fallback.data?.date ?? null,
+      };
+    }
+  }
+
+  const errMsg = !primary.ok
+    ? primary.error
+    : (!fallback.ok ? fallback.error : `Rate unavailable for ${f} -> ${t}`);
+  return { kind: 'fx', ok: false, error: errMsg };
 }
 
 export async function fetchNasaApod(opts = {}) {
-  const url = 'https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY';
-  const res = await safePublicApiFetch(url, opts);
-  if (!res.ok) return { kind: 'nasa', ok: false, error: res.error };
-  return {
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const rawKey = String(opts.apiKey || opts.env?.NASA_API_KEY || '').trim();
+  const apiKey = rawKey || 'DEMO_KEY';
+  const cacheKey = rawKey ? `key:${hashCacheTag(rawKey)}` : 'DEMO_KEY';
+  const ttlMs = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs >= 0 ? opts.cacheTtlMs : APOD_CACHE_TTL_MS;
+
+  if (opts.bypassCache !== true) {
+    const cached = apodCache.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+      return { ...cached.value, cached: true };
+    }
+    if (cached) apodCache.delete(cacheKey);
+  }
+
+  const url = `https://api.nasa.gov/planetary/apod?api_key=${encodeURIComponent(apiKey)}`;
+  const secrets = rawKey ? [rawKey, ...(opts.secrets ?? [])] : (opts.secrets ?? []);
+  const res = await safePublicApiFetch(url, { ...opts, secrets });
+  if (!res.ok) {
+    if (res.status === 429) {
+      return {
+        kind: 'nasa',
+        ok: false,
+        status: 429,
+        error: 'rate_limited',
+        message: 'NASA APOD rate limit reached (HTTP 429). Please retry later or configure NASA_API_KEY for higher quota.',
+      };
+    }
+    return { kind: 'nasa', ok: false, status: res.status, error: res.error };
+  }
+
+  const value = {
     kind: 'nasa',
     ok: true,
     source: 'api.nasa.gov',
@@ -302,6 +727,22 @@ export async function fetchNasaApod(opts = {}) {
     mediaUrl: res.data?.url ?? null,
     mediaType: res.data?.media_type ?? 'image',
   };
+
+  if (ttlMs > 0) {
+    if (apodCache.size >= APOD_CACHE_MAX_ENTRIES) {
+      for (const [k, entry] of apodCache) {
+        if (now >= entry.expiresAt) apodCache.delete(k);
+      }
+      while (apodCache.size >= APOD_CACHE_MAX_ENTRIES) {
+        const oldestKey = apodCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        apodCache.delete(oldestKey);
+      }
+    }
+    apodCache.set(cacheKey, { value, expiresAt: now + ttlMs });
+  }
+
+  return { ...value, cached: false };
 }
 
 export async function fetchPapers({ query, limit = 3 } = {}, opts = {}) {
@@ -346,7 +787,11 @@ export async function fetchDefinition({ word } = {}, opts = {}) {
 export async function fetchHolidays({ countryCode = 'EG', year = new Date().getUTCFullYear() } = {}, opts = {}) {
   const code = String(countryCode).toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) return { kind: 'holiday', ok: false, error: '2-letter country code required (e.g. EG, SA, US)' };
-  const url = `https://date.nager.at/api/v3/PublicHolidays/${encodeURIComponent(year)}/${encodeURIComponent(code)}`;
+  const parsedYear = typeof year === 'number' ? year : (typeof year === 'string' && year.trim() !== '' ? Number(year) : Number.NaN);
+  if (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 2100) {
+    return { kind: 'holiday', ok: false, error: 'invalid_year' };
+  }
+  const url = `https://date.nager.at/api/v3/PublicHolidays/${encodeURIComponent(parsedYear)}/${encodeURIComponent(code)}`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'holiday', ok: false, error: res.error };
   const items = (Array.isArray(res.data) ? res.data : []).slice(0, 8).map(h => ({
@@ -354,7 +799,7 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
     name: h.name ?? h.localName ?? '',
     localName: h.localName ?? '',
   }));
-  return { kind: 'holiday', ok: true, source: 'date.nager.at', countryCode: code, year, items };
+  return { kind: 'holiday', ok: true, source: 'date.nager.at', countryCode: code, year: parsedYear, items };
 }
 
 export async function fetchCountryInfo({ query } = {}, opts = {}) {
@@ -397,58 +842,52 @@ export async function runPublicApiCommand(parsed, opts = {}) {
   }
 }
 
-export function formatPublicApiResult(result, { arabic = false } = {}) {
+export function formatPublicApiResult(result, { arabic = false, langCode = null } = {}) {
+  const code = normalizeLangCode(langCode) ?? (arabic ? 'ar' : 'en');
+  const labels = API_LABELS[code] ?? API_LABELS.en;
+  const isAr = code === 'ar';
   if (!result || !result.ok) {
-    const err = redactSensitiveText(result?.error ?? 'Unknown error', [], 200);
-    return arabic ? `تعذر تنفيذ الطلب (${result?.kind ?? 'api'}): ${err}` : `Public API request failed (${result?.kind ?? 'api'}): ${err}`;
+    const err = redactSensitiveText(result?.message ?? result?.error ?? 'Unknown error', [], 200);
+    return labels.failed(result?.kind ?? 'api', err);
   }
   switch (result.kind) {
     case 'time': {
-      const header = arabic ? 'الوقت العالمي الآن (0 طلبات شبكة):' : 'World Clock (0 network calls):';
-      const lines = result.entries.map(e => `- ${arabic ? e.labelAr : e.labelEn}: ${e.formatted} (${e.timeZone})`);
-      return [header, ...lines, `UTC ISO: ${result.iso}`].join('\n');
+      const lines = result.entries.map(e => `- ${isAr ? e.labelAr : e.labelEn}: ${e.formatted} (${e.timeZone})`);
+      return [labels.timeHeader, ...lines, `UTC ISO: ${result.iso}`].join('\n');
     }
     case 'weather': {
       const range = result.tempMinC !== null && result.tempMaxC !== null
-        ? (arabic ? ` | الصغرى/العظمى: ${result.tempMinC}° / ${result.tempMaxC}°C` : ` | Min/Max: ${result.tempMinC}° / ${result.tempMaxC}°C`)
+        ? ` | ${labels.minMax}: ${result.tempMinC}° / ${result.tempMaxC}°C`
         : '';
-      return arabic
-        ? `الطقس في ${result.location}: ${result.temperatureC}°C | الرطوبة: ${result.humidityPct}% | الرياح: ${result.windKmh} km/h${range}\nالمصدر: ${result.source}`
-        : `Weather — ${result.location}: ${result.temperatureC}°C | Humidity: ${result.humidityPct}% | Wind: ${result.windKmh} km/h${range}\nSource: ${result.source}`;
+      return `${labels.weatherLabel(result.location)}: ${result.temperatureC}°C | ${labels.humidity}: ${result.humidityPct}% | ${labels.wind}: ${result.windKmh} km/h${range}\n${labels.source}: ${result.source}`;
     }
-    case 'fx':
-      return arabic
-        ? `سعر الصرف (${result.date ?? 'live'}): ${result.amount} ${result.from} = ${result.converted.toFixed(2)} ${result.to} (1 ${result.from} = ${result.unitRate.toFixed(4)} ${result.to})\nالمصدر: ${result.source}`
-        : `FX (${result.date ?? 'live'}): ${result.amount} ${result.from} = ${result.converted.toFixed(2)} ${result.to} (1 ${result.from} = ${result.unitRate.toFixed(4)} ${result.to})\nSource: ${result.source}`;
+    case 'fx': {
+      const unitRate = result.unitRate ?? result.rate ?? (result.amount ? result.converted / result.amount : result.converted);
+      return `${labels.fxLabel(result.date ?? 'live')}: ${result.amount} ${result.from} = ${result.converted.toFixed(2)} ${result.to} (1 ${result.from} = ${unitRate.toFixed(4)} ${result.to})\n${labels.source}: ${result.source}`;
+    }
     case 'nasa':
-      return arabic
-        ? `ناسا APOD (${result.date ?? ''}): ${result.title}\n${result.explanation}${result.mediaUrl ? `\n${result.mediaUrl}` : ''}`
-        : `NASA APOD (${result.date ?? ''}): ${result.title}\n${result.explanation}${result.mediaUrl ? `\n${result.mediaUrl}` : ''}`;
+      return `${labels.nasaLabel(result.date ?? '')}: ${result.title}\n${result.explanation}${result.mediaUrl ? `\n${result.mediaUrl}` : ''}`;
     case 'paper': {
       if (!result.items.length) {
-        return arabic ? `لا توجد أبحاث مطابقة لـ "${result.query}".` : `No papers found for "${result.query}".`;
+        return labels.paperEmpty(result.query);
       }
-      const header = arabic ? `أبحاث علمية لـ "${result.query}" (OpenAlex):` : `Academic papers for "${result.query}" (OpenAlex):`;
-      const lines = result.items.map((p, i) => `${i + 1}. ${p.title} (${p.year ?? 'n/a'}, citations: ${p.citations})${p.doi ? ` — ${p.doi}` : ''}`);
-      return [header, ...lines].join('\n');
+      const lines = result.items.map((p, i) => `${i + 1}. ${p.title} (${p.year ?? 'n/a'}, ${labels.citations}: ${p.citations})${p.doi ? ` — ${p.doi}` : ''}`);
+      return [labels.paperHeader(result.query), ...lines].join('\n');
     }
     case 'define': {
       const header = `${result.word}${result.phonetic ? ` [${result.phonetic}]` : ''}`;
       const lines = result.meanings.map(m => `- (${m.partOfSpeech}) ${m.definition}${m.example ? `\n  Ex: "${m.example}"` : ''}`);
-      return [header, ...lines, `Source: ${result.source}`].join('\n');
+      return [header, ...lines, `${labels.source}: ${result.source}`].join('\n');
     }
     case 'holiday': {
       if (!result.items.length) {
-        return arabic ? `لا توجد عطلات مسجلة لـ ${result.countryCode} في ${result.year}.` : `No public holidays listed for ${result.countryCode} in ${result.year}.`;
+        return labels.holidayEmpty(result.countryCode, result.year);
       }
-      const header = arabic ? `العطلات الرسمية — ${result.countryCode} (${result.year}):` : `Public holidays — ${result.countryCode} (${result.year}):`;
       const lines = result.items.map(h => `- ${h.date}: ${h.name}`);
-      return [header, ...lines, `Source: ${result.source}`].join('\n');
+      return [labels.holidayHeader(result.countryCode, result.year), ...lines, `${labels.source}: ${result.source}`].join('\n');
     }
     case 'country':
-      return arabic
-        ? `${result.name} (${result.code}) | العاصمة: ${result.capital} | الإقليم: ${result.region} | السكان: ${result.population?.toLocaleString?.('en-US') ?? 'n/a'} | العملات: ${result.currencies.join(', ')}\nالمصدر: ${result.source}`
-        : `${result.name} (${result.code}) | Capital: ${result.capital} | Region: ${result.region} | Population: ${result.population?.toLocaleString?.('en-US') ?? 'n/a'} | Currencies: ${result.currencies.join(', ')}\nSource: ${result.source}`;
+      return `${result.name} (${result.code}) | ${labels.capital}: ${result.capital} | ${labels.region}: ${result.region} | ${labels.population}: ${result.population?.toLocaleString?.('en-US') ?? 'n/a'} | ${labels.currencies}: ${result.currencies.join(', ')}\n${labels.source}: ${result.source}`;
     default:
       return JSON.stringify(result);
   }
@@ -480,7 +919,7 @@ export function resolvePublicApiCommandSync(text, { arabic = false, expectedBotU
   }
   const sourceMap = {
     weather: 'api.open-meteo.com',
-    fx: 'api.frankfurter.app',
+    fx: 'open.er-api.com',
     nasa: 'api.nasa.gov',
     paper: 'api.openalex.org',
     define: 'api.dictionaryapi.dev',

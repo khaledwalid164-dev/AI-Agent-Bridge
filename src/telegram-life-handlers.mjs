@@ -17,6 +17,113 @@ import { redactSensitiveText } from './security.mjs';
 const PUBLIC_API_COMMANDS = new Set(['weather', 'fx', 'define', 'paper', 'holiday', 'nasa', 'country']);
 const REMINDER_COMMANDS = new Set(['remind', 'reminders']);
 
+export const LIFE_RATE_LIMIT_MAX_REQUESTS = 12;
+export const LIFE_RATE_LIMIT_WINDOW_MS = 60_000;
+export const LIFE_RATE_LIMIT_MAX_KEYS = 2_000;
+
+const lifeRateLimitBuckets = new Map();
+
+export function clearLifeRateLimits() {
+  lifeRateLimitBuckets.clear();
+}
+
+export function checkLifeCommandRateLimit({
+  userId = '',
+  chatId = '',
+  now = Date.now(),
+  maxRequests = LIFE_RATE_LIMIT_MAX_REQUESTS,
+  windowMs = LIFE_RATE_LIMIT_WINDOW_MS,
+} = {}) {
+  const key = `${String(userId || 'anon')}:${String(chatId || 'unknown')}`;
+  const cutoff = now - windowMs;
+
+  if (lifeRateLimitBuckets.size >= LIFE_RATE_LIMIT_MAX_KEYS) {
+    for (const [k, timestamps] of lifeRateLimitBuckets) {
+      const fresh = timestamps.filter((t) => t > cutoff);
+      if (fresh.length === 0) lifeRateLimitBuckets.delete(k);
+      else lifeRateLimitBuckets.set(k, fresh);
+    }
+    while (lifeRateLimitBuckets.size >= LIFE_RATE_LIMIT_MAX_KEYS) {
+      const oldestKey = lifeRateLimitBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      lifeRateLimitBuckets.delete(oldestKey);
+    }
+  }
+
+  const prev = lifeRateLimitBuckets.get(key) ?? [];
+  const active = prev.filter((t) => t > cutoff);
+  if (active.length >= maxRequests) {
+    const oldest = active[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    lifeRateLimitBuckets.set(key, active);
+    return { allowed: false, retryAfterSec, remaining: 0, limit: maxRequests };
+  }
+
+  active.push(now);
+  if (lifeRateLimitBuckets.has(key)) lifeRateLimitBuckets.delete(key);
+  lifeRateLimitBuckets.set(key, active);
+  return { allowed: true, retryAfterSec: 0, remaining: maxRequests - active.length, limit: maxRequests };
+}
+
+const RATE_LIMIT_COPY = Object.freeze({
+  en: (s) => `Rate limit reached. Please wait ${s}s before sending another life command.`,
+  ar: (s) => `تم بلوغ الحد المؤقت للطلبات. يرجى الانتظار ${s} ثانية قبل المحاولة مرة أخرى.`,
+  fr: (s) => `Limite de requêtes atteinte. Veuillez patienter ${s}s avant de réessayer.`,
+  es: (s) => `Límite de solicitudes alcanzado. Espera ${s}s antes de volver a intentarlo.`,
+  de: (s) => `Anfragelimit erreicht. Bitte warte ${s}s vor dem nächsten Versuch.`,
+  ru: (s) => `Достигнут лимит запросов. Подождите ${s} с перед следующей попыткой.`,
+  tr: (s) => `İstek sınırına ulaşıldı. Tekrar denemeden önce ${s} sn bekleyin.`,
+  pt: (s) => `Limite de solicitações atingido. Aguarde ${s}s antes de tentar novamente.`,
+  it: (s) => `Limite di richieste raggiunto. Attendi ${s}s prima di riprovare.`,
+  zh: (s) => `已达到请求频率限制，请等待 ${s} 秒后再试。`,
+  ja: (s) => `リクエスト制限に達しました。${s}秒待ってから再試行してください。`,
+  ko: (s) => `요청 한도에 도달했습니다. ${s}초 후 다시 시도하세요.`,
+  hi: (s) => `अनुरोध सीमा समाप्त हो गई। कृपया ${s} सेकंड बाद पुनः प्रयास करें।`,
+  ur: (s) => `درخواستوں کی حد پوری ہو گئی۔ براہ کرم ${s} سیکنڈ انتظار کریں۔`,
+  fa: (s) => `به محدودیت درخواست رسیدید. لطفاً ${s} ثانیه صبر کنید.`,
+  he: (s) => `הגעת למגבלת הבקשות. אנא המתן ${s} שניות ונסה שוב.`,
+  el: (s) => `Φτάσατε το όριο αιτημάτων. Περιμένετε ${s} δευτ. πριν δοκιμάσετε ξανά.`,
+  th: (s) => `ถึงขีดจำกัดคำขอแล้ว โปรดรอ ${s} วินาทีก่อนลองใหม่`,
+  id: (s) => `Batas permintaan tercapai. Harap tunggu ${s} detik sebelum mencoba lagi.`,
+  nl: (s) => `Aanvraaglimiet bereikt. Wacht ${s}s voordat je het opnieuw probeert.`,
+  pl: (s) => `Osiągnięto limit zapytań. Poczekaj ${s}s przed kolejną próbą.`,
+});
+
+const REMINDER_PREFIXES = Object.freeze({
+  en: 'Reminder',
+  ar: 'تذكير',
+  fr: 'Rappel',
+  es: 'Recordatorio',
+  de: 'Erinnerung',
+  ru: 'Напоминание',
+  tr: 'Hatırlatıcı',
+  pt: 'Lembrete',
+  it: 'Promemoria',
+  zh: '提醒',
+  ja: 'リマインダー',
+  ko: '알림',
+  hi: 'रिमाइंडर',
+  ur: 'یاد دہانی',
+  fa: 'یادآور',
+  he: 'תזכורת',
+  el: 'Υπενθύμιση',
+  th: 'แจ้งเตือน',
+  id: 'Pengingat',
+  nl: 'Herinnering',
+  pl: 'Przypomnienie',
+});
+
+function formatRateLimitNotice(langCode, retryAfterSec) {
+  const code = String(langCode ?? 'en').trim().toLowerCase().split(/[-_]/)[0];
+  const fn = RATE_LIMIT_COPY[code] ?? RATE_LIMIT_COPY.en;
+  return fn(retryAfterSec);
+}
+
+export function getReminderPrefix(langCode) {
+  const code = String(langCode ?? 'en').trim().toLowerCase().split(/[-_]/)[0];
+  return REMINDER_PREFIXES[code] ?? REMINDER_PREFIXES.en;
+}
+
 export function isTelegramLifeCommand(cmdPlane) {
   if (!cmdPlane || !cmdPlane.handled) return false;
   if (cmdPlane.command === 'sticker' && cmdPlane.sticker?.content) return true;
@@ -87,15 +194,39 @@ export async function executeTelegramLifeCommand({
 
   if (!cmdPlane?.handled) return { handled: false, delivered: false };
 
+  if (isTelegramLifeCommand(cmdPlane)) {
+    const rate = checkLifeCommandRateLimit({
+      userId,
+      chatId,
+      now,
+      maxRequests: deps.rateLimitMaxRequests ?? LIFE_RATE_LIMIT_MAX_REQUESTS,
+      windowMs: deps.rateLimitWindowMs ?? LIFE_RATE_LIMIT_WINDOW_MS,
+    });
+    if (!rate.allowed) {
+      const msg = formatRateLimitNotice(langCode, rate.retryAfterSec);
+      const delivered = await reply(msg);
+      return {
+        handled: true,
+        kind: 'rate_limit',
+        command: cmdPlane.command,
+        ok: false,
+        rateLimited: true,
+        retryAfterSec: rate.retryAfterSec,
+        text: msg,
+        delivered,
+      };
+    }
+  }
+
   // 1. Keyless Public APIs (/fx, /weather, /define, /paper, /holiday, /nasa, /country)
   if (PUBLIC_API_COMMANDS.has(cmdPlane.command) && cmdPlane.pendingAsync && cmdPlane.parsed) {
     try {
-      const result = await runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now });
+      const result = await runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now, env });
       const formatted = result?.ok
-        ? formatPublicApiResult(result, { arabic: isArabic })
+        ? formatPublicApiResult(result, { langCode, arabic: isArabic })
         : getLocalizedCopy(langCode, 'api_failed', {
           kind: result?.kind ?? cmdPlane.command,
-          error: redactSensitiveText(result?.error ?? 'unknown', [], 180),
+          error: redactSensitiveText(result?.message ?? result?.error ?? 'unknown', [], 180),
         });
       const delivered = await reply(formatted);
       return { handled: true, kind: 'public_api', command: cmdPlane.command, result, text: formatted, delivered };
@@ -244,6 +375,7 @@ export async function flushDueTelegramReminders({
   sendReply = null,
   now = Date.now(),
   limit = 25,
+  langCode = null,
 } = {}) {
   const sql = resolveDoSql(doState);
   if (!sql || typeof sendReply !== 'function') return { fired: 0, skipped: 'unavailable' };
@@ -253,7 +385,9 @@ export async function flushDueTelegramReminders({
   if (!due.length) return { fired: 0 };
   let sentCount = 0;
   for (const r of due) {
-    const ok = await Promise.resolve(sendReply(env, r.chat_id, `Reminder: ${r.text}`)).catch(() => false);
+    const resolvedLang = langCode || r.lang_code || detectUserLanguage(r.text, { fallbackCode: 'en' }).code;
+    const prefix = getReminderPrefix(resolvedLang);
+    const ok = await Promise.resolve(sendReply(env, r.chat_id, `${prefix}: ${r.text}`)).catch(() => false);
     if (ok) sentCount += 1;
   }
   return { fired: due.length, delivered: sentCount };
