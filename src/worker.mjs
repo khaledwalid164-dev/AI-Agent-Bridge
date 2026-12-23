@@ -17,9 +17,9 @@ import telegramInbox from '../migrations/0015-telegram-inbox.sql';
 import telegramChatContext from '../migrations/0016-telegram-chat-context.sql';
 import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
 import { flushDueTelegramReminders } from './telegram-life-handlers.mjs';
-import { createReminder, deleteReminder, ensureRemindersSchema, listReminders } from './telegram-reminders.mjs';
+import { countReminders, createReminder, deleteReminder, ensureRemindersSchema, listReminders } from './telegram-reminders.mjs';
 import { TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, withTelegramAlbumBuffer } from './telegram-album-buffer.mjs';
-import { TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, withTelegramInbox } from './telegram-inbox.mjs';
+import { TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, purgeUserTelegramInbox, withTelegramInbox } from './telegram-inbox.mjs';
 import { withConsensusSweep } from './consensus-sweep.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
@@ -1396,26 +1396,38 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   getMemoryOptIn(userId, chatId) { return getClientMemoryOptIn(this.ctx.storage.sql, userId, chatId); }
   setMemoryOptIn(userId, chatId, enabled, opts) { return setClientMemoryOptIn(this.ctx.storage.sql, userId, chatId, enabled, opts); }
   exportClientData(userId, chatId) { return exportClientPrivacyData(this.ctx.storage.sql, userId, chatId); }
-  deleteClientData(userId, chatId) { return this.tx(() => deleteClientPrivacyData(this.ctx.storage.sql, userId, chatId)); }
+  deleteClientData(userId, chatId) { return this.tx(() => { const res = deleteClientPrivacyData(this.ctx.storage.sql, userId, chatId); const p = purgeUserTelegramInbox(this.ctx.storage.sql, userId, chatId); if (p.deleted > 0) { res.deleted = res.ok; res.inbox_purged = p.deleted; } return res; }); }
+  markReminderAlarmNeedsReconcile() { this._remAlarmDirty = true; }
   createReminder(payload = {}) {
     try {
       ensureRemindersSchema(this.ctx.storage.sql);
       this._hasRemindersTable = true;
       const res = createReminder(this.ctx.storage.sql, payload ?? {});
-      if (res?.ok && res.reminder?.due_at != null) {
-        this.ctx.waitUntil?.(this.reconcileAlarm(Date.now(), res.reminder.due_at).catch(() => {}));
+      if (res?.ok && res.reminder?.due_at != null && !payload?.deferAlarm) {
+        this.ctx.waitUntil?.(this.reconcileAlarm(Date.now(), res.reminder.due_at).catch(() => { this._remAlarmDirty = true; }));
       }
       return res;
     } catch (err) {
       return { ok: false, error: 'reminder_create_failed', reason: 'reminder_create_failed', message: String(err?.message ?? err).slice(0, 160) };
     }
   }
+  countReminders(payload = {}) {
+    try {
+      ensureRemindersSchema(this.ctx.storage.sql);
+      this._hasRemindersTable = true;
+      return countReminders(this.ctx.storage.sql, payload ?? {});
+    } catch (err) { if (payload?.strict) throw err; return 0; }
+  }
   listReminders(payload = {}) {
+    if (this._remAlarmDirty) { this._remAlarmDirty = false; this.ctx.waitUntil?.(this.reconcileAlarm(Date.now()).catch(() => { this._remAlarmDirty = true; })); }
     try {
       ensureRemindersSchema(this.ctx.storage.sql);
       this._hasRemindersTable = true;
       return listReminders(this.ctx.storage.sql, payload ?? {});
-    } catch { return []; }
+    } catch (err) {
+      if (payload?.strict) return { ok: false, error: 'reminder_list_failed', message: String(err?.message ?? err).slice(0, 160) };
+      return [];
+    }
   }
   deleteReminder(payload = {}) {
     try {
@@ -3538,7 +3550,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (this.env?.TELEGRAM_BOT_TOKEN && typeof fetch === 'function') {
         await runIsolated('flushDueTelegramReminders', () => flushDueTelegramReminders({
           env: this.env, doState: this, now,
-          sendReply: (env, chatId, text) => sendTelegramText(env, { chatId, text }).then(r => r?.ok === true).catch(() => false),
+          sendReply: (env, chatId, text, threadId) => sendTelegramText(env, { chatId, text, threadId }).then(r => r?.ok === true).catch(() => false),
         }));
       }
       await runIsolated('scheduledTimers', async () => {
