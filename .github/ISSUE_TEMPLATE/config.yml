@@ -1,1 +1,11 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/khaledwalid164-dev/AI-Agent-Bridge/security/advisories/new
+    about: Please report security issues privately — never post secrets or exploits publicly.
+  - name: Self-Hosting & Setup Guide
+    url: https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/SELF-HOSTING.md
+    about: Read the isolated self-hosting guide before opening setup questions.
+  - name: System Flowsheet & Task Rules
+    url: https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/SYSTEM-FLOWSHEET-AND-RULES.md
+    about: Architecture diagrams, 17 task classes, tier rules (T0-T3), and invariants.

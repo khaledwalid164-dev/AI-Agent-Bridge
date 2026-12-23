@@ -1,10 +1,17 @@
 # AI-Agent-Bridge
 
-**Durable multi-agent orchestration & recovery bridge across AI coding CLIs, cloud workers, and chat.**
+[![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
+[![Offline Demo: Zero Keys](https://img.shields.io/badge/demo-zero%20API%20keys-brightgreen.svg)](examples/demo.mjs)
 
-AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (Codex, Claude Code, DeepSeek Harness `dsh`, Goose), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (Telegram, Slack, Notion, Linear, GitHub, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, keeps delivery intents durable across crashes, and targets `$0` operation on eligible free tiers.
+**Durable multi-agent orchestration, enforceable task taxonomy & recovery bridge across AI coding CLIs, cloud workers, and 21-language chat.**
 
-> **Version & Deploy Transparency (2026-12-23):** Audited `main` snapshot is [`ce4b828`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/ce4b828a2b378e7e03bad613721f7d71f4d1d040) (`PR #206`). Maintainer production Worker v515 is `c22a15a8-6aa9-4792-8528-31f096e24794` (deployed `2026-12-19T04:57:01Z`). A 38-item engineering audit (`B01–B38`: 12 P0, 18 P1, 8 P2) is open and actively tracked in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md). This README does **not** claim production is defect-free; see the honest capability matrix and known limits below.
+AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (`Antigravity`, `Codex`, `Claude Code`, DeepSeek Harness `dsh`, `Goose`, `OpenCode`, `OpenBot`, read-only `Freefall`), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (`Telegram`, `Slack`, `Notion`, `Linear`, `GitHub`, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, enforces machine-readable task policies (`src/task-taxonomy.mjs`), keeps delivery intents durable across crashes, and targets `$0` operation on eligible free tiers.
+
+**Quick Links:** [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+
+> **Version & Deploy Transparency (2026-12-23):** Audited `origin/main` snapshot is [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3; prior Wave 5 baseline `64358e55` / `PR #222`, live Worker `e60d6a18`; Wave 6 branch/doc milestone ref `dcd44fef`). Production rollback chain: `e60d6a18` -> `a752ee5b` -> `c22a15a8` (`v515`). The 38-item engineering audit (`B01–B38`) and active gates are tracked transparently in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md).
 
 ---
 
@@ -35,12 +42,14 @@ npm run doctor
 
 ---
 
-## Architecture
+## Architecture & Enforceable Governance
+
+See **[docs/SYSTEM-FLOWSHEET-AND-RULES.md](docs/SYSTEM-FLOWSHEET-AND-RULES.md)** for the full Mermaid diagrams (end-to-end request flow, job lifecycle state machine, bidirectional 8-agent mesh topology), all 17 task classes, tier rules (`T0`–`T3`), hard invariants, and rollback playbook.
 
 ```mermaid
 flowchart LR
   subgraph Channels["Authenticated Ingress & Clients"]
-    TG["Telegram Bot"]
+    TG["Telegram Bot (21 langs)"]
     SL["Slack Events / HITL"]
     GH["GitHub / Linear / Notion"]
     MCP["MCP OAuth 2.1 Clients"]
@@ -49,6 +58,7 @@ flowchart LR
 
   subgraph Edge["Cloudflare Edge (Workers Free, $0)"]
     Worker["Cloudflare Worker"]
+    Tax["task-taxonomy.mjs + smart-task-router.mjs"]
     BS[("BridgeState DO (SQLite)")]
     OS[("OAuthState DO (SQLite)")]
     WAI["Workers AI / $0 LLM Mesh"]
@@ -56,7 +66,7 @@ flowchart LR
 
   subgraph Local["Local Host / Optional Runner"]
     Daemon["Local Daemon (WS + HTTPS)"]
-    CLI["Codex / Claude Code / DSH / Goose"]
+    CLI["Antigravity / Codex / Claude / DSH / Goose / OpenCode / OpenBot / Freefall"]
   end
 
   TG --> Worker
@@ -65,17 +75,26 @@ flowchart LR
   EM --> Worker
   MCP --> OS
   MCP --> Worker
-  Worker --> BS
-  Worker --> WAI
+  Worker --> Tax
+  Tax --> BS
+  Tax --> WAI
   Daemon <-->|lease-fenced jobs| Worker
   Daemon --> CLI
 ```
 
-- **Idempotent ingress:** Events are keyed by `idempotency_key`; duplicate deliveries collapse cleanly.
-- **Lease-token fencing:** Every job claim issues a `lease_token` and monotonic `lease_generation`; stale completions are rejected.
-- **Durable delivery outbox:** Completion writes the reply intent inside the same SQLite transaction to avoid duplicate sends.
-- **Ordered offline catch-up:** Clients recover missed live-sync events via monotonic `since_seq` cursors.
-- **Strict scoped tokens:** Supports 8 distinct per-purpose tokens (`SCOPED_TOKENS_STRICT=1`), disabling legacy shared-secret fallbacks.
+- **17-class task taxonomy (`src/task-taxonomy.mjs`):** Wired live into `src/smart-task-router.mjs` — enforces `T0`–`T3` tiers, sensitivity levels, B25 guest opt-in, verifiers (`physics_2nd_law`, `medical_citation_guard`, `strict_verdict_v1`, `artifact_receipt`), and hard blocks (`muse` paused by owner, `hex` temp-mic-locked).
+- **Idempotent ingress & durable outbox:** Events collapse by `idempotency_key`; completions write `delivery_outbox` intents inside the same SQLite transaction with B02 per-attachment receipts.
+- **Lease-token fencing & B14 conflict rejection:** Every job claim issues a monotonic `lease_token` and `lease_generation`; stale or conflicting `output_fingerprint` completions return `409`.
+- **Strict scoped tokens:** `8/8` distinct per-purpose tokens (`SCOPED_TOKENS_STRICT=1`), disabling legacy shared-secret fallbacks.
+
+---
+
+## Universal 21-Language Telegram Super-Assistant
+
+- **21 languages & scripts (`src/telegram-language.mjs`):** Zero-network, B25 guest-safe detection for `ar` (MSA + Egyptian/Gulf dialects), `en`, `fr`, `es`, `de`, `it`, `pt`, `ru`, `zh`, `ja`, `ko`, `tr`, `hi`, `ur`, `fa`, `he`, `el`, `th`, `id`, `nl`, `pl` with same-language response directives.
+- **Keyless daily-life APIs (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, and zero-network `/time`.
+- **Scoped EN/AR reminders & SVG stickers:** `/remind`, `/reminders`, `/remind delete <id>` persisted in DO SQLite (and wiped cleanly by `/mydata delete`), plus deterministic XSS-safe `512x512` SVG stickers (`/sticker`).
+- **Guest-first privacy (B25):** Ephemeral by default; explicit `/memory on`, `/memory off`, `/mydata export`, and `/mydata delete` commands across all 10 user-scoped tables.
 
 ---
 
@@ -85,14 +104,14 @@ flowchart LR
 |---|---|---|
 | Core `BridgeState` dedupe, lease fencing, replay, sync catch-up | **PROVEN** | Verified offline in `node examples/demo.mjs` and `npm test` |
 | Scoped per-purpose auth (`8/8` tokens, `SCOPED_TOKENS_STRICT=1`) | **PROVEN** | Live-enforced on maintainer Worker; self-hosters must issue 8 distinct tokens |
-| Cloudflare Worker + SQLite DO ingress (`/inbox`, `/mcp`, `/webhooks/*`) | **PROVEN** | Single-owner `BridgeState` DO; free-tier `rowsRead`/`rowsWritten` quotas apply |
-| Telegram Tier-0 fast-path & Bot API transport | **PROVEN** | Owner allowlist first; public users default-off |
-| Telegram `/muse`, `/instinct`, `/dot`, `/dual`, `/trio`, `/quad` | **LIVE-UNPROVEN / CODE-ONLY** | Exact-`1` default-off gates; not all legs verified live |
+| Cloudflare Worker + SQLite DO ingress & DO quota guard (`-92%` idle `rowsRead`) | **PROVEN** | Single-owner `BridgeState` DO; free-tier quotas apply (`e60d6a18` telemetry) |
+| 17-class task taxonomy & smart router policy enforcement | **CODE-ONLY (Wave 7)** | Wired live in `src/smart-task-router.mjs`; covered by unit tests |
+| 21-language Telegram engine, life APIs, reminders, SVG stickers | **MERGED (`#221`–`#223`)** | Live webhook handlers wired in `src/ingress.mjs`; verify live post-deploy |
+| Telegram `/muse` & `hex` | **PAUSED / RESTRICTED** | `muse` is `paused_by_owner`; `hex` is `temp_mic_locked` |
 | Oversized Telegram media consumer (`19.5–100 MiB`) | **CODE-ONLY** | Requires owner-run Local Bot API Server; disabled by default |
-| Notion inbound webhook on maintainer instance | **BLOCKED / HOLD** | Paused since 2026-12-12 pending endpoint verification |
-| Multi-tenant team isolation | **NOT YET (Tracked: B09)** | Current design uses one `BridgeState` per deployment; deploy separate Workers for lab vs prod |
-| Zero-config Windows installer | **PARTIAL (Tracked: B20/B21)** | Core setup works; optional vault/service steps require explicit config |
-| ChatGPT custom MCP OAuth | **WORKSPACE-GATED** | Requires a ChatGPT workspace tier that supports custom OAuth MCP apps |
+| Notion inbound webhook on maintainer instance | **BLOCKED / HOLD** | Paused since `2026-12-12` pending endpoint verification |
+| Multi-tenant team isolation | **NOT YET (Tracked: B09)** | Deploy separate Workers for lab vs. production workloads |
+| ChatGPT custom MCP OAuth | **WORKSPACE-GATED** | Requires a ChatGPT workspace tier supporting custom OAuth MCP apps |
 
 Full evidence and proof definitions live in [docs/CLAIMS.md](docs/CLAIMS.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md).
 
@@ -104,7 +123,7 @@ The maintainer's `wrangler.jsonc` retains live deployment bindings for CI compat
 
 1. Copy [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) to `wrangler.local.jsonc` (untracked) and replace placeholder IDs.
 2. Review [`.env.example`](.env.example) for required vs. optional variables and default-off feature gates (secret **NAMES only**).
-3. Follow the complete walkthrough in **[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)** (including separate lab/production workspace isolation).
+3. Follow **[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)** (including separate lab/production workspace isolation).
 4. New to coding? Start with **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**.
 
 On Windows, optional local setup uses:
@@ -123,8 +142,8 @@ Set `AI_BRIDGE_WORKSPACE` (or pass `-WorkspaceRoot`) to keep logs, caches, workt
 
 - **Offline demo:** `node examples/demo.mjs` makes zero network requests and sends nothing off your machine.
 - **Self-hosted Worker:** Task state, idempotency keys, lease metadata, delivery intents, and a rolling window of `1,000` audit rows reside in **your own** Cloudflare SQLite Durable Objects. Trace persistence and invocation logs are disabled by default (`traces.enabled: false`, `invocation_logs: false`).
-- **External providers:** Text leaves your Worker only to channels or LLM providers you explicitly configure and enable. Email ingress fails closed when `ALLOWED_EMAIL_SENDERS` is empty.
-- **Deletion:** Remove your Worker and DO state with `npx wrangler delete --config wrangler.local.jsonc`, delete your local `AI_BRIDGE_WORKSPACE` runtime directory, and revoke any tokens/webhooks in external dashboards. See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md#5-privacy-data-flow-retention--deletion) for full retention details.
+- **External providers:** Text leaves your Worker only to channels or `$0` LLM providers you explicitly configure and enable.
+- **Deletion:** Run `/mydata delete` in Telegram to wipe user-scoped data across all 10 tables, remove your Worker with `npx wrangler delete --config wrangler.local.jsonc`, delete your local `AI_BRIDGE_WORKSPACE` runtime directory, and revoke any tokens/webhooks in external dashboards.
 
 ---
 
@@ -138,25 +157,17 @@ Supported modes: `solo`, `router`, `council`, `builder-reviewer`, `parallel-rese
 
 ---
 
-## Known Limitations & Free-Tier Guardrails
-
-- **Cloudflare DO quotas:** Free-tier `rowsRead` and `rowsWritten` caps are enforced daily. Excessive polling caused the 2026-12-19 `rowsRead` quota incident (`5,072,489` rows read in one day); see [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
-- **Single-scope Worker:** Sharing one Worker mixes queue capacity across callers; deploy separate Workers for lab/testing and personal use.
-- **Audit window:** `BridgeState` retains the latest `1,000` audit rows in a rolling ring buffer — it is not a permanent archive.
-- **Local daemon availability:** Local CLI agents run only while your host machine is online and authenticated.
-- **GitHub Actions runner:** Event-driven and fair-use quota-bound; not an always-on VM.
-
----
-
 ## Further Documentation
 
+- [System Flowsheet, Task Taxonomy & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [`src/task-taxonomy.mjs`](src/task-taxonomy.mjs)
+- [Public Reusable Skills & Services](docs/PUBLIC-SKILLS-AND-SERVICES.md) (`skills/`, 6 portable MIT skills)
+- [Free Public APIs & Zero-Key MCP Catalog](docs/FREE-PUBLIC-APIS-CATALOG.md)
 - [Self-Hosting & Isolation Guide](docs/SELF-HOSTING.md) (`wrangler.selfhost.example.jsonc`, `.env.example`)
-- [Getting Started](docs/GETTING-STARTED.md)
-- [Architecture](ARCHITECTURE.md) · [Deployment](DEPLOYMENT.md) · [Security](SECURITY.md) · [Attribution](ATTRIBUTION.md)
+- [Getting Started](docs/GETTING-STARTED.md) · [Architecture](ARCHITECTURE.md) · [Deployment](DEPLOYMENT.md)
 - [Ecosystem Interlinks](docs/ECOSYSTEM-INTERLINKS.md) · [Owner Change Log](docs/OWNER-CHANGE-LOG.md) · [Changelog](CHANGELOG.md)
-- [Verified Claims](docs/CLAIMS.md) · [Safe Self-Healing](docs/self-healing.md) · [ChatGPT Integration](docs/chatgpt-integration.md)
-- [OSS Pattern Adoption](docs/OSS-PATTERN-ADOPTION.md)
+- [Verified Claims](docs/CLAIMS.md) · [OSS Pattern Adoption](docs/OSS-PATTERN-ADOPTION.md) · [Attribution](ATTRIBUTION.md)
+- [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Bundled/adopted dependencies must stay `MIT`, `Apache-2.0`, `BSD`, or `ISC` (zero GPL/AGPL bundling).

@@ -1,6 +1,6 @@
 # Owner Change Log (Khaled) — PRs #121..#212
 
-**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `64358e55` (`PR #209..#222`) | **Live Worker:** `e60d6a18` (prior: `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87`, rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
+**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `c5a17926` (`PR #223`, Wave 6; ref `dcd44fef`) | **Live Worker:** `e60d6a18` (prior: `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87`, rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
 
 > **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
 
@@ -286,3 +286,15 @@ Audited against `main` `ce4b828a2b378e7e03bad613721f7d71f4d1d040` (`PR #206`) an
 - **Owner Agent Policy Changes:** **`Muse`** officially paused (`paused_by_owner`); **`Hex`** restricted to temporary owner-granted mic access only.
 - **Antigravity Skill Budget & Repo Hygiene:** Antigravity skill budget trimmed **`58,247 -> 16,802`** (`0` excluded). `AGENTS.md` kept `< 8,192 B` (`7,145 B`). Track 6 added `scripts/run-hook.mjs` for dynamic `BRIDGE_HARNESS` hook resolution and expanded `secret-guard` to cover all 8 scoped bridge tokens + `FREELLMAPI_UNIFIED_KEY` (secret **NAMES only**), verified by `test/wave3-hooks-unification.test.mjs`. Note: `test/code-wave-0847.test.mjs` checks `.agents/skills/INDEX.md` against LF byte sizes; Windows CRLF checkouts report inflated sizes locally (e.g. `ai-agent-bridge-live` `6304` vs `6271`).
 - **Open Challenge PRs (`#193`, `#208`) — Read-Only Note:** PR `#193` (`antigravity/icpc2291-solver-v2-20261217`) and PR `#208` (`antigravity/icpc2291-solver-v13-20261221`) contain ICPC 2291-A solutions. Recommendation: move ICPC 2291-A solutions to a dedicated challenges repository or branch. Read-only note only — neither PR is closed or deleted.
+
+---
+
+## 9. Wave 6 (`c5a17926` / `dcd44fef`, PR `#223`) & Wave 7 Track 2 (`feat/w7-system-flowsheet-and-oss-launch`)
+
+- **Wave 6 Merged & Ecosystem Maintenance (`c5a17926`, `PR #223`, milestone ref `dcd44fef`):**
+  - Merged universal 21-language Telegram assistant (`src/telegram-language.mjs`), end-to-end live life handlers (`src/telegram-life-handlers.mjs`), B25 `telegram_reminders` deletion in both privacy stores, and full AI mesh (`opencode`, `openbot`, read-only `freefall`).
+  - Ecosystem maintenance: Outlook forwarder/poll fix, Obsidian `1.15.1` vault sync, and `cp-challenges` archival of ICPC 2291-A `#193`/`#208` artifacts out of core runtime scope.
+- **Wave 7 Track 2 (Branch `feat/w7-system-flowsheet-and-oss-launch`, pending PR review/merge):**
+  - Added enforceable 17-class task taxonomy & policy engine (`src/task-taxonomy.mjs`), wired live into `src/smart-task-router.mjs` (passing `0243` dead-module inventory).
+  - Added `docs/SYSTEM-FLOWSHEET-AND-RULES.md` with 3 Mermaid diagrams, 17-class matrix, `T0`–`T3` rules, MUST/MUST-NOT invariants, security/privacy matrix, and escalation/rollback playbook.
+  - Shipped Global GitHub OSS Launch Kit: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1), `.github/ISSUE_TEMPLATE/{bug_report,feature_request,config}.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, polished `README.md`, and `test/wave7-task-taxonomy-and-oss.test.mjs`.
