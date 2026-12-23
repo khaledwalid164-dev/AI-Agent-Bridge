@@ -1257,13 +1257,17 @@ export async function deliverViaOutbox({ state, intent = null, enqueue = null, .
   }
   const out = { ...replyStatus, outbox_id: fullRow.id, outbox_status: mark, delivery_ms: deliveryMs };
   if (replyStatus?.sent_message_ids !== undefined) {
-    attachTelegramDeliveryMeta(out, {
+    for (const [key, value] of Object.entries({
       chunks_sent: replyStatus.chunks_sent,
       total_chunks: replyStatus.total_chunks,
       partial: replyStatus.partial,
       sent_message_ids: replyStatus.sent_message_ids,
       unknown_ambiguous_index: replyStatus.unknown_ambiguous_index,
-    });
+    })) {
+      if (!Object.prototype.propertyIsEnumerable.call(out, key) && value !== undefined) {
+        Object.defineProperty(out, key, { value, enumerable: false, configurable: true });
+      }
+    }
   }
   return attachNonEnumerable(out, { text_sent: nextTextSent });
 }
