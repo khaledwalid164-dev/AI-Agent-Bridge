@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const bad=/(A2A_JWS_PRIVATE_JWK|CF_OAUTH_OWNER_PIN)\\s*=\\s*[^\\s]/i.test(d);console.log(JSON.stringify(bad?{decision:'deny',reason:'Blocked inline secret assignment'}:{decision:'allow'}));});\"",
+            "command": "node scripts/run-hook.mjs secret-guard",
             "timeout": 15
           }
         ]
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-live-sync.mjs --harness=antigravity --mode=session-start",
+            "command": "node scripts/run-hook.mjs agent-live-sync --mode=session-start",
             "timeout": 15
           }
         ]
@@ -57,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-live-sync.mjs --harness=antigravity --mode=pre-tool",
+            "command": "node scripts/run-hook.mjs agent-live-sync --mode=pre-tool",
             "timeout": 15
           }
         ]
@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/agent-live-sync.mjs --harness=antigravity --mode=stop",
+            "command": "node scripts/run-hook.mjs agent-live-sync --mode=stop",
             "timeout": 20
           }
         ]
@@ -82,7 +82,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=session-start",
+            "command": "node scripts/run-hook.mjs drift-guardian --mode=session-start",
             "timeout": 20
           }
         ]
@@ -94,7 +94,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=pre-tool",
+            "command": "node scripts/run-hook.mjs drift-guardian --mode=pre-tool",
             "timeout": 20
           }
         ]
@@ -105,7 +105,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/drift-guardian.mjs --harness=antigravity --mode=stop",
+            "command": "node scripts/run-hook.mjs drift-guardian --mode=stop",
             "timeout": 60
           }
         ]
