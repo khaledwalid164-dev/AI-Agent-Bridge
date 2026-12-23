@@ -34,6 +34,63 @@ export function telegramInboxBackoffMs(attempts) {
   return Math.min(15 * 60_000, 30_000 * 2 ** Math.max(0, attempts - 1));
 }
 
+const inboxPhaseMigrated = new WeakSet();
+
+export function ensureTelegramInboxPhaseColumns(sql) {
+  if (!sql || inboxPhaseMigrated.has(sql)) return;
+  try {
+    const cols = new Set(sql.exec('PRAGMA table_info(telegram_inbox)').toArray().map(c => c?.name).filter(Boolean));
+    if (cols.size === 0) return;
+    if (!cols.has('phase')) {
+      try { sql.exec("ALTER TABLE telegram_inbox ADD COLUMN phase TEXT NOT NULL DEFAULT 'pending'"); }
+      catch (err) { if (!/duplicate column name/i.test(String(err?.message ?? err))) throw err; }
+    }
+    if (!cols.has('result_json')) {
+      try { sql.exec('ALTER TABLE telegram_inbox ADD COLUMN result_json TEXT'); }
+      catch (err) { if (!/duplicate column name/i.test(String(err?.message ?? err))) throw err; }
+    }
+    inboxPhaseMigrated.add(sql);
+  } catch { /* table missing or mocked */ }
+}
+
+function extractInboxUserChat(update) {
+  const m = update?.message;
+  if (m?.from?.id != null && m?.chat?.id != null) {
+    return { userId: String(m.from.id), chatId: String(m.chat.id) };
+  }
+  const cb = update?.callback_query;
+  if (cb?.from?.id != null && cb?.message?.chat?.id != null) {
+    return { userId: String(cb.from.id), chatId: String(cb.message.chat.id) };
+  }
+  return null;
+}
+
+export function purgeUserTelegramInbox(sql, userId, chatId, now = Date.now()) {
+  const uid = String(userId ?? '').trim();
+  const cid = String(chatId ?? '').trim();
+  if (!sql || !uid || !cid) return { deleted: 0 };
+  let deleted = 0;
+  try {
+    const rows = sql.exec('SELECT update_id, payload_json FROM telegram_inbox').toArray();
+    for (const row of rows) {
+      const parsed = safeJsonParse(row.payload_json, null);
+      const owner = extractInboxUserChat(parsed);
+      if (owner && owner.userId === uid && owner.chatId === cid) {
+        const res = sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', row.update_id);
+        deleted += Number(res?.rowsWritten ?? res?.changes ?? 0) || 0;
+      }
+    }
+  } catch { /* telegram_inbox missing */ }
+  try {
+    sql.exec(
+      "INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      `privacy_erased:${uid}:${cid}`,
+      String(Math.floor(now)),
+    );
+  } catch { /* bridge_meta missing */ }
+  return { deleted };
+}
+
 function cleanStr(v, max) {
   return typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
 }
@@ -175,9 +232,10 @@ export function withTelegramInbox(Base) {
 
     claimDueTelegramInbox(now = Date.now(), limit = 10) {
       const safeLimit = clampInt(limit, 10, 1, 50);
+      ensureTelegramInboxPhaseColumns(this.ctx.storage.sql);
       return this.tx(() => {
         const due = this.ctx.storage.sql.exec(
-          `SELECT update_id, payload_json, attempts FROM telegram_inbox
+          `SELECT update_id, payload_json, attempts, phase, result_json, created_at FROM telegram_inbox
            WHERE status IN ('pending','processing') AND next_attempt_at<=?
            ORDER BY next_attempt_at ASC, update_id ASC LIMIT ?`,
           now, safeLimit,
@@ -193,6 +251,9 @@ export function withTelegramInbox(Base) {
             claimed.push({
               update_id: row.update_id,
               attempts: row.attempts,
+              phase: row.phase || 'pending',
+              result: safeJsonParse(row.result_json, null),
+              created_at: row.created_at ?? null,
               // Lease-expiry fencing token: complete/fail must present
               // it, so a stale drain cannot delete/requeue a row that
               // was reclaimed after its lease expired.
@@ -203,6 +264,39 @@ export function withTelegramInbox(Base) {
         }
         return claimed;
       });
+    }
+
+    setTelegramInboxPhase(updateId, phase, result = null, leaseUntil = null) {
+      ensureTelegramInboxPhaseColumns(this.ctx.storage.sql);
+      const safePhase = String(phase || 'pending').slice(0, 32);
+      const resultJson = result == null ? null : JSON.stringify(result).slice(0, 4096);
+      const res = leaseUntil == null
+        ? this.ctx.storage.sql.exec(
+          'UPDATE telegram_inbox SET phase=?, result_json=?, updated_at=? WHERE update_id=?',
+          safePhase, resultJson, Date.now(), updateId,
+        )
+        : this.ctx.storage.sql.exec(
+          "UPDATE telegram_inbox SET phase=?, result_json=?, updated_at=? WHERE update_id=? AND status='processing' AND next_attempt_at=?",
+          safePhase, resultJson, Date.now(), updateId, leaseUntil,
+        );
+      return { updated: Number(res?.rowsWritten ?? res?.changes ?? 0) || 0 };
+    }
+
+    isTelegramInboxUpdateErased(update, createdAt = null) {
+      const owner = extractInboxUserChat(update);
+      if (!owner) return false;
+      try {
+        const row = this.ctx.storage.sql.exec(
+          'SELECT value FROM bridge_meta WHERE key=?',
+          `privacy_erased:${owner.userId}:${owner.chatId}`,
+        ).toArray()[0];
+        if (!row) return false;
+        const erasedAt = Number(row.value);
+        if (!Number.isFinite(erasedAt)) return false;
+        return createdAt == null ? true : Number(createdAt) <= erasedAt;
+      } catch {
+        return false;
+      }
     }
 
     completeTelegramInboxUpdate(updateId, leaseUntil = null) {
@@ -258,8 +352,28 @@ export async function drainTelegramInboxRows(doState, now, processUpdate, limit 
   for (const row of claimed ?? []) {
     try {
       if (!row.update) throw new Error('inbox_payload_invalid');
-      await processUpdate(row.update);
-      await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
+      // I03: Drop queued updates created before the user invoked /mydata delete.
+      if (typeof doState.isTelegramInboxUpdateErased === 'function'
+        && await doState.isTelegramInboxUpdateErased(row.update, row.created_at ?? null)) {
+        await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
+        continue;
+      }
+      const inboxUpdate = {
+        ...row.update,
+        __inbox: {
+          update_id: row.update_id,
+          phase: row.phase || 'pending',
+          result: row.result ?? null,
+          lease_until: row.lease_until ?? null,
+          created_at: row.created_at ?? null,
+        },
+      };
+      await processUpdate(inboxUpdate);
+      const completion = await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
+      // I02: Never report a fenced/already-completed drain row as a newly applied effect.
+      if (completion && typeof completion === 'object' && (completion.fenced || completion.deleted === 0)) {
+        continue;
+      }
       drained += 1;
     } catch (err) {
       try { await doState.failTelegramInboxUpdate(row.update_id, err, Date.now(), row.lease_until ?? null); } catch {}
