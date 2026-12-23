@@ -11,6 +11,39 @@ export const LOW_INTEGRITY_SID = 'S-1-16-4096';
 export const DEFAULT_LOW_IL_SANDBOX_ROOT = 'E:\\AI-Workspace\\tmp';
 const MAX_SANDBOX_OUTPUT_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
+const WIN_DEVICE_PATH_RE = /^[\\/]{2}[?.][\\/]/;
+
+export function truncateUtf8Safe(input, maxBytes = MAX_SANDBOX_OUTPUT_BYTES) {
+  const safe = String(input ?? '').toWellFormed();
+  const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
+  if (Buffer.byteLength(safe, 'utf8') <= limit) return safe;
+  let bytes = 0;
+  let out = '';
+  for (const ch of safe) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > limit) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+export function resolveSafeSandboxCwd(requestedCwd, sandboxDir) {
+  if (!requestedCwd) return sandboxDir;
+  const raw = String(requestedCwd).trim();
+  if (WIN_DEVICE_PATH_RE.test(raw)) {
+    throw new Error(`Unsafe cwd rejected (Windows device path): ${raw}`);
+  }
+  const resolved = path.win32.resolve(raw);
+  if (WIN_DEVICE_PATH_RE.test(resolved)) {
+    throw new Error(`Unsafe cwd rejected (Windows device path): ${resolved}`);
+  }
+  const lower = resolved.toLowerCase();
+  if (!/^e:\\/i.test(resolved) || lower.startsWith('c:\\') || lower.includes('ai-agent-bridge')) {
+    throw new Error(`Unsafe cwd rejected for Win32 Low-IL sandbox: ${resolved}`);
+  }
+  return resolved;
+}
 
 export function quoteWin32Arg(arg) {
   const s = String(arg ?? '');
@@ -393,7 +426,7 @@ export async function spawnInWinLowIlSandbox(exePath, args = [], options = {}) {
   const sandboxDir = await createLowIlSandboxDir(options.sandboxRoot ?? DEFAULT_LOW_IL_SANDBOX_ROOT);
   const timeoutMs = Math.max(1000, Number(options.timeoutMs ?? DEFAULT_TIMEOUT_MS));
   const activeProcessLimit = Math.min(64, Math.max(1, Math.floor(Number(options.activeProcessLimit ?? 16))));
-  const cwd = options.cwd ? path.win32.resolve(options.cwd) : sandboxDir;
+  const cwd = resolveSafeSandboxCwd(options.cwd, sandboxDir);
   const envPairs = buildChildEnvPairs(sandboxDir, options.env, {
     preserveUserProfile: options.preserveUserProfile === true,
   });
@@ -463,7 +496,7 @@ export async function spawnInWinLowIlSandbox(exePath, args = [], options = {}) {
           outputOverflow = true;
           killLauncherTree();
         }
-        return next.slice(0, MAX_SANDBOX_OUTPUT_BYTES);
+        return truncateUtf8Safe(next, MAX_SANDBOX_OUTPUT_BYTES);
       };
 
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });

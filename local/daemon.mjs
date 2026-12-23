@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdir, open, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -363,7 +363,10 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     if (mode === 'video' || job.payload?.media_gen_kind === 'video') {
       const clipScript = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'lib', 'pillow-clip.py');
       const clipOut = path.join(sandbox.jobDir, 'visual-clip.gif');
-      await execFileAsync(process.env.PYTHON_BIN || 'python', [clipScript, '--prompt', String(task).slice(0, 400), '--out', clipOut], { cwd: sandbox.jobDir, timeout: 30_000, windowsHide: true });
+      const ALLOW_PILLOW_ENV = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'LOCALAPPDATA', 'APPDATA', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONUTF8'];
+      const sourceEnv = env ?? process.env;
+      const pillowEnv = Object.fromEntries(ALLOW_PILLOW_ENV.filter(k => sourceEnv[k] !== undefined).map(k => [k, sourceEnv[k]]));
+      await execFileAsync(sourceEnv.PYTHON_BIN || 'python', [clipScript, '--prompt', String(task).slice(0, 400), '--out', clipOut], { cwd: sandbox.jobDir, env: pillowEnv, timeout: 30_000, windowsHide: true });
       result = {
         status: 'succeeded',
         provider: 'pillow-clip',
@@ -654,8 +657,9 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
   await mkdir(path.dirname(lockPath), { recursive: true });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
+      const lockToken = `${pid} ${Date.now()} ${randomUUID()}\n`;
       const handle = await open(lockPath, 'wx');
-      await handle.writeFile(`${pid}\n`);
+      await handle.writeFile(lockToken);
       await handle.close();
       let released = false;
       return {
@@ -665,19 +669,20 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
           released = true;
           // Only remove our own lock (a reclaimer may own it now).
           const current = await readFile(lockPath, 'utf8').catch(() => '');
-          if (Number.parseInt(current, 10) === pid) await rmDefault(lockPath, { force: true }).catch(() => {});
+          if (current === lockToken) await rmDefault(lockPath, { force: true }).catch(() => {});
         },
         releaseSync() {
           if (released) return;
           released = true;
           try {
             const current = readFileSync(lockPath, 'utf8');
-            if (Number.parseInt(current, 10) === pid) rmSync(lockPath, { force: true });
+            if (current === lockToken) rmSync(lockPath, { force: true });
           } catch {}
         },
       };
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
+      const infoBefore = await stat(lockPath).catch(() => null);
       const raw = await readFile(lockPath, 'utf8').catch(() => '');
       const holder = Number.parseInt(raw, 10);
       // wave-0040: empty/unparseable lock = creator mid-write, treat
@@ -691,9 +696,18 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
       if (isAlive(holder)) {
         throw new Error(`daemon_already_running: pid ${holder} holds ${lockPath}`);
       }
-      // Stale reclaim: only remove if content unchanged since read.
+      // Stale reclaim: guard against concurrent lock replacement with content + mtime + size + PID + ino check.
+      const infoAfter = await stat(lockPath).catch(() => null);
       const again = await readFile(lockPath, 'utf8').catch(() => '');
-      if (again !== raw) continue;
+      if (
+        !infoBefore || !infoAfter
+        || again !== raw
+        || Number.parseInt(again, 10) !== holder
+        || infoAfter.mtimeMs !== infoBefore.mtimeMs
+        || infoAfter.size !== infoBefore.size
+        || (infoBefore.ino && infoAfter.ino !== infoBefore.ino)
+        || isAlive(holder)
+      ) continue;
       await rmDefault(lockPath, { force: true });
     }
   }

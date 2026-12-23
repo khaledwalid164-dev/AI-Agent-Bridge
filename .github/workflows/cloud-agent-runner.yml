@@ -200,7 +200,10 @@ jobs:
           let exitCode = null;
           let provider = process.env.TARGET_AGENT || 'github-runner';
           const requestedTarget = provider;
-          const bridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch';
+          const bridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch'
+            || (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+              && Boolean((process.env.JOB_KEY || '').trim())
+              && Number(process.env.LEASE_TOKEN) >= 1);
           const heartbeatSecret = resolveHeartbeatCallbackSecret(process.env);
           const cloudCallbackSecret = resolveCloudCallbackSecret(process.env);
           const cloudCallbackHmacSecret = resolveCloudCallbackHmacSecret(process.env);

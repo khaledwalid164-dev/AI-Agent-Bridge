@@ -55,6 +55,14 @@ export function sanitizeJobId(jobId) {
   return `${clean}-${digest}`;
 }
 
+const WIN_DEVICE_PATH_RE = /^[\\/]{2}[?.][\\/]/;
+
+function assertNotWindowsDevicePath(raw, resolved, label) {
+  if (WIN_DEVICE_PATH_RE.test(raw) || WIN_DEVICE_PATH_RE.test(resolved)) {
+    throw new Error(`Unsafe ${label} rejected (Windows device path): ${raw || resolved}`);
+  }
+}
+
 export function resolveWorkspaceRoot(configured, { platform = process.platform, env = process.env } = {}) {
   const paths = platform === 'win32' ? path.win32 : path;
   const fallback = platform === 'win32'
@@ -64,6 +72,7 @@ export function resolveWorkspaceRoot(configured, { platform = process.platform, 
   if (!raw) return fallback;
   const resolved = paths.resolve(raw);
   if (platform === 'win32') {
+    assertNotWindowsDevicePath(raw, resolved, 'workspace root');
     const lower = resolved.toLowerCase();
     if (lower.startsWith('c:\\') || lower.includes('ai-agent-bridge')) {
       throw new Error(`Unsafe workspace root rejected: ${resolved}`);
@@ -80,6 +89,7 @@ export function assertSafeSandboxRoot(rootPath, platform = process.platform, opt
   const configuredWs = String(opts?.workspaceRoot ?? env?.AI_BRIDGE_WORKSPACE ?? '').trim().normalize('NFC');
   const resolved = paths.resolve(rawInput || (configuredWs ? paths.join(configuredWs, 'jobs') : defaultJobsRoot));
   if (platform === 'win32') {
+    assertNotWindowsDevicePath(rawInput, resolved, 'sandbox root');
     const normalized = resolved.toLowerCase();
     if (normalized.startsWith('c:\\') || normalized.includes('ai-agent-bridge')) {
       throw new Error(`Unsafe sandbox root rejected: ${resolved}`);
