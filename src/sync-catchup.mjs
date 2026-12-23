@@ -104,6 +104,43 @@ export function paginateCatchupByUtf8Bytes(
   return buildEnvelope(messages, deferred || hasMoreFromDb);
 }
 
+export function validateCatchupPayload(raw) {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'not_an_object' };
+  }
+  if (raw.ok === false) {
+    return {
+      ok: false,
+      error: 'invalid_catchup_payload',
+      reason: typeof raw.error === 'string' && raw.error.trim() ? raw.error.trim() : 'ok_false',
+    };
+  }
+  if (raw.error) {
+    return {
+      ok: false,
+      error: 'invalid_catchup_payload',
+      reason: typeof raw.error === 'string' && raw.error.trim() ? raw.error.trim() : 'upstream_error',
+    };
+  }
+  if (!Array.isArray(raw.messages)) {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'missing_messages_array' };
+  }
+  if (
+    raw.next_since_seq !== undefined
+    && raw.next_since_seq !== null
+    && (typeof raw.next_since_seq !== 'number' || !Number.isFinite(raw.next_since_seq) || raw.next_since_seq < 0)
+  ) {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'invalid_next_since_seq' };
+  }
+  if (raw.stream_epoch !== undefined && raw.stream_epoch !== null && typeof raw.stream_epoch !== 'string') {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'invalid_stream_epoch' };
+  }
+  if (raw.has_more !== undefined && typeof raw.has_more !== 'boolean') {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'invalid_has_more' };
+  }
+  return { ok: true, error: null, reason: null };
+}
+
 export function normalizeCatchupResponse(raw, query, { streamEpoch = null, maxJsonBytes = CATCHUP_MAX_JSON_BYTES } = {}) {
   if (!query?.isCatchup) return raw;
   if (raw == null || typeof raw !== 'object') {
@@ -127,8 +164,11 @@ export function normalizeCatchupResponse(raw, query, { streamEpoch = null, maxJs
       hasMoreFromDb: filtered.length > query.limit,
     });
   }
-  const messages = Array.isArray(raw.messages) ? raw.messages : [];
-  return paginateCatchupByUtf8Bytes(messages, {
+  const validation = validateCatchupPayload(raw);
+  if (!validation.ok) {
+    return { ok: false, error: validation.error };
+  }
+  return paginateCatchupByUtf8Bytes(raw.messages, {
     safeSince: query.since_seq,
     safeLimit: query.limit,
     maxJsonBytes,
