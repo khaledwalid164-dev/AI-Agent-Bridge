@@ -19,6 +19,8 @@ import { workerVersionMetadata } from './reply-delivery.mjs';
 import { isScopedTokensStrict, purposeTokenStatus } from './scoped-tokens.mjs';
 import { isMediaGenEnabled, mediaGenReply } from './telegram-media-gen.mjs';
 import { planSmartTaskRoute } from './smart-task-router.mjs';
+import { verifyPhysicsConsistency } from './cloud-executor.mjs';
+import { guardMedicalResponse } from './domain-reasoning.mjs';
 import { resolveTelegramPrivacyCommandSync } from './telegram-privacy-commands.mjs';
 import { buildWorldClock, resolvePublicApiCommandSync } from './public-apis-toolkit.mjs';
 import { resolveTelegramReminderCommandSync } from './telegram-reminders.mjs';
@@ -45,13 +47,21 @@ export const LOCAL_HARNESS_COMMANDS = Object.freeze({
   claude: Object.freeze({ targetAgent: 'claude-code', gate: 'CLAUDE_CODE_ENABLED', command: 'claude' }),
   'claude-code': Object.freeze({ targetAgent: 'claude-code', gate: 'CLAUDE_CODE_ENABLED', command: 'claude-code' }),
   goose: Object.freeze({ targetAgent: 'goose', gate: 'GOOSE_ENABLED', command: 'goose' }),
-  codex: Object.freeze({ targetAgent: 'codex', gate: 'CODEX_ENABLED', command: 'codex' }),
+  codex: Object.freeze({ targetAgent: 'codex', gate: 'CODEX_ENABLED', modelCeiling: 'gpt-6-luna low', command: 'codex' }),
+  opencode: Object.freeze({ targetAgent: 'opencode', gate: 'OPENCODE_ENABLED', defaultModel: 'opencode/deepseek-v4.1-flash-free', costTier: 'free', command: 'opencode' }),
+  openbot: Object.freeze({ targetAgent: 'openbot', gate: 'OPENBOT_ENABLED', costTier: 'free', command: 'openbot' }),
+  freefall: Object.freeze({ targetAgent: 'freefall', gate: 'FREEFALL_ENABLED', altGate: 'BRIDGE_ALLOW_FREEFALL_OBSERVE', readOnly: true, command: 'freefall' }),
+});
+
+export const HARD_PROBLEM_VERIFIERS = Object.freeze({
+  verifyPhysicsConsistency,
+  guardMedicalResponse,
 });
 
 export function isLocalHarnessEnabled(targetAgent, env = {}) {
   if (env?.LOCAL_AGENT_EXEC_ENABLED === '1') return true;
   const entry = Object.values(LOCAL_HARNESS_COMMANDS).find(h => h.targetAgent === targetAgent);
-  return Boolean(entry && env?.[entry.gate] === '1');
+  return Boolean(entry && (env?.[entry.gate] === '1' || (entry.altGate && env?.[entry.altGate] === '1')));
 }
 
 export function parseLocalHarnessCommand(text, expectedBotUsername) {
@@ -328,6 +338,7 @@ export function buildTelegramAgentsSummaryReply({ env = {}, doStatus = null, dae
   lines.push(`- paused_by_owner (muse): ${museState}`);
   lines.push('- temp_mic_locked (hex): voice capture locked on local host');
   lines.push('- cloud-ready $0: workers-ai, gemini, open-meteo, frankfurter, openalex, dictionaryapi, date.nager.at');
+  lines.push('- local boosts ($0): dsh, claude-code, codex (<= gpt-6-luna low), goose, opencode (opencode/deepseek-v4.1-flash-free), openbot, freefall (read-only)');
   lines.push(`- laptop-online: ${connected === null ? 'unknown (no DO status)' : connected > 0 ? `yes (${connected} daemon${connected === 1 ? '' : 's'})` : 'no (cloud-only)'}`);
   lines.push('Commands: /agents all [page] | /agent <name> | /enable status');
   return `Bridge agents:\n${lines.join('\n')}`;
@@ -650,17 +661,28 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
     });
     const chain = plan.cloud_chain.slice(0, 4).map(r => `${r.provider}/${r.model}`).join(' -> ') || 'none configured';
     const boost = plan.local_boost_available.length ? plan.local_boost_available.join(', ') : (plan.laptop_online ? 'none enabled' : 'offline (cloud-only)');
+    const hard = plan.hard_problem_reasoning;
+    const hardLines = hard
+      ? [
+          arabic
+            ? `استدلال عميق: مفعّل | المُحقِّق الحتمي: ${hard.verifier}`
+            : `Deep reasoning: enabled | Verifier: ${hard.verifier}`,
+          hard.hint,
+        ]
+      : [];
     const lines = arabic
       ? [
           `خطة التوجيه (${plan.domain}): ${plan.attribution_badge}`,
           `السلسلة السحابية ($0): ${chain}`,
           `التعزيز المحلي: ${boost}`,
+          ...hardLines,
           ...(plan.fallback_notice ? [plan.fallback_notice] : []),
         ]
       : [
           `Route plan (${plan.domain}): ${plan.attribution_badge}`,
           `Cloud chain ($0): ${chain}`,
           `Local boost: ${boost}`,
+          ...hardLines,
           ...(plan.fallback_notice ? [plan.fallback_notice] : []),
         ];
     return { handled: true, command: 'route', text: lines.join('\n'), plan };
