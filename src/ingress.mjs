@@ -2123,7 +2123,11 @@ export async function handleIngress(request, env, ctx = null) {
       latency_ms: body.latency_ms ?? null,
       execution_plane: body.execution_plane ?? null,
       executor: (body.executor && typeof body.executor === 'object') ? body.executor : null,
+      ...(Array.isArray(body.artifacts) ? { artifacts: body.artifacts } : {}),
     });
+    if (result.output_mismatch) {
+      return Response.json({ ok: false, error: 'output_mismatch', already_succeeded: true }, { status: 409 });
+    }
     if (!result.updated && !result.already_succeeded) {
       return Response.json({
         error: result.stale_lease
