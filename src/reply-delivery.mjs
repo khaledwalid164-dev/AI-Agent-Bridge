@@ -4,6 +4,13 @@ import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripI
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
 import { enforceNoSubstitution } from './telegram-routing.mjs';
 import { consensusAllowedAuthorTags, consensusLaneParticipants } from './dual-consensus.mjs';
+import {
+  allRequiredPartsSent,
+  buildPersistedArtifactEntries,
+  computeArtifactsFingerprint,
+  mergeArtifactStates,
+  parsePersistedOutboxState,
+} from './outbox-artifact-store.mjs';
 export { formatTelegramChunks, markdownToTelegramHtml, renderTelegramReply, stripInternalTelegramTags } from './telegram-renderer.mjs';
 
 const TELEGRAM_MAX_TRANSIENT_RETRIES = 2;
@@ -618,6 +625,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           }
         }
       }
+      const priorTextSent = body?.text_sent === true;
+      const priorSentMessageIds = Array.isArray(body?.sent_message_ids) ? body.sent_message_ids : [];
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
       const authorDisplay = consensusLane ? 'Consensus' : (TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null)); // P0: body.author never trusted
@@ -630,13 +639,13 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
         : renderTelegramReply(safeSummary, { author: consensusLane ? 'Consensus' : authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
       const total_chunks = chunks.length;
-      const sent_message_ids = [];
-      let chunks_sent = 0;
+      const sent_message_ids = [...priorSentMessageIds];
+      let chunks_sent = priorTextSent ? total_chunks : 0;
       let effectiveThreadId = threadId;
       const initialParseMode = body?.parse_mode || body?.options?.parse_mode || 'HTML';
       const budget = { remainingMs: TELEGRAM_RETRY_BUDGET_MS };
 
-      for (let index = 0; index < total_chunks; index++) {
+      if (!priorTextSent) for (let index = 0; index < total_chunks; index++) {
         const basePayload = {
           chat_id: chatId,
           text: chunks[index],
@@ -658,16 +667,17 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         }
 
         if (outcome.ambiguous) {
-          return {
+          return attachNonEnumerable({
             delivered: false,
             channel: 'telegram',
             chunks_sent,
             total_chunks,
-            partial: chunks_sent > 0,
+            partial: chunks_sent > 0 || artifactsSent > 0,
             sent_message_ids,
             unknown_ambiguous_index: index,
+            ...(artifactStates.length ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
             error: outcome.error || 'ambiguous_delivery_failure',
-          };
+          }, { text_sent: false });
         }
 
         let recovery_notice_sent;
@@ -689,19 +699,21 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           }
         }
 
-        return {
+        return attachNonEnumerable({
           delivered: false,
           channel: 'telegram',
           chunks_sent,
           total_chunks,
-          partial: chunks_sent > 0,
+          partial: chunks_sent > 0 || artifactsSent > 0,
           sent_message_ids,
           unknown_ambiguous_index: null,
+          ...(artifactStates.length ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
           error: outcome.error || 'delivery_failed',
           ...(recovery_notice_sent !== undefined ? { recovery_notice_sent } : {}),
-        };
+        }, { text_sent: false });
       }
 
+      const textSentDone = priorTextSent || chunks_sent === total_chunks;
       // B02: Never report delivered=true or outbox='sent' when any required artifact failed or is ambiguous.
       if (failedRequiredArtifacts > 0 || ambiguousRequiredArtifacts > 0) {
         const hasAmbiguous = ambiguousRequiredArtifacts > 0;
@@ -709,13 +721,14 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           delivered: false,
           channel: 'telegram',
           ambiguous: hasAmbiguous,
-          partial: artifactsSent > 0 || chunks_sent > 0,
-          text_delivered: chunks_sent === total_chunks,
+          partial: artifactsSent > 0 || textSentDone || chunks_sent > 0,
+          text_delivered: textSentDone,
           artifacts_sent: artifactsSent,
           artifacts_total: artifactStates.length,
           artifact_states: artifactStates,
           error: hasAmbiguous ? 'ambiguous_artifact_delivery' : 'artifact_delivery_failed',
         };
+        attachNonEnumerable(result, { text_sent: textSentDone });
         return attachTelegramDeliveryMeta(result, {
           chunks_sent,
           total_chunks,
@@ -725,7 +738,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         });
       }
 
-      return attachTelegramDeliveryMeta(
+      return attachNonEnumerable(attachTelegramDeliveryMeta(
         {
           delivered: true,
           channel: 'telegram',
@@ -738,7 +751,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           sent_message_ids,
           unknown_ambiguous_index: null,
         }
-      );
+      ), { text_sent: textSentDone });
     } catch {
       return {
         delivered: false,
@@ -1068,15 +1081,62 @@ export async function deliverViaOutbox({ state, intent = null, enqueue = null, .
   if (!row || typeof state?.claimDeliveryIntent !== 'function') {
     return deliverReplyTarget({ ...delivery, state });
   }
-  const claimed = await state.claimDeliveryIntent(row.id);
-  if (!claimed) {
-    return { delivered: row.status === 'sent', channel: row.channel,
-      reason: `outbox_${row.status}`, outbox_id: row.id, outbox_status: row.status };
+  const fullRow = (typeof state?.getDeliveryOutboxRow === 'function' ? await state.getDeliveryOutboxRow(row.id) : null) ?? row;
+  const persisted = parsePersistedOutboxState(fullRow);
+  const incomingArtifacts = Array.isArray(delivery.body?.artifacts) ? delivery.body.artifacts : null;
+  const incomingFp = incomingArtifacts && incomingArtifacts.length > 0 ? computeArtifactsFingerprint(incomingArtifacts) : null;
+  // B14 defense-in-depth: detect file-only / filename-only replay conflict even before ingress passes artifacts to completeJob.
+  if (persisted.artifactsFingerprint && incomingFp !== persisted.artifactsFingerprint && (incomingFp !== null || persisted.artifactStates.length > 0)) {
+    return {
+      delivered: false,
+      channel: fullRow.channel,
+      output_mismatch: true,
+      conflict: true,
+      error: 'output_mismatch',
+      outbox_id: fullRow.id,
+      outbox_status: fullRow.status,
+    };
   }
+  const claimed = await state.claimDeliveryIntent(fullRow.id);
+  if (!claimed) {
+    return { delivered: fullRow.status === 'sent', channel: fullRow.channel,
+      reason: `outbox_${fullRow.status}`, outbox_id: fullRow.id, outbox_status: fullRow.status };
+  }
+  // B02: Reconstruct delivery state from durable outbox columns (never discard per-part progress).
+  const baseEntries = buildPersistedArtifactEntries(
+    incomingArtifacts && incomingArtifacts.length > 0 ? incomingArtifacts : persisted.artifacts,
+    { secrets: delivery.secrets ?? [], priorEntries: persisted.artifactStates },
+  );
+  const mergedArtifacts = incomingArtifacts && incomingArtifacts.length > 0 ? incomingArtifacts : persisted.artifacts;
+  const effectiveBody = {
+    ...(delivery.body && typeof delivery.body === 'object' ? delivery.body : {}),
+    ...(mergedArtifacts.length > 0 ? { artifacts: mergedArtifacts } : {}),
+    ...(persisted.artifactStates.length > 0 ? { artifact_states: persisted.artifactStates } : {}),
+    text_sent: persisted.textSent,
+    sent_message_ids: persisted.textMessageIds,
+  };
   const deliveryStartedAt = Date.now();
-  const replyStatus = await deliverReplyTarget({ ...delivery, state });
+  const replyStatus = await deliverReplyTarget({ ...delivery, body: effectiveBody, state });
   const deliveryMs = Math.max(0, Date.now() - deliveryStartedAt);
-  const mark = replyStatus.delivered ? 'sent' : replyStatus.ambiguous ? 'ambiguous' : 'failed';
-  await state.markDeliveryIntent?.(row.id, mark, replyStatus.error ?? null);
-  return { ...replyStatus, outbox_id: row.id, outbox_status: mark, delivery_ms: deliveryMs };
+  const mergedStates = mergeArtifactStates(baseEntries, replyStatus?.artifact_states ?? []);
+  const nextTextSent = Boolean(persisted.textSent || replyStatus?.text_sent === true || replyStatus?.text_delivered === true || replyStatus?.delivered === true);
+  const nextTextMessageIds = Array.isArray(replyStatus?.sent_message_ids) && replyStatus.sent_message_ids.length > 0
+    ? replyStatus.sent_message_ids
+    : persisted.textMessageIds;
+  const hasAmbiguousPart = mergedStates.some(s => s && s.required !== false && s.status === 'ambiguous');
+  const allSent = replyStatus?.delivered === true && allRequiredPartsSent(mergedStates, nextTextSent);
+  const mark = allSent ? 'sent' : (replyStatus?.ambiguous || hasAmbiguousPart) ? 'ambiguous' : 'failed';
+  if (typeof state?.saveDeliveryProgress === 'function') {
+    await state.saveDeliveryProgress(fullRow.id, {
+      status: mark,
+      error: mark === 'sent' ? null : (replyStatus?.error ?? null),
+      artifactStates: mergedStates,
+      artifactsFingerprint: persisted.artifactsFingerprint ?? incomingFp,
+      textSent: nextTextSent,
+      textMessageIds: nextTextMessageIds,
+    });
+  } else {
+    await state.markDeliveryIntent?.(fullRow.id, mark, replyStatus.error ?? null);
+  }
+  return attachNonEnumerable({ ...replyStatus, outbox_id: fullRow.id, outbox_status: mark, delivery_ms: deliveryMs }, { text_sent: nextTextSent });
 }
