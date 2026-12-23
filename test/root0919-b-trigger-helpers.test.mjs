@@ -33,10 +33,10 @@ test('trigger shrink parity: generated SQL byte-identical to pre-shrink literal 
   // Hash/length of FALSE_SUCCESS_TRIGGER_SQL at f3dc9e3 before the
   // table-driven source shrink. Any clause add/remove/reorder/rewrite
   // changes this and must re-prove classifier parity before updating.
-  assert.equal(FALSE_SUCCESS_TRIGGER_SQL.length, 211138); // Partitioned <=35 ORs, <=42KB/stmt, LIKE/GLOB <=48B (workerd limits), parity preserved
+  assert.equal(FALSE_SUCCESS_TRIGGER_SQL.length, 211379); // Wave 10-C CR-10: per-line TAP # todo/# skip + zero-plan 1..0
   assert.equal(
     createHash('sha256').update(FALSE_SUCCESS_TRIGGER_SQL).digest('hex'),
-    '6b29b63c7a34258559173497a92f4c0b22683f53e9b488df519da7ae5889d496', // Partitioned <=35 ORs & LIKE/GLOB <=48B
+    '335fcbdf60d67cda245b588babfbc8582aa3467f06dc7218b7855323f21f803f', // Wave 10-C CR-10
   );
   assert.equal(FALSE_SUCCESS_TRIGGER_MARKER, '<status>mixedresults</status>'); // expand-2225 rotation
   assert.ok(FALSE_SUCCESS_TRIGGER_SQL.includes(FALSE_SUCCESS_TRIGGER_MARKER));
