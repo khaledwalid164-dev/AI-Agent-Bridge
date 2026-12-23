@@ -56,28 +56,52 @@ function createGitFixture(prefix = 'ops-sync-') {
   return repo;
 }
 
-test('resolveEdgeChatSyncConfig enforces DPAPI opt-in, caches safely, and stays offline by default', () => {
+test('resolveEdgeChatSyncConfig enforces explicit endpoint (B07), DPAPI opt-in, and stays offline by default', () => {
   clearEdgeChatSyncCache();
   assert.equal(resolveEdgeChatSyncConfig({}), null);
   assert.equal(
     resolveEdgeChatSyncConfig({ BRIDGE_AUTO_DPAPI: '1' }, { existsSyncImpl: () => false }),
     null,
   );
+  // B07: DPAPI token alone without explicit BRIDGE_URL / BRIDGE_WORKER_URL must fail closed.
+  assert.equal(
+    resolveEdgeChatSyncConfig(
+      { BRIDGE_AUTO_DPAPI: '1' },
+      {
+        platform: 'win32',
+        existsSyncImpl: () => true,
+        readSecretImpl: name => (name === 'BRIDGE_MASTER_TOKEN' ? 'dpapi-master-token' : ''),
+      },
+    ),
+    null,
+  );
   assert.equal(
     resolveEdgeChatSyncConfig({ BRIDGE_URL: 'http://evil.example.com/bridge', BRIDGE_MASTER_TOKEN: 'tok' }),
     null,
   );
-  const resolved = resolveEdgeChatSyncConfig(
+  const resolvedFromVault = resolveEdgeChatSyncConfig(
     { BRIDGE_AUTO_DPAPI: '1' },
     {
       platform: 'win32',
       existsSyncImpl: () => true,
-      readSecretImpl: name => (name === 'BRIDGE_MASTER_TOKEN' ? 'dpapi-master-token' : ''),
+      readSecretImpl: name => {
+        if (name === 'BRIDGE_WORKER_URL') return 'https://custom-bridge.example.invalid';
+        if (name === 'BRIDGE_MASTER_TOKEN') return 'dpapi-master-token';
+        return '';
+      },
     },
   );
-  assert.deepEqual(resolved, {
-    baseUrl: 'https://ai-agent-bridge.khaledwalid164.workers.dev',
+  assert.deepEqual(resolvedFromVault, {
+    baseUrl: 'https://custom-bridge.example.invalid',
     token: 'dpapi-master-token',
+  });
+  const resolvedFromEnv = resolveEdgeChatSyncConfig(
+    { BRIDGE_WORKER_URL: 'https://env-bridge.example.invalid', BRIDGE_MASTER_TOKEN: 'env-master-token' },
+    { platform: 'linux', existsSyncImpl: () => false },
+  );
+  assert.deepEqual(resolvedFromEnv, {
+    baseUrl: 'https://env-bridge.example.invalid',
+    token: 'env-master-token',
   });
 });
 

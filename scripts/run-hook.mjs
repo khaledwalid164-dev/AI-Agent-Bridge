@@ -64,6 +64,8 @@ const SECRET_ASSIGNMENT_RE = new RegExp(
   'i',
 );
 
+const STRICT_HARNESS_TARGETS = new Set(['agent-live-sync']);
+
 export function resolveHarness(target, { explicit = '', env = process.env } = {}) {
   const allowed = HARNESS_SETS[target];
   const candidates = [explicit, env?.BRIDGE_HARNESS];
@@ -72,6 +74,8 @@ export function resolveHarness(target, { explicit = '', env = process.env } = {}
     if (!normalized) continue;
     if (!allowed || allowed.has(normalized)) return normalized;
   }
+  // Never collapse cursor-bearing sync hooks onto a shared ambiguous "cli" identity.
+  if (STRICT_HARNESS_TARGETS.has(target)) return null;
   return 'cli';
 }
 
@@ -173,6 +177,11 @@ async function main() {
   }
 
   const harness = resolveHarness(target, { explicit: explicitHarness, env: process.env });
+  if (!harness) {
+    process.stderr.write(`[run-hook] Explicit harness identity is required for ${target} (--harness or BRIDGE_HARNESS)\n`);
+    process.exitCode = 1;
+    return;
+  }
   const stdin = await readStdinBounded(250);
   const scriptPath = path.join(ROOT, relScript);
   const result = spawnSync(
