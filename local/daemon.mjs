@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, open, readFile, rename as renameDefault, rm as rmDefault, stat, writeFile as writeFileDefault } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -667,6 +667,14 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
           const current = await readFile(lockPath, 'utf8').catch(() => '');
           if (Number.parseInt(current, 10) === pid) await rmDefault(lockPath, { force: true }).catch(() => {});
         },
+        releaseSync() {
+          if (released) return;
+          released = true;
+          try {
+            const current = readFileSync(lockPath, 'utf8');
+            if (Number.parseInt(current, 10) === pid) rmSync(lockPath, { force: true });
+          } catch {}
+        },
       };
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
@@ -718,7 +726,7 @@ export async function runDaemonMain() {
   const instanceLock = process.env.BRIDGE_DAEMON_ALLOW_MULTIPLE === '1'
     ? null
     : await acquireDaemonInstanceLock();
-  process.once('exit', () => { void instanceLock?.release(); });
+  process.once('exit', () => { instanceLock?.releaseSync(); });
   await mkdir(process.env.CODEX_HOME, { recursive: true });
   await Promise.all(['tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
   const credentials = readBridgeCredentials();

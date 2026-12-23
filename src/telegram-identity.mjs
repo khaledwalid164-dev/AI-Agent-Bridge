@@ -111,13 +111,13 @@ export function buildTelegramPrivacyReply({
   if (arabic) {
     return [
       `الخصوصية: ${state.memoryEnabled ? 'ذاكرة اختيارية مفعّلة' : 'وضع الضيف المؤقت (افتراضي، بدون حفظ تلقائي للاسم أو المعرّف)'}.`,
-      `الوجهات: Cloudflare Worker ومزود الذكاء الاصطناعي المختار فقط عند إرسال طلب. الاحتفاظ: حتى ${days} يوماً للبيانات المفعّلة.`,
+      `الوجهات: Cloudflare Worker ومزود الذكاء الاصطناعي المختار للمحادثة والمهام؛ وعند استخدام أوامر الأدوات العامة (/weather، /fx، /nasa، /paper، /define، /holiday، /country) تُرسل الطلبات أيضاً إلى Open-Meteo أو open.er-api.com/Frankfurter أو NASA أو OpenAlex أو DictionaryAPI أو Nager.Date أو RestCountries عند الاستدعاء فقط. الاحتفاظ: حتى ${days} يوماً للبيانات المفعّلة.`,
       'التحكم: /memory on للتفعيل · /memory off للإيقاف · /mydata export للتصدير · /mydata delete للحذف الفوري.',
     ].join('\n');
   }
   return [
     `Privacy: ${state.memoryEnabled ? 'opt-in memory enabled' : 'ephemeral guest mode (default; name/ID are NOT auto-saved)'}.`,
-    `Destinations: Cloudflare Worker and the selected AI provider only when you send a request. Retention: up to ${days} days if opted in.`,
+    `Destinations: Cloudflare Worker and the selected AI provider for chat/tasks; optional public-API commands (/weather, /fx, /nasa, /paper, /define, /holiday, /country) also query Open-Meteo, open.er-api.com/Frankfurter, NASA, OpenAlex, DictionaryAPI, Nager.Date, or RestCountries only when invoked. Retention: up to ${days} days if opted in.`,
     'Controls: /memory on to enable · /memory off to disable · /mydata export to export · /mydata delete to delete immediately.',
   ].join('\n');
 }
@@ -130,13 +130,13 @@ export function telegramWelcome(from, displayName, { hasRealName = true, ephemer
     const privacy = optedIn
       ? `الذاكرة الاختيارية مفعّلة (الاحتفاظ حتى ${retentionDays} يوماً).`
       : `أنت الآن في وضع الضيف المؤقت — لا يتم حفظ اسمك أو معرّفك بشكل دائم إلا بموافقتك (/memory on).`;
-    return `أهلاً ${displayName}! لا تحتاج إلى تسجيل دخول — ${privacy} تُعالج الطلبات عبر Cloudflare Worker ومزود الذكاء الاصطناعي المختار فقط. لإدارة الخصوصية: /memory off للإيقاف، /mydata export للتصدير، /mydata delete للحذف.${nameHint} أرسل نصاً أو صوتاً أو صورة أو ملفاً في أي وقت.`;
+    return `أهلاً ${displayName}! لا تحتاج إلى تسجيل دخول — ${privacy} تُعالج الطلبات عبر Cloudflare Worker ومزود الذكاء الاصطناعي المختار؛ وعند استدعاء أوامر الأدوات العامة (/weather، /fx، /nasa، /paper، /define، /holiday، /country) فقط يتم الاتصال بـ Open-Meteo أو open.er-api.com/Frankfurter أو NASA أو OpenAlex أو DictionaryAPI أو Nager.Date أو RestCountries. لإدارة الخصوصية: /memory off للإيقاف، /mydata export للتصدير، /mydata delete للحذف.${nameHint} أرسل نصاً أو صوتاً أو صورة أو ملفاً في أي وقت.`;
   }
   const nameHint = hasRealName ? '' : ' To set an optional preferred name (after opting in), reply with "my name is ...".';
   const privacy = optedIn
     ? `Opt-in memory is enabled (retained up to ${retentionDays} days).`
     : `You are in ephemeral guest mode — your name and Telegram ID are NOT saved persistently unless you explicitly opt in (/memory on).`;
-  return `Welcome, ${displayName}! No login needed — ${privacy} Requests are processed by the Cloudflare Worker and the selected AI provider only. Privacy controls: /memory off to disable, /mydata export to export, /mydata delete to delete.${nameHint} Send text, a voice note, photo, video, or file anytime.`;
+  return `Welcome, ${displayName}! No login needed — ${privacy} Requests are processed by the Cloudflare Worker and the selected AI provider; optional public-API commands (/weather, /fx, /nasa, /paper, /define, /holiday, /country) contact Open-Meteo, open.er-api.com/Frankfurter, NASA, OpenAlex, DictionaryAPI, Nager.Date, or RestCountries only when invoked. Privacy controls: /memory off to disable, /mydata export to export, /mydata delete to delete.${nameHint} Send text, a voice note, photo, video, or file anytime.`;
 }
 
 export function telegramFirstUseNotice(from, displayName, { hasRealName = true, ephemeral = true, memoryEnabled = false, retentionDays = DEFAULT_RETENTION_DAYS } = {}) {
