@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-23 — Wave 10 (`v3.8.0`, `8bd3384b`, PRs `#232`–`#237`, Worker `44679ecc`)
+- **Integration & Release (`PR #237`, squash `8bd3384b60cd9906dcbf1716211b4a6821e6226a`):** Merged all 4 open Wave 10 PRs (`#233`–`#236`) cleanly onto `main` after `PR #232` (`a9dc6c2`) with zero conflicts, wired **A17** & **M07**, passed pre-merge CI (`51403108706`, `51403108759`, `51403108671`) and post-merge CI (`51403685199`, `51403685146`, `51403685214`) **5/5**, and deployed Worker **`44679ecc-e604-4d76-8ad0-3b3c84270e4a`** (rollback: `d5a73180-238b-4392-91ca-4bbd69629a5b`).
+- **Wave 10-C (`PR #232`, `a9dc6c2`):** Fixed `CR-08`, `CR-09`, `CR-10`, `CR-14` across classifiers, normalization, and SQLite false-success triggers.
+- **Wave 10-A (`PR #233` `950ef5a`, superseded by `#237`):** Fixed `CR-01..07`, `CR-11..13`, and `deep07` public API checks (`F07/08/11/13/15/17/18/20`).
+- **Wave 10-B (`PR #234` `a9d4777`, superseded by `#237`):** Fixed `SEC-01..11`, `A16`, `I07`, and added `pruneExpiredReminders` helper in `src/client-privacy-store.mjs`.
+- **Wave 10-E (`PR #235` `54e612a`, superseded by `#237`):** Fixed `F22` 2026 DST sweep (17,520 checks across 8 IANA zones), `A09` alarm warnings, `A11`/`I13` forum topic thread IDs, `A13` `/reminders` pagination, `A14`/`A15` honest SQLite errors, and `I02`/`I03`/`I10`/`I11`/`I12` durable inbox recovery.
+- **Wave 10-D (`PR #236` `f70b318`, superseded by `#237`):** Fixed `LOC-01..LOC-14` and `deep07` `M`/`G` live-sync, mutex reap, outbox quarantine, and chemeng NaN guards.
+- **A17 Wiring (`src/do-quota-guard.mjs`):** Wired `pruneExpiredReminders` into `executePruneExpired()` with `RETENTION_POLICY.reminders_terminal_ms` (30d), pruning `fired`/`cancelled`/`failed` reminders while keeping active `pending` rows untouched.
+- **M07 Wiring (`src/worker.mjs`, `src/ingress.mjs`):** Updated `postLiveChat` to return `{ ok: false, conflict: true, error: 'live_chat_seq_conflict', existing_entry, seq, id }` (HTTP `409 Conflict` on `/chat/sync`) when a duplicate `id` carries differing content, while preserving `{ ...row, ok: true, deduped: true }` on exact retries.
+- **`deep07` Verification Scoreboard:** `timers.mjs` **17/17 PASS** (`A01`–`A17`), `sync.mjs` **18/18 PASS** (`M01`–`M18`), `services.mjs` **21/21 PASS** (`F01`–`F21`) + `F22` **0 valid-time mismatches** across 17,520 checks (6 spring-forward gap times with `possible: false`), `inbox.mjs` **14/14 PASS** (`I01`–`I14`), `roundtrip.mjs` **6/6 PASS** (`G01`–`G06`).
+- **Live Probes (`44679ecc-e604-4d76-8ad0-3b3c84270e4a`):** `/health` `200`, `/status` `200` (`daemons_connected: 1`, `control_mode: RUNNING`), `/.well-known/agent.json` `200`, `/.well-known/agent-card.json` `200`, `/chat/sync` unauth `401`, `/mcp` unauth `401`, Telegram `getWebhookInfo` `ok: true, pending_update_count: 0`. `Muse` remains paused (`paused_by_owner`) and `Hex` mic remains locked.
+
 ## 2026-12-23 — Wave 9 W9-D: A2A `/.well-known/agent.json` Alias (Standalone), OSS/DX Polish & Docs Sync (`feat/w9d-a2a-oss-dx`)
 - **A2A Discovery Alias (`src/antigravity-adapter.mjs`):** Added `GET /.well-known/agent.json` alias alongside `/.well-known/agent-card.json` in `createStandaloneMcpA2aHandler`. Documented the main Worker route (`src/ingress.mjs:1862`) as a deferred post-W9-A follow-up to avoid conflict with W9-A.
 - **`package.json` OSS Metadata:** Added `license: "MIT"`, `repository`, `homepage`, `bugs`, and `keywords` while keeping `"version": "3.3.0"` intact (matching `src/mcp.mjs:555`, `test/mcp-linear.test.mjs:44`, and `test/remainder-0935.test.mjs`).
