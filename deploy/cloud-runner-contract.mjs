@@ -8,6 +8,28 @@ export function computeOutputFingerprint(output) {
   return createHash('sha256').update(String(output ?? ''), 'utf8').digest('hex');
 }
 
+export function computeCompletionFingerprint({ output = '', artifacts = [], lease_generation = 0 } = {}) {
+  const meta = Array.isArray(artifacts)
+    ? artifacts
+      .filter(a => a && typeof a === 'object')
+      .map((a, i) => {
+        const cleaned = typeof a.base64 === 'string' ? a.base64.replace(/\s+/g, '') : '';
+        const bytes = cleaned ? Buffer.from(cleaned, 'base64') : Buffer.alloc(0);
+        return {
+          filename: String(a.filename || `artifact-${i + 1}.txt`),
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          byteLength: bytes.byteLength,
+        };
+      })
+    : [];
+  const gen = Number.isFinite(Number(lease_generation)) ? Math.trunc(Number(lease_generation)) : 0;
+  return createHash('sha256').update(JSON.stringify({
+    output_text: String(output ?? ''),
+    artifacts: meta,
+    lease_generation: gen,
+  }), 'utf8').digest('hex');
+}
+
 export function resolveRunnerEndpoint(endpoint, env = process.env) {
   const raw = String(endpoint ?? env?.BRIDGE_WORKER_URL ?? env?.BRIDGE_URL ?? '').trim();
   if (!raw) {
@@ -85,7 +107,13 @@ export function verifyIdempotentCompletionAck(result, requestBody = {}, { authOk
     if (ackFp !== null) {
       const reqFp = typeof requestBody?.output_fingerprint === 'string' && requestBody.output_fingerprint.trim()
         ? requestBody.output_fingerprint.trim().toLowerCase()
-        : computeOutputFingerprint(requestBody?.output ?? '');
+        : result.fingerprint_version === 'v2'
+          ? computeCompletionFingerprint({
+            output: requestBody?.output ?? '',
+            artifacts: result.fingerprint_has_artifacts ? (requestBody?.artifacts ?? []) : [],
+            lease_generation: requestBody?.lease_generation ?? result?.lease_generation ?? 0,
+          })
+          : computeOutputFingerprint(requestBody?.output ?? '');
       if (String(ackFp).trim().toLowerCase() !== reqFp) {
         return { accepted: false, reason: 'output_fingerprint_mismatch' };
       }
