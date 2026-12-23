@@ -82,6 +82,92 @@ jobs:
         if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' || inputs.target_agent == 'chemeng-cloud' }}
         run: pip install --no-cache-dir --retries 3 --timeout 60 CoolProp==8.1.0 thermo==0.6.1 chemicals==1.5.2
 
+      - name: Preflight ASCII header/token validation
+        env:
+          BRIDGE_WORKER_URL: ${{ vars.BRIDGE_WORKER_URL }}
+          BRIDGE_JOB_CALLBACK_TOKEN: ${{ secrets.BRIDGE_JOB_CALLBACK_TOKEN }}
+          CLOUD_CALLBACK_SECRET: ${{ secrets.CLOUD_CALLBACK_SECRET }}
+          CF_HMAC_SECRET: ${{ secrets.CF_HMAC_SECRET }}
+          CF_WEBHOOK_SHARED_SECRET: ${{ secrets.CF_WEBHOOK_SHARED_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          JOB_KEY: ${{ github.event.client_payload.idempotency_key }}
+          LEASE_TOKEN: ${{ github.event.client_payload.lease_token }}
+          TARGET_AGENT: ${{ github.event.client_payload.target_agent || inputs.target_agent || 'gemini' }}
+        run: |
+          node --input-type=module - << 'PREFLIGHT_EOF'
+          // Zero-leak preflight: emit ONLY variable NAME + error code, never values or characters.
+          const HEADER_TOKEN_VARS = [
+            'BRIDGE_JOB_CALLBACK_TOKEN',
+            'CLOUD_CALLBACK_SECRET',
+            'CF_HMAC_SECRET',
+            'CF_WEBHOOK_SHARED_SECRET',
+            'GEMINI_API_KEY',
+          ];
+          const PRINTABLE_ASCII_RE = /^[\x21-\x7E]+$/;
+          const errors = [];
+          const checkAscii = (name, value) => {
+            if (!value) return;
+            if (/\s/.test(value)) {
+              errors.push(`${name}: ERR_WHITESPACE`);
+              return;
+            }
+            if (!PRINTABLE_ASCII_RE.test(value)) {
+              errors.push(`${name}: ERR_NON_ASCII_HEADER`);
+            }
+          };
+
+          const target = process.env.TARGET_AGENT || 'gemini';
+          const isBridgeJob = process.env.GITHUB_EVENT_NAME === 'repository_dispatch'
+            || (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+              && Boolean((process.env.JOB_KEY || '').trim())
+              && Number(process.env.LEASE_TOKEN) >= 1);
+
+          let checked = 0;
+          for (const name of HEADER_TOKEN_VARS) {
+            const raw = process.env[name];
+            if (typeof raw === 'string' && raw.length > 0) {
+              checked += 1;
+              checkAscii(name, raw);
+            }
+          }
+
+          if (target !== 'chemeng-cloud' && !(process.env.GEMINI_API_KEY || '').length) {
+            errors.push('GEMINI_API_KEY: ERR_EMPTY');
+          }
+
+          if (isBridgeJob) {
+            const hasAnyCallback = ['BRIDGE_JOB_CALLBACK_TOKEN', 'CLOUD_CALLBACK_SECRET', 'CF_HMAC_SECRET', 'CF_WEBHOOK_SHARED_SECRET']
+              .some((name) => Boolean((process.env[name] || '').length));
+            if (!hasAnyCallback) {
+              errors.push('BRIDGE_CALLBACK_CREDENTIAL: ERR_EMPTY');
+            }
+            const workerUrl = process.env.BRIDGE_WORKER_URL || '';
+            checked += 1;
+            if (!workerUrl) {
+              errors.push('BRIDGE_WORKER_URL: ERR_EMPTY');
+            } else if (!PRINTABLE_ASCII_RE.test(workerUrl)) {
+              errors.push(/\s/.test(workerUrl) ? 'BRIDGE_WORKER_URL: ERR_WHITESPACE' : 'BRIDGE_WORKER_URL: ERR_NON_ASCII_HEADER');
+            } else {
+              try {
+                const parsed = new URL(workerUrl);
+                if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+                  errors.push('BRIDGE_WORKER_URL: ERR_INVALID_ORIGIN');
+                }
+              } catch {
+                errors.push('BRIDGE_WORKER_URL: ERR_INVALID_ORIGIN');
+              }
+            }
+          }
+
+          if (errors.length > 0) {
+            for (const entry of errors) {
+              console.error(`[preflight] ${entry}`);
+            }
+            process.exit(1);
+          }
+          console.log(`[preflight] OK (${checked} vars checked, printable ASCII 0x21..0x7E)`);
+          PREFLIGHT_EOF
+
       - name: Execute cloud task & report back to Bridge Worker
         env:
           BRIDGE_WORKER_URL: ${{ vars.BRIDGE_WORKER_URL }}
