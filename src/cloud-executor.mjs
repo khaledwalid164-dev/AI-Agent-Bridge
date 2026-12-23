@@ -6,7 +6,41 @@ import { TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { TELEGRAM_AGENT_GUARDRAIL, buildTelegramPersonalizationHint } from './telegram-identity.mjs';
 import { enforceNoSubstitution, validateTelegramRoutingTarget } from './telegram-routing.mjs';
 import { isTelegramSuperpowerEnabled, runTelegramSuperpower, shouldUseSuperpowerMode } from './telegram-superpower.mjs';
+import {
+  checkDimensionalConsistency,
+  evaluateMedicalSafety,
+  guardMedicalResponse,
+  verifyConservationLaws,
+  verifyNumericTolerance,
+} from './domain-reasoning.mjs';
 import { extractSafeUrls } from './telegram-web-research.mjs';
+
+export {
+  checkDimensionalConsistency,
+  evaluateMedicalSafety,
+  guardMedicalResponse,
+  verifyConservationLaws,
+  verifyNumericTolerance,
+};
+
+export function applyDomainSafetyCheck({ query = '', response = '', language = 'auto', requireCitations = false } = {}) {
+  return guardMedicalResponse({ query, response, language, requireCitations });
+}
+
+export function verifyPhysicsConsistency({ lhsDim = null, rhsDim = null, conservation = null, tolerance = null } = {}) {
+  const checks = {};
+  if (lhsDim !== null && rhsDim !== null) {
+    checks.dimensions = checkDimensionalConsistency(lhsDim, rhsDim);
+  }
+  if (conservation && typeof conservation === 'object') {
+    checks.conservation = verifyConservationLaws(conservation);
+  }
+  if (tolerance && typeof tolerance === 'object') {
+    checks.tolerance = verifyNumericTolerance(tolerance.actual, tolerance.expected, tolerance);
+  }
+  const results = Object.values(checks);
+  return { ok: results.length > 0 && results.every((r) => r.ok), checks };
+}
 
 const MAX_ERROR_CHARS = 2048;
 export const TELEGRAM_OFFLINE_DEADLINE_MS = 10 * 60 * 1000;
