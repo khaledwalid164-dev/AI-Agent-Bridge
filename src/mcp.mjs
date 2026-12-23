@@ -2,13 +2,14 @@ import { CLOUD_ONLY_TARGET_AGENTS, VALID_TARGET_AGENTS, executeOnCloud, isCloudE
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { agentMeshRoutingStatus } from './agent-mesh-routing.mjs';
 import { allToAllSummary } from './ecosystem-lanes.mjs'; // expand-2203 interconnect runtime wiring (was dead code)
-import { completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
+import { completionReplySummary, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, workerVersionMetadata } from './reply-delivery.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, hasRequiredScope, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
 import { resolvePurposeToken } from './scoped-tokens.mjs';
 import { recommendModelForUser, renderClientAnalyticsReport } from './client-intelligence.mjs';
 import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
 import { PUBLIC_REACH_MCP_TOOL, publicReachStatus, runPublicReachTool } from './public-reach.mjs';
+import { attachPreparedArtifacts, prepareCloudArtifacts } from './cloud-artifact-attachment.mjs';
 
 const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
 
@@ -120,27 +121,6 @@ function sanitizePublicJob(job, secrets = []) {
     }
   }
   return rest;
-}
-
-async function deliverReplyWithOutbox(doState, completeResult, deliverArgs) {
-  const intent = Array.isArray(completeResult?.delivery_outbox) ? completeResult.delivery_outbox[0] : null;
-  if (intent && typeof doState?.claimDeliveryIntent === 'function') {
-    const claimed = await doState.claimDeliveryIntent(intent.id);
-    if (!claimed) {
-      return {
-        delivered: intent.status === 'sent',
-        channel: intent.channel,
-        reason: `outbox_${intent.status}`,
-        outbox_id: intent.id,
-      };
-    }
-    const replyStatus = await deliverReplyTarget(deliverArgs);
-    const mark = replyStatus.delivered ? 'sent'
-      : replyStatus.ambiguous ? 'ambiguous' : 'failed';
-    await doState.markDeliveryIntent?.(intent.id, mark, replyStatus.error ?? null);
-    return { ...replyStatus, outbox_id: intent.id, outbox_status: mark };
-  }
-  return deliverReplyTarget(deliverArgs);
 }
 
 const VALID_MODES = ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'];
@@ -354,12 +334,16 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         }
       }
       innerCompleted = true;
+      let preparedAttachments = null;
       if (completeResult?.updated && (completeResult.status === 'succeeded' || completeResult.status === 'blocked' || completeResult.status === 'dead_letter')) {
         const replyTarget = completeResult.reply_target ?? decision?.reply_target ?? null;
         if (replyTarget) {
           const secrets = envSecrets(env);
           const rawTask = completeResult.task ?? decision?.task ?? key;
           const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
+          // B04: Build full redacted UTF-8-byte-safe attachments BEFORE completionReplySummary truncates to 16k.
+          preparedAttachments = deliveryPayload.ok ? prepareCloudArtifacts({ execResult, deliveryPayload, task: rawTask, secrets }) : null;
+          const deliveryBody = attachPreparedArtifacts(deliveryPayload, preparedAttachments);
           const resultSummary = completionReplySummary(deliveryPayload, replyTarget, secrets);
           const replyStatus = await deliverViaOutbox({
             state: doState, intent: completeResult.delivery_outbox?.[0] ?? null,
@@ -371,10 +355,14 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
             ok: deliveryPayload.ok,
             provider: deliveryPayload.provider,
             jobStatus: completeResult.status,
-            body: deliveryPayload,
+            body: deliveryBody,
             secrets, trustedAuthorAgent: completeResult.target_agent ?? (targetAgent !== 'auto' ? targetAgent : deliveryPayload.provider), fallback: completeResult.fallback ?? decision?.fallback ?? null, source: completeResult.source ?? decision?.source ?? null,
           });
-          await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider);
+          await recordTelegramReplyDelivery(doState, key, replyTarget, replyStatus, deliveryPayload.provider, {
+            execMs: deliveryPayload.latency_ms,
+            deliveryMs: replyStatus?.delivery_ms,
+            executionPlane: deliveryPayload.execution_plane,
+          });
         }
       }
       await recordHealth(healthRecords);
@@ -387,6 +375,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           status: completeResult?.status ?? null,
         };
       }
+      if (preparedAttachments?.artifacts?.length || preparedAttachments?.artifact_rejection) return attachPreparedArtifacts(execResult, preparedAttachments);
       return execResult;
     } catch (err) {
       await recordHealth([...providerAttempts, ...(Array.isArray(err?.telemetry) ? err.telemetry : err?.provider ? [{ provider: err.provider, ok: false, latency_ms: err.latency_ms ?? 0, last_error: err?.message }] : [])]);

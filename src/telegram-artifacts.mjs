@@ -7,8 +7,15 @@ export const MAX_ARTIFACTS = 3;
 export const MAX_ARTIFACT_JSON_BYTES = 2 * 1024 * 1024; // 2 MiB raw per artifact in JSON
 export const MAX_ARTIFACT_SEND_BYTES = Math.floor(19.5 * 1024 * 1024); // 19.5 MiB Telegram cap
 
-const FILE_AR_RE = /(?:اكتب(?:\s+لي)?\s+ملف|أنشئ(?:\s+لي)?\s+ملف|انشئ(?:\s+لي)?\s+ملف|اعمل(?:\s+لي)?\s+ملف|صمم(?:\s+لي)?\s+ملف|احفظ(?:\s+لي)?\s+ملف)\s*[:\uFF1A-]?\s*([\s\S]*)/i;
+const FILE_AR_RE = /(?:(?:اكتب|أنشئ|انشئ|اعمل|صمم|احفظ)(?:\s*لي|ي)?\s+ملف)\s*[:\uFF1A-]?\s*([\s\S]*)/iu;
 const FILE_EN_RE = /\b(?:create|write|generate|make|build|save)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:(?:python|py|csv|md|markdown|html|json|txt|text|js|ts|yaml|yml|sql)\s+)?file\b\s*[:\uFF1A-]?\s*([\s\S]*)/i;
+
+// B18: Negation, quote-only mention, and question/explanation detection (AR + EN).
+const NEGATION_EN_RE = /\b(?:do\s+not|don['’]?t|dont|never|avoid|skip|refuse\s+to|stop|no\s+need\s+to|not\s+to|should\s+not|shouldn['’]?t|won['’]?t|cannot|can['’]?t|would\s+rather\s+not|instead\s+of|without)\s+(?:actually\s+)?(?:creat(?:e|ing)|writ(?:e|ing)|generat(?:e|ing)|mak(?:e|ing)|build(?:ing)?|sav(?:e|ing))\b|\bno\s+(?:file|files)\b|\bjust\s+explain\b|\bonly\s+explain\b|\bnot\s+a\s+file\b/i;
+const NEGATION_AR_RE = /(?:^|[\s،,.;:!?()\[\]"'«»])(?:(?:لا|ما|مش|بلاش|عدم|بدون|من\s+غير|بلا|بدل)\s+(?:تنشئ|تُنشئ|تنشئش|تكتب|تكتبش|تعمل|تعملش|تصمم|تصممش|تحفظ|تحفظش|تولد|تولّد|تضع|انشاء|إنشاء|كتابة|عمل|تصميم|حفظ|ملف|ملفات)|(?:ماتعملش|متعملش|ماتكتبش|متكتبش|ماتنشئش|متنشئش)|(?:مش\s+عايز|مش\s+عاوز|مش\s+محتاج|مش\s+طالب|لا\s+أريد|لا\s+اريد|لا\s+حاجة\s+ل).{0,24}ملف|(?:فقط|بس)\s+(?:اشرح|فهمني|وضح)|(?:اشرح|وضح|فهمني).{0,20}(?:فقط|بس))/iu;
+const QUESTION_EN_RE = /^(?:how|what|why|when|where|which|should|could|would|can|do|does|did|is|are|will)\b.{0,120}(?:file|\?)|[?]\s*$/i;
+const QUESTION_AR_RE = /^(?:هل|كيف|إزاي|ازاي|ليه|لماذا|ما\s+معنى|ماذا|متى|أين|اين|ممكن\s+تشرح)\b|[؟]\s*$/iu;
+const QUOTED_SPAN_RE = /"[^"]*"|'[^']*'|«[^»]*»|`[^`]*`|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019/g;
 
 const EXT_TO_MIME = Object.freeze({
   md: 'text/markdown; charset=utf-8',
@@ -32,16 +39,53 @@ const EXT_TO_MIME = Object.freeze({
   webp: 'image/webp',
 });
 
+function stripBidiControls(value) {
+  return String(value ?? '').replace(/[\x00-\x1f\x7f\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
+}
+
+function truncatePreservingExt(name, maxLen = 100) {
+  if (name.length <= maxLen) return name;
+  const dot = name.lastIndexOf('.');
+  if (dot > 0 && name.length - dot <= 16) {
+    const ext = name.slice(dot);
+    let stem = name.slice(0, maxLen - ext.length);
+    if (stem.length > 0 && /[\uD800-\uDBFF]/.test(stem[stem.length - 1])) stem = stem.slice(0, -1);
+    return `${stem || 'file'}${ext}`;
+  }
+  let cut = name.slice(0, maxLen);
+  if (cut.length > 0 && /[\uD800-\uDBFF]/.test(cut[cut.length - 1])) cut = cut.slice(0, -1);
+  return cut;
+}
+
 export function sanitizeArtifactFilename(rawName, fallback = 'artifact.txt') {
-  const base = String(rawName ?? '')
+  const leaf = stripBidiControls(rawName)
+    .normalize('NFC')
     .split(/[/\\]+/)
-    .pop()
-    ?.replace(/[\x00-\x1f\x7f]/g, '')
-    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .pop() || '';
+  const cleaned = leaf
+    .replace(/[^\p{L}\p{M}\p{N}._-]/gu, '_')
     .replace(/^\.+/, '')
-    .slice(0, 100) || '';
-  if (!base || base === '.' || base === '..') return fallback;
+    .replace(/_+/g, '_')
+    .trim();
+  const base = truncatePreservingExt(cleaned, 100);
+  if (!base || base === '.' || base === '..' || !/[\p{L}\p{N}]/u.test(base)) return fallback;
   return base;
+}
+
+export function deduplicateArtifactFilenames(artifacts = []) {
+  const used = new Map();
+  return artifacts.map(art => {
+    const rawName = art.filename || 'artifact.txt';
+    const key = rawName.normalize('NFC').toLowerCase();
+    const count = (used.get(key) || 0) + 1;
+    used.set(key, count);
+    if (count === 1) return art;
+    const dot = rawName.lastIndexOf('.');
+    const uniqueName = dot > 0
+      ? truncatePreservingExt(`${rawName.slice(0, dot)}-${count}${rawName.slice(dot)}`, 100)
+      : truncatePreservingExt(`${rawName}-${count}`, 100);
+    return { ...art, filename: uniqueName };
+  });
 }
 
 export function inferArtifactMediaKind(filename = '', mimeType = '') {
@@ -101,17 +145,19 @@ export function normalizeArtifacts(rawArtifacts, { maxFiles = MAX_ARTIFACTS, max
       .slice(0, 100) || fallbackMime;
     normalized.push({
       filename,
+      displayFilename: item.filename ? sanitizeArtifactFilename(item.filename, filename) : filename,
       mimeType,
       bytes,
       kind: inferArtifactMediaKind(filename, mimeType),
+      ...(item.required === false ? { required: false } : { required: true }),
     });
   }
-  return normalized;
+  return deduplicateArtifactFilenames(normalized);
 }
 
 export function extractRequestedFilename(spec = '') {
-  const s = String(spec ?? '').trim();
-  const explicit = s.match(/\b([A-Za-z0-9_-]+\.(?:py|csv|md|html|json|txt|js|mjs|ts|yaml|yml|sql|svg))\b/i);
+  const s = String(spec ?? '').normalize('NFC').trim();
+  const explicit = s.match(/(?:^|[\s:"'«`(\[,])([\p{L}\p{M}\p{N}_-]+\.(?:py|csv|md|html|json|txt|js|mjs|ts|yaml|yml|sql|svg))(?=$|[\s"'»`),\].,;:!?؟،؛])/iu);
   if (explicit) return sanitizeArtifactFilename(explicit[1]);
   if (/\b(?:python|py)\b|بايثون/i.test(s)) return 'script.py';
   if (/\bcsv\b/i.test(s)) return 'data.csv';
@@ -124,6 +170,7 @@ export function extractRequestedFilename(spec = '') {
 export function parseFileCreationRequest(text, expectedBotUsername) {
   const normalized = String(text ?? '')
     .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .normalize('NFC')
     .trimStart()
     .replace(/^\uFF0F/, '/');
   if (!normalized) return null;
@@ -141,15 +188,21 @@ export function parseFileCreationRequest(text, expectedBotUsername) {
   }
   if (normalized.startsWith('/')) return null;
 
+  // B18: Never auto-transition negated, quoted-only, or question/explanation utterances to file mode.
+  const unquoted = normalized.replace(QUOTED_SPAN_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (!unquoted) return null;
+  if (NEGATION_EN_RE.test(unquoted) || NEGATION_AR_RE.test(unquoted)) return null;
+  if (QUESTION_EN_RE.test(unquoted) || QUESTION_AR_RE.test(unquoted)) return null;
+
   for (const re of [FILE_AR_RE, FILE_EN_RE]) {
-    const m = re.exec(normalized);
+    const m = re.exec(unquoted);
     if (m) {
-      const spec = String(m[1] ?? '').trim() || normalized;
+      const spec = String(m[1] ?? '').trim() || unquoted;
       return {
         isCommand: false,
         command: 'file',
         spec,
-        requestedFilename: extractRequestedFilename(normalized),
+        requestedFilename: extractRequestedFilename(unquoted),
       };
     }
   }
@@ -161,7 +214,7 @@ export function maybeBuildResearchReportArtifact(output, { prompt = '', filename
   if (!text) return null;
   const p = String(prompt ?? '').trim();
   const isDeepOrResearch = /^\/(?:deep|research)\b/i.test(p);
-  const asksForFile = /\b(?:report|file|markdown|doc)\b|تقرير|ملف/i.test(p);
+  const asksForFile = /\b(?:report|file|markdown\s+file|doc(?:ument)?\s+file|export|attach|download)\b|\b(?:create|write|generate|make|build|save)\b[\s\S]{0,40}\b(?:md|markdown|doc(?:ument)?|file|report)\b|تقرير|ملف/i.test(p);
   if (!isDeepOrResearch && !asksForFile) return null;
   if (text.length <= 2500 && !asksForFile) return null;
   const base64 = utf8ToBase64(text);

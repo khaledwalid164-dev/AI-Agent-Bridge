@@ -26,12 +26,43 @@ function decodeHtmlEntities(str) {
     .replace(/&nbsp;/gi, ' ');
 }
 
-export function extractSafeUrls(text) {
-  const matches = String(text || '').match(/https?:\/\/[^\s<>()[\]"']+/gi) || [];
+function stripTrailingUrlPunctuation(raw) {
+  let s = String(raw || '').trim();
+  while (s.length > 0) {
+    // Strip ASCII and Arabic trailing sentence punctuation, quotes, and guillemets.
+    const next = s.replace(/[.,;:!?'"\u060C\u061B\u061F\u00AB\u00BB\u201C\u201D\u2018\u2019\u2026]+$/u, '');
+    if (next !== s) { s = next; continue; }
+    // Only strip closing brackets/parens when unbalanced (preserves wiki URLs like Foo_(bar)).
+    const last = s[s.length - 1];
+    if (last === ')' && (s.match(/\(/g) || []).length < (s.match(/\)/g) || []).length) { s = s.slice(0, -1); continue; }
+    if (last === ']' && (s.match(/\[/g) || []).length < (s.match(/\]/g) || []).length) { s = s.slice(0, -1); continue; }
+    if (last === '}' && (s.match(/\{/g) || []).length < (s.match(/\}/g) || []).length) { s = s.slice(0, -1); continue; }
+    break;
+  }
+  return s;
+}
+
+export function extractSafeUrls(text, { entities = null } = {}) {
+  const input = String(text || '');
+  const candidates = [];
+  // B28: Prefer Telegram entities first (exact UTF-16 spans / explicit text_link URLs).
+  if (Array.isArray(entities) && entities.length > 0) {
+    for (const ent of entities) {
+      if (!ent || typeof ent !== 'object') continue;
+      if (ent.type === 'text_link' && typeof ent.url === 'string') {
+        candidates.push(ent.url);
+      } else if (ent.type === 'url' && Number.isInteger(ent.offset) && Number.isInteger(ent.length) && ent.offset >= 0 && ent.length > 0) {
+        candidates.push(input.slice(ent.offset, ent.offset + ent.length));
+      }
+    }
+  }
+  const matches = input.match(/https?:\/\/[^\s<>[\]"'\u060C\u061B\u061F\u00AB\u00BB\u201C\u201D\u2018\u2019\u2026]+/giu) || [];
+  candidates.push(...matches);
+
   const seen = new Set();
   const safe = [];
-  for (const raw of matches) {
-    const cleaned = raw.replace(/[.,;:!?)\]}'"]+$/, '');
+  for (const raw of candidates) {
+    const cleaned = stripTrailingUrlPunctuation(raw);
     try {
       const normalized = assertPublicUrl(cleaned);
       if (!seen.has(normalized)) {

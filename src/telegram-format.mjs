@@ -156,13 +156,22 @@ function balanceTelegramChunk(chunk, maxChars) {
 
 // Split rendered HTML on line boundaries; a single over-long line is cut
 // at a space outside any tag/entity. <pre> blocks close/reopen per chunk.
-export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
-  const lines = String(html ?? '').split('\n');
+// B30: Explicitly detects truncation when maxChunks caps output, appends
+// a truncation marker, and attaches non-enumerable resume metadata.
+export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) {
+  const source = String(html ?? '');
+  const lines = source.split('\n');
   const chunks = [];
   let cur = '';
   let inPre = false;
+  let truncated = false;
+  let resumeOffset = null;
+  let lineOffset = 0;
   const push = () => { if (cur) chunks.push(inPre ? `${cur}</pre>` : cur); cur = inPre ? '<pre>' : ''; };
-  for (let line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    let line = lines[lineIdx];
+    const lineStart = lineOffset;
+    lineOffset += line.length + (lineIdx < lines.length - 1 ? 1 : 0);
     // Expand-0144: a <pre> opened on this same over-long line must be
     // known before splitting, or the first chunk ships unclosed.
     if ((line.match(/<pre>/g) || []).length > (line.match(/<\/pre>/g) || []).length) inPre = true;
@@ -189,7 +198,10 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
       cur = cur ? `${cur}\n${part}` : part;
       push();
       line = line.slice(cut).trimStart();
-      if (chunks.length >= maxChunks - 1) break;
+      if (chunks.length >= maxChunks - 1) {
+        truncated = line.length > maxChars || lineIdx < lines.length - 1;
+        break;
+      }
     }
     const opens = (line.match(/<pre>/g) || []).length;
     const closes = (line.match(/<\/pre>/g) || []).length;
@@ -197,9 +209,22 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
     cur = cur ? `${cur}\n${line}` : line;
     if (opens > closes) inPre = true;
     if (closes > opens) inPre = false;
-    if (chunks.length >= maxChunks - 1 && cur.length > maxChars) break;
+    if (chunks.length >= maxChunks - 1 && cur.length > maxChars) {
+      truncated = true;
+      resumeOffset = lineStart + Math.min(line.length, Math.max(0, maxChars - 1));
+      break;
+    }
+    if (chunks.length >= maxChunks) {
+      truncated = true;
+      resumeOffset = lineStart;
+      break;
+    }
   }
   if (cur && cur !== '<pre>') chunks.push(inPre && !cur.endsWith('</pre>') ? `${cur}</pre>` : cur);
+  if (chunks.length > maxChunks) {
+    truncated = true;
+    if (resumeOffset === null) resumeOffset = chunks.slice(0, maxChunks).reduce((sum, c) => sum + c.length, 0);
+  }
   const bounded = chunks.slice(0, maxChunks);
   // wave-0040: the remainder path above can append ONE oversized final
   // chunk (chunks.length === maxChunks, never >), which Telegram
@@ -207,6 +232,7 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
   // chunk, with an explicit truncation marker on the last one.
   for (let i = 0; i < bounded.length; i += 1) {
     if (bounded[i].length <= maxChars) continue;
+    truncated = true;
     const close = bounded[i].includes('<pre>') && !bounded[i].endsWith('</pre>') ? '</pre>' : '';
     let cut = maxChars - 1 - close.length;
     const lt = bounded[i].lastIndexOf('<', cut); const gt = bounded[i].lastIndexOf('>', cut);
@@ -217,7 +243,31 @@ export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
     bounded[i] = `${bounded[i].slice(0, cut)}…${close}`;
   }
   for (let i = 0; i < bounded.length; i += 1) bounded[i] = balanceTelegramChunk(bounded[i], maxChars);
-  return bounded.length ? bounded : [''];
+  // B30: Guarantee an explicit visible truncation marker on the final chunk whenever content was dropped.
+  if (truncated && bounded.length > 0) {
+    const lastIdx = bounded.length - 1;
+    if (!bounded[lastIdx].includes('…')) {
+      const candidate = `${bounded[lastIdx]}…`;
+      bounded[lastIdx] = balanceTelegramChunk(candidate, maxChars);
+    }
+  }
+  const finalChunks = bounded.length ? bounded : [''];
+  const omittedChars = truncated ? Math.max(1, source.length - (resumeOffset ?? finalChunks.reduce((n, c) => n + c.length, 0))) : 0;
+  Object.defineProperties(finalChunks, {
+    truncated: { value: truncated, enumerable: false },
+    resumeOffset: { value: truncated ? (resumeOffset ?? source.length - omittedChars) : null, enumerable: false },
+    omittedChars: { value: omittedChars, enumerable: false },
+  });
+  return {
+    chunks: finalChunks,
+    truncated,
+    resumeOffset: finalChunks.resumeOffset,
+    omittedChars,
+  };
+}
+
+export function splitTelegramHtml(html, maxChars = 3500, maxChunks = 6) {
+  return splitTelegramHtmlWithMeta(html, maxChars, maxChunks).chunks;
 }
 
 export function formatTelegramChunks(text,{author=null,maxChars=3500,maxChunks=6}={}) {
