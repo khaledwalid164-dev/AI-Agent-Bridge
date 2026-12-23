@@ -17,9 +17,49 @@ const STICKER_THEMES = Object.freeze([
   Object.freeze({ name: 'slate', bg1: '#111827', bg2: '#374151', accent: '#A78BFA', ink: '#F9FAFB', sub: '#DDD6FE' }),
 ]);
 
+export function stripInvalidXmlChars(value) {
+  const s = String(value ?? '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    // Preserve valid UTF-16 surrogate pairs; drop unpaired high/low surrogates.
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      if (i + 1 < s.length) {
+        const next = s.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          out += s[i] + s[i + 1];
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xDC00 && code <= 0xDFFF) {
+      continue;
+    }
+    // Strip XML 1.0 illegal control characters, DEL, and non-characters U+FFFE/U+FFFF.
+    if (
+      (code >= 0x0000 && code <= 0x0008)
+      || code === 0x000B
+      || code === 0x000C
+      || (code >= 0x000E && code <= 0x001F)
+      || code === 0x007F
+      || code === 0xFFFE
+      || code === 0xFFFF
+    ) {
+      continue;
+    }
+    out += s[i];
+  }
+  return out;
+}
+
+function truncateCodePoints(value, maxCodePoints) {
+  const points = Array.from(String(value ?? ''));
+  return points.length > maxCodePoints ? points.slice(0, maxCodePoints).join('') : points.join('');
+}
+
 export function escapeXml(value) {
-  return String(value ?? '')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+  return stripInvalidXmlChars(value)
     .replace(/[\u202A-\u202E\u2066-\u2069]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -51,10 +91,10 @@ function wrapStickerLines(rawText, maxCharsPerLine = 16, maxLines = 4) {
   const lines = [];
   let current = '';
   for (const word of words) {
-    const safeWord = word.length > maxCharsPerLine ? word.slice(0, maxCharsPerLine) : word;
+    const safeWord = truncateCodePoints(word, maxCharsPerLine);
     if (!current) {
       current = safeWord;
-    } else if (`${current} ${safeWord}`.length <= maxCharsPerLine) {
+    } else if (Array.from(`${current} ${safeWord}`).length <= maxCharsPerLine) {
       current = `${current} ${safeWord}`;
     } else {
       lines.push(current);
@@ -77,11 +117,12 @@ function slugifyFilename(text) {
 }
 
 export function generateSvgSticker(rawText, { theme = null, badge = 'AI-Agent-Bridge' } = {}) {
-  const sanitized = String(rawText ?? '')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_STICKER_TEXT_LEN);
+  const sanitized = truncateCodePoints(
+    stripInvalidXmlChars(rawText)
+      .replace(/\s+/g, ' ')
+      .trim(),
+    MAX_STICKER_TEXT_LEN,
+  );
   const display = sanitized || 'Hello!';
   const rtl = ARABIC_CHAR_RE.test(display);
   const chosen = pickTheme(display, theme);
@@ -95,9 +136,9 @@ export function generateSvgSticker(rawText, { theme = null, badge = 'AI-Agent-Br
     .map((line, i) => `<text x="256" y="${startY + i * lineHeight}" text-anchor="middle" dominant-baseline="alphabetic" font-family="system-ui, -apple-system, 'Segoe UI', Tahoma, Arial, sans-serif" font-size="${fontSize}" font-weight="800" fill="${chosen.ink}" direction="${rtl ? 'rtl' : 'ltr'}" unicode-bidi="plaintext">${escapeXml(line)}</text>`)
     .join('\n  ');
 
-  const safeBadge = escapeXml(String(badge ?? '').slice(0, 32));
+  const safeBadge = escapeXml(truncateCodePoints(stripInvalidXmlChars(badge ?? ''), 32));
   const content = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${STICKER_SIZE}" height="${STICKER_SIZE}" viewBox="0 0 ${STICKER_SIZE} ${STICKER_SIZE}" role="img" aria-label="${escapeXml(display.slice(0, 64))}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${STICKER_SIZE}" height="${STICKER_SIZE}" viewBox="0 0 ${STICKER_SIZE} ${STICKER_SIZE}" role="img" aria-label="${escapeXml(truncateCodePoints(display, 64))}">`,
     '  <defs>',
     '    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">',
     `      <stop offset="0%" stop-color="${chosen.bg1}"/>`,
