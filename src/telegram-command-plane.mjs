@@ -18,6 +18,8 @@ import { inboxModeMap } from './ingress-helpers.mjs';
 import { workerVersionMetadata } from './reply-delivery.mjs';
 import { isScopedTokensStrict, purposeTokenStatus } from './scoped-tokens.mjs';
 import { isMediaGenEnabled, mediaGenReply } from './telegram-media-gen.mjs';
+import { planSmartTaskRoute } from './smart-task-router.mjs';
+import { resolveTelegramPrivacyCommandSync } from './telegram-privacy-commands.mjs';
 import {
   BOTH_AGENTS,
   STAGED_ENABLEMENT_ORDER,
@@ -96,6 +98,9 @@ const SYSTEM_COMMANDS = Object.freeze({
   schedule: 'system:schedule',
   image: 'system:image',
   video: 'system:video',
+  memory: 'system:privacy_memory',
+  mydata: 'system:privacy_data',
+  route: 'system:route_plan',
 });
 
 export const KNOWN_TELEGRAM_COMMANDS = Object.freeze(Object.fromEntries([
@@ -444,7 +449,7 @@ export function buildTelegramTimeReply({ now = Date.now(), arabic = false } = {}
 
 import { parseFileCreationRequest } from './telegram-artifacts.mjs';
 
-export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaType = 'text', isOwner = false, genResult = null, understood = {}, modeResolution = {}, isExplicitLocal = false } = {}) {
+export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaType = 'text', isOwner = false, genResult = null, understood = {}, modeResolution = {}, isExplicitLocal = false, daemonsConnected = 0 } = {}) {
   const isMultimodal = mediaType !== 'text';
   const localHarness = isOwner && !isMultimodal ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const fileReq = isOwner && !isMultimodal && !localHarness ? parseFileCreationRequest(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
@@ -453,6 +458,12 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
   const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
   const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
   const targetAgent = localHarness ? localHarness.targetAgent : (referenceQueuedForDaemon || isExplicitLocalTask) ? 'auto' : (isMultimodal ? 'multimodal' : 'llm-mesh');
+  const smartRoute = planSmartTaskRoute({
+    text: effectiveText,
+    mediaType,
+    env,
+    daemonsConnected,
+  });
   return {
     localHarness,
     fileReq,
@@ -463,6 +474,7 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
     targetAgent,
     mode: localHarness ? 'code' : fileReq ? 'file' : isLocalVideo ? 'video' : modeResolution.mode,
     fallback: !(referenceQueuedForDaemon || localHarness),
+    smartRoute,
   };
 }
 
@@ -560,6 +572,46 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
 
   if (cmd === 'start' || cmd === 'interests' || cmd === 'preferences' || cmd === 'recommend' || cmd === 'mute') {
     return null;
+  }
+
+  if (cmd === 'memory' || cmd === 'mydata') {
+    return resolveTelegramPrivacyCommandSync(text, {
+      arabic,
+      expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,
+    });
+  }
+
+  if (cmd === 'route') {
+    if (!arg) {
+      return {
+        handled: true,
+        command: 'route',
+        text: arabic ? 'الاستخدام: /route <مهمة> — يعرض خطة التوجيه السحابي ($0) دون تنفيذ.' : 'Usage: /route <task> — previews the $0 cloud-first route plan without dispatching.',
+      };
+    }
+    const plan = planSmartTaskRoute({
+      text: arg,
+      env,
+      daemonsConnected: Number(doStatus?.daemons_connected ?? 0),
+      userContext: { preferred_lang: arabic ? 'ar' : 'en' },
+      now,
+    });
+    const chain = plan.cloud_chain.slice(0, 4).map(r => `${r.provider}/${r.model}`).join(' -> ') || 'none configured';
+    const boost = plan.local_boost_available.length ? plan.local_boost_available.join(', ') : (plan.laptop_online ? 'none enabled' : 'offline (cloud-only)');
+    const lines = arabic
+      ? [
+          `خطة التوجيه (${plan.domain}): ${plan.attribution_badge}`,
+          `السلسلة السحابية ($0): ${chain}`,
+          `التعزيز المحلي: ${boost}`,
+          ...(plan.fallback_notice ? [plan.fallback_notice] : []),
+        ]
+      : [
+          `Route plan (${plan.domain}): ${plan.attribution_badge}`,
+          `Cloud chain ($0): ${chain}`,
+          `Local boost: ${boost}`,
+          ...(plan.fallback_notice ? [plan.fallback_notice] : []),
+        ];
+    return { handled: true, command: 'route', text: lines.join('\n'), plan };
   }
 
   if (cmd === 'image' || cmd === 'video') {
