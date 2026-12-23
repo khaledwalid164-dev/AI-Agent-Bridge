@@ -960,7 +960,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
   let claimedEventId = null;
   if (update?.update_id != null && typeof doState.claimEvent === 'function') {
     const claimed = await doState.claimEvent(`tg-update:${update.update_id}`, 'telegram-update');
-    if (!claimed) return;
+    if (!claimed && !update.__inbox) return;
     claimedEventId = `tg-update:${update.update_id}`;
   }
   try {
@@ -1292,7 +1292,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     resetMediaCtx();
     await recAct({ media_type: media.type, text });
     if (isTelegramLifeCommand(cmdPlane)) {
-      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
+      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, update, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
       if (!lr?.delivered) await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
       return;
     }
@@ -1710,7 +1710,7 @@ export async function handleIngress(request, env, ctx = null) {
     }
     if (request.method === 'POST') {
       if (typeof doState.postLiveChat !== 'function') return Response.json({ error: 'chat_sync_unavailable' }, { status: 503 });
-      return Response.json(await doState.postLiveChat(parsedPost.data));
+      const r=await doState.postLiveChat(parsedPost.data);return Response.json(r,{status:r?.conflict?409:200});
     }
     if (typeof doState.getLiveChat === 'function') {
       const q = parseCatchupQuery(url.searchParams);

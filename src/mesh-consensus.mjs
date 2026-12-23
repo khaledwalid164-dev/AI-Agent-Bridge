@@ -179,8 +179,11 @@ export async function buildMeshEnvelope({
 export function relayMeshEnvelope(envelope, relayer) {
   if (!envelope || !MESH_PEERS[relayer]) return null;
   if (relayer === envelope.from || (envelope.relayed_by ?? []).includes(relayer)) return null;
-  const hop = Math.trunc(Number(envelope.hop) || 0) + 1;
-  if (hop > Math.min(MESH_MAX_HOPS, Math.trunc(Number(envelope.max_hops) || MESH_MAX_HOPS))) return null;
+  if (!Number.isInteger(envelope.hop) || envelope.hop < 0) return null;
+  const maxHopsRaw = envelope.max_hops === undefined ? MESH_MAX_HOPS : envelope.max_hops;
+  if (!Number.isInteger(maxHopsRaw) || maxHopsRaw < 1) return null;
+  const hop = envelope.hop + 1;
+  if (hop > Math.min(MESH_MAX_HOPS, maxHopsRaw)) return null;
   return { ...envelope, hop, relayed_by: [...(envelope.relayed_by ?? []), relayer] };
 }
 
@@ -212,18 +215,27 @@ export async function verifyMeshEnvelope(envelope, env = {}, { nowMs = Date.now(
   if (envelope.v !== MESH_ENVELOPE_VERSION) return { ok: false, reason: 'bad_version' };
   if (!MESH_PEERS[envelope.from]) return { ok: false, reason: 'unknown_origin' };
   if (envelope.to != null && !MESH_PEERS[envelope.to]) return { ok: false, reason: 'unknown_recipient' };
+  if (envelope.to != null && envelope.to === envelope.from) return { ok: false, reason: 'self_addressed' };
   if (!MESH_KINDS.includes(envelope.kind)) return { ok: false, reason: 'unknown_kind' };
   if (!SAFE_ID.test(String(envelope.id ?? '')) || !SAFE_ID.test(String(envelope.correlation_id ?? ''))) {
     return { ok: false, reason: 'bad_id' };
   }
-  const hop = Math.trunc(Number(envelope.hop) || 0);
-  const maxHops = Math.trunc(Number(envelope.max_hops) || 0);
+  if (!Number.isInteger(envelope.hop) || !Number.isInteger(envelope.max_hops)) {
+    return { ok: false, reason: 'invalid_hop_type' };
+  }
+  const hop = envelope.hop;
+  const maxHops = envelope.max_hops;
   if (hop < 0 || maxHops < 1 || maxHops > MESH_MAX_HOPS || hop > maxHops) return { ok: false, reason: 'hop_budget' };
-  if (!Number.isFinite(Number(envelope.expires_at)) || Number(envelope.expires_at) <= nowMs) {
+  const expiresAt = Number(envelope.expires_at);
+  const createdAt = Number(envelope.created_at);
+  if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) {
     return { ok: false, reason: 'expired' };
   }
-  if (!Number.isFinite(Number(envelope.created_at)) || Number(envelope.created_at) > nowMs + 300_000) {
+  if (!Number.isFinite(createdAt) || createdAt > nowMs + 300_000) {
     return { ok: false, reason: 'future_dated' };
+  }
+  if (expiresAt <= createdAt || expiresAt - createdAt > MESH_ENVELOPE_TTL_MS) {
+    return { ok: false, reason: 'invalid_ttl' };
   }
   const secret = signingSecretFor(envelope.from, env);
   if (!secret) return { ok: false, reason: 'signing_secret_not_configured' };
@@ -377,7 +389,7 @@ export function diffDigests(localInput = [], remoteInput = []) {
 // Merge two envelope sets (partition heal). Dedup by id; same id with
 // different content hash is a conflict — kept out of `merged` and
 // reported, never silently picked. Result is Lamport-ordered.
-export async function mergeMeshEnvelopes(local = [], remote = [], { quarantine = [] } = {}) {
+export async function mergeMeshEnvelopes(local = [], remote = [], { quarantine = [], env = null, verifySignatures = Boolean(env), nowMs = Date.now() } = {}) {
   const localItems = Array.isArray(local) ? local : (local?.merged ?? []);
   const remoteItems = Array.isArray(remote) ? remote : (remote?.merged ?? []);
   const quarantined = new Set([
@@ -387,8 +399,16 @@ export async function mergeMeshEnvelopes(local = [], remote = [], { quarantine =
   ]);
   const byId = new Map();
   const conflictsById = new Map();
+  const rejected = [];
   for (const envelope of [...localItems, ...remoteItems]) {
     if (!envelope?.id) continue;
+    if (verifySignatures) {
+      const verdict = await verifyMeshEnvelope(envelope, env ?? {}, { nowMs });
+      if (!verdict.ok) {
+        rejected.push({ id: envelope.id, reason: verdict.reason });
+        continue;
+      }
+    }
     const id = envelope.id;
     const hash = await meshContentHash(envelope);
     if (quarantined.has(id)) {
@@ -417,7 +437,7 @@ export async function mergeMeshEnvelopes(local = [], remote = [], { quarantine =
   const merged = [...byId.values()].map(v => v.envelope)
     .filter(e => !quarantined.has(e.id))
     .sort(compareEnvelopes);
-  return { merged, conflicts, quarantine: [...quarantined].sort() };
+  return { merged, conflicts, quarantine: [...quarantined].sort(), ...(rejected.length ? { rejected } : {}) };
 }
 
 // ---- Consensus over signed mesh votes --------------------------------
@@ -426,21 +446,27 @@ export async function mergeMeshEnvelopes(local = [], remote = [], { quarantine =
 // First vote per agent wins; duplicates and non-participants are
 // reported, not counted. Majority/dissent reuse dual-consensus rules.
 export function evaluateMeshConsensus({ envelopes = [], participants = [], correlationId, round = 1 } = {}) {
+  const uniqueParticipants = [...new Set((Array.isArray(participants) ? participants : []).filter(Boolean))];
   const votes = {};
   const duplicates = [];
   const ignored = [];
-  const ordered = [...envelopes].sort(compareEnvelopes);
+  const ordered = [...envelopes].sort((a, b) => {
+    const la = Number(a?.lamport) || 0;
+    const lb = Number(b?.lamport) || 0;
+    if (la !== lb) return la - lb;
+    return compareEnvelopes(a, b);
+  });
   for (const envelope of ordered) {
     if (envelope.kind !== 'vote' || envelope.correlation_id !== correlationId
       || Math.trunc(Number(envelope.round ?? 1)) !== round) { ignored.push(envelope.id); continue; }
-    if (!participants.includes(envelope.from)) { ignored.push(envelope.id); continue; }
+    if (!uniqueParticipants.includes(envelope.from)) { ignored.push(envelope.id); continue; }
     if (votes[envelope.from]) { duplicates.push(envelope.id); continue; }
     const output = typeof envelope.payload?.output === 'string'
       ? envelope.payload.output
       : JSON.stringify(envelope.payload ?? {});
     votes[envelope.from] = parseConsensusVote(output);
   }
-  const evaluation = evaluateMultiConsensus(votes, participants);
+  const evaluation = evaluateMultiConsensus(votes, uniqueParticipants);
   return { votes, evaluation, duplicates, ignored, decided: evaluation.agreed };
 }
 

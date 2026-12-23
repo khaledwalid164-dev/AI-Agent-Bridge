@@ -654,6 +654,15 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
   }
 
   if (cmd === 'route') {
+    if (!isOwner) {
+      return {
+        handled: true,
+        command: 'route',
+        text: arabic
+          ? 'خطة التوجيه الداخلية مخصصة لمالك البوت فقط. يمكنك إرسال سؤالك مباشرة.'
+          : 'Internal route planning (/route) is owner-only. No task was dispatched.',
+      };
+    }
     if (!arg) {
       return {
         handled: true,

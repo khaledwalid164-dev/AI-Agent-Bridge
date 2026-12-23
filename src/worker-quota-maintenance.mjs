@@ -744,18 +744,74 @@ export function setClientMemoryOptIn(sql, userId, chatId, enabled, { retentionDa
   return { ...getClientMemoryOptIn(sql, u, c), ok: true, persisted: true };
 }
 
+export { pruneExpiredReminders } from './client-privacy-store.mjs';
+
+const EXPORT_REMINDERS_LIMIT_MAINT = 1000;
+const EXPORT_TABLE_LIMIT_MAINT = 1000;
+
 export function exportClientPrivacyData(sql, userId, chatId) {
   const u = String(userId ?? '').trim().slice(0, 128);
   const c = String(chatId ?? '').trim().slice(0, 128);
   if (!u || !c) return {};
-  const safeAll = (q, ...args) => { try { return sql.exec(q, ...args).toArray(); } catch { return []; } };
-  const profile = normalizeClientProfileRow(safeAll('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', u, c)[0] ?? null);
-  const telegram_user = safeAll('SELECT user_id,chat_id,handle_masked,display_name,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status FROM telegram_users WHERE user_id=? AND chat_id=?', u, c)[0] ?? null;
-  const memory_notes = safeAll('SELECT id,memory_type,content,confidence_score,is_verified,created_at,expires_at FROM client_memory_notes WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 200', u, c);
-  const conversation_turns = safeAll('SELECT id,role,content,provider,execution_plane,created_at FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 200', u, c);
-  const chat_context = safeAll('SELECT summary_text,recent_turns_json,active_tasks_json,media_refs_json,turn_count,updated_at,expires_at FROM telegram_chat_context WHERE user_id=? AND chat_id=?', u, c)[0] ?? null;
-  const reminders = safeAll('SELECT id,user_id,chat_id,text,due_at,created_at,is_guest,status,fired_at FROM telegram_reminders WHERE user_id=? AND chat_id=? ORDER BY due_at ASC LIMIT 100', u, c);
-  if (!profile && !telegram_user && memory_notes.length === 0 && conversation_turns.length === 0 && !chat_context && reminders.length === 0) {
+  const isMissing = err => /no such table|no such column/i.test(String(err?.message ?? err ?? ''));
+  const failedTables = [];
+  const readTable = (table, q, ...args) => {
+    try {
+      return sql.exec(q, ...args).toArray();
+    } catch (err) {
+      if (isMissing(err)) return [];
+      failedTables.push({ table, error: String(err?.message ?? err).slice(0, 200) });
+      return null;
+    }
+  };
+  const profileRows = readTable('client_profiles', 'SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', u, c);
+  const profile = normalizeClientProfileRow(profileRows?.[0] ?? null);
+  const telegram_user = readTable('telegram_users', 'SELECT user_id,chat_id,handle_masked,display_name,first_seen_at,last_seen_at,message_count,active_days_count,streak_days,activity_status FROM telegram_users WHERE user_id=? AND chat_id=?', u, c)?.[0] ?? null;
+  const memory_notes = readTable('client_memory_notes', 'SELECT id,memory_type,content,confidence_score,is_verified,created_at,expires_at FROM client_memory_notes WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 200', u, c) ?? [];
+  const conversation_turns = readTable('conversation_turns', 'SELECT id,role,content,provider,execution_plane,created_at FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 200', u, c) ?? [];
+  const chat_context = readTable('telegram_chat_context', 'SELECT summary_text,recent_turns_json,active_tasks_json,media_refs_json,turn_count,updated_at,expires_at FROM telegram_chat_context WHERE user_id=? AND chat_id=?', u, c)?.[0] ?? null;
+  const rawReminders = readTable('telegram_reminders', "SELECT id,user_id,chat_id,text,due_at,created_at,is_guest,status,fired_at FROM telegram_reminders WHERE user_id=? AND chat_id=? ORDER BY CASE WHEN status IN ('pending','sending') THEN 0 ELSE 1 END ASC, due_at ASC LIMIT ?", u, c, EXPORT_REMINDERS_LIMIT_MAINT + 1) ?? [];
+  const remindersHasMore = rawReminders.length > EXPORT_REMINDERS_LIMIT_MAINT;
+  const reminders = remindersHasMore ? rawReminders.slice(0, EXPORT_REMINDERS_LIMIT_MAINT) : rawReminders;
+  let remindersTotal = reminders.length;
+  if (remindersHasMore) {
+    const cnt = readTable('telegram_reminders', 'SELECT COUNT(*) AS n FROM telegram_reminders WHERE user_id=? AND chat_id=?', u, c);
+    if (cnt?.[0]?.n != null) remindersTotal = Number(cnt[0].n) || reminders.length;
+  }
+  const telegram_user_events = readTable('telegram_user_events', 'SELECT id,user_id,chat_id,media_type,topics_json,created_at FROM telegram_user_events WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT ?', u, c, EXPORT_TABLE_LIMIT_MAINT) ?? [];
+  const telegram_user_interests = readTable('telegram_user_interests', 'SELECT user_id,chat_id,topic,category,score,hit_count,last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY last_seen_at DESC LIMIT ?', u, c, EXPORT_TABLE_LIMIT_MAINT) ?? [];
+  const client_plans = readTable('client_plans', 'SELECT id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,last_run_at,last_summary,created_at,updated_at FROM client_plans WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT ?', u, c, EXPORT_TABLE_LIMIT_MAINT) ?? [];
+  const sent_digests = readTable('sent_digests', 'SELECT id,user_id,chat_id,topic,summary,sent_at FROM sent_digests WHERE user_id=? AND chat_id=? ORDER BY sent_at DESC LIMIT ?', u, c, EXPORT_TABLE_LIMIT_MAINT) ?? [];
+
+  const hasAny = Boolean(
+    profile || telegram_user || memory_notes.length || conversation_turns.length || chat_context
+    || reminders.length || telegram_user_events.length || telegram_user_interests.length || client_plans.length || sent_digests.length,
+  );
+
+  if (failedTables.length > 0) {
+    const errOut = {
+      ok: false,
+      error: 'export_read_failed',
+      partial: hasAny,
+      failed_tables: [...new Set(failedTables.map(f => f.table))],
+      details: failedTables,
+      user_id: u,
+      chat_id: c,
+    };
+    if (profile) errOut.profile = profile;
+    if (telegram_user) errOut.telegram_user = telegram_user;
+    if (memory_notes.length) errOut.memory_notes = memory_notes;
+    if (conversation_turns.length) errOut.conversation_turns = conversation_turns;
+    if (chat_context) errOut.chat_context = chat_context;
+    if (reminders.length) errOut.reminders = reminders;
+    if (telegram_user_events.length) errOut.telegram_user_events = telegram_user_events;
+    if (telegram_user_interests.length) errOut.telegram_user_interests = telegram_user_interests;
+    if (client_plans.length) errOut.client_plans = client_plans;
+    if (sent_digests.length) errOut.sent_digests = sent_digests;
+    return errOut;
+  }
+
+  if (!hasAny) {
     return {};
   }
   return {
@@ -769,6 +825,11 @@ export function exportClientPrivacyData(sql, userId, chatId) {
     conversation_turns,
     chat_context,
     reminders,
+    ...(remindersHasMore ? { has_more: true, truncated: true, reminders_has_more: true, reminders_total: remindersTotal } : {}),
+    telegram_user_events,
+    telegram_user_interests,
+    client_plans,
+    sent_digests,
   };
 }
 

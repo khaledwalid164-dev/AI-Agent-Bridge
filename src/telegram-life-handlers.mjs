@@ -10,12 +10,14 @@ import {
   REMINDER_RETRY_BASE_MS,
   REMINDER_STUCK_SENDING_MS,
   claimReminderForSend,
+  countReminders,
   createReminder,
   deleteReminder,
   listDuePendingReminders,
   listReminders,
   markReminderFired,
   markReminderSendFailed,
+  parseTelegramReminderCommand,
   resetStuckSendingReminders,
 } from './telegram-reminders.mjs';
 import { detectUserLanguage, getLocalizedCopy } from './telegram-language.mjs';
@@ -172,6 +174,16 @@ function sqlHasRemindersTable(sql) {
   }
 }
 
+export function isLifeRateLimitExempt(cmdPlane) {
+  if (!cmdPlane?.handled) return false;
+  const cmd = String(cmdPlane.command ?? '').toLowerCase();
+  const action = String(cmdPlane.parsed?.action ?? cmdPlane.action ?? '').toLowerCase();
+  if ((cmd === 'remind' || cmd === 'reminders') && action === 'delete') return true;
+  if (cmd === 'mydata' && (action === 'delete' || action === 'export')) return true;
+  if (cmd === 'memory' && action === 'off') return true;
+  return false;
+}
+
 export async function executeTelegramLifeCommand({
   cmdPlane,
   env = {},
@@ -186,6 +198,7 @@ export async function executeTelegramLifeCommand({
   langMeta = null,
   from = null,
   hintLang = null,
+  update = null,
   deps = {},
 } = {}) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
@@ -229,7 +242,7 @@ export async function executeTelegramLifeCommand({
 
   if (!cmdPlane?.handled) return { handled: false, delivered: false };
 
-  if (isTelegramLifeCommand(cmdPlane)) {
+  if (isTelegramLifeCommand(cmdPlane) && !isLifeRateLimitExempt(cmdPlane)) {
     const rate = checkLifeCommandRateLimit({
       userId,
       chatId,
@@ -282,27 +295,48 @@ export async function executeTelegramLifeCommand({
     const sql = resolveDoSql(doState);
 
     if (parsed.action === 'create') {
+      // I12: Anchor relative/tomorrow reminder timing to Telegram message.date when valid & recent.
+      let effectiveParsed = parsed;
+      let effectiveNow = now;
+      const rawMsgDate = Number(update?.message?.date);
+      if (Number.isFinite(rawMsgDate) && rawMsgDate > 0) {
+        const msgTs = Math.floor(rawMsgDate * 1000);
+        if (msgTs <= now + 5 * 60_000 && now - msgTs <= 24 * 60 * 60_000) {
+          const reparsed = parseTelegramReminderCommand(text, {
+            now: msgTs,
+            expectedBotUsername: env?.TELEGRAM_BOT_USERNAME,
+            ...(parsed.timeZone ? { timeZone: parsed.timeZone } : {}),
+          });
+          if (reparsed?.action === 'create' && Number.isFinite(reparsed.dueAt)) {
+            effectiveParsed = reparsed;
+            effectiveNow = msgTs;
+          }
+        }
+      }
+
+      // I11 / J03-J05: Deterministic reminder ID per update_id for idempotent crash recovery.
+      const inboxMeta = update?.__inbox ?? null;
+      const stableUpdateId = inboxMeta?.update_id ?? update?.update_id ?? null;
+      const deterministicId = stableUpdateId != null ? `rem-tg-${stableUpdateId}` : undefined;
+      const canDeferAlarm = typeof doState?.reconcileAlarm === 'function';
+      const createPayload = {
+        ...(deterministicId ? { id: deterministicId } : {}),
+        userId,
+        chatId,
+        threadId,
+        text: effectiveParsed.text,
+        dueAt: effectiveParsed.dueAt,
+        isGuest,
+        explicitCommand: true,
+        now: effectiveNow,
+        ...(canDeferAlarm ? { deferAlarm: true } : {}),
+      };
+
       let res = null;
       if (typeof doState?.createReminder === 'function') {
-        res = await Promise.resolve(doState.createReminder({
-          userId,
-          chatId,
-          text: parsed.text,
-          dueAt: parsed.dueAt,
-          isGuest,
-          explicitCommand: true,
-          now,
-        }));
+        res = await Promise.resolve(doState.createReminder(createPayload));
       } else if (sql) {
-        res = createReminder(sql, {
-          userId,
-          chatId,
-          text: parsed.text,
-          dueAt: parsed.dueAt,
-          isGuest,
-          explicitCommand: true,
-          now,
-        });
+        res = createReminder(sql, createPayload);
       } else {
         const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
         const delivered = await reply(msg);
@@ -318,56 +352,183 @@ export async function executeTelegramLifeCommand({
       }
 
       const r = res.reminder;
-      const msg = getLocalizedCopy(langCode, 'reminder_saved', {
-        id: r.id,
-        text: r.text,
-        schedule: parsed.scheduleLabel || new Date(r.due_at).toISOString(),
-        dueIso: new Date(r.due_at).toISOString(),
-      });
+      const hasInboxPhase = Boolean(inboxMeta && typeof doState?.setTelegramInboxPhase === 'function');
+
+      // A09: Reconcile DO alarm explicitly; never claim "saved" silently if setAlarm throws.
+      let alarmScheduled = true;
+      let alarmWarning = null;
+      if (canDeferAlarm && r?.due_at != null) {
+        try {
+          await doState.reconcileAlarm(effectiveNow, r.due_at);
+        } catch {
+          alarmScheduled = false;
+          alarmWarning = 'alarm_schedule_failed';
+          try { doState.markReminderAlarmNeedsReconcile?.(); } catch {}
+        }
+      } else if (res?.alarm_scheduled === false || res?.warning === 'alarm_schedule_failed') {
+        alarmScheduled = false;
+        alarmWarning = res?.warning || 'alarm_schedule_failed';
+      }
+
+      // J05: If a previous attempt already entered 'replying'/'replied' before crashing,
+      // skip resending the confirmation reply to preserve exact-once UX.
+      if (inboxMeta && (inboxMeta.phase === 'replying' || inboxMeta.phase === 'replied')) {
+        return {
+          handled: true,
+          kind: 'reminder',
+          command: 'remind',
+          action: 'create',
+          ok: alarmScheduled,
+          delivered: true,
+          recovered: true,
+          reminder: r,
+          ...(alarmWarning ? { alarm_scheduled: false, warning: alarmWarning } : {}),
+        };
+      }
+
+      const dstNote = effectiveParsed.dstAmbiguous
+        ? (isArabic ? '\nملاحظة: وقت ملتبس بسبب انتهاء التوقيت الصيفي — تم اختيار الموعد الأبكر.' : '\nNote: Ambiguous DST fall-back time — earlier occurrence selected.')
+        : '';
+      const baseMsg = alarmScheduled
+        ? getLocalizedCopy(langCode, 'reminder_saved', {
+          id: r.id,
+          text: r.text,
+          schedule: effectiveParsed.scheduleLabel || new Date(r.due_at).toISOString(),
+          dueIso: new Date(r.due_at).toISOString(),
+        })
+        : (isArabic
+          ? `تم تسجيل التذكير (${r.id}) لكن تعذرت جدولة المنبه (alarm_schedule_failed — إعادة المحاولة مجدولة). ستتم المزامنة في التفعيل القادم.`
+          : `Reminder recorded (${r.id}), but alarm scheduling failed (alarm_schedule_failed — retry scheduled). It will be reconciled on the next wake.`);
+      const msg = `${baseMsg}${dstNote}`;
+
+      if (hasInboxPhase) {
+        try { await doState.setTelegramInboxPhase(inboxMeta.update_id, 'replying', { reminder_id: r.id }, inboxMeta.lease_until ?? null); } catch {}
+      }
       const delivered = await reply(msg);
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: true, reminder: r, text: msg }, delivered);
+      if (hasInboxPhase) {
+        try {
+          await doState.setTelegramInboxPhase(
+            inboxMeta.update_id,
+            delivered ? 'replied' : 'effect_done',
+            { reminder_id: r.id },
+            inboxMeta.lease_until ?? null,
+          );
+        } catch {}
+      }
+      const payload = {
+        handled: true,
+        kind: 'reminder',
+        command: 'remind',
+        action: 'create',
+        ok: alarmScheduled,
+        reminder: r,
+        text: msg,
+        ...(alarmWarning ? { alarm_scheduled: false, warning: alarmWarning } : {}),
+      };
+      return withDeliveryStatus(payload, delivered);
     }
 
     if (parsed.action === 'list') {
+      const pageSize = 20;
+      const page = Math.max(1, Number(parsed.page) || 1);
+      const offset = (page - 1) * pageSize;
       let rows = null;
-      if (typeof doState?.listReminders === 'function') {
-        rows = await Promise.resolve(doState.listReminders({ userId, chatId }));
-      } else if (sql) {
-        rows = listReminders(sql, { userId, chatId });
-      } else {
-        const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+      let totalCount = null;
+      try {
+        if (typeof doState?.listReminders === 'function') {
+          rows = await Promise.resolve(doState.listReminders({ userId, chatId, limit: pageSize, offset, strict: true }));
+          if (typeof doState?.countReminders === 'function') {
+            const cnt = await Promise.resolve(doState.countReminders({ userId, chatId, strict: true }));
+            if (typeof cnt === 'number' && Number.isFinite(cnt)) totalCount = cnt;
+          }
+        } else if (sql) {
+          rows = listReminders(sql, { userId, chatId, limit: pageSize, offset });
+          totalCount = countReminders(sql, { userId, chatId });
+        } else {
+          const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+          const delivered = await reply(msg);
+          return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, text: msg, delivered };
+        }
+      } catch {
+        const msg = isArabic
+          ? 'تعذّر تحميل تذكيراتك حالياً. يرجى المحاولة لاحقاً.'
+          : 'Unable to load your reminders right now. Please try again later.';
         const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, text: msg, delivered };
+        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, error: 'reminder_list_failed', text: msg, delivered };
+      }
+
+      if (rows && !Array.isArray(rows) && rows.ok === false) {
+        const msg = isArabic
+          ? 'تعذّر تحميل تذكيراتك حالياً. يرجى المحاولة لاحقاً.'
+          : 'Unable to load your reminders right now. Please try again later.';
+        const delivered = await reply(msg);
+        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, error: rows.error || 'reminder_list_failed', text: msg, delivered };
       }
 
       const list = Array.isArray(rows) ? rows : [];
-      const msg = list.length === 0
-        ? getLocalizedCopy(langCode, 'reminder_empty')
-        : [
+      const total = totalCount != null ? Math.max(totalCount, offset + list.length) : list.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      let msg;
+      if (total === 0) {
+        msg = getLocalizedCopy(langCode, 'reminder_empty');
+      } else if (list.length === 0 && offset > 0) {
+        msg = isArabic
+          ? `الصفحة ${page} خارج النطاق (إجمالي ${total} تذكير، الصفحات 1–${totalPages}). استخدم /reminders page 1.`
+          : `Page ${page} is out of range (${total} active reminders, pages 1–${totalPages}). Use /reminders page 1.`;
+      } else if (total > pageSize || page > 1) {
+        const startIdx = offset + 1;
+        const endIdx = offset + list.length;
+        const nextHint = page < totalPages ? ` — /reminders page ${page + 1}` : '';
+        const header = isArabic
+          ? `تذكيراتك النشطة (${total}) — عرض ${startIdx}–${endIdx} من ${total}${nextHint}:`
+          : `Your active reminders (${total}) — Showing ${startIdx}–${endIdx} of ${total}${nextHint}:`;
+        msg = [
+          header,
+          ...list.map((r, i) => `${offset + i + 1}. [${r.id}] ${r.text} — ${new Date(Number(r.due_at)).toISOString()}`),
+        ].join('\n');
+      } else {
+        msg = [
           getLocalizedCopy(langCode, 'reminder_list_header', { count: list.length }),
           ...list.map((r, i) => `${i + 1}. [${r.id}] ${r.text} — ${new Date(Number(r.due_at)).toISOString()}`),
         ].join('\n');
+      }
       const delivered = await reply(msg);
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, reminders: list, text: msg }, delivered);
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, total, page, totalPages, reminders: list, text: msg }, delivered);
     }
 
     if (parsed.action === 'delete') {
       let res = null;
-      if (typeof doState?.deleteReminder === 'function') {
-        res = await Promise.resolve(doState.deleteReminder({ userId, chatId, id: parsed.id }));
-      } else if (sql) {
-        res = deleteReminder(sql, { userId, chatId, id: parsed.id });
-      } else {
-        const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+      try {
+        if (typeof doState?.deleteReminder === 'function') {
+          res = await Promise.resolve(doState.deleteReminder({ userId, chatId, id: parsed.id }));
+        } else if (sql) {
+          res = deleteReminder(sql, { userId, chatId, id: parsed.id });
+        } else {
+          const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+          const delivered = await reply(msg);
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, text: msg, delivered };
+        }
+      } catch {
+        const msg = isArabic
+          ? `تعذّر حذف التذكير ${parsed.id} حالياً. يرجى المحاولة لاحقاً.`
+          : `Unable to delete reminder ${parsed.id} right now. Please try again later.`;
         const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'remind', action: 'delete', ok: false, text: msg, delivered };
+        return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: 'reminder_delete_failed', text: msg, delivered };
+      }
+
+      if (res?.ok === false) {
+        const msg = isArabic
+          ? `تعذّر حذف التذكير ${parsed.id} حالياً. يرجى المحاولة لاحقاً.`
+          : `Unable to delete reminder ${parsed.id} right now. Please try again later.`;
+        const delivered = await reply(msg);
+        return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: res?.error || 'reminder_delete_failed', text: msg, delivered };
       }
 
       const msg = res?.deleted
         ? getLocalizedCopy(langCode, 'reminder_deleted', { id: parsed.id })
         : getLocalizedCopy(langCode, 'reminder_not_found', { id: parsed.id });
       const delivered = await reply(msg);
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, delivered);
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, delivered);
     }
   }
 
@@ -437,8 +598,11 @@ export async function flushDueTelegramReminders({
     const resolvedLang = langCode || r.lang_code || detectUserLanguage(r.text, { fallbackCode: 'en' }).code;
     const prefix = getReminderPrefix(resolvedLang);
     let ok = false;
+    const rowThreadId = r.thread_id != null && Number.isInteger(Number(r.thread_id)) && Number(r.thread_id) > 0
+      ? Number(r.thread_id)
+      : null;
     try {
-      ok = Boolean(await sendReply(env, r.chat_id, `${prefix}: ${r.text}`));
+      ok = Boolean(await sendReply(env, r.chat_id, `${prefix}: ${r.text}`, rowThreadId));
     } catch {
       ok = false;
     }

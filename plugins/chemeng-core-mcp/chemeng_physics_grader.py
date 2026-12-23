@@ -217,6 +217,8 @@ def verify_heat_exchanger_2nd_law(
         violations.append(f"min_approach_violation:{min_dt:.6g}K<{min_app:.6g}K")
 
     lmtd_k = _safe_lmtd(dt_end1, dt_end2)
+    if lmtd_k is not None and not math.isfinite(lmtd_k):
+        raise ValueError("lmtd_k overflowed finite range")
 
     # Second-Law entropy generation rate.
     s_rate_hot, s_method_hot = _side_entropy_rate(hi, ho, "hot_side")
@@ -225,6 +227,8 @@ def verify_heat_exchanger_2nd_law(
     s_gen = math.fsum((s_rate_hot, s_rate_cold, s_rate_amb))
     s_scale = math.fsum((abs(s_rate_hot), abs(s_rate_cold), abs(s_rate_amb)))
     eff_s_tol = max(s_tol_abs, tol * s_scale)
+    if not (math.isfinite(dt_end1) and math.isfinite(dt_end2) and math.isfinite(s_rate_amb) and math.isfinite(s_gen) and math.isfinite(s_scale) and math.isfinite(eff_s_tol)):
+        raise ValueError("heat exchanger calculation produced non-finite value")
     if s_gen < -eff_s_tol:
         violations.append(f"second_law_negative_entropy_generation:{s_gen:.6e}W/K")
 
@@ -280,12 +284,21 @@ def verify_carnot_bound(
         limit = th / (th - tc)
     else:
         raise ValueError("mode must be 'engine', 'refrigerator', or 'heat_pump'")
+    if not math.isfinite(limit):
+        raise ValueError("Carnot limit overflowed finite range")
+    bound = limit * (1.0 + tol) + tol
+    if not math.isfinite(bound):
+        raise ValueError("Carnot tolerance bound overflowed finite range")
 
     violations: list[str] = []
     if act < 0.0:
         violations.append("negative_performance")
-    if act > limit * (1.0 + tol) + tol:
+    if act > bound:
         violations.append(f"carnot_limit_exceeded:{act:.6g}>{limit:.6g}")
+
+    frac = (act / limit) if limit > 0 else None
+    if frac is not None and not math.isfinite(frac):
+        raise ValueError("fraction_of_carnot overflowed finite range")
 
     return {
         "valid": len(violations) == 0,
@@ -294,7 +307,7 @@ def verify_carnot_bound(
         "t_cold_k": tc,
         "actual": act,
         "max_reversible": limit,
-        "fraction_of_carnot": (act / limit) if limit > 0 else None,
+        "fraction_of_carnot": frac,
         "violations": violations,
     }
 

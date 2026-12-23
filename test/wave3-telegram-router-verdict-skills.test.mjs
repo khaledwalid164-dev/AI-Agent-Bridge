@@ -262,9 +262,13 @@ test('smart-task-router covers all 11 domains 100% cloud-first when laptop is OF
   assert.match(routePreview.text, /Route plan \(chemeng\)/);
   assert.match(routePreview.text, /offline/i);
 
-  const routeAr = resolveTelegramCommandPlane('/route احسب اتزان حراري لمفاعل', { isOwner: false, arabic: true, env: fullCloudEnv });
+  const routeAr = resolveTelegramCommandPlane('/route احسب اتزان حراري لمفاعل', { isOwner: true, arabic: true, env: fullCloudEnv });
   assert.equal(routeAr.handled, true);
   assert.match(routeAr.text, /خطة التوجيه \(chemeng\)/);
+
+  const routeGuestBlocked = resolveTelegramCommandPlane('/route احسب اتزان حراري لمفاعل', { isOwner: false, arabic: true, env: fullCloudEnv });
+  assert.equal(routeGuestBlocked.handled, true);
+  assert.match(routeGuestBlocked.text, /لمالك البوت فقط/);
 
   const dispatchPlan = resolveTelegramDispatchRoute({
     effectiveText: 'Fix this TypeScript bug',

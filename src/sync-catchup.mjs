@@ -5,14 +5,34 @@ export const CATCHUP_MAX_JSON_BYTES = 240 * 1024; // 245,760 B headroom under 26
 const WORKSPACE_ENV_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const WORKSPACE_HEADER_RE = /^[A-Za-z0-9_-]{1,48}$/;
 
-export function resolveWorkspaceDoName(env = {}, request = null) {
+export function normalizeWorkspaceId(raw) {
+  const s = String(raw ?? '').trim().replace(/^ws:/, '');
+  return s && WORKSPACE_HEADER_RE.test(s) ? s : null;
+}
+
+export function resolveWorkspaceDoName(env = {}, request = null, boundWorkspace = null) {
   const explicit = String(env?.BRIDGE_WORKSPACE_ID ?? env?.BRIDGE_DO_NAME ?? '').trim();
   if (explicit && WORKSPACE_ENV_RE.test(explicit)) return explicit;
-  if (env?.BRIDGE_MULTI_WORKSPACE === '1' && request?.headers?.get) {
-    const headerWs = String(request.headers.get('x-bridge-workspace') ?? '').trim();
-    if (headerWs && WORKSPACE_HEADER_RE.test(headerWs)) return `ws:${headerWs}`;
+  if (env?.BRIDGE_MULTI_WORKSPACE === '1') {
+    const bound = normalizeWorkspaceId(boundWorkspace);
+    if (bound) return `ws:${bound}`;
+    if (request?.headers?.get) {
+      const headerWs = String(request.headers.get('x-bridge-workspace') ?? '').trim();
+      if (headerWs && WORKSPACE_HEADER_RE.test(headerWs)) return `ws:${headerWs}`;
+    }
   }
   return 'project';
+}
+
+export function checkWorkspaceBinding(env = {}, request = null, boundWorkspace = null) {
+  const requestedRaw = request?.headers?.get ? String(request.headers.get('x-bridge-workspace') ?? '').trim() : '';
+  const boundRaw = String(boundWorkspace ?? env?.BRIDGE_TOKEN_WORKSPACE ?? env?.BRIDGE_WORKSPACE_ID ?? env?.BRIDGE_DO_NAME ?? '').trim();
+  if (!boundRaw) return { ok: true, workspace: requestedRaw && env?.BRIDGE_MULTI_WORKSPACE === '1' && WORKSPACE_HEADER_RE.test(requestedRaw) ? requestedRaw : null };
+  const boundNorm = boundRaw.replace(/^ws:/, '');
+  if (requestedRaw && requestedRaw !== boundNorm) {
+    return { ok: false, status: 403, error: 'workspace_mismatch', bound_workspace: boundNorm, requested_workspace: requestedRaw };
+  }
+  return { ok: true, workspace: boundNorm };
 }
 
 export function utf8JsonByteLength(value) {

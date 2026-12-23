@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS telegram_reminders (
   fired_at INTEGER,
   updated_at INTEGER,
   retry_count INTEGER NOT NULL DEFAULT 0,
-  next_retry_at INTEGER
+  next_retry_at INTEGER,
+  thread_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_telegram_reminders_due
   ON telegram_reminders (status, due_at);
@@ -62,9 +63,12 @@ function sliceCodePointsSafe(text, maxLen = MAX_REMINDER_TEXT_LEN) {
   return s.slice(0, end);
 }
 
-function getTzParts(timeZone, timestamp) {
-  const date = new Date(timestamp);
-  const parts = new Intl.DateTimeFormat('en-US', {
+const tzFormatterCache = new Map();
+
+function getTzFormatter(timeZone) {
+  let fmt = tzFormatterCache.get(timeZone);
+  if (fmt) return fmt;
+  fmt = new Intl.DateTimeFormat('en-US', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
@@ -73,7 +77,17 @@ function getTzParts(timeZone, timestamp) {
     minute: '2-digit',
     second: '2-digit',
     hourCycle: 'h23',
-  }).formatToParts(date);
+  });
+  if (tzFormatterCache.size >= 64) {
+    const oldest = tzFormatterCache.keys().next().value;
+    tzFormatterCache.delete(oldest);
+  }
+  tzFormatterCache.set(timeZone, fmt);
+  return fmt;
+}
+
+function getTzParts(timeZone, timestamp) {
+  const parts = getTzFormatter(timeZone).formatToParts(new Date(timestamp));
   const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
   return {
     year: Number(map.year),
@@ -91,30 +105,55 @@ function getTzOffsetMs(timeZone, timestamp) {
   return asUtc - timestamp;
 }
 
-function tomorrowAtLocalTimeMs(hour, minute, now, timeZone = DEFAULT_REMINDER_TIMEZONE) {
-  const today = getTzParts(timeZone, now);
-  const targetUtcDate = new Date(Date.UTC(today.year, today.month - 1, today.day + 1, hour, minute, 0));
-  const targetYear = targetUtcDate.getUTCFullYear();
-  const targetMonth = targetUtcDate.getUTCMonth() + 1;
-  const targetDay = targetUtcDate.getUTCDate();
-  const approxUtc = targetUtcDate.getTime();
+function resolveLocalWallTimeMs(year, month, day, hour, minute, timeZone = DEFAULT_REMINDER_TIMEZONE) {
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
   const matchesTarget = (ts) => {
     const p = getTzParts(timeZone, ts);
-    return p.year === targetYear && p.month === targetMonth && p.day === targetDay && p.hour === hour && p.minute === minute;
+    return p.year === year && p.month === month && p.day === day
+      && p.hour === hour && p.minute === minute && p.second === 0;
   };
-  const offBefore = getTzOffsetMs(timeZone, approxUtc - 18_000_000);
-  const offAfter = getTzOffsetMs(timeZone, approxUtc + 18_000_000);
-  const cBefore = approxUtc - offBefore;
-  const cAfter = approxUtc - offAfter;
-  if (matchesTarget(cBefore)) return { dueAt: cBefore };
-  if (matchesTarget(cAfter)) return { dueAt: cAfter };
-  const cMid = approxUtc - getTzOffsetMs(timeZone, approxUtc);
-  if (matchesTarget(cMid)) return { dueAt: cMid };
-  return {
-    error: 'dst_nonexistent_time',
-    requested: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+  // Bracket across [-24h, +24h] so every IANA zone (UTC-12..UTC+14, including
+  // 30m/45m DST zones like Lord Howe & Chatham) is covered, then run 3
+  // fixed-point passes per seed and verify exact wall-clock round-trip.
+  const offsets = new Set();
+  for (const delta of [-86_400_000, -43_200_000, 0, 43_200_000, 86_400_000]) {
+    offsets.add(getTzOffsetMs(timeZone, targetUtc + delta));
+  }
+  const matches = new Set();
+  for (const off of offsets) {
+    const direct = targetUtc - off;
+    if (matchesTarget(direct)) matches.add(direct);
+    let ts = direct;
+    for (let pass = 0; pass < 3; pass += 1) {
+      ts = targetUtc - getTzOffsetMs(timeZone, ts);
+      if (matchesTarget(ts)) matches.add(ts);
+    }
+  }
+  const sorted = [...matches].sort((a, b) => a - b);
+  if (sorted.length === 0) {
+    return {
+      error: 'dst_nonexistent_time',
+      requested: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+      timeZone,
+    };
+  }
+  if (sorted.length > 1) {
+    return { dueAt: sorted[0], dstAmbiguous: true, occurrences: sorted };
+  }
+  return { dueAt: sorted[0], dstAmbiguous: false };
+}
+
+function tomorrowAtLocalTimeMs(hour, minute, now, timeZone = DEFAULT_REMINDER_TIMEZONE) {
+  const today = getTzParts(timeZone, now);
+  const nextDay = new Date(Date.UTC(today.year, today.month - 1, today.day + 1, 12, 0, 0));
+  return resolveLocalWallTimeMs(
+    nextDay.getUTCFullYear(),
+    nextDay.getUTCMonth() + 1,
+    nextDay.getUTCDate(),
+    hour,
+    minute,
     timeZone,
-  };
+  );
 }
 
 const ARABIC_DURATION_MS = Object.freeze({
@@ -164,7 +203,9 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
       return {
         dueAt: resolved.dueAt,
         text: reminderText,
-        scheduleLabel: `tomorrow ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} (${timeZone})`,
+        scheduleLabel: `tomorrow ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} (${timeZone})${resolved.dstAmbiguous ? ' [DST ambiguous: earlier occurrence]' : ''}`,
+        timeZone,
+        ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}),
         lang: 'en',
       };
     }
@@ -203,7 +244,9 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
       return {
         dueAt: resolved.dueAt,
         text: reminderText,
-        scheduleLabel: `بكرة ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} (${timeZone})`,
+        scheduleLabel: `بكرة ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} (${timeZone})${resolved.dstAmbiguous ? ' [توقيت صيفي ملتبس: الموعد الأبكر]' : ''}`,
+        timeZone,
+        ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}),
         lang: 'ar',
       };
     }
@@ -221,7 +264,13 @@ export function parseTelegramReminderCommand(text, { expectedBotUsername, now = 
   const arg = String(m[3] ?? '').trim();
 
   if (cmd === 'reminders') {
-    return { command: 'reminders', action: 'list', explicitCommand: true };
+    const delMatch = arg.match(/^(?:delete|del|remove|cancel|حذف)\s+([A-Za-z0-9_-]{1,64})$/i);
+    if (delMatch) {
+      return { command: 'reminders', action: 'delete', id: delMatch[1], explicitCommand: true };
+    }
+    const pageMatch = arg.match(/^(?:page\s+|p\s*)?(\d{1,3})$/i);
+    const page = pageMatch ? Math.max(1, Number(pageMatch[1]) || 1) : 1;
+    return { command: 'reminders', action: 'list', page, explicitCommand: true };
   }
 
   if (!arg) {
@@ -288,6 +337,7 @@ export function ensureRemindersSchema(sql) {
     ['updated_at', 'ALTER TABLE telegram_reminders ADD COLUMN updated_at INTEGER'],
     ['retry_count', 'ALTER TABLE telegram_reminders ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0'],
     ['next_retry_at', 'ALTER TABLE telegram_reminders ADD COLUMN next_retry_at INTEGER'],
+    ['thread_id', 'ALTER TABLE telegram_reminders ADD COLUMN thread_id INTEGER'],
   ];
   for (const [col, ddl] of migrations) {
     if (cols.has(col)) continue;
@@ -304,11 +354,20 @@ export function generateReminderId(now = Date.now()) {
   return `rem-${now.toString(36)}-${rand}`;
 }
 
+function normalizeThreadId(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 export function createReminder(sql, {
   now = Date.now(),
   id = generateReminderId(now),
   userId,
   chatId,
+  threadId = null,
+  thread_id = null,
+  message_thread_id = null,
   text,
   dueAt,
   isGuest = false,
@@ -321,6 +380,8 @@ export function createReminder(sql, {
   }
   const uid = String(userId ?? '').trim();
   const cid = String(chatId ?? '').trim();
+  const tid = normalizeThreadId(threadId ?? thread_id ?? message_thread_id);
+  const rid = String(id ?? '').trim() || generateReminderId(now);
   const body = sliceCodePointsSafe(String(text ?? '').trim(), MAX_REMINDER_TEXT_LEN);
   if (!uid || !cid) return { ok: false, reason: 'user_and_chat_required' };
   if (!body) return { ok: false, reason: 'text_required' };
@@ -329,6 +390,29 @@ export function createReminder(sql, {
   }
 
   ensureRemindersSchema(sql);
+  // Idempotent lookup by explicit id (prevents duplicates on durable-inbox crash recovery).
+  const existing = sqlExec(
+    sql,
+    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, thread_id
+     FROM telegram_reminders WHERE id = ? LIMIT 1`,
+    [rid],
+  );
+  if (existing.length) {
+    const row = existing[0];
+    if (row.user_id === uid && row.chat_id === cid) {
+      return {
+        ok: true,
+        deduplicated: true,
+        reminder: {
+          ...row,
+          is_guest: Boolean(row.is_guest),
+          thread_id: normalizeThreadId(row.thread_id),
+        },
+      };
+    }
+    return { ok: false, reason: 'id_conflict' };
+  }
+
   const rawMax = maxPerUser === undefined || maxPerUser === null ? MAX_ACTIVE_REMINDERS_PER_USER : Number(maxPerUser);
   const cap = Number.isFinite(rawMax) ? Math.max(1, Math.min(50, Math.trunc(rawMax))) : MAX_ACTIVE_REMINDERS_PER_USER;
   const activeRows = sqlExec(
@@ -343,14 +427,14 @@ export function createReminder(sql, {
 
   sqlExec(
     sql,
-    `INSERT INTO telegram_reminders (id, user_id, chat_id, text, due_at, created_at, is_guest, explicit_command, status, fired_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
-    [id, uid, cid, body, Math.floor(dueAt), Math.floor(now), isGuest ? 1 : 0, explicitCommand ? 1 : 0],
+    `INSERT INTO telegram_reminders (id, user_id, chat_id, text, due_at, created_at, is_guest, explicit_command, status, fired_at, thread_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+    [rid, uid, cid, body, Math.floor(dueAt), Math.floor(now), isGuest ? 1 : 0, explicitCommand ? 1 : 0, tid],
   );
   return {
     ok: true,
     reminder: {
-      id,
+      id: rid,
       user_id: uid,
       chat_id: cid,
       text: body,
@@ -358,35 +442,48 @@ export function createReminder(sql, {
       created_at: Math.floor(now),
       is_guest: Boolean(isGuest),
       status: 'pending',
+      thread_id: tid,
     },
   };
 }
 
-export function listReminders(sql, { userId, chatId, includeFired = false, limit = 20 } = {}) {
+export function countReminders(sql, { userId, chatId, includeFired = false } = {}) {
+  const uid = String(userId ?? '').trim();
+  const cid = String(chatId ?? '').trim();
+  if (!uid || !cid) return 0;
+  ensureRemindersSchema(sql);
+  const rows = includeFired
+    ? sqlExec(sql, `SELECT COUNT(*) AS n FROM telegram_reminders WHERE user_id = ? AND chat_id = ?`, [uid, cid])
+    : sqlExec(sql, `SELECT COUNT(*) AS n FROM telegram_reminders WHERE user_id = ? AND chat_id = ? AND status = 'pending'`, [uid, cid]);
+  return Number(rows?.[0]?.n ?? 0) || 0;
+}
+
+export function listReminders(sql, { userId, chatId, includeFired = false, limit = 20, offset = 0 } = {}) {
   const uid = String(userId ?? '').trim();
   const cid = String(chatId ?? '').trim();
   if (!uid || !cid) return [];
   ensureRemindersSchema(sql);
   const cap = Math.max(1, Math.min(50, Number(limit) || 20));
+  const skip = Math.max(0, Math.trunc(Number(offset) || 0));
   if (includeFired) {
     return sqlExec(
       sql,
-      `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at
+      `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, thread_id
        FROM telegram_reminders
        WHERE user_id = ? AND chat_id = ?
        ORDER BY due_at ASC
-       LIMIT ?`,
-      [uid, cid, cap],
+       LIMIT ? OFFSET ?`,
+      [uid, cid, cap, skip],
     );
   }
   return sqlExec(
     sql,
-    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at
+    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, thread_id
      FROM telegram_reminders
      WHERE user_id = ? AND chat_id = ? AND status = 'pending'
      ORDER BY due_at ASC
-     LIMIT ?`,
-    [uid, cid, cap],
+     LIMIT ? OFFSET ?`,
+    [uid, cid, cap, skip],
   );
 }
 
@@ -416,7 +513,7 @@ export function listDuePendingReminders(sql, { now = Date.now(), limit = 25 } = 
   const nowMs = Math.floor(now);
   return sqlExec(
     sql,
-    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, retry_count, next_retry_at
+    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, retry_count, next_retry_at, thread_id
      FROM telegram_reminders
      WHERE status = 'pending' AND due_at <= ? AND (next_retry_at IS NULL OR next_retry_at <= ?)
      ORDER BY due_at ASC
@@ -514,7 +611,7 @@ export function collectDueReminders(sql, { now = Date.now(), limit = 25 } = {}) 
   const cap = Math.max(1, Math.min(100, Number(limit) || 25));
   const due = sqlExec(
     sql,
-    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status
+    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, thread_id
      FROM telegram_reminders
      WHERE status = 'pending' AND due_at <= ?
      ORDER BY due_at ASC

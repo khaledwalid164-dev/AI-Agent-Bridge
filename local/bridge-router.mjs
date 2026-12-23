@@ -212,7 +212,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       ]);
     } finally { clearTimeout(timer); }
   };
-  const isReadOnly = READ_ONLY_MODES.has(mode);
+  const isReadOnly = READ_ONLY_MODES.has(String(mode ?? '').trim().toLowerCase());
   if (!provider || provider === 'auto' || provider === 'default') {
     const failures = [];
     const useTelegramCascade = mode !== 'builder-reviewer' && (options.source === 'telegram' || !isReadOnly);
@@ -380,7 +380,8 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       return result;
     }
     let antigravitySandbox = null;
-    if (isReadOnly && (canonical === 'antigravity' || canonical === 'agy') && process.env.BRIDGE_ALLOW_WRITE !== '1') {
+    const allowWriteEnv = options.env?.BRIDGE_ALLOW_WRITE ?? process.env.BRIDGE_ALLOW_WRITE;
+    if (isReadOnly && (canonical === 'antigravity' || canonical === 'agy') && allowWriteEnv !== '1') {
       antigravitySandbox = resolveVerifiedAntigravitySandbox(options);
       if (!antigravitySandbox.ok) {
         return { status: 'blocked', provider: canonical, reason: 'Antigravity CLI has no enforced read-only sandbox for read-only modes' };
@@ -402,11 +403,11 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       ? { GOOSE_MODE: 'chat', GOOSE_ENABLE_CODE_EXECUTION: 'false', GEMINI_CLI_TRUST_WORKSPACE: 'false' }
       : {};
     if (mode === 'parallel-research' && !options.runProvider && !runner) {
-      const pr = await runParallelResearch(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...extraProviderEnv, ...(options.env ?? {}) } });
+      const pr = await runParallelResearch(task, { readOnly: isReadOnly, ...options, env: { ...extraProviderEnv, ...(options.env ?? {}), ...readOnlyEnv } });
       return { status: 'succeeded', provider: canonical, output: JSON.stringify(pr) };
     }
     if (mode === 'autonomous-pipeline' && !options.runProvider && !runner) {
-      const ap = await runAutonomousPipeline(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...extraProviderEnv, ...(options.env ?? {}) } });
+      const ap = await runAutonomousPipeline(task, { readOnly: isReadOnly, ...options, env: { ...extraProviderEnv, ...(options.env ?? {}), ...readOnlyEnv } });
       return {
         status: ap.ok ? 'succeeded' : 'blocked',
         provider: canonical,
@@ -439,7 +440,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         mode,
         readOnly: isReadOnly,
         ...(runner && !antigravitySandbox?.ok ? { runProvider: runner } : {}),
-        env: { ...readOnlyEnv, ...extraProviderEnv, ...(options.env ?? {}) },
+        env: { ...extraProviderEnv, ...(options.env ?? {}), ...readOnlyEnv },
       });
       const attributedProvider = canonical === 'antigravity' && result.provider === 'agy'
         ? 'antigravity'

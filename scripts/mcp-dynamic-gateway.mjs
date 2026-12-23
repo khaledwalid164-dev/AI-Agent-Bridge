@@ -338,15 +338,31 @@ async function callLocalStdioMcp({
     const child = spawnImpl(command, commandArgs, {
       shell: false,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       // N147: allowlisted child env only.
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    const killProcessTree = (signal = 'SIGTERM') => {
+      if (process.platform === 'win32' && child?.pid) {
+        try {
+          spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }).unref();
+          return;
+        } catch {}
+      }
+      if (process.platform !== 'win32' && Number.isInteger(child?.pid) && child.pid > 0) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {}
+      }
+      try { child.kill(signal); } catch {}
+    };
     const terminateChild = () => {
-      try { child.kill('SIGTERM'); } catch {}
+      killProcessTree('SIGTERM');
       if (!killTimer) {
         killTimer = setTimeout(() => {
-          try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {}
+          if (child.exitCode === null) killProcessTree('SIGKILL');
         }, 500);
         killTimer.unref?.();
       }
@@ -448,7 +464,8 @@ async function callLocalStdioMcp({
 
 export async function executeGatewayTool(toolName, args = {}, options = {}) {
   screenMcpPayload(args);
-  if (toolName === 'bridge_control' && process.env.BRIDGE_GATEWAY_ALLOW_CONTROL !== '1') {
+  const gatewayEnv = options.env ?? process.env;
+  if (toolName === 'bridge_control' && gatewayEnv.BRIDGE_GATEWAY_ALLOW_CONTROL !== '1') {
     throw new Error('bridge_control is disabled through mcp-dynamic-gateway unless BRIDGE_GATEWAY_ALLOW_CONTROL=1');
   }
   if (FREEFALL_CONSENT_GATED_TOOLS.has(toolName)) {

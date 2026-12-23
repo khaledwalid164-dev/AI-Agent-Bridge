@@ -65,8 +65,18 @@ export async function executeBuilderCommand(command, args, cwd, timeoutMs = 120_
 
 export const REVIEW_DIFF_MAX_CHARS = 12_000;
 
+const DIFF_EXCLUDE_PATHSPECS = [
+  ':(exclude).env',
+  ':(exclude).env.*',
+  ':(exclude,glob)**/.env',
+  ':(exclude,glob)**/.env.*',
+  ':(exclude,glob)**/*.key',
+  ':(exclude,glob)**/*.pem',
+  ':(exclude,glob)**/*.pfx',
+];
+
 export async function collectDiff(worktree, timeoutMs = 120_000) {
-  await runCommandWithTimeout('git', ['add', '-A'], { cwd: worktree, timeoutMs, collectStdout: false, label: 'git add' });
+  await runCommandWithTimeout('git', ['add', '-A', '--', '.', ...DIFF_EXCLUDE_PATHSPECS], { cwd: worktree, timeoutMs, collectStdout: false, label: 'git add' });
   return runCommandWithTimeout('git', ['diff', '--cached', 'HEAD'], { cwd: worktree, timeoutMs, collectStdout: true, label: 'git diff' });
 }
 
