@@ -162,7 +162,7 @@ def _write_run_artifact(kind: str, payload: dict[str, Any]) -> str:
     out = RUNS_DIR / f"{kind}-{ts}-{uuid4().hex[:8]}.json"
     tmp = out.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, indent=2))
+        handle.write(json.dumps(payload, indent=2, allow_nan=False))
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, out)

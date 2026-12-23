@@ -241,7 +241,9 @@ export async function runDshHarness(task, {
   if (typeof task !== 'string' || !task.trim()) {
     throw new Error('task is required');
   }
-  const readOnly = READ_ONLY_MODES.has(mode) || process.env.BRIDGE_ALLOW_WRITE !== '1';
+  const normalizedMode = String(mode ?? '').trim().toLowerCase();
+  const allowWriteFlag = extraEnv?.BRIDGE_ALLOW_WRITE ?? baseEnv?.BRIDGE_ALLOW_WRITE;
+  const readOnly = READ_ONLY_MODES.has(normalizedMode) || allowWriteFlag !== '1';
   const { command, prefixArgs } = resolveDshInvocation(baseEnv, exists);
   const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...baseEnv, ...extraEnv }, platform }) : {};
   const mergedExtraEnv = { ...vaultKeys, ...extraEnv };

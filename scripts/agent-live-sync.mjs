@@ -820,17 +820,119 @@ async function buildProjectBrief(repoRoot, harness, recentHandoffCount = 15) {
   };
 }
 
+const graphemeSegmenter = typeof Intl?.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+export function truncateUnicodeSafe(raw, maxLen = 800) {
+  const safe = String(raw ?? '').toWellFormed();
+  const limit = Math.max(0, Math.floor(Number(maxLen) || 0));
+  if (safe.length <= limit) return { text: safe, truncated: false };
+  const segments = graphemeSegmenter
+    ? Array.from(graphemeSegmenter.segment(safe), s => s.segment)
+    : Array.from(safe);
+  let out = '';
+  for (const seg of segments) {
+    if (out.length + seg.length > limit) {
+      return { text: out, truncated: true };
+    }
+    out += seg;
+  }
+  return { text: out, truncated: false };
+}
+
 function sanitizeChatText(raw, maxLen = 800) {
-  return String(raw ?? '')
+  const cleaned = String(raw ?? '')
+    .toWellFormed()
     .replace(/[\x00-\x1F\x7F]+/g, ' ')
     .replace(/`/g, "'")
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[REDACTED]')
-    .trim()
-    .slice(0, maxLen);
+    .trim();
+  return truncateUnicodeSafe(cleaned, maxLen).text;
 }
 
 const VALID_CHAT_STATUSES = new Set(['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved']);
 const CHAT_ENTRY_LINE_RE = /^\s*-\s+\[(\d{4}-\d{2}-\d{2}T[^\]]+)\]\s+\[([^\]]+)\]/;
+const MAX_OUTBOX_RETRIES = 50;
+const PERMANENT_OUTBOX_STATUSES = new Set([400, 404, 410, 422]);
+
+function buildEdgeChatHeaders(edge, env = process.env, contentTypeJson = false) {
+  const headers = {
+    authorization: `Bearer ${edge.token}`,
+    ...(contentTypeJson ? { 'content-type': 'application/json' } : {}),
+  };
+  const explicitWorkspaceId = String(env?.BRIDGE_WORKSPACE_ID || '').trim();
+  if (explicitWorkspaceId && WORKSPACE_HEADER_RE.test(explicitWorkspaceId)) {
+    headers['x-bridge-workspace'] = explicitWorkspaceId;
+  }
+  return headers;
+}
+
+async function verifyChatSyncAck(res, expectedId = null) {
+  if (!res?.ok) {
+    return { ok: false, status: Number(res?.status) || 0, reason: `http_${Number(res?.status) || 0}` };
+  }
+  let data = null;
+  try {
+    data = await readBoundedJsonBody(res, 16_384);
+  } catch {
+    return { ok: false, status: Number(res?.status) || 200, reason: 'invalid_ack_json' };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, status: Number(res.status) || 200, reason: 'invalid_ack_payload' };
+  }
+  if (data.ok === false || Boolean(data.error)) {
+    return { ok: false, status: Number(res.status) || 200, reason: String(data.error || 'ack_rejected').slice(0, 120) };
+  }
+  if (data.id !== undefined && data.id !== null) {
+    if (expectedId && String(data.id) !== String(expectedId)) {
+      return { ok: false, status: Number(res.status) || 200, reason: 'ack_id_mismatch' };
+    }
+    return { ok: true, id: String(data.id), seq: data.seq ?? null };
+  }
+  if (data.ok === true) {
+    return { ok: true, id: expectedId, seq: data.seq ?? null };
+  }
+  return { ok: false, status: Number(res.status) || 200, reason: 'missing_ack_confirmation' };
+}
+
+async function readCursorWithBackup(cursorPath) {
+  let raw = '';
+  let exists = true;
+  try {
+    raw = await readFile(cursorPath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'EISDIR') throw err;
+    exists = false;
+  }
+  if (exists && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { cursor: parsed, corrupt: false, restored: false, warning: '' };
+      }
+    } catch {}
+    // Primary cursor file exists but is corrupt; restore last-known-good snapshot if available.
+    try {
+      const bakRaw = await readFile(`${cursorPath}.bak`, 'utf8');
+      const bakParsed = JSON.parse(bakRaw);
+      if (bakParsed && typeof bakParsed === 'object' && !Array.isArray(bakParsed)) {
+        return { cursor: bakParsed, corrupt: true, restored: true, warning: 'cursor_corrupt_restored' };
+      }
+    } catch {}
+    return { cursor: null, corrupt: true, restored: false, warning: 'cursor_corrupt_no_backup' };
+  }
+  return { cursor: null, corrupt: false, restored: false, warning: '' };
+}
+
+async function appendQuarantineLines(outboxPath, entries) {
+  if (!entries.length) return;
+  try {
+    const qPath = `${outboxPath}.quarantine.jsonl`;
+    await mkdir(path.dirname(qPath), { recursive: true });
+    await appendFile(qPath, `${entries.join('\n')}\n`, 'utf8');
+  } catch {}
+}
 
 export function clearEdgeChatSyncCache() {
   cachedDpapiEdgeToken = null;
@@ -1001,15 +1103,9 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   }
 
   let payload = {};
-  try {
-    const existing = await readFile(cursorPath, 'utf8');
-    if (existing) {
-      const parsed = JSON.parse(existing);
-      if (parsed && typeof parsed === 'object') payload = parsed;
-    }
-  } catch (err) {
-    if (err?.code === 'EISDIR') throw err;
-  }
+  const loaded = await readCursorWithBackup(cursorPath);
+  if (loaded.cursor) payload = loaded.cursor;
+  let scopesEvicted = 0;
 
   const nowIso = nowDate.toISOString();
   if (lastEntry) {
@@ -1084,8 +1180,15 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
       };
       const entries = Object.entries(scopes);
       if (entries.length > MAX_CURSOR_SCOPES) {
-        entries.sort((a, b) => String(b[1]?.updated_at || '').localeCompare(String(a[1]?.updated_at || '')));
-        payload.scopes = Object.fromEntries(entries.slice(0, MAX_CURSOR_SCOPES));
+        const indexed = entries.map((entry, idx) => ({ entry, idx }));
+        indexed.sort((a, b) => {
+          const cmp = String(b.entry[1]?.updated_at || '').localeCompare(String(a.entry[1]?.updated_at || ''));
+          return cmp !== 0 ? cmp : b.idx - a.idx;
+        });
+        scopesEvicted = entries.length - MAX_CURSOR_SCOPES;
+        payload.scopes = Object.fromEntries(indexed.slice(0, MAX_CURSOR_SCOPES).map(x => x.entry));
+        payload.scopes_capped = true;
+        payload.evicted_scopes_count = (Number(payload.evicted_scopes_count) || 0) + scopesEvicted;
       } else {
         payload.scopes = scopes;
       }
@@ -1102,8 +1205,10 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   }
 
   await mkdir(agentsDir, { recursive: true });
-  await atomicWriteAndRename(cursorPath, `${JSON.stringify(payload)}\n`);
-  return { persisted: true, path: cursorPath };
+  const serialized = `${JSON.stringify(payload)}\n`;
+  await atomicWriteAndRename(cursorPath, serialized);
+  await atomicWriteAndRename(`${cursorPath}.bak`, serialized).catch(() => {});
+  return { persisted: true, path: cursorPath, ...(scopesEvicted > 0 ? { scopes_evicted: scopesEvicted } : {}) };
 }
 
 export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchImpl = globalThis.fetch, maxReplay = 25 } = {}) {
@@ -1113,6 +1218,7 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
   let replayed = 0;
   let remaining = 0;
   let dropped = 0;
+  let quarantined = 0;
   let edgeSynced = false;
 
   try {
@@ -1134,25 +1240,68 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
 
       const toReplay = lines.slice(0, Math.min(maxReplay, lines.length));
       const failed = [];
+      const quarantineBatch = [];
+      const headers = buildEdgeChatHeaders(edge, env, true);
 
       for (const line of toReplay) {
+        let payload;
         try {
-          const payload = JSON.parse(line);
-          const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${edge.token}`, 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(3000),
-          });
-          if (!res?.ok) {
-            failed.push(line);
+          payload = JSON.parse(line);
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            throw new Error('outbox_row_not_object');
           }
         } catch {
-          failed.push(line);
+          // Quarantine corrupt JSONL lines instead of aborting or stalling the entire drain.
+          quarantineBatch.push(JSON.stringify({ reason: 'corrupt_jsonl', raw: line.slice(0, 500), at: new Date().toISOString() }));
+          quarantined += 1;
+          continue;
+        }
+        const { _outbox_attempts, ...wirePayload } = payload;
+        const attempts = (Number(_outbox_attempts) || 0) + 1;
+        try {
+          const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(wirePayload),
+            signal: AbortSignal.timeout(3000),
+          });
+          const ack = await verifyChatSyncAck(res, wirePayload?.id ?? null);
+          if (ack.ok) {
+            replayed += 1;
+            continue;
+          }
+          const status = Number(res?.status) || 0;
+          if (PERMANENT_OUTBOX_STATUSES.has(status) || attempts >= MAX_OUTBOX_RETRIES) {
+            quarantineBatch.push(JSON.stringify({
+              reason: PERMANENT_OUTBOX_STATUSES.has(status) ? `permanent_http_${status}` : `max_retries_${attempts}`,
+              id: wirePayload?.id ?? null,
+              ack_reason: ack.reason,
+              at: new Date().toISOString(),
+              payload: wirePayload,
+            }));
+            quarantined += 1;
+            continue;
+          }
+          failed.push(JSON.stringify({ ...wirePayload, _outbox_attempts: attempts }));
+        } catch {
+          if (attempts >= MAX_OUTBOX_RETRIES) {
+            quarantineBatch.push(JSON.stringify({
+              reason: `max_retries_${attempts}`,
+              id: wirePayload?.id ?? null,
+              at: new Date().toISOString(),
+              payload: wirePayload,
+            }));
+            quarantined += 1;
+            continue;
+          }
+          failed.push(JSON.stringify({ ...wirePayload, _outbox_attempts: attempts }));
         }
       }
 
-      replayed = toReplay.length - failed.length;
+      if (quarantineBatch.length > 0) {
+        await appendQuarantineLines(outboxPath, quarantineBatch);
+      }
+
       edgeSynced = replayed > 0;
 
       const untried = lines.slice(toReplay.length);
@@ -1172,7 +1321,13 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
     });
   } catch {}
 
-  return { replayed, remaining, ...(dropped > 0 ? { dropped } : {}), edge_synced: edgeSynced };
+  return {
+    replayed,
+    remaining,
+    ...(dropped > 0 ? { dropped } : {}),
+    ...(quarantined > 0 ? { quarantined } : {}),
+    edge_synced: edgeSynced,
+  };
 }
 
 export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRepo, harness = 'cli', nowDate = new Date() } = {}) {
@@ -1186,58 +1341,64 @@ export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRep
 
   const agentsDir = path.join(activeRepo, '.agents');
   const cursorPath = path.join(agentsDir, `.sync-cursor-${harness}.json`);
-  let cursor = null;
-  try {
-    cursor = JSON.parse(await readFile(cursorPath, 'utf8'));
-  } catch {}
-
-  // Duplicate-safe cursor: entry_count pins the exact position when
-  // identical lines repeat (lastIndexOf would skip unseen duplicates);
-  // it is trusted only when the line at that position still matches.
-  let unseenStart = null;
-  if (cursor && Number.isInteger(cursor.entry_count) && cursor.entry_count >= 0
-      && cursor.entry_count <= chatLines.length
-      && (cursor.entry_count === 0 || chatLines[cursor.entry_count - 1] === cursor.last_entry)) {
-    unseenStart = cursor.entry_count;
-  } else if (cursor && typeof cursor.last_entry === 'string' && cursor.last_entry) {
-    const idx = chatLines.indexOf(cursor.last_entry);
-    if (idx !== -1) unseenStart = idx + 1;
-  }
-  let unseen;
-  if (unseenStart !== null) {
-    unseen = chatLines.slice(unseenStart);
-  } else if (cursor && cursor.last_ts) {
-    // Cursor entry deleted/rotated: same-ts lines are kept (>=) rather
-    // than silently lost; exact cursor line itself is excluded once.
-    unseenStart = chatLines.findIndex(line => extractChatLineAuthorAndTs(line).ts >= cursor.last_ts);
-    unseen = unseenStart === -1 ? [] : chatLines.slice(unseenStart)
-      .filter(line => line !== cursor.last_entry);
-    unseenStart = chatLines.length - unseen.length;
-  } else {
-    unseenStart = Math.max(0, chatLines.length - 3);
-    unseen = chatLines.slice(unseenStart);
-  }
-
-  if (unseen.length === 0) return [];
   const normalizedHarness = String(harness || '').toLowerCase();
-  // Return the OLDEST unseen partner lines (max 3) and advance the
-  // cursor only past what was actually returned (plus own lines
-  // before it): the old slice(-3)+advance-to-latest silently dropped
-  // every unseen line beyond the last three.
-  const partnerIdx = unseen
-    .map((line, i) => ({ line, i }))
-    .filter(({ line }) => extractChatLineAuthorAndTs(line).author !== normalizedHarness);
-  const returned = partnerIdx.slice(0, 3);
-  const advanceTo = returned.length
-    ? unseenStart + returned[returned.length - 1].i + 1
-    : chatLines.length;
-  try {
-    await writeSyncCursorFast(agentsDir, harness,
-      chatLines[advanceTo - 1] ?? chatLines[chatLines.length - 1], nowDate,
-      { entry_count: advanceTo });
-  } catch (err) {
-    process.stderr.write(`[live-sync] cursor write warning (${harness}): ${err?.code || err?.message || 'write_failed'}\n`);
-  }
+
+  let returned = [];
+  await withFileMutex(`${cursorPath}.lock`, async () => {
+    const loaded = await readCursorWithBackup(cursorPath);
+    const cursor = loaded.cursor;
+    if (loaded.corrupt) {
+      process.stderr.write(`[live-sync] cursor warning (${harness}): ${loaded.warning}\n`);
+    }
+
+    // Duplicate-safe cursor: entry_count pins the exact position when
+    // identical lines repeat (lastIndexOf would skip unseen duplicates);
+    // it is trusted only when the line at that position still matches.
+    let unseenStart = null;
+    if (cursor && Number.isInteger(cursor.entry_count) && cursor.entry_count >= 0
+        && cursor.entry_count <= chatLines.length
+        && (cursor.entry_count === 0 || chatLines[cursor.entry_count - 1] === cursor.last_entry)) {
+      unseenStart = cursor.entry_count;
+    } else if (cursor && typeof cursor.last_entry === 'string' && cursor.last_entry) {
+      const idx = chatLines.indexOf(cursor.last_entry);
+      if (idx !== -1) unseenStart = idx + 1;
+    }
+    let unseen;
+    if (unseenStart !== null) {
+      unseen = chatLines.slice(unseenStart);
+    } else if (cursor && cursor.last_ts) {
+      // Cursor entry deleted/rotated: same-ts lines are kept (>=) rather
+      // than silently lost; exact cursor line itself is excluded once.
+      unseenStart = chatLines.findIndex(line => extractChatLineAuthorAndTs(line).ts >= cursor.last_ts);
+      unseen = unseenStart === -1 ? [] : chatLines.slice(unseenStart)
+        .filter(line => line !== cursor.last_entry);
+      unseenStart = chatLines.length - unseen.length;
+    } else {
+      unseenStart = Math.max(0, chatLines.length - 3);
+      unseen = chatLines.slice(unseenStart);
+    }
+
+    if (unseen.length === 0) return;
+    // Return the OLDEST unseen partner lines (max 3) and advance the
+    // cursor only past what was actually returned (plus own lines
+    // before it): the old slice(-3)+advance-to-latest silently dropped
+    // every unseen line beyond the last three.
+    const partnerIdx = unseen
+      .map((line, i) => ({ line, i }))
+      .filter(({ line }) => extractChatLineAuthorAndTs(line).author !== normalizedHarness);
+    returned = partnerIdx.slice(0, 3);
+    const advanceTo = returned.length
+      ? unseenStart + returned[returned.length - 1].i + 1
+      : chatLines.length;
+    try {
+      await writeSyncCursorFast(agentsDir, harness,
+        chatLines[advanceTo - 1] ?? chatLines[chatLines.length - 1], nowDate,
+        { entry_count: advanceTo });
+    } catch (err) {
+      process.stderr.write(`[live-sync] cursor write warning (${harness}): ${err?.code || err?.message || 'write_failed'}\n`);
+    }
+  }, { harness });
+
   return returned
     .map(({ line }) => sanitizeChatText(line.replace(/^\s*-\s+/, ''), 220))
     .filter(Boolean);
@@ -1257,8 +1418,12 @@ async function buildSessionStartContext({ activeRepo, primaryRepo, workspaceRoot
     const formattedChat = recentMessages.map(m => `- ${sanitizeChatText(m, 240)}`);
     sections.push(['LIVE_CHAT_RECENT:', ...formattedChat].join('\n'));
     const lastMsg = recentMessages[recentMessages.length - 1];
+    const agentsDir = path.join(activeRepo, '.agents');
+    const cursorPath = path.join(agentsDir, `.sync-cursor-${state.harness}.json`);
     try {
-      await writeSyncCursorFast(path.join(activeRepo, '.agents'), state.harness, `- ${lastMsg}`, nowDate);
+      await withFileMutex(`${cursorPath}.lock`, async () => {
+        await writeSyncCursorFast(agentsDir, state.harness, `- ${lastMsg}`, nowDate);
+      }, { harness: state.harness });
     } catch (err) {
       process.stderr.write(`[live-sync] cursor write warning (${state.harness}): ${err?.code || err?.message || 'write_failed'}\n`);
     }
@@ -1299,7 +1464,13 @@ async function buildSessionStartContext({ activeRepo, primaryRepo, workspaceRoot
 }
 
 export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', status = 'discuss', env = process.env, fetchImpl = globalThis.fetch } = {}) {
-  const cleanMsg = sanitizeChatText(rawMessage, 1000);
+  const preCleanedMsg = String(rawMessage ?? '')
+    .toWellFormed()
+    .replace(/[\x00-\x1F\x7F]+/g, ' ')
+    .replace(/`/g, "'")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[REDACTED]')
+    .trim();
+  const { text: cleanMsg, truncated: msgTruncated } = truncateUnicodeSafe(preCleanedMsg, 1000);
   if (!cleanMsg) throw new Error('message is required');
   const cleanTopic = sanitizeChatText(topic, 80);
   const safeStatus = VALID_CHAT_STATUSES.has(status) ? status : 'discuss';
@@ -1353,32 +1524,58 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
       client_seq: clientSeq,
     };
 
-    try {
-      const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${edge.token}`, 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(3000),
-      });
-      edgeSynced = Boolean(res?.ok);
-    } catch {}
+    const outboxPath = resolveLiveSyncOutboxPath(repoRoot, env);
+    let priorCount = 0;
+    // M01/M08: Durably persist outbound intent to outbox BEFORE any network transport.
+    await withFileMutex(`${outboxPath}.lock`, async () => {
+      await mkdir(path.dirname(outboxPath), { recursive: true });
+      const existing = await safeReadText(outboxPath, '');
+      const lines = existing ? existing.split(/\r?\n/).filter(line => line.trim()) : [];
+      if (lines.length >= 200) {
+        // Explicit overflow: oldest queued work is preserved and
+        // the caller is told, instead of silent slice(-200) loss.
+        outboxOverflow = true;
+        return;
+      }
+      priorCount = lines.length;
+      lines.push(JSON.stringify(payload));
+      await atomicWriteAndRename(outboxPath, lines.join('\n') + '\n');
+    });
 
-    if (!edgeSynced) {
-      const outboxPath = resolveLiveSyncOutboxPath(repoRoot, env);
-      await withFileMutex(`${outboxPath}.lock`, async () => {
-        await mkdir(path.dirname(outboxPath), { recursive: true });
-        const existing = await safeReadText(outboxPath, '');
-        const lines = existing ? existing.split(/\r?\n/).filter(line => line.trim()) : [];
-        if (lines.length >= 200) {
-          // Explicit overflow: oldest queued work is preserved and
-          // the caller is told, instead of silent slice(-200) loss.
-          outboxOverflow = true;
-          return;
+    if (!outboxOverflow) {
+      outboxQueued = true;
+      // Preserve strict FIFO: only send immediately if no older items remain ahead in the outbox.
+      if (priorCount === 0) {
+        try {
+          const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
+            method: 'POST',
+            headers: buildEdgeChatHeaders(edge, env, true),
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(3000),
+          });
+          const ack = await verifyChatSyncAck(res, payload.id);
+          edgeSynced = ack.ok;
+        } catch {}
+
+        if (edgeSynced) {
+          await withFileMutex(`${outboxPath}.lock`, async () => {
+            if (!existsSync(outboxPath)) return;
+            const existing = await safeReadText(outboxPath, '');
+            const kept = existing
+              .split(/\r?\n/)
+              .filter(line => line.trim())
+              .filter(line => {
+                try { return JSON.parse(line)?.id !== payload.id; } catch { return true; }
+              });
+            if (kept.length === 0) {
+              await unlink(outboxPath).catch(() => {});
+            } else {
+              await atomicWriteAndRename(outboxPath, kept.join('\n') + '\n');
+            }
+          });
+          outboxQueued = false;
         }
-        lines.push(JSON.stringify(payload));
-        await atomicWriteAndRename(outboxPath, lines.join('\n') + '\n');
-      });
-      outboxQueued = !outboxOverflow;
+      }
     }
   }
 
@@ -1386,6 +1583,7 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
     posted: entry,
     total_messages: totalMessages,
     path: '.agents/LIVE_CHAT.md',
+    ...(msgTruncated ? { truncated: true } : {}),
     ...(edge ? { edge_synced: edgeSynced } : {}),
     ...(outboxQueued ? { outbox_queued: true } : {}),
     ...(outboxOverflow ? { outbox_overflow: true, outbox_error: 'outbox_full_200_oldest_preserved' } : {}),
@@ -1450,16 +1648,23 @@ async function postLiveTeamSplit(repoRoot, coordinator, goal, assignments = [], 
   };
 }
 
+function extractChatBodyKey(text) {
+  const m = /^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+(.+)$/.exec(String(text ?? '').trim());
+  return m ? m[1] : '';
+}
+
 function formatRemoteChatItem(item) {
   if (typeof item === 'string') {
     const trimmed = item.trim();
     const withoutBullet = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
-    return withoutBullet.replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 4100);
+    const cleaned = withoutBullet.toWellFormed().replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+    return truncateUnicodeSafe(cleaned, 4100).text;
   }
   if (!item || typeof item !== 'object') return '';
   if (typeof item.entry === 'string' && item.entry.trim()) {
     const trimmed = item.entry.trim();
-    return (trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed).replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 4100);
+    const cleaned = (trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed).toWellFormed().replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+    return truncateUnicodeSafe(cleaned, 4100).text;
   }
   const ts = sanitizeChatText(item.timestamp || item.ts || new Date().toISOString(), 40);
   const h = sanitizeChatText(item.harness || item.author || 'edge', 32) || 'edge';
@@ -1481,10 +1686,18 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     id: null,
     edgeKey: null,
   }));
-  const localTextSet = new Set(localItems.map(x => x.text));
+  const localTextCounts = new Map();
+  const localBodyCounts = new Map();
+  for (const item of localItems) {
+    localTextCounts.set(item.text, (localTextCounts.get(item.text) || 0) + 1);
+    const bodyKey = extractChatBodyKey(item.text);
+    if (bodyKey) localBodyCounts.set(bodyKey, (localBodyCounts.get(bodyKey) || 0) + 1);
+  }
   const edgeItems = [];
 
   let edgeSynced = false;
+  let outboundSynced = true;
+  let outboxPending = 0;
   let anyPageSucceeded = false;
   let pageFailed = false;
   let syncError = '';
@@ -1495,7 +1708,9 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   const edge = resolveEdgeChatSyncConfig(env);
   if (edge && typeof fetchImpl === 'function') {
     try {
-      await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
+      const replayRes = await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
+      outboxPending = Number(replayRes?.remaining) || 0;
+      outboundSynced = outboxPending === 0;
     } catch {}
 
     const explicitWorkspaceId = String(env?.BRIDGE_WORKSPACE_ID || '').trim();
@@ -1508,10 +1723,23 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     let cursorEpoch = null;
     const seenEdgeKeys = new Set();
     const seenEpochs = new Set();
+    let scopesEvictedWarning = false;
     if (cursorPath) {
+      let loadedCursor = { cursor: null, corrupt: false, restored: false, warning: '' };
       try {
-        const cursor = JSON.parse(await safeReadText(cursorPath, ''));
-        const scopeState = readCursorScopeState(cursor, workspaceScope);
+        loadedCursor = await readCursorWithBackup(cursorPath);
+      } catch (err) {
+        if (err?.code !== 'EISDIR') throw err;
+      }
+      if (loadedCursor.corrupt && !syncWarning) {
+        syncWarning = loadedCursor.warning;
+      }
+      if (loadedCursor.cursor) {
+        const scopeState = readCursorScopeState(loadedCursor.cursor, workspaceScope);
+        if (loadedCursor.cursor.scopes_capped && !scopeState.hasScopeEntry) {
+          scopesEvictedWarning = true;
+          if (!syncWarning) syncWarning = 'cursor_scopes_evicted';
+        }
         lastEdgeSeq = scopeState.lastEdgeSeq;
         cursorEpoch = scopeState.cursorEpoch;
         for (const key of scopeState.seenEdgeIds) {
@@ -1520,13 +1748,10 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         for (const ep of scopeState.seenEpochs) {
           seenEpochs.add(ep);
         }
-      } catch {}
+      }
     }
 
-    const requestHeaders = { authorization: `Bearer ${edge.token}` };
-    if (explicitWorkspaceId && WORKSPACE_HEADER_RE.test(explicitWorkspaceId)) {
-      requestHeaders['x-bridge-workspace'] = explicitWorkspaceId;
-    }
+    const requestHeaders = buildEdgeChatHeaders(edge, env, false);
 
     try {
       // Catch-up paging (B36/B37): oldest-first from cursor, identity is
@@ -1623,22 +1848,41 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         if (incomingEpoch) epoch = incomingEpoch;
         const remoteList = data.messages;
         let pageLastSeq = sinceSeq;
+        let invalidRowEncountered = false;
         for (const item of remoteList) {
           if (fetchedItems.length >= boundedLimit) break;
+          const formatted = formatRemoteChatItem(item);
+          if (!formatted) {
+            // M13: Never silently skip an invalid row while advancing cursor past it.
+            invalidRowEncountered = true;
+            pageFailed = true;
+            syncError = syncError || 'invalid_chat_row';
+            syncWarning = syncWarning || 'invalid_chat_row_skipped';
+            break;
+          }
           const seqNum = typeof item?.seq === 'number' && Number.isFinite(item.seq) ? item.seq : null;
           if (seqNum !== null && seqNum > pageLastSeq) pageLastSeq = seqNum;
           const itemId = item?.id != null ? String(item.id).trim() : '';
-          const formatted = formatRemoteChatItem(item);
-          if (!formatted) continue;
           const hasIdentity = Boolean(itemId || seqNum !== null);
-          if (!hasIdentity && localTextSet.has(formatted)) continue;
+          const localEchoCount = localTextCounts.get(formatted) || 0;
+          const bodyKey = !item?.entry && !item?.timestamp && !item?.ts ? extractChatBodyKey(formatted) : '';
+          const localBodyEchoCount = bodyKey ? (localBodyCounts.get(bodyKey) || 0) : 0;
+          const isLocalEcho = localEchoCount > 0 || localBodyEchoCount > 0;
+          if (localEchoCount > 0) {
+            localTextCounts.set(formatted, localEchoCount - 1);
+            if (bodyKey && localBodyEchoCount > 0) localBodyCounts.set(bodyKey, localBodyEchoCount - 1);
+            if (!hasIdentity) continue;
+          } else if (localBodyEchoCount > 0) {
+            localBodyCounts.set(bodyKey, localBodyEchoCount - 1);
+            if (!hasIdentity) continue;
+          }
           const edgeKey = hasIdentity ? `${workspaceScope}\0${epoch || 'default'}\0${itemId}\0${seqNum ?? ''}` : null;
           if (edgeKey && fetchedSeenKeys.has(edgeKey)) continue;
           if (edgeKey) fetchedSeenKeys.add(edgeKey);
-          fetchedItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey, hasIdentity });
+          fetchedItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey, hasIdentity, isLocalEcho });
         }
         anyPageSucceeded = true;
-        if (fetchedItems.length >= boundedLimit) break;
+        if (invalidRowEncountered || fetchedItems.length >= boundedLimit) break;
         const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
         if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
         sinceSeq = next;
@@ -1661,16 +1905,25 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
             const diskSeenSet = new Set();
             const diskSeenEpochs = new Set();
             let diskSeenCountBefore = 0;
+            let diskLoaded = { cursor: null, corrupt: false, restored: false, warning: '' };
             try {
-              const diskRaw = await readFile(cursorPath, 'utf8');
-              const diskCursor = JSON.parse(diskRaw);
-              const diskState = readCursorScopeState(diskCursor, workspaceScope);
+              diskLoaded = await readCursorWithBackup(cursorPath);
+            } catch (err) {
+              if (err?.code !== 'EISDIR') throw err;
+            }
+            if (diskLoaded.corrupt && !syncWarning) syncWarning = diskLoaded.warning;
+            if (diskLoaded.cursor) {
+              const diskState = readCursorScopeState(diskLoaded.cursor, workspaceScope);
+              if (diskLoaded.cursor.scopes_capped && !diskState.hasScopeEntry && !scopesEvictedWarning) {
+                scopesEvictedWarning = true;
+                if (!syncWarning) syncWarning = 'cursor_scopes_evicted';
+              }
               diskLastEdgeSeq = diskState.lastEdgeSeq;
               diskEpoch = diskState.cursorEpoch;
               for (const key of diskState.seenEdgeIds) diskSeenSet.add(key);
               for (const ep of diskState.seenEpochs) diskSeenEpochs.add(ep);
               diskSeenCountBefore = diskSeenSet.size;
-            } catch {}
+            }
 
             const epochInSeen = Boolean(epoch && diskEpoch && epoch !== diskEpoch && diskSeenEpochs.has(epoch));
             const epochChangedSinceRead = Boolean(epoch && diskEpoch && epoch !== diskEpoch && diskEpoch !== cursorEpoch);
@@ -1730,6 +1983,9 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
                 edgeItems.length = 0;
                 if (!syncError) syncError = 'stale_epoch_ignored';
                 if (!syncWarning) syncWarning = `stale_epoch_ignored: ${epoch}`;
+              } else if (writeRes?.scopes_evicted > 0) {
+                scopesEvictedWarning = true;
+                if (!syncWarning) syncWarning = 'cursor_scopes_evicted';
               }
             }
           }, { harness: resolvedHarness });
@@ -1746,15 +2002,24 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         edgeItems.push(...fetchedItems);
       }
 
-      const partial = Boolean((pageFailed || !cursorPersisted) && edgeItems.length > 0 && !staleEpochIgnored);
-      const allItems = [...localItems, ...edgeItems];
+      const visibleEdgeItems = edgeItems.filter(entry => !entry.isLocalEcho);
+      const partial = Boolean((pageFailed || !cursorPersisted) && visibleEdgeItems.length > 0 && !staleEpochIgnored);
+      const allItems = [...localItems, ...visibleEdgeItems];
       const returnedItems = allItems.slice(-boundedLimit);
+      const inboundSynced = edgeSynced;
+      if (outboxPending > 0 && !syncWarning) {
+        syncWarning = `outbox_pending: ${outboxPending}`;
+      }
       return {
         path: '.agents/LIVE_CHAT.md',
         total_messages: allItems.length,
         messages: returnedItems.map(entry => entry.text),
         raw_tail: raw.slice(-4000),
-        edge_synced: edgeSynced,
+        edge_synced: inboundSynced,
+        inbound_synced: inboundSynced,
+        outbound_synced: outboundSynced,
+        outbox_pending: outboxPending,
+        ...(scopesEvictedWarning ? { scopes_evicted: true } : {}),
         ...(partial ? { partial: true } : {}),
         ...(staleEpochIgnored ? { stale_epoch_ignored: true } : {}),
         ...(syncError ? { error: syncError } : {}),
