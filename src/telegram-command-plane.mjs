@@ -20,6 +20,9 @@ import { isScopedTokensStrict, purposeTokenStatus } from './scoped-tokens.mjs';
 import { isMediaGenEnabled, mediaGenReply } from './telegram-media-gen.mjs';
 import { planSmartTaskRoute } from './smart-task-router.mjs';
 import { resolveTelegramPrivacyCommandSync } from './telegram-privacy-commands.mjs';
+import { buildWorldClock, resolvePublicApiCommandSync } from './public-apis-toolkit.mjs';
+import { resolveTelegramReminderCommandSync } from './telegram-reminders.mjs';
+import { resolveTelegramStickerCommandSync } from './telegram-stickers.mjs';
 import {
   BOTH_AGENTS,
   STAGED_ENABLEMENT_ORDER,
@@ -90,6 +93,14 @@ const SYSTEM_COMMANDS = Object.freeze({
   enable: 'system:enable_status',
   status: 'system:status',
   time: 'system:time',
+  fx: 'system:public_api_fx',
+  weather: 'system:public_api_weather',
+  define: 'system:public_api_define',
+  paper: 'system:public_api_paper',
+  holiday: 'system:public_api_holiday',
+  remind: 'system:remind',
+  reminders: 'system:reminders',
+  sticker: 'system:sticker',
   interests: 'system:interests',
   preferences: 'system:preferences',
   recommend: 'system:recommend',
@@ -262,7 +273,9 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
       '/agent <name> — بطاقة الحقيقة لأي وكيل (يدعم alias: deepseek -> dsh)',
       '/enable status — أسماء الـ gates والحالة والترتيب المرحلي (أوامر الشات لا تفعّل الوكلاء)',
       '/status — حالة البوابات والنسخة والـ daemons والـ quota (بدون أسرار)',
-      '/time — الوقت الحالي (القاهرة + UTC)',
+      '/time — الوقت الحالي (القاهرة + UTC + الرياض + لندن + نيويورك + طوكيو)',
+      '/weather · /fx · /define · /paper · /holiday — أدوات APIs عامة مجانية بدون مفاتيح',
+      '/remind · /reminders · /sticker — التذكيرات (EN/AR) وتوليد استيكر SVG 512x512',
       fileLineAr,
       '/muse <مهمة> · /instinct <مهمة> · /dot <مهمة> — توجيه مباشر لوكيل مسمّى (لازم يكون مفعّل، وبدون بديل)',
       '/both <سؤال> · /dual <سؤال> · /trio <سؤال> · /quad <سؤال> — أوضاع الإجماع (لازم تكون مفعّلة)',
@@ -279,7 +292,9 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
     '/agent <name> — truth card for any target (supports alias deepseek -> dsh)',
     '/enable status — exact gate names, states, staged order (chat never enables agents)',
     '/status — worker build, gate status, daemons, quota summary (no secrets)',
-    '/time — current time (Cairo + UTC)',
+    '/time — current time (Cairo + UTC + Riyadh + London + New York + Tokyo)',
+    '/weather · /fx · /define · /paper · /holiday — zero-key public API toolkit',
+    '/remind · /reminders · /sticker — EN/AR reminders and 512x512 SVG stickers',
     fileLineEn,
     '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
     '/both <question> · /dual <question> · /trio <question> · /quad <question> — consensus modes (must be enabled)',
@@ -289,7 +304,7 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
   ].join('\n');
 }
 
-export function buildTelegramAgentsSummaryReply({ env = {} } = {}) {
+export function buildTelegramAgentsSummaryReply({ env = {}, doStatus = null, daemonsConnected = null } = {}) {
   const lines = telegramAgentStatus(env).map(a => `${a.command} ${a.display_name}: ${a.enabled ? 'enabled' : 'disabled'}`);
   lines.push(`/both Muse+Instinct consensus: ${isDualConsensusEnabled(env) ? 'enabled' : 'disabled'}`);
   lines.push(`/trio Muse+Instinct+dot consensus: ${isConsensusModeEnabled('trio', env) ? 'enabled' : 'disabled'}`);
@@ -297,6 +312,10 @@ export function buildTelegramAgentsSummaryReply({ env = {} } = {}) {
   const all = projectCommandPlaneTargets(env);
   const byPlane = {};
   for (const t of all) (byPlane[t.plane] ??= []).push(t.name);
+  const connected = typeof daemonsConnected === 'number'
+    ? daemonsConnected
+    : (typeof doStatus?.daemons_connected === 'number' ? doStatus.daemons_connected : null);
+  const museState = env?.MUSE_ENABLED === '1' ? 'enabled' : 'paused_by_owner';
   lines.push('');
   lines.push(`Registry & lanes (${all.length} total: 39 registry + ${all.length - 39} external):`);
   lines.push(`- Trio (${byPlane.trio.length}): muse, instinct, dot, chatgpt (consensus-only/unproven)`);
@@ -304,6 +323,12 @@ export function buildTelegramAgentsSummaryReply({ env = {} } = {}) {
   lines.push(`- Cloud (${byPlane.cloud.length}): ${byPlane.cloud.join(', ')}`);
   lines.push(`- Providers (${byPlane.provider.length}): workers-ai, gemini, gemini-api, multimodal + ${byPlane.provider.length - 4} mesh providers`);
   lines.push(`- External (${byPlane.external.length}, dispatch=no): ${byPlane.external.join(', ')}`);
+  lines.push('');
+  lines.push('Runtime truth:');
+  lines.push(`- paused_by_owner (muse): ${museState}`);
+  lines.push('- temp_mic_locked (hex): voice capture locked on local host');
+  lines.push('- cloud-ready $0: workers-ai, gemini, open-meteo, frankfurter, openalex, dictionaryapi, date.nager.at');
+  lines.push(`- laptop-online: ${connected === null ? 'unknown (no DO status)' : connected > 0 ? `yes (${connected} daemon${connected === 1 ? '' : 's'})` : 'no (cloud-only)'}`);
   lines.push('Commands: /agents all [page] | /agent <name> | /enable status');
   return `Bridge agents:\n${lines.join('\n')}`;
 }
@@ -438,13 +463,17 @@ export function buildTelegramStatusReply({ env = {}, doStatus = null, arabic = f
 }
 
 export function buildTelegramTimeReply({ now = Date.now(), arabic = false } = {}) {
-  const date = new Date(now);
+  const clock = buildWorldClock({ now });
   const cairo = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Africa/Cairo', dateStyle: 'full', timeStyle: 'medium', hour12: false,
-  }).format(date);
+  }).format(new Date(now));
+  const extra = clock.entries
+    .filter(e => e.id !== 'cairo' && e.id !== 'utc')
+    .map(e => `${arabic ? e.labelAr : e.labelEn}: ${e.formatted}`)
+    .join(' · ');
   return arabic
-    ? `الوقت دلوقتي — القاهرة: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`
-    : `Current time — Cairo: ${cairo} (Africa/Cairo) · UTC: ${date.toISOString()}`;
+    ? `الوقت دلوقتي — القاهرة: ${cairo} (Africa/Cairo) · UTC: ${clock.iso}\n${extra}`
+    : `Current time — Cairo: ${cairo} (Africa/Cairo) · UTC: ${clock.iso}\n${extra}`;
 }
 
 import { parseFileCreationRequest } from './telegram-artifacts.mjs';
@@ -501,7 +530,7 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
     if (allMatch) {
       return { handled: true, command: 'agents_all', text: buildTelegramAgentsAllReply({ env, page: allMatch[1] ?? null }) };
     }
-    return { handled: true, command: 'agents', text: buildTelegramAgentsSummaryReply({ env, arabic }) };
+    return { handled: true, command: 'agents', text: buildTelegramAgentsSummaryReply({ env, arabic, doStatus }) };
   }
 
   if (cmd === 'agent') {
@@ -576,6 +605,29 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
 
   if (cmd === 'memory' || cmd === 'mydata') {
     return resolveTelegramPrivacyCommandSync(text, {
+      arabic,
+      expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,
+    });
+  }
+
+  if (cmd === 'fx' || cmd === 'weather' || cmd === 'define' || cmd === 'paper' || cmd === 'holiday') {
+    return resolvePublicApiCommandSync(text, {
+      arabic,
+      expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,
+      now,
+    });
+  }
+
+  if (cmd === 'remind' || cmd === 'reminders') {
+    return resolveTelegramReminderCommandSync(text, {
+      arabic,
+      expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,
+      now,
+    });
+  }
+
+  if (cmd === 'sticker') {
+    return resolveTelegramStickerCommandSync(text, {
       arabic,
       expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,
     });

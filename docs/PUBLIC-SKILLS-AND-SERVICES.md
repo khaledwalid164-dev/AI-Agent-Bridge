@@ -2,7 +2,7 @@
 
 AI-Agent-Bridge ships two things you can adopt independently under the [MIT License](../LICENSE):
 
-1. **Five portable agent skills (`skills/`)** that work in any agentskills.io / OpenClaw-compatible coding harness (Claude Code, Codex, Antigravity, DeepSeek Harness, Goose, OpenClaw).
+1. **Six portable agent skills (`skills/`)** that work in any agentskills.io / OpenClaw-compatible coding harness (Claude Code, Codex, Antigravity, DeepSeek Harness, Goose, OpenClaw).
 2. **A durable, `$0`-first orchestration core** you can verify locally in 30 seconds with zero API keys and zero network access, then self-host on Cloudflare Workers Free + SQLite Durable Objects.
 
 ---
@@ -30,6 +30,7 @@ Remove the folder copy if you only want a single skill (for example, `skills/clo
 | [cloudflare-do-quota-guard](../skills/cloudflare-do-quota-guard/SKILL.md) | O(1) SQLite trigger counters, quota-aware backoff, keyset + UTF-8 byte-capped pagination |
 | [chemeng-physics-verifier](../skills/chemeng-physics-verifier/SKILL.md) | Deterministic mass/energy/dimensional/2nd-law checks before trusting engineering LLM answers |
 | [safe-agent-sandbox](../skills/safe-agent-sandbox/SKILL.md) | SSRF/redirect defense, constant-time HMAC verification, secret redaction, fail-closed verdicts |
+| [public-life-assistant-apis](../skills/public-life-assistant-apis/SKILL.md) | Zero-key public APIs (weather, FX, papers, holidays, world clock), EN/AR reminders, XSS-safe SVG stickers |
 
 ---
 
