@@ -35,8 +35,9 @@ test('hooks.json removes hardcoded --harness=antigravity and routes through run-
   }
 });
 
-test('resolveHarness honors BRIDGE_HARNESS dynamically and defaults safely to cli', () => {
-  assert.equal(resolveHarness('agent-live-sync', { env: {} }), 'cli');
+test('resolveHarness honors BRIDGE_HARNESS dynamically and refuses silent cli fallback for agent-live-sync', () => {
+  assert.equal(resolveHarness('agent-live-sync', { env: {} }), null);
+  assert.equal(resolveHarness('agent-live-sync', { env: { BRIDGE_HARNESS: 'unknown-evil' } }), null);
   assert.equal(resolveHarness('drift-guardian', { env: {} }), 'cli');
   assert.equal(resolveHarness('agent-live-sync', { env: { BRIDGE_HARNESS: '  CODEX  ' } }), 'codex');
   assert.equal(resolveHarness('drift-guardian', { env: { BRIDGE_HARNESS: 'dsh' } }), 'dsh');
@@ -124,4 +125,17 @@ test('run-hook.mjs CLI handles secret-guard and drift-guardian with dynamic BRID
     assert.equal(proc.status, 0, proc.stderr);
     assert.match(proc.stdout, /\[DRIFT-GUARDIAN\] PASS/);
   }
+
+  const missingIdentityEnv = { ...process.env };
+  delete missingIdentityEnv.BRIDGE_HARNESS;
+  const refused = spawnSync(process.execPath, [RUN_HOOK, 'agent-live-sync', '--mode=session-start'], {
+    env: missingIdentityEnv,
+    cwd: ROOT,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    timeout: 15_000,
+  });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Explicit harness identity is required/);
 });
