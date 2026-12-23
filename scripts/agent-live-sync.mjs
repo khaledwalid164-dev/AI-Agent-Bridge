@@ -1308,6 +1308,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     id: null,
     edgeKey: null,
   }));
+  const localTextSet = new Set(localItems.map(x => x.text));
   const edgeItems = [];
 
   let edgeSynced = false;
@@ -1390,6 +1391,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           const formatted = formatRemoteChatItem(item);
           if (!formatted) continue;
           const hasIdentity = Boolean(itemId || seqNum !== null);
+          if (!hasIdentity && localTextSet.has(formatted)) continue;
           const edgeKey = hasIdentity ? `${workspaceScope}\0${epoch || 'default'}\0${itemId}\0${seqNum ?? ''}` : null;
           if (edgeKey && seenEdgeKeys.has(edgeKey)) continue;
           if (edgeKey) seenEdgeKeys.add(edgeKey);

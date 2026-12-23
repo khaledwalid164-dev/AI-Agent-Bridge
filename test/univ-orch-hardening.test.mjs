@@ -33,6 +33,7 @@ test('mcp-dynamic-gateway rejects URL credentials, unallowlisted external hosts,
     executeGatewayTool('bridge_status', {}, {
       secret: 'test-secret',
       endpoint: 'https://ai-agent-bridge.khaledwalid164.workers.dev',
+      env: { BRIDGE_WORKER_URL: 'https://ai-agent-bridge.khaledwalid164.workers.dev' },
       fetch: async () => new Response('SENSITIVE_UPSTREAM_BODY_LEAK', { status: 502 }),
     }),
     err => /MCP HTTP 502/.test(err.message) && !err.message.includes('SENSITIVE_UPSTREAM_BODY_LEAK'),

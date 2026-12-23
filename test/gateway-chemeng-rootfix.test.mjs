@@ -19,6 +19,7 @@ test('execute_tool permits the configured Bridge Worker hostname', async () => {
   let authorization;
   await executeGatewayTool('bridge_status', {}, {
     endpoint: 'https://ai-agent-bridge.khaledwalid164.workers.dev',
+    env: { BRIDGE_WORKER_URL: 'https://ai-agent-bridge.khaledwalid164.workers.dev' },
     secret: 'test-token',
     fetch: async (_url, options) => {
       authorization = options.headers.authorization;
