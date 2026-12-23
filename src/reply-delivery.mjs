@@ -1,5 +1,5 @@
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
-import { maybeBuildResearchReportArtifact, normalizeArtifacts } from './telegram-artifacts.mjs';
+import { maybeBuildResearchReportArtifact, normalizeArtifacts, sanitizeArtifactFilename } from './telegram-artifacts.mjs';
 import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
 import { enforceNoSubstitution } from './telegram-routing.mjs';
@@ -46,6 +46,87 @@ function parseTelegramRetryAfterMs(res, json) {
   const raw = json?.parameters?.retry_after ?? res.headers?.get?.('retry-after');
   const sec = Number(raw);
   return Number.isFinite(sec) && sec >= 0 ? sec * 1000 : 500;
+}
+
+function attachNonEnumerable(target, props) {
+  for (const [key, value] of Object.entries(props)) {
+    Object.defineProperty(target, key, { value, enumerable: false, configurable: true });
+  }
+  return target;
+}
+
+function artifactFingerprint(bytes, filename, part) {
+  // Deterministic FNV-1a 64-bit hex fingerprint over filename + part + bytes (sync, Worker-safe).
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  const header = new TextEncoder().encode(`${part}:${filename}:`);
+  for (const b of header) hash = ((hash ^ BigInt(b)) * prime) & mask;
+  for (const b of bytes) hash = ((hash ^ BigInt(b)) * prime) & mask;
+  return hash.toString(16).padStart(16, '0');
+}
+
+function findPriorArtifactState(priorStates, { part, fingerprint, filename }) {
+  if (!Array.isArray(priorStates) || priorStates.length === 0) return null;
+  return priorStates.find(s =>
+    s && typeof s === 'object' && (
+      (s.fingerprint && s.fingerprint === fingerprint) ||
+      (s.part === part && (!s.filename || s.filename === filename))
+    )
+  ) || null;
+}
+
+export function buildTelegramProgressNotice({ phase = 'working', attempt = 1, maxAttempts = 2, elapsedMs = 0, jobKey = '', arabic = false } = {}) {
+  const sec = Math.max(0, Math.round(elapsedMs / 1000));
+  const cancelHint = jobKey ? `/cancel ${jobKey}` : '/cancel';
+  const text = arabic
+    ? `⏳ جارٍ التنفيذ (${phase}) — محاولة ${attempt}/${maxAttempts} · مضى ${sec}ث. هذا إشعار تقدم وليس الرد النهائي. للإلغاء: ${cancelHint}`
+    : `⏳ Working (${phase}) — attempt ${attempt}/${maxAttempts} · ${sec}s elapsed. Progress update (not the final answer). Cancel: ${cancelHint}`;
+  return { text, is_final: false, phase, attempt, max_attempts: maxAttempts, elapsed_ms: Math.max(0, Number(elapsedMs) || 0), cancel_command: cancelHint };
+}
+
+export function createSingleFinalGuard() {
+  let claimed = false;
+  let winner = null;
+  return {
+    claimFinal(meta = null) {
+      if (claimed) return false;
+      claimed = true;
+      winner = meta;
+      return true;
+    },
+    get finalized() { return claimed; },
+    get winner() { return winner; },
+  };
+}
+
+function percentile(values, p) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+export function computeLatencyPercentiles(samples = []) {
+  const groups = { text: [], media: [], local: [] };
+  for (const s of samples) {
+    if (!s || typeof s !== 'object') continue;
+    const kind = groups[s.channel_kind] ? s.channel_kind : 'text';
+    groups[kind].push(s);
+  }
+  const summarize = (items) => {
+    const pick = k => items.map(i => Number(i[k])).filter(v => Number.isFinite(v) && v >= 0);
+    const q = pick('queue_ms');
+    const e = pick('exec_ms');
+    const d = pick('delivery_ms');
+    return {
+      count: items.length,
+      queue_ms: { p50: percentile(q, 50), p95: percentile(q, 95), max: q.length ? Math.max(...q) : null },
+      exec_ms: { p50: percentile(e, 50), p95: percentile(e, 95), max: e.length ? Math.max(...e) : null },
+      delivery_ms: { p50: percentile(d, 50), p95: percentile(d, 95), max: d.length ? Math.max(...d) : null },
+    };
+  };
+  return { text: summarize(groups.text), media: summarize(groups.media), local: summarize(groups.local) };
 }
 
 function attachTelegramDeliveryMeta(result, meta) {
@@ -442,7 +523,25 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         if (mediaResult.delivered) return { delivered: true, channel: 'telegram', media: body.media_reply.kind };
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
+      // B02/B04: Refuse false success when a required artifact was explicitly rejected before upload.
+      if (ok && body?.artifact_rejection && body.artifact_rejection.status === 'rejected_oversized') {
+        return {
+          delivered: false,
+          channel: 'telegram',
+          error: 'artifact_too_large',
+          ambiguous: false,
+          partial: false,
+          artifacts_sent: 0,
+          artifacts_total: 0,
+          artifact_states: [],
+          artifact_rejection: body.artifact_rejection,
+        };
+      }
       let artifactsSent = 0;
+      const artifactStates = [];
+      let failedRequiredArtifacts = 0;
+      let ambiguousRequiredArtifacts = 0;
+      const priorArtifactStates = Array.isArray(body?.artifact_states) ? body.artifact_states : [];
       const rawArtifacts = (Array.isArray(body?.artifacts) && body.artifacts.length > 0)
         ? body.artifacts
         : (ok ? [maybeBuildResearchReportArtifact(resultSummary, { prompt: taskSummary })].filter(Boolean) : []);
@@ -450,6 +549,38 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         const artifacts = normalizeArtifacts(rawArtifacts);
         for (let i = 0; i < artifacts.length; i += 1) {
           const art = artifacts[i];
+          const part = i + 1;
+          const required = art.required !== false;
+          const fingerprint = artifactFingerprint(art.bytes, art.filename, part);
+          const prior = findPriorArtifactState(priorArtifactStates, { part, fingerprint, filename: art.filename });
+          if (prior?.status === 'sent') {
+            artifactsSent += 1;
+            artifactStates.push({
+              part,
+              filename: art.filename,
+              fingerprint,
+              required,
+              status: 'sent',
+              message_id: prior.message_id ?? null,
+              error: null,
+              skipped_already_sent: true,
+            });
+            continue;
+          }
+          if (prior?.status === 'ambiguous') {
+            if (required) ambiguousRequiredArtifacts += 1;
+            artifactStates.push({
+              part,
+              filename: art.filename,
+              fingerprint,
+              required,
+              status: 'ambiguous',
+              message_id: prior.message_id ?? null,
+              error: prior.error || 'ambiguous_delivery_requires_verification',
+              needs_verification: true,
+            });
+            continue;
+          }
           const artCaption = i === 0 && !String(resultSummary ?? '').trim() ? art.filename : '';
           const artRes = await sendTelegramMedia(env, chatId, {
             kind: art.kind,
@@ -457,7 +588,34 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
             contentType: art.mimeType,
             filename: art.filename,
           }, threadId, i === 0 ? messageId : null, artCaption);
-          if (artRes.delivered) artifactsSent += 1;
+          if (artRes.delivered) {
+            artifactsSent += 1;
+            artifactStates.push({
+              part,
+              filename: art.filename,
+              fingerprint,
+              required,
+              status: 'sent',
+              message_id: artRes.message_id ?? null,
+              error: null,
+            });
+          } else {
+            const status = artRes.ambiguous ? 'ambiguous' : 'failed';
+            if (required) {
+              if (artRes.ambiguous) ambiguousRequiredArtifacts += 1;
+              else failedRequiredArtifacts += 1;
+            }
+            artifactStates.push({
+              part,
+              filename: art.filename,
+              fingerprint,
+              required,
+              status,
+              message_id: null,
+              error: artRes.error || (artRes.ambiguous ? 'ambiguous_artifact_delivery' : 'artifact_delivery_failed'),
+              ...(artRes.ambiguous ? { needs_verification: true } : {}),
+            });
+          }
         }
       }
       const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
@@ -544,8 +702,35 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         };
       }
 
+      // B02: Never report delivered=true or outbox='sent' when any required artifact failed or is ambiguous.
+      if (failedRequiredArtifacts > 0 || ambiguousRequiredArtifacts > 0) {
+        const hasAmbiguous = ambiguousRequiredArtifacts > 0;
+        const result = {
+          delivered: false,
+          channel: 'telegram',
+          ambiguous: hasAmbiguous,
+          partial: artifactsSent > 0 || chunks_sent > 0,
+          text_delivered: chunks_sent === total_chunks,
+          artifacts_sent: artifactsSent,
+          artifacts_total: artifactStates.length,
+          artifact_states: artifactStates,
+          error: hasAmbiguous ? 'ambiguous_artifact_delivery' : 'artifact_delivery_failed',
+        };
+        return attachTelegramDeliveryMeta(result, {
+          chunks_sent,
+          total_chunks,
+          partial: result.partial,
+          sent_message_ids,
+          unknown_ambiguous_index: hasAmbiguous ? artifactStates.findIndex(s => s.status === 'ambiguous') : null,
+        });
+      }
+
       return attachTelegramDeliveryMeta(
-        { delivered: true, channel: 'telegram', ...(artifactsSent > 0 ? { artifacts_sent: artifactsSent } : {}) },
+        {
+          delivered: true,
+          channel: 'telegram',
+          ...(artifactsSent > 0 ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
+        },
         {
           chunks_sent,
           total_chunks,
@@ -698,7 +883,8 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
 
   const ext = kind === 'photo' ? 'jpg' : kind === 'voice' ? 'ogg' : kind === 'audio' ? 'mp3' : kind === 'video' ? 'mp4' : 'bin';
   const urlName = (()=>{try{return decodeURIComponent(new URL(mediaResult.url).pathname.split('/').filter(Boolean).pop()||'')}catch{return ''}})();
-  const filename = String(mediaResult.filename || urlName || `${kind}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  // B27: Preserve Unicode NFC filenames (e.g. Arabic) safely at upload time instead of stripping to underscores.
+  const filename = sanitizeArtifactFilename(mediaResult.filename || urlName || `${kind}.${ext}`, `${kind}.${ext}`);
 
   const buildRequestInit = (useThreadId, useReplyToId) => {
     const payload = {
@@ -731,10 +917,15 @@ export async function sendTelegramMedia(env, chatId, mediaResult, threadId = nul
     try {
       response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, buildRequestInit(useThreadId, useReplyToId));
     } catch {
-      return { delivered: false, error: 'delivery_failed' };
+      // B02: Transport failure / lost response after Telegram accept is ambiguous, NOT a clean rejection.
+      return { delivered: false, ambiguous: true, error: 'delivery_failed' };
     }
     const result = await readBoundedJsonBody(response).catch(() => ({}));
-    if (response.ok && result.ok === true) return { delivered: true };
+    if (response.ok && result.ok === true) {
+      const okRes = { delivered: true };
+      const msgId = result?.result?.message_id ?? null;
+      return attachNonEnumerable(okRes, { message_id: msgId });
+    }
 
     if (response.status === 429) {
       const waitMs = parseTelegramRetryAfterMs(response, result);
@@ -821,17 +1012,33 @@ export function completionReplySummary(body, replyTarget, secrets, jobStatus = n
   return isTelegram ? cleanAnswer : cleanAnswer.replace(/[\r\n]+/g, ' ').slice(0, 240);
 }
 
-export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider) {
+export async function recordTelegramReplyDelivery(doState, jobKey, replyTarget, replyStatus, provider, timing = null) {
   if (!replyTarget || !/^telegram:/i.test(replyTarget)) return;
+  const hasTiming = Boolean(timing && typeof timing === 'object' && Object.keys(timing).length > 0);
+  const channelKind = hasTiming
+    ? (timing.channelKind
+      || (timing.executionPlane === 'local-daemon' ? 'local' : null)
+      || ((replyStatus?.media || (replyStatus?.artifacts_sent ?? 0) > 0 || (replyStatus?.artifacts_total ?? 0) > 0) ? 'media' : 'text'))
+    : null;
+  const toMs = (v) => (v !== undefined && v !== null && Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : null);
   await doState.recordHopTelemetry?.(jobKey, 'telegram_reply_delivery', {
     agent: 'telegram',
-    status: replyStatus?.delivered === true ? 'delivered' : 'failed',
+    status: replyStatus?.delivered === true ? 'delivered' : (replyStatus?.ambiguous ? 'ambiguous' : 'failed'),
     source: 'telegram',
     extra: {
       provider: provider ?? null,
       // N124: failure reason telemetry (names/codes only, redacted upstream)
       failure_reason: replyStatus?.delivered === true ? null
         : String(replyStatus?.reason ?? replyStatus?.error ?? replyStatus?.status ?? 'unknown').slice(0, 200),
+      ...(hasTiming ? {
+        channel_kind: channelKind,
+        queue_ms: toMs(timing.queueMs ?? timing.queue_ms),
+        exec_ms: toMs(timing.execMs ?? timing.exec_ms),
+        delivery_ms: toMs(timing.deliveryMs ?? timing.delivery_ms ?? replyStatus?.delivery_ms),
+        attempt: Number.isFinite(timing.attempt) ? timing.attempt : null,
+      } : {}),
+      ...(replyStatus?.partial ? { partial: true } : {}),
+      ...(replyStatus?.ambiguous ? { ambiguous: true } : {}),
     },
   });
 }
@@ -866,8 +1073,10 @@ export async function deliverViaOutbox({ state, intent = null, enqueue = null, .
     return { delivered: row.status === 'sent', channel: row.channel,
       reason: `outbox_${row.status}`, outbox_id: row.id, outbox_status: row.status };
   }
+  const deliveryStartedAt = Date.now();
   const replyStatus = await deliverReplyTarget({ ...delivery, state });
+  const deliveryMs = Math.max(0, Date.now() - deliveryStartedAt);
   const mark = replyStatus.delivered ? 'sent' : replyStatus.ambiguous ? 'ambiguous' : 'failed';
   await state.markDeliveryIntent?.(row.id, mark, replyStatus.error ?? null);
-  return { ...replyStatus, outbox_id: row.id, outbox_status: mark };
+  return { ...replyStatus, outbox_id: row.id, outbox_status: mark, delivery_ms: deliveryMs };
 }

@@ -130,12 +130,124 @@ async function invokeSlot(slot, { prompt, systemPrompt, userPrompt, env, fetchIm
   return { provider: res?.provider || slot, model: res?.model || slot, output };
 }
 
-function appendMissingSources(text, sources = []) {
-  if (!sources.length) return text;
-  const missing = sources.filter(s => s?.url && !text.includes(s.url));
-  if (!missing.length) return text;
-  const lines = missing.slice(0, 5).map(s => `- ${s.title ? `${s.title}: ` : ''}${s.url}`);
-  return `${text}\n\nSources:\n${lines.join('\n')}`;
+const EVIDENCE_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was', 'one', 'our', 'out',
+  'with', 'that', 'this', 'from', 'they', 'been', 'have', 'were', 'will', 'would', 'there', 'their', 'what',
+  'about', 'which', 'when', 'make', 'like', 'time', 'just', 'know', 'take', 'into', 'your', 'some', 'could',
+  'them', 'other', 'than', 'then', 'only', 'also', 'more', 'most', 'very', 'page', 'each', 'many', 'such',
+  'here', 'does', 'did', 'has', 'is', 'in', 'to', 'of', 'on', 'at', 'by', 'as', 'an', 'be', 'it', 'or', 'if',
+  'هذا', 'هذه', 'ذلك', 'تلك', 'على', 'إلى', 'الى', 'من', 'في', 'عن', 'مع', 'كما', 'لكن', 'أو', 'او', 'ثم', 'حتى',
+  'بعد', 'قبل', 'عند', 'بين', 'كل', 'بعض', 'غير', 'أكثر', 'اكثر', 'يمكن', 'الذي', 'التي', 'الذين',
+]);
+
+function extractEvidenceTerms(text) {
+  const tokens = String(text || '')
+    .toLowerCase()
+    .normalize('NFC')
+    .match(/[\p{L}\p{N}]{3,}/gu) || [];
+  const terms = new Set();
+  for (const t of tokens) {
+    if (!EVIDENCE_STOP_WORDS.has(t)) terms.add(t);
+  }
+  return terms;
+}
+
+function findSupportingSnippet(answerTerms, sourceText) {
+  const raw = String(sourceText || '').trim();
+  if (!raw || answerTerms.size === 0) return null;
+  const sentences = raw.split(/(?<=[.!?\u061F\n])\s+/).map(s => s.trim()).filter(Boolean);
+  let best = null;
+  let bestOverlap = 0;
+  for (const sentence of (sentences.length ? sentences : [raw])) {
+    const sTerms = extractEvidenceTerms(sentence);
+    let overlap = 0;
+    for (const t of sTerms) {
+      if (answerTerms.has(t)) overlap += 1;
+    }
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      best = sentence;
+    }
+  }
+  // Require at least 2 distinct shared meaningful terms, or 1 when the answer itself is tiny (<=3 terms).
+  const minOverlap = answerTerms.size <= 3 ? 1 : 2;
+  if (bestOverlap >= minOverlap && best) {
+    return { snippet: best.slice(0, 220), overlapCount: bestOverlap };
+  }
+  return null;
+}
+
+export function verifySupportingSources(answerText, visitedSources = []) {
+  const text = String(answerText || '');
+  const answerTerms = extractEvidenceTerms(text.replace(/https?:\/\/\S+/gi, ' '));
+  const citedSources = [];
+  const verifiedVisited = [];
+  for (const src of visitedSources) {
+    if (!src?.url) continue;
+    const explicitUrl = text.includes(src.url);
+    const explicitId = src.sourceId ? new RegExp(`\\[${src.sourceId}\\]`).test(text) : false;
+    const support = findSupportingSnippet(answerTerms, `${src.title || ''} ${src.snippet || ''}`);
+    const verified = Boolean(support && (explicitUrl || explicitId || support.overlapCount >= 2));
+    const entry = {
+      sourceId: src.sourceId || null,
+      title: src.title || src.url,
+      url: src.url,
+      origin: src.origin || 'page',
+      explicitlyCited: Boolean(explicitUrl || explicitId),
+      verified,
+      supportingSnippet: support?.snippet || null,
+    };
+    verifiedVisited.push(entry);
+    if (verified) citedSources.push(entry);
+  }
+  return { citedSources, visitedSources: verifiedVisited };
+}
+
+function selectWinningDraft(candidates, prompt = '') {
+  if (candidates.length <= 1) return { winner: candidates[0], selectionReason: 'single_candidate' };
+  const promptTerms = extractEvidenceTerms(prompt);
+  if (promptTerms.size > 0) {
+    let best = candidates[0];
+    let bestScore = -1;
+    for (const c of candidates) {
+      const terms = extractEvidenceTerms(c.output);
+      let hits = 0;
+      for (const t of promptTerms) {
+        if (terms.has(t)) hits += 1;
+      }
+      // Score by prompt term coverage (NOT raw length!) with deterministic first-winner tie-break.
+      if (hits > bestScore) {
+        bestScore = hits;
+        best = c;
+      }
+    }
+    return { winner: best, selectionReason: bestScore > 0 ? 'prompt_coverage' : 'first_valid_draft' };
+  }
+  return { winner: candidates[0], selectionReason: 'first_valid_draft' };
+}
+
+function formatAnswerWithVerifiedSources(text, { citedSources = [], visitedSources = [] } = {}) {
+  let out = String(text || '');
+  const missingCited = citedSources.filter(s => s?.url && !out.includes(s.url));
+  if (missingCited.length > 0) {
+    const lines = missingCited.slice(0, 5).map(s => {
+      const tag = s.sourceId ? `[${s.sourceId}] ` : '';
+      const snip = s.supportingSnippet ? ` — "${s.supportingSnippet.slice(0, 120)}"` : '';
+      return `- ${tag}${s.title ? `${s.title}: ` : ''}${s.url}${snip}`;
+    });
+    out = `${out}\n\nSources:\n${lines.join('\n')}`;
+  }
+  const hasFetchedPages = visitedSources.some(s => s.origin === 'page');
+  if (hasFetchedPages && citedSources.length === 0) {
+    out = `${out}\n\nNote: Insufficient verified evidence in the fetched page(s) to support the answer above.`;
+  }
+  // Surface unverified grounded search engine links transparently without labeling them as Sources/evidence.
+  const unverifiedSearch = visitedSources.filter(s => s.origin === 'search' && !s.verified && !out.includes(s.url));
+  if (unverifiedSearch.length > 0) {
+    const lines = unverifiedSearch.slice(0, 5).map(s => `- ${s.title ? `${s.title}: ` : ''}${s.url}`);
+    out = `${out}\n\nRelated search references (unverified):\n${lines.join('\n')}`;
+  }
+  return out;
 }
 
 export async function runTelegramSuperpower({
@@ -157,23 +269,28 @@ export async function runTelegramSuperpower({
   ]);
 
   const webBlocks = [];
-  const sources = [];
+  const rawVisited = [];
   const seenUrls = new Set();
-  const addSource = (title, url) => {
-    if (!url || seenUrls.has(url)) return;
+  const addVisited = (title, url, { origin = 'page', snippet = '' } = {}) => {
+    if (!url || seenUrls.has(url)) return null;
     seenUrls.add(url);
-    sources.push({ title: title || url, url });
+    const sourceId = `S${rawVisited.length + 1}`;
+    const entry = { sourceId, title: title || url, url, origin, snippet: String(snippet || '').slice(0, 4000) };
+    rawVisited.push(entry);
+    return sourceId;
   };
 
   for (const r of pageResults) {
     if (r.status === 'fulfilled' && r.value?.ok && r.value.wrapped) {
-      webBlocks.push(r.value.wrapped);
-      addSource(r.value.title || r.value.url, r.value.url);
+      const id = addVisited(r.value.title || r.value.url, r.value.url, { origin: 'page', snippet: r.value.text || '' });
+      webBlocks.push(id ? `[${id}] ${r.value.wrapped}` : r.value.wrapped);
     }
   }
   if (searchResult?.ok && searchResult.wrapped) {
     webBlocks.push(searchResult.wrapped);
-    for (const s of (searchResult.sources || [])) addSource(s.title, s.url);
+    for (const s of (searchResult.sources || [])) {
+      addVisited(s.title, s.url, { origin: 'search', snippet: searchResult.summary || '' });
+    }
   }
   // Multi-hop deep research: fetch up to 3 total public pages from grounded search results.
   const remainingSlots = Math.max(0, 3 - pageResults.filter(r => r.status === 'fulfilled' && r.value?.ok).length);
@@ -183,8 +300,8 @@ export async function runTelegramSuperpower({
       const hopPages = await Promise.allSettled(hopUrls.map(u => fetchIsolatedWebPage(u, { fetchImpl })));
       for (const r of hopPages) {
         if (r.status === 'fulfilled' && r.value?.ok && r.value.wrapped) {
-          webBlocks.push(r.value.wrapped);
-          addSource(r.value.title || r.value.url, r.value.url);
+          const id = addVisited(r.value.title || r.value.url, r.value.url, { origin: 'page', snippet: r.value.text || '' });
+          webBlocks.push(id ? `[${id}] ${r.value.wrapped}` : r.value.wrapped);
         }
       }
     }
@@ -193,7 +310,7 @@ export async function runTelegramSuperpower({
   const arabic = isArabicText(cleanPrompt);
   const systemPrompt = buildSuperpowerSystemPrompt({ arabic, personalizationHint, userContext, durableContext });
   const userPrompt = webBlocks.length
-    ? `${cleanPrompt}\n\nReference web data:\n${webBlocks.join('\n\n')}`
+    ? `${cleanPrompt}\n\nReference web data (cite [S#] and exact supporting quotes when used):\n${webBlocks.join('\n\n')}`
     : cleanPrompt;
 
   const slots = selectParallelProviders(env);
@@ -213,8 +330,12 @@ export async function runTelegramSuperpower({
     throw new Error(`All superpower providers failed: ${reasons.join('; ')}`);
   }
 
-  let finalOutput = candidates[0].output;
+  // B05: Always keep the FULL winner object { provider, model, output } in sync.
+  let winner = candidates[0];
+  let selectionReason = 'single_candidate';
   let synthesized = false;
+  let synthesizer = null;
+
   if (candidates.length > 1 && typeof env?.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
     try {
       const synthPrompt = [
@@ -226,25 +347,41 @@ export async function runTelegramSuperpower({
       const synth = await executeAntigravityCloud({ prompt: synthPrompt, mode: 'research', env, fetchImpl });
       const cleaned = cleanOutput(synth?.output || '');
       if (cleaned) {
-        finalOutput = cleaned;
         synthesized = true;
+        synthesizer = { provider: 'gemini', model: synth?.model || 'gemini' };
+        winner = { provider: 'superpower-mesh', model: 'multi-model-synthesis', output: cleaned };
+        selectionReason = 'synthesis';
+      } else {
+        ({ winner, selectionReason } = selectWinningDraft(candidates, cleanPrompt));
       }
     } catch {
-      finalOutput = candidates.reduce((best, cur) => (cur.output.length > best.output.length ? cur : best), candidates[0]).output;
+      ({ winner, selectionReason } = selectWinningDraft(candidates, cleanPrompt));
     }
   } else if (candidates.length > 1) {
-    finalOutput = candidates.reduce((best, cur) => (cur.output.length > best.output.length ? cur : best), candidates[0]).output;
+    ({ winner, selectionReason } = selectWinningDraft(candidates, cleanPrompt));
   }
 
-  const finalWithSources = appendMissingSources(finalOutput, sources);
+  // B17: Separate visited URLs from verified cited evidence.
+  const { citedSources, visitedSources } = verifySupportingSources(winner.output, rawVisited);
+  const evidenceStatus = rawVisited.length === 0 ? 'no_web_sources' : (citedSources.length > 0 ? 'verified' : 'insufficient');
+  const finalWithSources = formatAnswerWithVerifiedSources(winner.output, { citedSources, visitedSources });
   const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, { prompt: cleanPrompt });
   return {
     ok: true,
     output: finalWithSources,
-    provider: synthesized ? 'superpower-mesh' : candidates[0].provider,
-    model: synthesized ? 'multi-model-synthesis' : candidates[0].model,
+    provider: winner.provider,
+    model: winner.model,
+    winner: { provider: winner.provider, model: winner.model },
+    synthesized,
+    synthesizer,
+    selectionReason,
+    participants: candidates.map(c => ({ provider: c.provider, model: c.model })),
     providersUsed: candidates.map(c => c.provider),
-    sources,
+    sources: citedSources,
+    citedSources,
+    visitedSources,
+    evidenceStatus,
+    insufficientEvidence: evidenceStatus === 'insufficient',
     webUsed: webBlocks.length > 0,
     ...(reportArtifact ? { artifacts: [reportArtifact] } : {}),
   };

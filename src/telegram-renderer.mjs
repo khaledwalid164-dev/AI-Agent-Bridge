@@ -155,12 +155,18 @@ export function renderTelegramReply(text, {
   });
 
   const plainChunks = htmlChunks.map((chunk) => telegramHtmlToPlain(chunk));
-  return {
+  const out = {
     author: authorDisplay,
     html,
     htmlChunks,
     plainChunks,
   };
+  Object.defineProperties(out, {
+    truncated: { value: Boolean(rawChunks.truncated), enumerable: false },
+    resumeOffset: { value: rawChunks.resumeOffset ?? null, enumerable: false },
+    omittedChars: { value: rawChunks.omittedChars ?? 0, enumerable: false },
+  });
+  return out;
 }
 
 export function formatTelegramErrorReply({
