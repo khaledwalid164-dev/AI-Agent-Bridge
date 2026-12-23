@@ -222,7 +222,32 @@ export function resolveCommandPlaneTarget(rawName, env = {}) {
   return { target, resolvedFromAlias: canonical !== cleaned ? cleaned : null };
 }
 
-export function buildTelegramHelpReply({ arabic = false } = {}) {
+export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {} } = {}) {
+  const localEnabled = env?.LOCAL_AGENT_EXEC_ENABLED === '1';
+  if (!isOwner) {
+    if (arabic) {
+      return [
+        'ما يمكنك فعله هنا:',
+        '1. اسأل أي سؤال أو اطلب شرحاً أو مقارنة في أي موضوع.',
+        '2. أرسل رابط صفحة عامة لتلخيصها واستخراج النقاط الأساسية.',
+        '3. أدر خصوصيتك عبر /memory on أو /memory off أو /mydata export أو /mydata delete.',
+        'اكتب سؤالك مباشرة للبدء.',
+      ].join('\n');
+    }
+    return [
+      'What you can do here:',
+      '1. Ask any question for a clear explanation, summary, or comparison.',
+      '2. Share a public link to summarize its key points.',
+      '3. Manage your privacy with /memory on, /memory off, /mydata export, or /mydata delete.',
+      'Just send your message to get started.',
+    ].join('\n');
+  }
+  const fileLineAr = localEnabled
+    ? '/file <اسم أو وصف> — إنشاء وإرفاق ملف فعلي عبر المنفذ المحلي'
+    : '/file <اسم أو وصف> — إنشاء ملف (يتطلب تفعيل المنفذ المحلي)';
+  const fileLineEn = localEnabled
+    ? '/file <name_or_spec> — create and attach a real file via the local executor'
+    : '/file <name_or_spec> — file creation (requires local executor to be enabled)';
   if (arabic) {
     return [
       'أوامر الـ bridge (Tier-0، للمالك بس):',
@@ -233,6 +258,7 @@ export function buildTelegramHelpReply({ arabic = false } = {}) {
       '/enable status — أسماء الـ gates والحالة والترتيب المرحلي (أوامر الشات لا تفعّل الوكلاء)',
       '/status — حالة البوابات والنسخة والـ daemons والـ quota (بدون أسرار)',
       '/time — الوقت الحالي (القاهرة + UTC)',
+      fileLineAr,
       '/muse <مهمة> · /instinct <مهمة> · /dot <مهمة> — توجيه مباشر لوكيل مسمّى (لازم يكون مفعّل، وبدون بديل)',
       '/both <سؤال> · /dual <سؤال> · /trio <سؤال> · /quad <سؤال> — أوضاع الإجماع (لازم تكون مفعّلة)',
       '/start · /interests · /preferences · /recommend · /mute <topic> · /plan <task>',
@@ -249,6 +275,7 @@ export function buildTelegramHelpReply({ arabic = false } = {}) {
     '/enable status — exact gate names, states, staged order (chat never enables agents)',
     '/status — worker build, gate status, daemons, quota summary (no secrets)',
     '/time — current time (Cairo + UTC)',
+    fileLineEn,
     '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
     '/both <question> · /dual <question> · /trio <question> · /quad <question> — consensus modes (must be enabled)',
     '/start · /interests · /preferences · /recommend · /mute <topic> · /plan <task>',
@@ -450,7 +477,13 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
 
   if (cmd === 'agents') {
     if (!isOwner) {
-      return { handled: true, command: 'agents', text: 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.' };
+      return {
+        handled: true,
+        command: 'agents',
+        text: arabic
+          ? 'هذا الأمر مخصص لمالك البوت فقط. يمكنك إرسال سؤالك مباشرة أو طلب تلخيص رابط عام.'
+          : 'Named agents are owner-only. You can ask a general question or summarize a public link directly. No task was dispatched.',
+      };
     }
     const allMatch = arg.match(/^all(?:\s+(\S+))?$/i);
     if (allMatch) {
@@ -461,33 +494,67 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
 
   if (cmd === 'agent') {
     if (!isOwner) {
-      return { handled: true, command: 'agent', text: 'Named agents and registry commands are owner-only. No task was dispatched.' };
+      return {
+        handled: true,
+        command: 'agent',
+        text: arabic
+          ? 'هذا الأمر مخصص لمالك البوت فقط. يمكنك طرح سؤالك مباشرة.'
+          : 'Registry commands are owner-only. You can ask your question directly. No task was dispatched.',
+      };
     }
     return { handled: true, command: 'agent', text: buildTelegramAgentCardReply(arg, { env }) };
   }
 
   if (cmd === 'enable') {
     if (!isOwner) {
-      return { handled: true, command: 'enable', text: 'Named agents and registry commands are owner-only. No task was dispatched.' };
+      return {
+        handled: true,
+        command: 'enable',
+        text: arabic
+          ? 'هذا الأمر مخصص لمالك البوت فقط. يمكنك طرح سؤالك مباشرة.'
+          : 'Registry commands are owner-only. You can ask your question directly. No task was dispatched.',
+      };
     }
     return { handled: true, command: 'enable', text: buildTelegramEnableStatusReply({ env, attemptedArg: arg || null }) };
   }
 
   if (cmd === 'help' || cmd === 'مساعدة') {
     if (!isOwner && !arg) return null;
-    if (!isOwner) return { handled: true, command: 'help', text: 'Bridge commands are owner-only. Send /start to begin. No task was dispatched.' };
-    return { handled: true, command: 'help', text: buildTelegramHelpReply({ arabic }) };
+    if (!isOwner) {
+      return {
+        handled: true,
+        command: 'help',
+        text: buildTelegramHelpReply({ arabic, isOwner: false, env }),
+      };
+    }
+    return { handled: true, command: 'help', text: buildTelegramHelpReply({ arabic, isOwner: true, env }) };
   }
 
   if (cmd === 'status') {
     if (!isOwner && !arg) return null;
-    if (!isOwner) return { handled: true, command: 'status', text: 'Bridge status is owner-only. No task was dispatched.' };
+    if (!isOwner) {
+      return {
+        handled: true,
+        command: 'status',
+        text: arabic
+          ? 'حالة البوت الداخلية مخصصة للمالك فقط. يمكنك إرسال سؤالك مباشرة.'
+          : 'Bridge status is owner-only. No task was dispatched.',
+      };
+    }
     return { handled: true, command: 'status', text: buildTelegramStatusReply({ env, doStatus, arabic }) };
   }
 
   if (cmd === 'time') {
     if (!isOwner && !arg) return null;
-    if (!isOwner) return { handled: true, command: 'time', text: 'Bridge commands are owner-only. Send /start to begin. No task was dispatched.' };
+    if (!isOwner) {
+      return {
+        handled: true,
+        command: 'time',
+        text: arabic
+          ? 'أرسل /start للبدء أو اطرح سؤالك مباشرة.'
+          : 'Send /start to begin or ask your question directly. No task was dispatched.',
+      };
+    }
     return { handled: true, command: 'time', text: buildTelegramTimeReply({ now, arabic }) };
   }
 
@@ -503,7 +570,13 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
   if (Object.hasOwn(LOCAL_HARNESS_COMMANDS, cmd)) {
     const h = LOCAL_HARNESS_COMMANDS[cmd];
     if (!isOwner) {
-      return { handled: true, command: cmd, text: `Local harness /${cmd} is owner-only. No task was dispatched.` };
+      return {
+        handled: true,
+        command: cmd,
+        text: arabic
+          ? 'هذا الأمر مخصص لمالك البوت فقط. يمكنك طرح سؤالك مباشرة أو طلب تلخيص نص.'
+          : `Local harness /${cmd} is owner-only. No task was dispatched.`,
+      };
     }
     if (!isLocalHarnessEnabled(h.targetAgent, env)) {
       const aliasHint = cmd !== h.targetAgent ? ` (alias for ${h.targetAgent})` : '';
@@ -514,8 +587,16 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
   }
 
   if (cmd === 'file' || cmd === 'doc') {
-    if (!isOwner) return { handled: true, command: cmd, text: `File creation (/${cmd}) is owner-only. No task was dispatched.` };
-    if (!arg) return { handled: true, command: cmd, text: `Usage: /${cmd} <filename_or_spec>` };
+    if (!isOwner) {
+      return {
+        handled: true,
+        command: cmd,
+        text: arabic
+          ? 'إنشاء الملفات مخصص لمالك البوت فقط. يمكنك طلب الإجابة نصياً مباشرة في المحادثة.'
+          : `File creation (/${cmd}) is owner-only. You can ask for the content as a text reply directly in chat. No task was dispatched.`,
+      };
+    }
+    if (!arg) return { handled: true, command: cmd, text: arabic ? `الاستخدام: /${cmd} <اسم الملف أو الوصف>` : `Usage: /${cmd} <filename_or_spec>` };
     return null;
   }
 

@@ -440,8 +440,14 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     throw new Error(`unsupported target_agent: ${target} (external handoff only)`);
   }
   const startedAt = Date.now();
+  // B19: Require explicit Telegram origin (or explicit allow_fanout opt-in) for parallel Superpower fan-out.
+  // Non-Telegram callers default to single-provider private mode with no unauthorized fan-out or paid fallback.
+  const jobSource = String(job?.source ?? '').trim().toLowerCase();
+  const isPrivateMode = Boolean(job?.private_mode || (jobSource && jobSource !== 'telegram' && job?.allow_fanout !== true));
+  const isTelegramOrigin = jobSource === 'telegram' && !job?.private_mode && !job?.untrusted_source && job?.fallback !== false;
+  const allowFanout = (isTelegramOrigin || job?.allow_fanout === true) && !job?.private_mode && !job?.untrusted_source && job?.fallback !== false;
   const superpowerEligibleTarget = ['auto', 'llm-mesh', 'chat', 'research', 'ask', 'router'].includes(String(target).toLowerCase());
-  if (superpowerEligibleTarget && isTelegramSuperpowerEnabled(env)) {
+  if (allowFanout && superpowerEligibleTarget && isTelegramSuperpowerEnabled(env)) {
     const urls = extractSafeUrls(job.task);
     if (shouldUseSuperpowerMode(job.task, { urls, isMedia: Boolean(job.media?.type && job.media.type !== 'text') })) {
       try {
@@ -495,7 +501,8 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
   if (target === 'muse' || ['chat', 'research', 'ask', 'router', 'multimodal', 'llm-mesh'].includes(String(target).toLowerCase())) {
     const route = classifyTaskRoute({ task: job.task, mode: job.mode }, job.media ?? null);
     const errors = [];
-    if (route.preferMultiAgent && job.forceSingle !== true) {
+    const allowCouncil = allowFanout || (['council', 'research'].includes(String(job?.mode || '').toLowerCase()) && !isPrivateMode && !job?.untrusted_source && job?.fallback !== false);
+    if (allowCouncil && route.preferMultiAgent && job.forceSingle !== true) {
       try {
         const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages: enrichedMessages, healthMap, onProviderAttempt });
         if (council) return council;
@@ -503,8 +510,9 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
         errors.push(err);
       }
     }
+    const explicitPrivateSingle = Boolean(job?.private_mode === true);
     const telegramArabicOrMedia = Boolean(job.media?.type && job.media.type !== 'text') || /[\u0600-\u06ff]/u.test(String(job.task ?? ''));
-    if (telegramArabicOrMedia && env.GEMINI_API_KEY) {
+    if (!explicitPrivateSingle && telegramArabicOrMedia && env.GEMINI_API_KEY) {
       try {
         return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
       } catch (err) { errors.push(err); }
@@ -513,20 +521,21 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     try {
       const mode = route.taskClass === 'council' ? 'council' : job.mode || 'router';
       const interactive = !['research', 'council'].includes(String(mode).toLowerCase()) && route.taskClass !== 'council';
-      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: route.providers.filter(id => id !== 'workers-ai'), allowFallbackProviders: true, messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
+      const meshPreferred = explicitPrivateSingle ? route.providers.filter(id => id !== 'workers-ai').slice(0, 1) : route.providers.filter(id => id !== 'workers-ai');
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: meshPreferred, allowFallbackProviders: !explicitPrivateSingle && !isPrivateMode, messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl });
       return mesh;
     } catch (error) {
       meshError = error;
       errors.push(error);
     }
-    if (env.GEMINI_API_KEY) {
+    if (!explicitPrivateSingle && env.GEMINI_API_KEY) {
       try {
         return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
       } catch (err) {
         errors.push(err);
       }
     }
-    if (env.AI) {
+    if (!explicitPrivateSingle && env.AI) {
       try {
         return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
       } catch (aiErr) {
