@@ -157,7 +157,7 @@ export async function dispatchGitHubCloudRunner({ job, leaseToken = 0, env = {},
 export function createStandaloneMcpA2aHandler(env = {}) {
   return async function handleStandalone(request) {
     const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/.well-known/agent-card.json') {
+    if (request.method === 'GET' && (url.pathname === '/.well-known/agent-card.json' || url.pathname === '/.well-known/agent.json')) {
       return Response.json({
         name: 'Antigravity-Standalone-Node',
         description: 'Zero-dependency A2A v1.0 & MCP Streamable HTTP Antigravity engine.',

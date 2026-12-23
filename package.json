@@ -1,6 +1,26 @@
 {
   "name": "ai-agent-bridge",
   "version": "3.3.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/khaledwalid164-dev/AI-Agent-Bridge.git"
+  },
+  "homepage": "https://github.com/khaledwalid164-dev/AI-Agent-Bridge#readme",
+  "bugs": {
+    "url": "https://github.com/khaledwalid164-dev/AI-Agent-Bridge/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "mcp",
+    "a2a",
+    "cloudflare-workers",
+    "durable-objects",
+    "telegram-bot",
+    "multi-agent",
+    "orchestration",
+    "sqlite"
+  ],
   "private": true,
   "type": "module",
   "scripts": {

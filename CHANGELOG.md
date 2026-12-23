@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-23 — Wave 9 W9-D: A2A `/.well-known/agent.json` Alias (Standalone), OSS/DX Polish & Docs Sync (`feat/w9d-a2a-oss-dx`)
+- **A2A Discovery Alias (`src/antigravity-adapter.mjs`):** Added `GET /.well-known/agent.json` alias alongside `/.well-known/agent-card.json` in `createStandaloneMcpA2aHandler`. Documented the main Worker route (`src/ingress.mjs:1862`) as a deferred post-W9-A follow-up to avoid conflict with W9-A.
+- **`package.json` OSS Metadata:** Added `license: "MIT"`, `repository`, `homepage`, `bugs`, and `keywords` while keeping `"version": "3.3.0"` intact (matching `src/mcp.mjs:555`, `test/mcp-linear.test.mjs:44`, and `test/remainder-0935.test.mjs`).
+- **Docs & Self-Host DX:** Fixed broken relative link in `docs/CLAIMS.md` (`scripts/run-dsh-dpapi.ps1` -> `../scripts/run-dsh-dpapi.ps1`). Expanded `.env.example` with grouped empty placeholders (**NAMES only**, zero secrets/URLs/IDs) for missing self-host vars (`A2A_JWS_PRIVATE_JWK`, `A2A_JWS_PUBLIC_JWK`, `ADMISSION_CONTROL_ENABLED`, `SUBJECT_ROUTER_ENABLED`, `NASA_API_KEY`, `GEMINI_MODEL`, `GROQ_MODEL`, `BRIDGE_ALLOW_FREEFALL_OBSERVE`, `FREEFALL_DRIVE_ALLOWED`, etc.).
+- **Orphan Module Inventory (`docs/ARCHITECTURE-STATUS.md`):** Documented all 4 audited unwired modules (`src/agent-mesh.mjs`, `src/providers.mjs`, `src/registry.mjs`, `src/skill-patterns.mjs`) plus `src/protocol.mjs` (matching `test/expand-0243-wave.test.mjs` without deleting or moving files).
+- **Tests:** Added `test/wave9d-a2a-oss-dx.test.mjs`.
+
+## 2026-12-23 — Wave 8 (`v3.6.1`, `81be4b90`, `GL-01..GL-11` Fixes)
+- **Wave 8A (`81be4b90`, `PR #227`, tag `v3.6.1`):** Exposed reminder/privacy DO RPCs, live alarm flushing, 20-reminder cap, and GDPR export (`GL-01..GL-04`).
+- **Wave 8B (`da8fb363`, `PR #226`):** Switched FX to `open.er-api.com`, added NASA cache/key handling, rate limiting, holiday bounds, and multilingual notifications (`GL-05`, `GL-06`, `GL-07`, `GL-10`, `GL-11`).
+- **Wave 8C (`599e1681`, `PR #225`):** Fixed mixed Arabic tech language detection and XML 1.0 SVG sanitization (`GL-08`, `GL-09`). Reported Wave 8 release ref `b6c80bbf` and suite baseline `1,502` tests.
+
 ## 2026-12-23 — Wave 7 Track 2: System Flowsheet, Enforceable Task Taxonomy & Global GitHub OSS Launch Kit (`feat/w7-system-flowsheet-and-oss-launch`)
 - **Enforceable Task Taxonomy (`src/task-taxonomy.mjs`, wired live in `src/smart-task-router.mjs`):** Added machine-readable `TASK_TAXONOMY` (all 17 task classes), `SYSTEM_RULES`, `classifyTask(input)`, and `evaluateTaskPolicy(taskClass, ctx)` enforcing `T0`–`T3` tiers, sensitivity levels, B25 guest opt-in, verifier requirements (`physics_2nd_law`, `medical_citation_guard`, `strict_verdict_v1`, `artifact_receipt`), laptop-required gating, Codex ceiling (`<= gpt-6-luna` `medium`, prefer `low`), and hard owner blocks (`muse` `paused_by_owner`, `hex` `temp_mic_locked`). Zero dead modules (`0243` inventory exact).
 - **Formal Flowsheet & Governance (`docs/SYSTEM-FLOWSHEET-AND-RULES.md`):** Added 3 GitHub-rendered Mermaid diagrams (end-to-end request flow, job lifecycle state machine with `lease_generation` fencing & B14 `output_fingerprint` conflict rejection, bidirectional 8-agent mesh topology), plus tables for all 17 classes, tier rules (`T0`–`T3`), hard MUST/MUST-NOT invariants, security/privacy matrix, and escalation/rollback playbook.
