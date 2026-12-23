@@ -43,6 +43,8 @@ const PERSIAN_SPECIFIC_CHAR_RE = /[پچژگ]/g;
 const PERSIAN_WORD_RE = /(?:^|\s)(?:است|برای|شما|می‌|می\s|خوب|نیست|ممنون|لطفاً|لطفا|خواهش|چطور|دارم|دارید|هست|هستم|بود|شود|کنید|را|از|این|آن|که|به|با|در)(?=$|\s|[،۔؟!.,?])/g;
 const PERSIAN_YEH_KAF_RE = /[یک]/g;
 
+const ARABIC_WORD_TOKEN_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g;
+const ARABIC_TECH_PROMPT_MARKER_RE = /(?:^|\s)(?:اشرحلي|اشرح\s+لي|اشرح|شرح|في|ازاي|إزاي|ليه|اعمل|إعمل|اعمللي|ممكن|عايز|عاوز|هل|كيف|ماهو|ما\s+هو|ازيك|إزيك|عايزين|صلح|حل|مشكلة|خطأ|كود|ابعت|قولي|قلي|اكتبلي|اكتب|شغل|اختبر|راجع|ترجم|لخص|قارن|الفرق|بين|مع|عن|على|عشان|علشان|بتاع|ال)(?=$|\s|[،؟!.,?:;()[\]"'«»])/g;
 const ARABIC_EGYPTIAN_RE = /(?:^|\s)(?:ازيك|إزيك|ازاي|إزاي|عامل\s+ايه|عايز|عاوز|عايزة|عاوزة|ايه|إيه|ده|دي|دول|بتاع|بتاعتي|بتاعي|بكرة|بكره|كده|اوي|أوي|فين|ليه|مفيش|مافيش|عشان|علشان|حضرتك|دلوقتي|النهاردة|النهارده|كويس|تمام|بص|خلاص|يلا|مش|شوية|حاجة|لسه|خالص)(?=$|\s|[،؟!.,?])/;
 const ARABIC_GULF_RE = /(?:^|\s)(?:شلونك|شخبارك|وش|ايش|إيش|يبغى|ابغى|أبغى|تبي|ابيك|أبيك|ودي|الحين|واجد|مب|زين|يعطيك\s+العافية|هلا\s+والله|عساك|ديرة|خوش|يا\s*طويل\s+العمر|قواك|يالغالي|تکفى|تكفى|مدري|صج)(?=$|\s|[،؟!.,?])/;
 
@@ -230,8 +232,20 @@ export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = 
       arabCode = 'fa';
     }
 
+    const enHits = countMatches(clean, ENGLISH_WORD_RE);
+    const arabNorm = clean
+      .replace(/\u0640/g, '')
+      .replace(/[\u064B-\u065F\u0670]/g, '');
+    const arabWordCount = countMatches(arabNorm, ARABIC_WORD_TOKEN_RE);
+    const arabMarkerCount = arabCode === 'ar' ? countMatches(arabNorm, ARABIC_TECH_PROMPT_MARKER_RE) : 0;
+
     const mixed = counts.latin > 0 && arRatio < 0.85 && (1 - arRatio) >= 0.15;
-    if (counts.latin > 0 && arRatio < 0.25) {
+    const preferArab = counts.latin === 0
+      || arRatio >= 0.25
+      || (arRatio >= 0.15 && (arabWordCount >= 2 || arabMarkerCount >= 1 || enHits < 2))
+      || (arabCode === 'ar' && (arabMarkerCount >= 2 || (arabWordCount >= 2 && arabMarkerCount >= 1)))
+      || (arabCode !== 'ar' && arabWordCount >= 2);
+    if (!preferArab) {
       return buildMeta('en', {
         confidence: 0.72,
         mixed: true,
@@ -242,7 +256,7 @@ export function detectUserLanguage(text, { fallbackCode = 'en', from = null } = 
     const dialect = arabCode === 'ar' ? detectArabicDialect(clean) : null;
     return buildMeta(arabCode, {
       dialect,
-      confidence: mixed ? 0.82 : 0.96,
+      confidence: mixed ? (arRatio < 0.25 ? 0.78 : 0.82) : 0.96,
       mixed,
       ratio: arRatio,
       ...(mixed ? { secondaryCode: 'en' } : {}),
