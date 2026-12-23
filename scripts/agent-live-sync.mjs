@@ -14,11 +14,14 @@ import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped rem
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_EDGE_BRIDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
 const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
+const WORKSPACE_HEADER_RE = /^[A-Za-z0-9_-]{1,48}$/;
+const MAX_CURSOR_SCOPES = 50;
 let cachedDpapiEdgeToken = null;
 let cachedDpapiEdgeAttempted = false;
+let cachedDpapiEdgeUrl = null;
+let cachedDpapiEdgeUrlAttempted = false;
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
 const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'opencode', 'openbot', 'gemini', 'cli', 'ci']);
 const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'powershell', 'opencode', 'openbot', 'gemini']);
@@ -830,6 +833,8 @@ const CHAT_ENTRY_LINE_RE = /^\s*-\s+\[(\d{4}-\d{2}-\d{2}T[^\]]+)\]\s+\[([^\]]+)\
 export function clearEdgeChatSyncCache() {
   cachedDpapiEdgeToken = null;
   cachedDpapiEdgeAttempted = false;
+  cachedDpapiEdgeUrl = null;
+  cachedDpapiEdgeUrlAttempted = false;
 }
 
 export function resolveLiveSyncOutboxPath(repoRoot, env = process.env) {
@@ -842,49 +847,92 @@ export function resolveLiveSyncOutboxPath(repoRoot, env = process.env) {
   return path.join(repoRoot, '.agents', 'live-sync-outbox.jsonl');
 }
 
+function readDpapiVaultValue(keyName, { env, vaultExists, activePlatform, autoDpapi, allowWhenExplicitUrl, readSecretImpl, cacheKey }) {
+  if (activePlatform !== 'win32' || !vaultExists || env?.BRIDGE_AUTO_DPAPI === '0' || !(autoDpapi || allowWhenExplicitUrl)) {
+    return '';
+  }
+  if (typeof readSecretImpl === 'function') {
+    try {
+      return String(readSecretImpl(keyName, { env }) || '').trim();
+    } catch {
+      return '';
+    }
+  }
+  if (cacheKey === 'token') {
+    if (!cachedDpapiEdgeAttempted) {
+      cachedDpapiEdgeAttempted = true;
+      try {
+        cachedDpapiEdgeToken = String(readVaultSecret(keyName, { env }) || '').trim() || null;
+      } catch {
+        cachedDpapiEdgeToken = null;
+      }
+    }
+    return cachedDpapiEdgeToken || '';
+  }
+  if (!cachedDpapiEdgeUrlAttempted) {
+    cachedDpapiEdgeUrlAttempted = true;
+    try {
+      cachedDpapiEdgeUrl = String(readVaultSecret(keyName, { env }) || '').trim() || null;
+    } catch {
+      cachedDpapiEdgeUrl = null;
+    }
+  }
+  return cachedDpapiEdgeUrl || '';
+}
+
 export function resolveEdgeChatSyncConfig(env = process.env, options = {}) {
-  const explicitUrl = String(env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  const explicitUrl = String(env?.BRIDGE_URL || env?.BRIDGE_WORKER_URL || '').trim().replace(/\/+$/, '');
   const autoDpapi = env?.BRIDGE_AUTO_DPAPI === '1';
   const vaultPath = String(options.vaultPath || env?.BRIDGE_DPAPI_VAULT || DEFAULT_DPAPI_VAULT_PATH);
   const vaultExists = typeof options.existsSyncImpl === 'function'
     ? options.existsSyncImpl(vaultPath)
     : existsSync(vaultPath);
-  const baseUrl = explicitUrl || (autoDpapi && vaultExists ? DEFAULT_EDGE_BRIDGE_URL : '');
+  const activePlatform = options.platform ?? process.platform;
+  // B07: never fall back to a hardcoded owner Workers URL; require explicit
+  // BRIDGE_URL / BRIDGE_WORKER_URL in env or the owner's local DPAPI vault.
+  let baseUrl = explicitUrl;
+  if (!baseUrl && autoDpapi && vaultExists) {
+    const vaultUrl = readDpapiVaultValue('BRIDGE_WORKER_URL', {
+      env,
+      vaultExists,
+      activePlatform,
+      autoDpapi,
+      allowWhenExplicitUrl: false,
+      readSecretImpl: options.readSecretImpl,
+      cacheKey: 'url',
+    });
+    baseUrl = vaultUrl.replace(/\/+$/, '');
+  }
   if (!baseUrl) return null;
 
-  // N125: /chat/sync is master-only; the shared secret is daemon/internal
-  // only and must never be presented as an external credential.
-  let token = String(env?.BRIDGE_MASTER_TOKEN || '').trim();
-  const activePlatform = options.platform ?? process.platform;
-  if (!token && activePlatform === 'win32' && vaultExists && env?.BRIDGE_AUTO_DPAPI !== '0' && (autoDpapi || explicitUrl)) {
-    if (typeof options.readSecretImpl === 'function') {
-      try {
-        token = String(options.readSecretImpl('BRIDGE_MASTER_TOKEN', { env }) || '').trim();
-      } catch {
-        token = '';
-      }
-    } else {
-      if (!cachedDpapiEdgeAttempted) {
-        cachedDpapiEdgeAttempted = true;
-        try {
-          cachedDpapiEdgeToken = String(readVaultSecret('BRIDGE_MASTER_TOKEN', { env }) || '').trim() || null;
-        } catch {
-          cachedDpapiEdgeToken = null;
-        }
-      }
-      token = cachedDpapiEdgeToken || '';
-    }
-  }
-  if (!token) return null;
+  // Validate URL before reading/returning tokens so malformed vault entries fail closed.
+  let normalizedBaseUrl = '';
   try {
     const parsed = new URL(baseUrl);
     if (parsed.username || parsed.password) return null;
     const isLoopbackHttp = parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
     if (parsed.protocol !== 'https:' && !isLoopbackHttp) return null;
-    return { baseUrl: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, ''), token };
+    normalizedBaseUrl = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
   } catch {
     return null;
   }
+
+  // N125: /chat/sync is master-only; the shared secret is daemon/internal
+  // only and must never be presented as an external credential.
+  let token = String(env?.BRIDGE_MASTER_TOKEN || '').trim();
+  if (!token) {
+    token = readDpapiVaultValue('BRIDGE_MASTER_TOKEN', {
+      env,
+      vaultExists,
+      activePlatform,
+      autoDpapi,
+      allowWhenExplicitUrl: Boolean(explicitUrl),
+      readSecretImpl: options.readSecretImpl,
+      cacheKey: 'token',
+    });
+  }
+  if (!token) return null;
+  return { baseUrl: normalizedBaseUrl, token };
 }
 
 function resolveChatFileRepo(activeRepo, primaryRepo) {
@@ -901,44 +949,127 @@ function extractChatLineAuthorAndTs(line) {
   return m ? { ts: m[1], author: m[2].toLowerCase() } : { ts: '', author: '' };
 }
 
+function readCursorScopeState(cursor, workspaceScope) {
+  if (!cursor || typeof cursor !== 'object') {
+    return { lastEdgeSeq: -1, cursorEpoch: null, seenEdgeIds: [], hasScopeEntry: false };
+  }
+  const scopes = cursor.scopes && typeof cursor.scopes === 'object' ? cursor.scopes : null;
+  if (scopes && Object.hasOwn(scopes, workspaceScope) && scopes[workspaceScope] && typeof scopes[workspaceScope] === 'object') {
+    const entry = scopes[workspaceScope];
+    return {
+      lastEdgeSeq: Number.isFinite(entry.last_edge_seq) && entry.last_edge_seq >= 0 ? entry.last_edge_seq : -1,
+      cursorEpoch: typeof entry.stream_epoch === 'string' && entry.stream_epoch.trim() ? entry.stream_epoch.trim() : null,
+      seenEdgeIds: Array.isArray(entry.seen_edge_ids) ? entry.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0) : [],
+      hasScopeEntry: true,
+    };
+  }
+  // Legacy single-scope cursor file compatibility.
+  if (!cursor.workspace_scope || cursor.workspace_scope === workspaceScope) {
+    return {
+      lastEdgeSeq: Number.isFinite(cursor.last_edge_seq) && cursor.last_edge_seq >= 0 ? cursor.last_edge_seq : -1,
+      cursorEpoch: typeof cursor.stream_epoch === 'string' && cursor.stream_epoch.trim() ? cursor.stream_epoch.trim() : null,
+      seenEdgeIds: Array.isArray(cursor.seen_edge_ids) ? cursor.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0) : [],
+      hasScopeEntry: Boolean(cursor.workspace_scope === workspaceScope),
+    };
+  }
+  return { lastEdgeSeq: -1, cursorEpoch: null, seenEdgeIds: [], hasScopeEntry: false };
+}
+
 async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new Date(), extra = {}) {
   const cursorPath = path.join(agentsDir, `.sync-cursor-${harness}.json`);
+  const existingStat = await stat(cursorPath).catch(() => null);
+  if (existingStat?.isDirectory()) {
+    throw Object.assign(new Error(`Cursor path is a directory: ${path.basename(cursorPath)}`), { code: 'EISDIR' });
+  }
+
   let payload = {};
-
   try {
-    const existing = await safeReadText(cursorPath, '');
+    const existing = await readFile(cursorPath, 'utf8');
     if (existing) {
-      payload = JSON.parse(existing);
+      const parsed = JSON.parse(existing);
+      if (parsed && typeof parsed === 'object') payload = parsed;
     }
-  } catch {}
+  } catch (err) {
+    if (err?.code === 'EISDIR') throw err;
+  }
 
+  const nowIso = nowDate.toISOString();
   if (lastEntry) {
     const { ts } = extractChatLineAuthorAndTs(lastEntry);
-    payload.updated_at = nowDate.toISOString();
+    payload.updated_at = nowIso;
     payload.last_entry = lastEntry;
     payload.last_ts = ts;
   }
 
-  if (Number.isFinite(extra.last_edge_seq) && extra.last_edge_seq >= 0) {
-    payload.last_edge_seq = extra.last_edge_seq;
-  }
   if (Number.isInteger(extra.entry_count) && extra.entry_count >= 0) {
     payload.entry_count = extra.entry_count;
   }
-  if (typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim()) {
-    payload.stream_epoch = extra.stream_epoch.trim();
-  }
-  if (typeof extra.workspace_scope === 'string' && extra.workspace_scope.trim()) {
-    payload.workspace_scope = extra.workspace_scope.trim();
-  }
-  if (Array.isArray(extra.seen_edge_ids)) {
-    payload.seen_edge_ids = extra.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0).slice(-200);
+
+  const scopeKey = typeof extra.workspace_scope === 'string' && extra.workspace_scope.trim()
+    ? extra.workspace_scope.trim()
+    : '';
+  const hasEdgeUpdate = Number.isFinite(extra.last_edge_seq)
+    || (typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim())
+    || Array.isArray(extra.seen_edge_ids)
+    || Boolean(extra.reset_epoch);
+
+  if (hasEdgeUpdate) {
+    const scopes = payload.scopes && typeof payload.scopes === 'object' ? { ...payload.scopes } : {};
+    // Preserve any legacy top-level scope before updating a different scope.
+    if (typeof payload.workspace_scope === 'string' && payload.workspace_scope.trim() && !Object.hasOwn(scopes, payload.workspace_scope)) {
+      scopes[payload.workspace_scope] = {
+        ...(Number.isFinite(payload.last_edge_seq) && payload.last_edge_seq >= 0 ? { last_edge_seq: payload.last_edge_seq } : {}),
+        ...(typeof payload.stream_epoch === 'string' && payload.stream_epoch.trim() ? { stream_epoch: payload.stream_epoch.trim() } : {}),
+        ...(Array.isArray(payload.seen_edge_ids) ? { seen_edge_ids: payload.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0).slice(-200) } : {}),
+        updated_at: typeof payload.updated_at === 'string' ? payload.updated_at : nowIso,
+      };
+    }
+
+    const prevScope = scopeKey && Object.hasOwn(scopes, scopeKey)
+      ? scopes[scopeKey]
+      : (!scopeKey || !payload.workspace_scope || payload.workspace_scope === scopeKey ? payload : {});
+    const prevEpoch = typeof prevScope?.stream_epoch === 'string' && prevScope.stream_epoch.trim() ? prevScope.stream_epoch.trim() : null;
+    const prevSeq = Number.isFinite(prevScope?.last_edge_seq) && prevScope.last_edge_seq >= 0 ? prevScope.last_edge_seq : -1;
+    const nextEpoch = typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim() ? extra.stream_epoch.trim() : prevEpoch;
+    const epochChanged = Boolean(extra.reset_epoch) || Boolean(nextEpoch && prevEpoch && nextEpoch !== prevEpoch);
+
+    let nextSeq = epochChanged ? 0 : Math.max(0, prevSeq);
+    if (Number.isFinite(extra.last_edge_seq) && extra.last_edge_seq >= 0) {
+      // Strictly monotonic within the same stream_epoch; reset only when stream_epoch changed.
+      nextSeq = epochChanged ? extra.last_edge_seq : Math.max(prevSeq >= 0 ? prevSeq : 0, extra.last_edge_seq);
+    }
+
+    const nextSeen = Array.isArray(extra.seen_edge_ids)
+      ? extra.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0).slice(-200)
+      : (epochChanged ? [] : (Array.isArray(prevScope?.seen_edge_ids) ? prevScope.seen_edge_ids.slice(-200) : []));
+
+    if (scopeKey) {
+      scopes[scopeKey] = {
+        last_edge_seq: nextSeq,
+        ...(nextEpoch ? { stream_epoch: nextEpoch } : {}),
+        seen_edge_ids: nextSeen,
+        updated_at: nowIso,
+      };
+      const entries = Object.entries(scopes);
+      if (entries.length > MAX_CURSOR_SCOPES) {
+        entries.sort((a, b) => String(b[1]?.updated_at || '').localeCompare(String(a[1]?.updated_at || '')));
+        payload.scopes = Object.fromEntries(entries.slice(0, MAX_CURSOR_SCOPES));
+      } else {
+        payload.scopes = scopes;
+      }
+      payload.workspace_scope = scopeKey;
+    }
+
+    payload.last_edge_seq = nextSeq;
+    if (nextEpoch) payload.stream_epoch = nextEpoch;
+    else if (epochChanged) delete payload.stream_epoch;
+    payload.seen_edge_ids = nextSeen;
+    payload.updated_at = nowIso;
   }
 
-  try {
-    await mkdir(agentsDir, { recursive: true });
-    await atomicWriteAndRename(cursorPath, `${JSON.stringify(payload)}\n`);
-  } catch {}
+  await mkdir(agentsDir, { recursive: true });
+  await atomicWriteAndRename(cursorPath, `${JSON.stringify(payload)}\n`);
+  return { persisted: true, path: cursorPath };
 }
 
 export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchImpl = globalThis.fetch, maxReplay = 25 } = {}) {
@@ -1066,9 +1197,13 @@ export async function readPreToolChatDelta({ activeRepo, primaryRepo = activeRep
   const advanceTo = returned.length
     ? unseenStart + returned[returned.length - 1].i + 1
     : chatLines.length;
-  await writeSyncCursorFast(agentsDir, harness,
-    chatLines[advanceTo - 1] ?? chatLines[chatLines.length - 1], nowDate,
-    { entry_count: advanceTo });
+  try {
+    await writeSyncCursorFast(agentsDir, harness,
+      chatLines[advanceTo - 1] ?? chatLines[chatLines.length - 1], nowDate,
+      { entry_count: advanceTo });
+  } catch (err) {
+    process.stderr.write(`[live-sync] cursor write warning (${harness}): ${err?.code || err?.message || 'write_failed'}\n`);
+  }
   return returned
     .map(({ line }) => sanitizeChatText(line.replace(/^\s*-\s+/, ''), 220))
     .filter(Boolean);
@@ -1088,7 +1223,11 @@ async function buildSessionStartContext({ activeRepo, primaryRepo, workspaceRoot
     const formattedChat = recentMessages.map(m => `- ${sanitizeChatText(m, 240)}`);
     sections.push(['LIVE_CHAT_RECENT:', ...formattedChat].join('\n'));
     const lastMsg = recentMessages[recentMessages.length - 1];
-    await writeSyncCursorFast(path.join(activeRepo, '.agents'), state.harness, `- ${lastMsg}`, nowDate);
+    try {
+      await writeSyncCursorFast(path.join(activeRepo, '.agents'), state.harness, `- ${lastMsg}`, nowDate);
+    } catch (err) {
+      process.stderr.write(`[live-sync] cursor write warning (${state.harness}): ${err?.code || err?.message || 'write_failed'}\n`);
+    }
   } else {
     sections.push('LIVE_CHAT_RECENT: (none)');
   }
@@ -1312,53 +1451,60 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   const edgeItems = [];
 
   let edgeSynced = false;
+  let cursorPersisted = true;
+  let cursorError = '';
   const edge = resolveEdgeChatSyncConfig(env);
   if (edge && typeof fetchImpl === 'function') {
     try {
       await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
     } catch {}
 
-    const workspaceId = String(env?.BRIDGE_WORKSPACE_ID || repoRoot || 'default').trim();
+    const explicitWorkspaceId = String(env?.BRIDGE_WORKSPACE_ID || '').trim();
+    const workspaceId = explicitWorkspaceId || path.resolve(repoRoot) || 'default';
     const workspaceScope = `${edge.baseUrl}\0${workspaceId}`;
     const resolvedHarness = String(harness || env?.BRIDGE_HARNESS || '').trim();
-    const cursorPath = resolvedHarness ? path.join(repoRoot, '.agents', `.sync-cursor-${resolvedHarness}.json`) : '';
+    const agentsDir = path.join(repoRoot, '.agents');
+    const cursorPath = resolvedHarness ? path.join(agentsDir, `.sync-cursor-${resolvedHarness}.json`) : '';
     let lastEdgeSeq = -1;
     let cursorEpoch = null;
     const seenEdgeKeys = new Set();
-    let seenCountBefore = 0;
     if (cursorPath) {
       try {
         const cursor = JSON.parse(await safeReadText(cursorPath, ''));
-        const scopeMatches = !cursor?.workspace_scope || cursor.workspace_scope === workspaceScope;
-        if (scopeMatches) {
-          if (Number.isFinite(cursor?.last_edge_seq) && cursor.last_edge_seq >= 0) lastEdgeSeq = cursor.last_edge_seq;
-          if (typeof cursor?.stream_epoch === 'string') cursorEpoch = cursor.stream_epoch;
-          if (Array.isArray(cursor?.seen_edge_ids)) {
-            for (const key of cursor.seen_edge_ids) {
-              if (typeof key === 'string' && key) seenEdgeKeys.add(key);
-            }
-          }
-          seenCountBefore = seenEdgeKeys.size;
+        const scopeState = readCursorScopeState(cursor, workspaceScope);
+        lastEdgeSeq = scopeState.lastEdgeSeq;
+        cursorEpoch = scopeState.cursorEpoch;
+        for (const key of scopeState.seenEdgeIds) {
+          seenEdgeKeys.add(key);
         }
       } catch {}
+    }
+
+    const requestHeaders = { authorization: `Bearer ${edge.token}` };
+    if (explicitWorkspaceId && WORKSPACE_HEADER_RE.test(explicitWorkspaceId)) {
+      requestHeaders['x-bridge-workspace'] = explicitWorkspaceId;
     }
 
     try {
       // Catch-up paging (B36/B37): oldest-first from cursor, identity is
       // workspace+stream_epoch+id/seq (NEVER text dedup), UTF-8 byte cap
-      // with dynamic limit backoff for legacy oversized responses, and
-      // cursor advances ONLY to the last remote item actually returned.
+      // with dynamic limit backoff for legacy oversized responses.
+      // Fetch runs outside the cursor mutex so a slow reader never blocks a
+      // fast reader; dedup + monotonic cursor advance serialize inside the
+      // cursor mutex right after fetch completes.
       let sinceSeq = Math.max(0, lastEdgeSeq);
       let epoch = cursorEpoch;
       let epochReset = false;
       let reqLimit = boundedLimit;
-      for (let page = 0; page < 64 && edgeItems.length < boundedLimit; page++) {
-        const remainingBudget = boundedLimit - edgeItems.length;
+      const fetchedItems = [];
+      const fetchedSeenKeys = new Set(seenEdgeKeys);
+      for (let page = 0; page < 64 && fetchedItems.length < boundedLimit; page++) {
+        const remainingBudget = boundedLimit - fetchedItems.length;
         const effectiveLimit = Math.min(reqLimit, remainingBudget);
         const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${effectiveLimit}&since_seq=${sinceSeq}`;
         const res = await fetchImpl(url, {
           method: 'GET',
-          headers: { authorization: `Bearer ${edge.token}` },
+          headers: requestHeaders,
           signal: AbortSignal.timeout(3000),
         });
         if (!res?.ok) break;
@@ -1371,12 +1517,12 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           break;
         }
         if (Array.isArray(data)) break; // legacy shape: no cursor advance
-        if (data.stream_epoch && epoch && data.stream_epoch !== epoch && (sinceSeq > 0 || edgeItems.length > 0)) {
+        if (data.stream_epoch && epoch && data.stream_epoch !== epoch && (sinceSeq > 0 || fetchedItems.length > 0)) {
           epoch = data.stream_epoch;
           sinceSeq = 0;
           epochReset = true;
-          seenEdgeKeys.clear();
-          edgeItems.length = 0;
+          fetchedSeenKeys.clear();
+          fetchedItems.length = 0;
           reqLimit = boundedLimit;
           continue;
         }
@@ -1384,7 +1530,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         const remoteList = Array.isArray(data.messages) ? data.messages : [];
         let pageLastSeq = sinceSeq;
         for (const item of remoteList) {
-          if (edgeItems.length >= boundedLimit) break;
+          if (fetchedItems.length >= boundedLimit) break;
           const seqNum = typeof item?.seq === 'number' && Number.isFinite(item.seq) ? item.seq : null;
           if (seqNum !== null && seqNum > pageLastSeq) pageLastSeq = seqNum;
           const itemId = item?.id != null ? String(item.id).trim() : '';
@@ -1393,40 +1539,100 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           const hasIdentity = Boolean(itemId || seqNum !== null);
           if (!hasIdentity && localTextSet.has(formatted)) continue;
           const edgeKey = hasIdentity ? `${workspaceScope}\0${epoch || 'default'}\0${itemId}\0${seqNum ?? ''}` : null;
-          if (edgeKey && seenEdgeKeys.has(edgeKey)) continue;
-          if (edgeKey) seenEdgeKeys.add(edgeKey);
-          edgeItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey });
+          if (edgeKey && fetchedSeenKeys.has(edgeKey)) continue;
+          if (edgeKey) fetchedSeenKeys.add(edgeKey);
+          fetchedItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey, hasIdentity });
         }
         edgeSynced = true;
-        if (edgeItems.length >= boundedLimit) break;
+        if (fetchedItems.length >= boundedLimit) break;
         const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
         if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
         sinceSeq = next;
-        reqLimit = Math.max(1, boundedLimit - edgeItems.length);
+        reqLimit = Math.max(1, boundedLimit - fetchedItems.length);
       }
+
+      if (resolvedHarness && edgeSynced) {
+        try {
+          await withFileMutex(`${cursorPath}.lock`, async () => {
+            let diskLastEdgeSeq = -1;
+            let diskEpoch = null;
+            const diskSeenSet = new Set();
+            let diskSeenCountBefore = 0;
+            try {
+              const diskRaw = await readFile(cursorPath, 'utf8');
+              const diskCursor = JSON.parse(diskRaw);
+              const diskState = readCursorScopeState(diskCursor, workspaceScope);
+              diskLastEdgeSeq = diskState.lastEdgeSeq;
+              diskEpoch = diskState.cursorEpoch;
+              for (const key of diskState.seenEdgeIds) diskSeenSet.add(key);
+              diskSeenCountBefore = diskSeenSet.size;
+            } catch {}
+
+            const sameEpochOnDisk = Boolean(!diskEpoch || !epoch || diskEpoch === epoch);
+            const isEpochSwitch = Boolean(
+              epoch && diskEpoch && epoch !== diskEpoch
+              && (epochReset || diskEpoch === cursorEpoch),
+            );
+            const staleEpochResponse = Boolean(epoch && diskEpoch && epoch !== diskEpoch && !isEpochSwitch);
+
+            if (staleEpochResponse) {
+              return;
+            }
+
+            const effectiveBaseSeq = isEpochSwitch ? -1 : diskLastEdgeSeq;
+            const effectiveSeen = isEpochSwitch ? new Set() : diskSeenSet;
+
+            for (const entry of fetchedItems) {
+              if (entry.hasIdentity) {
+                if (entry.edgeKey && effectiveSeen.has(entry.edgeKey)) continue;
+                if (sameEpochOnDisk && !isEpochSwitch && entry.seq !== null && entry.seq <= effectiveBaseSeq) continue;
+                if (entry.edgeKey) effectiveSeen.add(entry.edgeKey);
+              }
+              edgeItems.push(entry);
+            }
+
+            const candidateItems = [...localItems, ...edgeItems].slice(-boundedLimit);
+            let advancedSeq = isEpochSwitch ? 0 : Math.max(0, effectiveBaseSeq);
+            for (const entry of candidateItems) {
+              if (entry.isRemote && entry.seq !== null && entry.seq > advancedSeq) {
+                advancedSeq = entry.seq;
+              }
+            }
+            const hasNewSeen = isEpochSwitch || effectiveSeen.size !== diskSeenCountBefore;
+            const seqAdvanced = isEpochSwitch || advancedSeq > diskLastEdgeSeq;
+            const epochChanged = Boolean(epoch !== diskEpoch && (isEpochSwitch || !diskEpoch));
+            if (seqAdvanced || epochChanged || hasNewSeen) {
+              await writeSyncCursorFast(agentsDir, resolvedHarness, '', new Date(), {
+                last_edge_seq: Math.max(0, advancedSeq),
+                workspace_scope: workspaceScope,
+                seen_edge_ids: [...effectiveSeen].slice(-200),
+                reset_epoch: isEpochSwitch,
+                ...(epoch ? { stream_epoch: epoch } : {}),
+              });
+            }
+          }, { harness: resolvedHarness });
+        } catch (err) {
+          cursorPersisted = false;
+          cursorError = String(err?.code || err?.message || 'cursor_write_failed').slice(0, 160);
+          edgeSynced = false;
+          // Preserve fetched items for visibility while clearly flagging uncommitted cursor.
+          if (edgeItems.length === 0 && fetchedItems.length > 0) {
+            edgeItems.push(...fetchedItems);
+          }
+        }
+      } else {
+        edgeItems.push(...fetchedItems);
+      }
+
       const allItems = [...localItems, ...edgeItems];
       const returnedItems = allItems.slice(-boundedLimit);
-      let advancedSeq = epochReset ? 0 : Math.max(0, lastEdgeSeq);
-      for (const entry of returnedItems) {
-        if (entry.isRemote && entry.seq !== null && entry.seq > advancedSeq) {
-          advancedSeq = entry.seq;
-        }
-      }
-      const hasNewSeen = seenEdgeKeys.size !== seenCountBefore;
-      if (resolvedHarness && edgeSynced && (advancedSeq > lastEdgeSeq || epoch !== cursorEpoch || epochReset || hasNewSeen)) {
-        await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(), {
-          last_edge_seq: Math.max(0, advancedSeq),
-          workspace_scope: workspaceScope,
-          seen_edge_ids: [...seenEdgeKeys].slice(-200),
-          ...(epoch ? { stream_epoch: epoch } : {}),
-        });
-      }
       return {
         path: '.agents/LIVE_CHAT.md',
         total_messages: allItems.length,
         messages: returnedItems.map(entry => entry.text),
         raw_tail: raw.slice(-4000),
         edge_synced: edgeSynced,
+        ...(!cursorPersisted ? { cursor_persisted: false, cursor_error: cursorError, warning: `cursor_write_failed: ${cursorError}` } : {}),
       };
     } catch {}
   }

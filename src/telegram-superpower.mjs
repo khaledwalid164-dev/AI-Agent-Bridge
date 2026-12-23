@@ -1,4 +1,5 @@
 import { executeAntigravityCloud } from './antigravity-adapter.mjs';
+import { antonymConflict, negationConflict, normalizeArabic, normalizeDigits, numericConflict } from './dual-consensus.mjs';
 import { invokeOpenAiMeshProvider } from './llm-mesh.mjs';
 import { maybeBuildResearchReportArtifact } from './telegram-artifacts.mjs';
 import { extractSafeUrls, extractSearchSourceUrls, fetchIsolatedWebPage, runIsolatedWebSearch } from './telegram-web-research.mjs';
@@ -136,12 +137,54 @@ const EVIDENCE_STOP_WORDS = new Set([
   'about', 'which', 'when', 'make', 'like', 'time', 'just', 'know', 'take', 'into', 'your', 'some', 'could',
   'them', 'other', 'than', 'then', 'only', 'also', 'more', 'most', 'very', 'page', 'each', 'many', 'such',
   'here', 'does', 'did', 'has', 'is', 'in', 'to', 'of', 'on', 'at', 'by', 'as', 'an', 'be', 'it', 'or', 'if',
-  'هذا', 'هذه', 'ذلك', 'تلك', 'على', 'إلى', 'الى', 'من', 'في', 'عن', 'مع', 'كما', 'لكن', 'أو', 'او', 'ثم', 'حتى',
-  'بعد', 'قبل', 'عند', 'بين', 'كل', 'بعض', 'غير', 'أكثر', 'اكثر', 'يمكن', 'الذي', 'التي', 'الذين',
+  'هذا', 'هذه', 'ذلك', 'تلك', 'علي', 'الي', 'من', 'في', 'عن', 'مع', 'كما', 'لكن', 'او', 'ثم', 'حتي',
+  'بعد', 'قبل', 'عند', 'بين', 'كل', 'بعض', 'غير', 'اكثر', 'يمكن', 'الذي', 'التي', 'الذين',
 ]);
 
+const B17_EXTENDED_NEGATION_TOKENS = new Set([
+  'not', 'no', 'never', 'cannot', "can't", "won't", "don't", "doesn't", "didn't",
+  "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't",
+  "wouldn't", "couldn't", "shouldn't", 'without', 'neither', 'nor',
+  'ليس', 'ليست', 'ليسوا', 'غير', 'لا', 'لم', 'لن', 'مش', 'موش', 'مفيش', 'مافيش', 'بدون', 'بلا',
+]);
+
+const B17_REFUTATION_MARKER_RE = /(?:^|[^\p{L}])(?:no\s+longer|false|incorrect|untrue|wrong|denied|denies|refuted|debunked|myth|not\s+true|not\s+correct|غير\s+صحيح(?:ه)?|غير\s+حقيقي(?:ه)?|غير\s+دقيق(?:ه)?|خطا|خاطئ(?:ه)?|كذب|مغلوط(?:ه)?|عكس|ينفي|تنفي|منفي(?:ه)?|نفي|لا\s+يعد|لم\s+يعد|لا\s+تعد|لم\s+تعد)(?=$|[^\p{L}])/iu;
+
+const B17_AR_MA_NEG_RE = /(?:^|[^\p{L}])ما\s+(?!هو\b|هي\b|هم\b|الذي\b|التي\b|الذين\b|اذا\b|ينبغي\b|يجب\b|يقال\b)[\p{L}]{2,}/iu;
+
+const B17_EXTRA_ANTONYMS = [
+  ['exothermic', 'endothermic'],
+  ['increasing', 'decreasing'], ['increased', 'decreased'],
+  ['true', 'false'], ['correct', 'incorrect'], ['right', 'wrong'],
+  ['confirmed', 'denied'], ['confirm', 'deny'], ['confirms', 'denies'],
+  ['valid', 'invalid'], ['accepted', 'rejected'], ['accept', 'reject'],
+  ['supports', 'opposes'], ['support', 'oppose'], ['supports', 'contradicts'],
+  ['always', 'never'], ['present', 'absent'], ['possible', 'impossible'],
+  ['positive', 'negative'], ['expand', 'contract'], ['expands', 'contracts'],
+  ['طارد', 'ماص'], ['طارده', 'ماصه'],
+  ['صحيح', 'خطا'], ['صحيحه', 'خاطئه'], ['صح', 'خطا'],
+  ['مؤكد', 'منفي'], ['يزداد', 'ينخفض'], ['ارتفع', 'انخفض'], ['زاد', 'نقص'],
+  ['ايجابي', 'سلبي'], ['دقيق', 'مغلوط'], ['نعم', 'لا'],
+  ['يتعارض', 'يتفق'], ['مسموح', 'ممنوع'],
+];
+
+function stripCitationNoise(text) {
+  return String(text || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\[S\d+\]/gi, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeClaimText(text) {
+  return normalizeArabic(normalizeDigits(stripCitationNoise(text)))
+    .toLowerCase()
+    .replace(/\bno\s+longer\b/g, 'not');
+}
+
 function extractEvidenceTerms(text) {
-  const tokens = String(text || '')
+  const tokens = normalizeArabic(normalizeDigits(String(text || '')))
     .toLowerCase()
     .normalize('NFC')
     .match(/[\p{L}\p{N}]{3,}/gu) || [];
@@ -152,42 +195,163 @@ function extractEvidenceTerms(text) {
   return terms;
 }
 
-function findSupportingSnippet(answerTerms, sourceText) {
+function splitEvidenceSentences(text) {
+  return String(text || '')
+    .split(/(?<=[.!?\u061F])\s+|\r?\n+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function extendedNegationScopes(normText) {
+  const words = normText.replace(/[^\p{L}\p{N}']+/gu, ' ').split(/\s+/).filter(Boolean);
+  const stop = new Set(['the', 'a', 'an', 'and', 'or', 'is', 'are', 'was', 'were', 'be', 'been', 'in', 'on', 'of', 'to', 'as', 'في', 'من', 'الي', 'علي', 'ان']);
+  const negated = new Set();
+  const asserted = new Set();
+  let scope = 0;
+  for (const w of words) {
+    const isArPrefixNeg = w.length >= 3 && /^[وفبل]/.test(w) && B17_EXTENDED_NEGATION_TOKENS.has(w.slice(1));
+    if (B17_EXTENDED_NEGATION_TOKENS.has(w) || isArPrefixNeg) {
+      scope = 3;
+      continue;
+    }
+    if (['and', 'or', 'but', 'و', 'لكن', 'ثم'].includes(w)) {
+      scope = 0;
+      continue;
+    }
+    if (stop.has(w)) continue;
+    if (scope > 0) {
+      negated.add(w);
+      scope -= 1;
+    } else {
+      asserted.add(w);
+    }
+  }
+  for (const w of negated) asserted.delete(w);
+  return { negated, asserted };
+}
+
+function hasExtraAntonymConflict(normA, normB) {
+  const wa = new Set(normA.replace(/[^\p{L}\p{N}]+/gu, ' ').split(/\s+/).filter(Boolean));
+  const wb = new Set(normB.replace(/[^\p{L}\p{N}]+/gu, ' ').split(/\s+/).filter(Boolean));
+  return B17_EXTRA_ANTONYMS.some(([x, y]) =>
+    (wa.has(x) && !wa.has(y) && wb.has(y) && !wb.has(x))
+    || (wa.has(y) && !wa.has(x) && wb.has(x) && !wb.has(y)));
+}
+
+export function detectClaimContradiction(claimText, sourceText) {
+  const cleanClaim = stripCitationNoise(claimText);
+  const cleanSource = stripCitationNoise(sourceText);
+  if (!cleanClaim || !cleanSource) return null;
+
+  const normClaim = normalizeClaimText(cleanClaim);
+  const normSource = normalizeClaimText(cleanSource);
+
+  if (negationConflict(normClaim, normSource)) {
+    return { contradicted: true, reason: 'negation_mismatch' };
+  }
+  const sc = extendedNegationScopes(normClaim);
+  const ss = extendedNegationScopes(normSource);
+  for (const w of sc.negated) {
+    if (ss.asserted.has(w)) return { contradicted: true, reason: 'negation_mismatch' };
+  }
+  for (const w of ss.negated) {
+    if (sc.asserted.has(w)) return { contradicted: true, reason: 'negation_mismatch' };
+  }
+
+  const claimIsQuestion = /[?؟]\s*$/.test(cleanClaim);
+  const sourceIsQuestion = /[?؟]\s*$/.test(cleanSource);
+  if (!claimIsQuestion && !sourceIsQuestion && B17_AR_MA_NEG_RE.test(normClaim) !== B17_AR_MA_NEG_RE.test(normSource)) {
+    return { contradicted: true, reason: 'negation_mismatch' };
+  }
+
+  if (B17_REFUTATION_MARKER_RE.test(normClaim) !== B17_REFUTATION_MARKER_RE.test(normSource)) {
+    return { contradicted: true, reason: 'refutation_marker' };
+  }
+
+  if (antonymConflict(normClaim, normSource) || hasExtraAntonymConflict(normClaim, normSource)) {
+    return { contradicted: true, reason: 'antonym_mismatch' };
+  }
+
+  if (numericConflict(cleanClaim, cleanSource)) {
+    return { contradicted: true, reason: 'numeric_mismatch' };
+  }
+
+  return null;
+}
+
+function selectBestAnswerSentence(answerSentences, sourceTerms) {
+  if (answerSentences.length <= 1) return answerSentences[0] || '';
+  let best = answerSentences[0];
+  let bestOverlap = -1;
+  for (const sent of answerSentences) {
+    const terms = extractEvidenceTerms(sent);
+    let overlap = 0;
+    for (const t of terms) {
+      if (sourceTerms.has(t)) overlap += 1;
+    }
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      best = sent;
+    }
+  }
+  return best;
+}
+
+function analyzeSourceEvidence(answerText, answerTerms, sourceText) {
   const raw = String(sourceText || '').trim();
-  if (!raw || answerTerms.size === 0) return null;
-  const sentences = raw.split(/(?<=[.!?\u061F\n])\s+/).map(s => s.trim()).filter(Boolean);
-  let best = null;
+  if (!raw || answerTerms.size === 0) return { support: null, contradiction: null };
+  const sourceSentences = splitEvidenceSentences(raw);
+  const answerSentences = splitEvidenceSentences(stripCitationNoise(answerText));
+  // Require at least 2 distinct shared meaningful terms, or 1 when the answer itself is tiny (<=3 terms).
+  const minOverlap = answerTerms.size <= 3 ? 1 : 2;
+  let bestSupport = null;
   let bestOverlap = 0;
-  for (const sentence of (sentences.length ? sentences : [raw])) {
+  let bestContradiction = null;
+  let bestContradictionOverlap = 0;
+
+  for (const sentence of (sourceSentences.length ? sourceSentences : [raw])) {
     const sTerms = extractEvidenceTerms(sentence);
     let overlap = 0;
     for (const t of sTerms) {
       if (answerTerms.has(t)) overlap += 1;
     }
+    if (overlap < minOverlap) continue;
+    const targetClaim = selectBestAnswerSentence(answerSentences, sTerms);
+    const conflict = detectClaimContradiction(targetClaim, sentence);
+    if (conflict) {
+      if (overlap > bestContradictionOverlap) {
+        bestContradictionOverlap = overlap;
+        bestContradiction = {
+          snippet: sentence.slice(0, 220),
+          reason: conflict.reason,
+          overlapCount: overlap,
+        };
+      }
+      continue;
+    }
     if (overlap > bestOverlap) {
       bestOverlap = overlap;
-      best = sentence;
+      bestSupport = { snippet: sentence.slice(0, 220), overlapCount: overlap };
     }
   }
-  // Require at least 2 distinct shared meaningful terms, or 1 when the answer itself is tiny (<=3 terms).
-  const minOverlap = answerTerms.size <= 3 ? 1 : 2;
-  if (bestOverlap >= minOverlap && best) {
-    return { snippet: best.slice(0, 220), overlapCount: bestOverlap };
-  }
-  return null;
+  return { support: bestSupport, contradiction: bestContradiction };
 }
 
 export function verifySupportingSources(answerText, visitedSources = []) {
   const text = String(answerText || '');
-  const answerTerms = extractEvidenceTerms(text.replace(/https?:\/\/\S+/gi, ' '));
+  const cleanedAnswer = stripCitationNoise(text);
+  const answerTerms = extractEvidenceTerms(cleanedAnswer);
   const citedSources = [];
+  const contradictedSources = [];
   const verifiedVisited = [];
   for (const src of visitedSources) {
     if (!src?.url) continue;
     const explicitUrl = text.includes(src.url);
     const explicitId = src.sourceId ? new RegExp(`\\[${src.sourceId}\\]`).test(text) : false;
-    const support = findSupportingSnippet(answerTerms, `${src.title || ''} ${src.snippet || ''}`);
-    const verified = Boolean(support && (explicitUrl || explicitId || support.overlapCount >= 2));
+    const sourceText = [src.title, src.snippet].filter(Boolean).join('\n');
+    const { support, contradiction } = analyzeSourceEvidence(cleanedAnswer, answerTerms, sourceText);
+    const contradicted = Boolean(contradiction);
+    const verified = !contradicted && Boolean(support && (explicitUrl || explicitId || support.overlapCount >= 2));
     const entry = {
       sourceId: src.sourceId || null,
       title: src.title || src.url,
@@ -195,12 +359,17 @@ export function verifySupportingSources(answerText, visitedSources = []) {
       origin: src.origin || 'page',
       explicitlyCited: Boolean(explicitUrl || explicitId),
       verified,
-      supportingSnippet: support?.snippet || null,
+      contradicted,
+      status: contradicted ? 'contradicted' : (verified ? 'verified' : 'rejected'),
+      contradictionReason: contradiction?.reason || null,
+      supportingSnippet: verified ? (support?.snippet || null) : null,
+      contradictingSnippet: contradicted ? (contradiction?.snippet || null) : null,
     };
     verifiedVisited.push(entry);
-    if (verified) citedSources.push(entry);
+    if (contradicted) contradictedSources.push(entry);
+    else if (verified) citedSources.push(entry);
   }
-  return { citedSources, visitedSources: verifiedVisited };
+  return { citedSources, contradictedSources, visitedSources: verifiedVisited };
 }
 
 function selectWinningDraft(candidates, prompt = '') {
@@ -226,7 +395,7 @@ function selectWinningDraft(candidates, prompt = '') {
   return { winner: candidates[0], selectionReason: 'first_valid_draft' };
 }
 
-function formatAnswerWithVerifiedSources(text, { citedSources = [], visitedSources = [] } = {}) {
+function formatAnswerWithVerifiedSources(text, { citedSources = [], contradictedSources = [], visitedSources = [] } = {}) {
   let out = String(text || '');
   const missingCited = citedSources.filter(s => s?.url && !out.includes(s.url));
   if (missingCited.length > 0) {
@@ -239,10 +408,12 @@ function formatAnswerWithVerifiedSources(text, { citedSources = [], visitedSourc
   }
   const hasFetchedPages = visitedSources.some(s => s.origin === 'page');
   if (hasFetchedPages && citedSources.length === 0) {
-    out = `${out}\n\nNote: Insufficient verified evidence in the fetched page(s) to support the answer above.`;
+    out = contradictedSources.length > 0
+      ? `${out}\n\nNote: Fetched page(s) contradicted key claim(s) in the answer above. Insufficient verified evidence to support the answer.`
+      : `${out}\n\nNote: Insufficient verified evidence in the fetched page(s) to support the answer above.`;
   }
   // Surface unverified grounded search engine links transparently without labeling them as Sources/evidence.
-  const unverifiedSearch = visitedSources.filter(s => s.origin === 'search' && !s.verified && !out.includes(s.url));
+  const unverifiedSearch = visitedSources.filter(s => s.origin === 'search' && !s.verified && !s.contradicted && !out.includes(s.url));
   if (unverifiedSearch.length > 0) {
     const lines = unverifiedSearch.slice(0, 5).map(s => `- ${s.title ? `${s.title}: ` : ''}${s.url}`);
     out = `${out}\n\nRelated search references (unverified):\n${lines.join('\n')}`;
@@ -361,10 +532,12 @@ export async function runTelegramSuperpower({
     ({ winner, selectionReason } = selectWinningDraft(candidates, cleanPrompt));
   }
 
-  // B17: Separate visited URLs from verified cited evidence.
-  const { citedSources, visitedSources } = verifySupportingSources(winner.output, rawVisited);
-  const evidenceStatus = rawVisited.length === 0 ? 'no_web_sources' : (citedSources.length > 0 ? 'verified' : 'insufficient');
-  const finalWithSources = formatAnswerWithVerifiedSources(winner.output, { citedSources, visitedSources });
+  // B17: Separate visited URLs from verified cited evidence and reject contradictions.
+  const { citedSources, contradictedSources, visitedSources } = verifySupportingSources(winner.output, rawVisited);
+  const evidenceStatus = rawVisited.length === 0
+    ? 'no_web_sources'
+    : (citedSources.length > 0 ? 'verified' : (contradictedSources.length > 0 ? 'contradicted' : 'insufficient'));
+  const finalWithSources = formatAnswerWithVerifiedSources(winner.output, { citedSources, contradictedSources, visitedSources });
   const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, { prompt: cleanPrompt });
   return {
     ok: true,
@@ -379,9 +552,10 @@ export async function runTelegramSuperpower({
     providersUsed: candidates.map(c => c.provider),
     sources: citedSources,
     citedSources,
+    contradictedSources,
     visitedSources,
     evidenceStatus,
-    insufficientEvidence: evidenceStatus === 'insufficient',
+    insufficientEvidence: evidenceStatus === 'insufficient' || evidenceStatus === 'contradicted',
     webUsed: webBlocks.length > 0,
     ...(reportArtifact ? { artifacts: [reportArtifact] } : {}),
   };
