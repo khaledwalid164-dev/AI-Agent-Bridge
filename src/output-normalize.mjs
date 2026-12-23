@@ -130,7 +130,7 @@ export function canonicalizeShapes(text) {
       s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)~(?=\s*(?:$|[,}\]]))/g, '$1null');
       s = s.replace(/^\s*([A-Za-z_][\w-]*)\s*[:=]\s*[nf]\s*$/i, '$1: false');
       s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)\(\s*([^()\n]+?)\s*\)/g, '$1$2');
-      s = s.replace(/(?:^|(?<=[\s{,]))("[A-Za-z_][\w-]*"|[A-Za-z_][\w-]*)\s*[:=]\s*\{\s*"?(?:value|result|state|status|verdict|outcome)"?\s*[:=]\s*("[^"]*"|'[^']*'|[^}\n]+?)\s*\}/g, '$1: $2');
+      s = s.replace(/(?:^|(?<=[\s{,]))("[A-Za-z_][\w-]*"|[A-Za-z_][\w-]*)\s*[:=]\s*\{\s*"?value"?\s*[:=]\s*("[^"]*"|'[^']*'|[^,}{\n]+?)\s*\}/g, '$1: $2');
     }
     return s;
   }).join('\n');
