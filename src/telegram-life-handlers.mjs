@@ -6,10 +6,17 @@
 
 import { formatPublicApiResult, runPublicApiCommand } from './public-apis-toolkit.mjs';
 import {
-  collectDueReminders,
+  MAX_REMINDER_RETRIES,
+  REMINDER_RETRY_BASE_MS,
+  REMINDER_STUCK_SENDING_MS,
+  claimReminderForSend,
   createReminder,
   deleteReminder,
+  listDuePendingReminders,
   listReminders,
+  markReminderFired,
+  markReminderSendFailed,
+  resetStuckSendingReminders,
 } from './telegram-reminders.mjs';
 import { detectUserLanguage, getLocalizedCopy } from './telegram-language.mjs';
 import { redactSensitiveText } from './security.mjs';
@@ -177,20 +184,48 @@ export async function executeTelegramLifeCommand({
   arabic = false,
   text = '',
   langMeta = null,
+  from = null,
+  hintLang = null,
   deps = {},
 } = {}) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const sendReply = deps.sendReply;
   const sendMultipart = deps.sendMultipart;
   const now = typeof deps.now === 'number' ? deps.now : Date.now();
-  const resolvedLang = langMeta ?? detectUserLanguage(text, { fallbackCode: arabic ? 'ar' : 'en' });
-  const langCode = resolvedLang?.code || (arabic ? 'ar' : 'en');
+  const fromObj = from ?? (hintLang ? { language_code: hintLang } : null);
+  const rawHint = String(hintLang ?? from?.language_code ?? '').trim().toLowerCase().split(/[-_]/)[0];
+  const detectedLang = langMeta ?? detectUserLanguage(text, { fallbackCode: arabic ? 'ar' : 'en', from: fromObj });
+  const langCode = (!langMeta && detectedLang?.confidence <= 0.6 && rawHint && /^[a-z]{2}$/.test(rawHint))
+    ? rawHint
+    : (detectedLang?.code || (arabic ? 'ar' : 'en'));
   const isArabic = langCode === 'ar' || arabic;
 
   const reply = async (msgText) => {
     if (typeof sendReply !== 'function') return false;
-    return Boolean(await sendReply(env, chatId, msgText, threadId, messageId));
+    try {
+      const delivered = Boolean(await sendReply(env, chatId, msgText, threadId, messageId));
+      if (!delivered) {
+        console.warn?.(JSON.stringify({
+          event: 'telegram_life_reply_failed',
+          command: cmdPlane?.command,
+          chat_id: String(chatId),
+          reason: 'telegram_reply_rejected',
+        }));
+      }
+      return delivered;
+    } catch (err) {
+      console.warn?.(JSON.stringify({
+        event: 'telegram_life_reply_failed',
+        command: cmdPlane?.command,
+        chat_id: String(chatId),
+        reason: redactSensitiveText(err?.message ?? String(err), [], 120),
+      }));
+      return false;
+    }
   };
+  const withDeliveryStatus = (payload, delivered) => (delivered
+    ? { ...payload, delivered: true }
+    : { ...payload, ok: false, delivered: false, deliveryError: 'telegram_reply_rejected' });
 
   if (!cmdPlane?.handled) return { handled: false, delivered: false };
 
@@ -229,14 +264,14 @@ export async function executeTelegramLifeCommand({
           error: redactSensitiveText(result?.message ?? result?.error ?? 'unknown', [], 180),
         });
       const delivered = await reply(formatted);
-      return { handled: true, kind: 'public_api', command: cmdPlane.command, result, text: formatted, delivered };
+      return withDeliveryStatus({ handled: true, kind: 'public_api', command: cmdPlane.command, result, text: formatted }, delivered);
     } catch (err) {
       const errText = getLocalizedCopy(langCode, 'api_failed', {
         kind: cmdPlane.command,
         error: redactSensitiveText(err?.message ?? String(err), [], 180),
       });
       const delivered = await reply(errText);
-      return { handled: true, kind: 'public_api', command: cmdPlane.command, ok: false, text: errText, delivered };
+      return withDeliveryStatus({ handled: true, kind: 'public_api', command: cmdPlane.command, ok: false, text: errText }, delivered);
     }
   }
 
@@ -290,7 +325,7 @@ export async function executeTelegramLifeCommand({
         dueIso: new Date(r.due_at).toISOString(),
       });
       const delivered = await reply(msg);
-      return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: true, reminder: r, text: msg, delivered };
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: true, reminder: r, text: msg }, delivered);
     }
 
     if (parsed.action === 'list') {
@@ -313,7 +348,7 @@ export async function executeTelegramLifeCommand({
           ...list.map((r, i) => `${i + 1}. [${r.id}] ${r.text} — ${new Date(Number(r.due_at)).toISOString()}`),
         ].join('\n');
       const delivered = await reply(msg);
-      return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, reminders: list, text: msg, delivered };
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, reminders: list, text: msg }, delivered);
     }
 
     if (parsed.action === 'delete') {
@@ -332,7 +367,7 @@ export async function executeTelegramLifeCommand({
         ? getLocalizedCopy(langCode, 'reminder_deleted', { id: parsed.id })
         : getLocalizedCopy(langCode, 'reminder_not_found', { id: parsed.id });
       const delivered = await reply(msg);
-      return { handled: true, kind: 'reminder', command: 'remind', action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg, delivered };
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, delivered);
     }
   }
 
@@ -360,13 +395,13 @@ export async function executeTelegramLifeCommand({
       return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: true, delivered: true, text: caption };
     }
     const failMsg = getLocalizedCopy(langCode, 'sticker_failed', { filename: sticker.filename });
-    await reply(failMsg);
-    return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: false, delivered: false, text: failMsg };
+    const fallbackDelivered = await reply(failMsg);
+    return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: false, delivered: false, fallbackDelivered, deliveryError: 'telegram_sticker_rejected', text: failMsg };
   }
 
   // Fallback for any other command
   const delivered = await reply(cmdPlane.text);
-  return { handled: true, kind: 'text', command: cmdPlane.command, text: cmdPlane.text, delivered };
+  return withDeliveryStatus({ handled: true, kind: 'text', command: cmdPlane.command, text: cmdPlane.text }, delivered);
 }
 
 export async function flushDueTelegramReminders({
@@ -376,19 +411,55 @@ export async function flushDueTelegramReminders({
   now = Date.now(),
   limit = 25,
   langCode = null,
+  maxRetries = MAX_REMINDER_RETRIES,
+  baseBackoffMs = REMINDER_RETRY_BASE_MS,
+  staleMs = REMINDER_STUCK_SENDING_MS,
 } = {}) {
   const sql = resolveDoSql(doState);
   if (!sql || typeof sendReply !== 'function') return { fired: 0, skipped: 'unavailable' };
   // Zero idle rowsWritten: never touch schema or write when no reminders table exists.
   if (!sqlHasRemindersTable(sql)) return { fired: 0, skipped: 'no_table' };
-  const due = collectDueReminders(sql, { now, limit });
-  if (!due.length) return { fired: 0 };
+  const recovered = resetStuckSendingReminders(sql, { now, staleMs });
+  const due = listDuePendingReminders(sql, { now, limit });
+  if (!due.length) return { fired: 0, delivered: 0, ...(recovered.reset ? { recovered: recovered.reset } : {}) };
+  let firedCount = 0;
   let sentCount = 0;
+  let retriedCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
   for (const r of due) {
+    // X01: atomically claim each reminder immediately before sending so deleted or
+    // concurrently claimed rows are NEVER delivered.
+    if (!claimReminderForSend(sql, { id: r.id, now })) {
+      skippedCount += 1;
+      continue;
+    }
     const resolvedLang = langCode || r.lang_code || detectUserLanguage(r.text, { fallbackCode: 'en' }).code;
     const prefix = getReminderPrefix(resolvedLang);
-    const ok = await Promise.resolve(sendReply(env, r.chat_id, `${prefix}: ${r.text}`)).catch(() => false);
-    if (ok) sentCount += 1;
+    let ok = false;
+    try {
+      ok = Boolean(await sendReply(env, r.chat_id, `${prefix}: ${r.text}`));
+    } catch {
+      ok = false;
+    }
+    // X02: mark fired ONLY after confirmed Telegram ok:true; otherwise revert to
+    // pending with exponential backoff, transitioning to failed after maxRetries.
+    if (ok) {
+      markReminderFired(sql, { id: r.id, now });
+      firedCount += 1;
+      sentCount += 1;
+    } else {
+      const failure = markReminderSendFailed(sql, { id: r.id, now, maxRetries, baseBackoffMs });
+      if (failure.status === 'failed') failedCount += 1;
+      else retriedCount += 1;
+    }
   }
-  return { fired: due.length, delivered: sentCount };
+  return {
+    fired: firedCount,
+    delivered: sentCount,
+    ...(retriedCount ? { retried: retriedCount } : {}),
+    ...(failedCount ? { failed: failedCount } : {}),
+    ...(skippedCount ? { skipped: skippedCount } : {}),
+    ...(recovered.reset ? { recovered: recovered.reset } : {}),
+  };
 }

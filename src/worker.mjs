@@ -1687,7 +1687,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         this._hasRemindersTable = this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='telegram_reminders' LIMIT 1").toArray().length > 0;
       }
       if (this._hasRemindersTable) {
-        earliestReminder = this.ctx.storage.sql.exec("SELECT MIN(due_at) AS next_due FROM telegram_reminders WHERE status = 'pending'").toArray()[0]?.next_due ?? null;
+        try {
+          earliestReminder = this.ctx.storage.sql.exec("SELECT MIN(MAX(due_at, COALESCE(next_retry_at, due_at))) AS next_due FROM telegram_reminders WHERE status = 'pending'").toArray()[0]?.next_due ?? null;
+        } catch {
+          earliestReminder = this.ctx.storage.sql.exec("SELECT MIN(due_at) AS next_due FROM telegram_reminders WHERE status = 'pending'").toArray()[0]?.next_due ?? null;
+        }
       }
     } catch { earliestReminder = null; }
     // Durable Telegram inbox + silent consensus: indexed MIN

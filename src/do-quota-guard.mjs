@@ -162,18 +162,89 @@ export function ensureDurableCounterMetrics(sql) {
   }
 }
 
-export function readDurableMetricCount(sql, metric, table) {
+export const METRIC_FALLBACK_TTL_MS = 60_000;
+const metricFallbackCaches = new WeakMap();
+const metricTelemetry = {
+  readErrors: 0,
+  writeErrors: 0,
+  countErrors: 0,
+  fallbackCacheHits: 0,
+  lastError: null,
+  lastErrorAt: 0,
+};
+
+function getMetricFallbackCache(sql) {
+  if (!sql || typeof sql !== 'object') return null;
+  let cache = metricFallbackCaches.get(sql);
+  if (!cache) {
+    cache = new Map();
+    metricFallbackCaches.set(sql, cache);
+  }
+  return cache;
+}
+
+function recordMetricDegradation(stage, metric, table, error, now, onDegraded) {
+  const message = String(error?.message ?? error ?? 'unknown').slice(0, 160);
+  if (stage === 'read') metricTelemetry.readErrors += 1;
+  else if (stage === 'write') metricTelemetry.writeErrors += 1;
+  else if (stage === 'count') metricTelemetry.countErrors += 1;
+  metricTelemetry.lastError = { stage, metric, table, message };
+  metricTelemetry.lastErrorAt = now;
+  if (typeof onDegraded === 'function') {
+    try { onDegraded({ stage, metric, table, error: message, at: now }); } catch {}
+  } else if (typeof console?.warn === 'function') {
+    console.warn(JSON.stringify({ event: 'bridge_metric_degraded', stage, metric, table, error: message }));
+  }
+}
+
+export function getMetricFallbackTelemetry() {
+  return { ...metricTelemetry, lastError: metricTelemetry.lastError ? { ...metricTelemetry.lastError } : null };
+}
+
+export function resetMetricFallbackCache(sql) {
+  if (sql && typeof sql === 'object') metricFallbackCaches.delete(sql);
+  metricTelemetry.readErrors = 0;
+  metricTelemetry.writeErrors = 0;
+  metricTelemetry.countErrors = 0;
+  metricTelemetry.fallbackCacheHits = 0;
+  metricTelemetry.lastError = null;
+  metricTelemetry.lastErrorAt = 0;
+}
+
+export function readDurableMetricCount(sql, metric, table, { now = Date.now(), ttlMs = METRIC_FALLBACK_TTL_MS, onDegraded = null } = {}) {
+  const cache = getMetricFallbackCache(sql);
   try {
     const row = sql.exec('SELECT value FROM bridge_metrics WHERE name=?', metric).toArray()[0];
-    if (row && row.value != null) return Math.max(0, Number(row.value) || 0);
-  } catch {}
+    if (row && row.value != null) {
+      cache?.delete(metric);
+      return Math.max(0, Number(row.value) || 0);
+    }
+  } catch (err) {
+    const cached = cache?.get(metric);
+    if (cached && (now - cached.at) < ttlMs) {
+      metricTelemetry.fallbackCacheHits += 1;
+      return cached.value;
+    }
+    recordMetricDegradation('read', metric, table, err, now, onDegraded);
+  }
+  const cached = cache?.get(metric);
+  if (cached && (now - cached.at) < ttlMs) {
+    metricTelemetry.fallbackCacheHits += 1;
+    return cached.value;
+  }
   try {
     const count = Number(sql.exec(`SELECT COUNT(*) AS c FROM ${table}`).toArray()[0]?.c ?? 0) || 0;
     try {
       sql.exec('INSERT INTO bridge_metrics(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value', metric, count);
-    } catch {}
+      cache?.delete(metric);
+    } catch (writeErr) {
+      cache?.set(metric, { value: count, at: now });
+      recordMetricDegradation('write', metric, table, writeErr, now, onDegraded);
+    }
     return count;
-  } catch {
+  } catch (countErr) {
+    cache?.set(metric, { value: 0, at: now });
+    recordMetricDegradation('count', metric, table, countErr, now, onDegraded);
     return 0;
   }
 }
