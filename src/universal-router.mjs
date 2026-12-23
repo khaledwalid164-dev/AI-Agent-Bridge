@@ -67,6 +67,9 @@ const AGENT_CAPS = {
   'claude-code': { ...LOCAL },
   goose: { ...LOCAL },
   dsh: { ...LOCAL },
+  opencode: { ...LOCAL },
+  openbot: { ...LOCAL },
+  freefall: caps({ text: N, tool_use: N, shell: X, file_ops: X }),
   auto: caps({ text: N, code: N, research: N, vision: N }),
   'llm-mesh': caps({ text: N, code: N, research: N, vision: N, consensus: N }),
   'antigravity-cloud': caps({ text: N, code: N }),
@@ -202,7 +205,7 @@ export function classifyUniversalRequest({ text = '', media = [], links = [], to
 // Preference order for un-named routing: cloud $0 first, then
 // runners, then local daemon, trio handoff last (never a silent
 // substitute for a named agent — only for auto routing).
-export const AGENT_ENABLE_ENV = Object.freeze({ muse: 'MUSE_ENABLED', instinct: 'INSTINCT_ENABLED', dot: 'DOT_ENABLED', chatgpt: 'CHATGPT_ENABLED' });
+export const AGENT_ENABLE_ENV = Object.freeze({ muse: 'MUSE_ENABLED', instinct: 'INSTINCT_ENABLED', dot: 'DOT_ENABLED', chatgpt: 'CHATGPT_ENABLED', opencode: 'OPENCODE_ENABLED', openbot: 'OPENBOT_ENABLED', freefall: 'FREEFALL_ENABLED' });
 const AUTO_ORDER = ['llm-mesh', 'auto', 'workers-ai', 'gemini', 'zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'llm7', 'nvidia-nim', 'sambanova', 'multimodal', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'codex', 'claude-code', 'claude', 'goose', 'dsh', 'muse', 'instinct', 'dot', 'chatgpt'];
 
 export function planUniversalRoute({ request = {}, agents = [], env = {}, health = {}, namedAgent = null, now = Date.now() } = {}) {

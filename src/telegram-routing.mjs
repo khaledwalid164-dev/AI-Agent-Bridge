@@ -31,7 +31,7 @@ function normalizeRoutingText(text) {
 export const NO_SUBSTITUTE_AGENT_TARGETS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
 export const ROUTER_TARGETS = Object.freeze(['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router']);
 
-const LOCAL_RUNTIME_TARGETS = new Set(['codex', 'claude', 'claude-code', 'dsh', 'goose']);
+const LOCAL_RUNTIME_TARGETS = new Set(['codex', 'claude', 'claude-code', 'dsh', 'goose', 'opencode', 'openbot', 'freefall']);
 const CLOUD_RUNNER_TARGETS = new Set(['github-runner', 'antigravity-runner', 'chemeng-cloud']);
 
 const PROVIDER_CANONICAL_ALIASES = Object.freeze({
@@ -143,6 +143,25 @@ export function validateTelegramRoutingTarget({ target, env = {}, fallback = nul
     }
     if (fallback !== false && source === 'telegram') {
       return { ok: false, reason: 'named_agent_requires_fallback_false', target: canonical, rule };
+    }
+  }
+  if (canonical === 'opencode' || canonical === 'openbot' || canonical === 'freefall') {
+    const entry = agentsRegistry.agents.find(a => a.name === canonical);
+    const gateEnv = entry?.enable_env ?? null;
+    const altGateEnv = entry?.alt_enable_env ?? null;
+    const enabled = env?.LOCAL_AGENT_EXEC_ENABLED === '1'
+      || (gateEnv && env?.[gateEnv] === '1')
+      || (altGateEnv && env?.[altGateEnv] === '1');
+    if (!enabled) {
+      const gateLabel = altGateEnv ? `${gateEnv}|${altGateEnv}` : gateEnv;
+      return {
+        ok: false,
+        reason: 'agent_gate_disabled',
+        target: canonical,
+        gate: gateLabel,
+        staged_order: rule.staged_order,
+        rule,
+      };
     }
   }
   if (canonical === 'chatgpt') {

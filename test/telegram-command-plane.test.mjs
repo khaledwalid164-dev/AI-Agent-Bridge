@@ -101,9 +101,9 @@ async function sendTelegram(state, envExtra, message, updateId = 1) {
 const ownerMsg = text => ({ message_id: 10, chat: { id: 12345 }, from: { id: 99, first_name: 'Owner' }, text });
 const publicMsg = text => ({ message_id: 11, chat: { id: 999 }, from: { id: 777, first_name: 'Public' }, text });
 
-test('registry drift: all 39 VALID_TARGET_AGENTS + external lanes appear in /agents all', () => {
-  assert.equal(VALID_TARGET_AGENTS.length, 39);
-  assert.equal(registry.agents.length, 39);
+test('registry drift: all 42 VALID_TARGET_AGENTS + external lanes appear in /agents all', () => {
+  assert.equal(VALID_TARGET_AGENTS.length, 42);
+  assert.equal(registry.agents.length, 42);
   const projected = projectCommandPlaneTargets({});
   const allText = buildTelegramAgentsAllReply({ env: {} });
 
@@ -244,8 +244,8 @@ test('ingress determinism: commands never reach LLM Mesh and make zero non-Teleg
   };
   const cases = [
     ['/help', /Bridge commands/],
-    ['/agents', /Registry (?:&|&amp;) lanes \(45 total/],
-    ['/agents all', /All registry targets (?:&|&amp;) external lanes \(45 total/],
+    ['/agents', /Registry (?:&|&amp;) lanes \(48 total/],
+    ['/agents all', /All registry targets (?:&|&amp;) external lanes \(48 total/],
     ['/agents all 2', /Page 2\/2/],
     ['/agent', /Usage: \/agent &lt;name&gt;/],
     ['/agent muse', /Agent: muse \(Muse\)/],

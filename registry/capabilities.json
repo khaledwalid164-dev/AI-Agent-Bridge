@@ -167,6 +167,54 @@
         "consensus": "unknown"
       }
     },
+    "opencode": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "openbot": {
+      "capabilities": {
+        "text": "native",
+        "code": "native",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "native",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "native",
+        "shell": "native",
+        "consensus": "unknown"
+      }
+    },
+    "freefall": {
+      "capabilities": {
+        "text": "native",
+        "code": "unknown",
+        "research": "unknown",
+        "vision": "unknown",
+        "audio": "unknown",
+        "video": "unknown",
+        "document": "unknown",
+        "link": "unknown",
+        "tool_use": "native",
+        "file_ops": "unsupported",
+        "shell": "unsupported",
+        "consensus": "unknown"
+      }
+    },
     "auto": {
       "capabilities": {
         "text": "native",

@@ -108,6 +108,9 @@ const SYSTEM_COMMANDS = Object.freeze({
   define: 'system:public_api_define',
   paper: 'system:public_api_paper',
   holiday: 'system:public_api_holiday',
+  nasa: 'system:public_api_nasa',
+  apod: 'system:public_api_nasa',
+  country: 'system:public_api_country',
   remind: 'system:remind',
   reminders: 'system:reminders',
   sticker: 'system:sticker',
@@ -159,17 +162,19 @@ function computeGateInfo(name, entry, lane, env = {}) {
     return { gate: 'CHATGPT_ENABLED+CHATGPT_CONSENSUS_ENABLED', gate_on: on };
   }
   const gateEnv = entry?.enable_env ?? lane?.gate_env ?? null;
+  const altGateEnv = entry?.alt_enable_env ?? null;
   const secrets = entry?.secret_env_names ?? [];
   const hasSecret = secrets.length === 0 || secrets.some(k => typeof env[k] === 'string' && env[k].trim().length > 0);
   if (gateEnv) {
-    const gateOn = env[gateEnv] === '1';
+    const gateOn = env[gateEnv] === '1' || (altGateEnv ? env[altGateEnv] === '1' : false);
+    const gateName = altGateEnv ? `${gateEnv}|${altGateEnv}` : gateEnv;
     if (secrets.length > 0) {
-      return { gate: `${gateEnv}+${secrets.join('+')}`, gate_on: gateOn && hasSecret };
+      return { gate: `${gateName}+${secrets.join('+')}`, gate_on: gateOn && hasSecret };
     }
     if (name === 'workers-ai') {
-      return { gate: `${gateEnv}+AI_BINDING`, gate_on: gateOn && Boolean(env.AI) };
+      return { gate: `${gateName}+AI_BINDING`, gate_on: gateOn && Boolean(env.AI) };
     }
-    return { gate: gateEnv, gate_on: gateOn };
+    return { gate: gateName, gate_on: gateOn };
   }
   if (secrets.length > 0) {
     return { gate: secrets.join('+'), gate_on: hasSecret };
@@ -297,7 +302,7 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
   return [
     'Bridge commands (Tier-0, owner-only):',
     '/help — this help',
-    '/agents — grouped summary of all 39 registry targets + external lanes',
+    '/agents — grouped summary of all 42 registry targets + external lanes',
     '/agents all [page] — full list of all targets, gates, proof status, and channels',
     '/agent <name> — truth card for any target (supports alias deepseek -> dsh)',
     '/enable status — exact gate names, states, staged order (chat never enables agents)',
@@ -327,9 +332,10 @@ export function buildTelegramAgentsSummaryReply({ env = {}, doStatus = null, dae
     : (typeof doStatus?.daemons_connected === 'number' ? doStatus.daemons_connected : null);
   const museState = env?.MUSE_ENABLED === '1' ? 'enabled' : 'paused_by_owner';
   lines.push('');
-  lines.push(`Registry & lanes (${all.length} total: 39 registry + ${all.length - 39} external):`);
+  const registryCount = all.filter(t => t.source === 'registry').length;
+  lines.push(`Registry & lanes (${all.length} total: ${registryCount} registry + ${all.length - registryCount} external):`);
   lines.push(`- Trio (${byPlane.trio.length}): muse, instinct, dot, chatgpt (consensus-only/unproven)`);
-  lines.push(`- Local (${byPlane.local.length}): codex, claude, claude-code, goose, dsh (alias: deepseek -> dsh)`);
+  lines.push(`- Local (${byPlane.local.length}): ${byPlane.local.join(', ')} (alias: deepseek -> dsh)`);
   lines.push(`- Cloud (${byPlane.cloud.length}): ${byPlane.cloud.join(', ')}`);
   lines.push(`- Providers (${byPlane.provider.length}): workers-ai, gemini, gemini-api, multimodal + ${byPlane.provider.length - 4} mesh providers`);
   lines.push(`- External (${byPlane.external.length}, dispatch=no): ${byPlane.external.join(', ')}`);
@@ -368,8 +374,9 @@ export function buildTelegramAgentsAllReply({ env = {}, page = null } = {}) {
     ].join('\n');
   }
   const rows = all.map((t, i) => formatAgentRow(t, i + 1));
+  const registryCount = all.filter(t => t.source === 'registry').length;
   return [
-    `All registry targets & external lanes (${all.length} total: 39 registry + ${all.length - 39} external):`,
+    `All registry targets & external lanes (${all.length} total: ${registryCount} registry + ${all.length - registryCount} external):`,
     'Alias: deepseek -> dsh | ChatGPT: consensus-only/unproven',
     ...rows,
     `Paginate: /agents all 1..${totalPages} | Inspect: /agent <name> | Gates: /enable status`,
@@ -378,16 +385,18 @@ export function buildTelegramAgentsAllReply({ env = {}, page = null } = {}) {
 
 export function buildTelegramAgentCardReply(rawName, { env = {} } = {}) {
   const query = String(rawName ?? '').trim();
+  const registryCount = agentsRegistry.agents.length;
+  const externalCount = ECOSYSTEM_LANES.filter(l => l.dispatch_target === false).length;
   if (!query) {
     return [
       'Usage: /agent <name>',
-      'Inspect any of the 39 registry targets or 6 external lanes (for example: /agent muse, /agent dsh, /agent deepseek, /agent chatgpt, /agent copilot).',
+      `Inspect any of the ${registryCount} registry targets or ${externalCount} external lanes (for example: /agent muse, /agent dsh, /agent deepseek, /agent chatgpt, /agent copilot).`,
       'Use /agents all to list all targets.',
     ].join('\n');
   }
   const resolved = resolveCommandPlaneTarget(query, env);
   if (!resolved) {
-    return `Unknown agent "${query}". Use /agents all to list all 39 registry targets + 6 external lanes (alias: deepseek -> dsh).`;
+    return `Unknown agent "${query}". Use /agents all to list all ${registryCount} registry targets + ${externalCount} external lanes (alias: deepseek -> dsh).`;
   }
   const { target, resolvedFromAlias } = resolved;
   const lines = [
@@ -621,7 +630,7 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
     });
   }
 
-  if (cmd === 'fx' || cmd === 'weather' || cmd === 'define' || cmd === 'paper' || cmd === 'holiday') {
+  if (cmd === 'fx' || cmd === 'weather' || cmd === 'define' || cmd === 'paper' || cmd === 'holiday' || cmd === 'nasa' || cmd === 'apod' || cmd === 'country') {
     return resolvePublicApiCommandSync(text, {
       arabic,
       expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,
@@ -706,7 +715,8 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
     }
     if (!isLocalHarnessEnabled(h.targetAgent, env)) {
       const aliasHint = cmd !== h.targetAgent ? ` (alias for ${h.targetAgent})` : '';
-      return { handled: true, command: cmd, text: `/${cmd}${aliasHint} is currently disabled (${h.gate}=1 or LOCAL_AGENT_EXEC_ENABLED=1 required). No task was dispatched.` };
+      const gateHint = h.altGate ? `${h.gate}=1, ${h.altGate}=1, or LOCAL_AGENT_EXEC_ENABLED=1` : `${h.gate}=1 or LOCAL_AGENT_EXEC_ENABLED=1`;
+      return { handled: true, command: cmd, text: `/${cmd}${aliasHint} is currently disabled (${gateHint} required). No task was dispatched.` };
     }
     if (!arg) return { handled: true, command: cmd, text: `Usage: /${cmd} <task>` };
     return null;

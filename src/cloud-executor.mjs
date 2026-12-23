@@ -94,7 +94,7 @@ export const CLOUD_ONLY_TARGET_AGENTS = Object.freeze([
 ]);
 
 export const VALID_TARGET_AGENTS = Object.freeze([...new Set([
-  'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt',
+  'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'opencode', 'openbot', 'freefall', 'chatgpt',
   ...CLOUD_ONLY_TARGET_AGENTS
 ])]);
 
