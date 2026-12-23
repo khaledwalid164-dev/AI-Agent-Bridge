@@ -57,6 +57,8 @@ function truncatePreservingExt(name, maxLen = 100) {
   return cut;
 }
 
+const WIN_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i;
+
 export function sanitizeArtifactFilename(rawName, fallback = 'artifact.txt') {
   const leaf = stripBidiControls(rawName)
     .normalize('NFC')
@@ -65,9 +67,13 @@ export function sanitizeArtifactFilename(rawName, fallback = 'artifact.txt') {
   const cleaned = leaf
     .replace(/[^\p{L}\p{M}\p{N}._-]/gu, '_')
     .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '')
     .replace(/_+/g, '_')
     .trim();
-  const base = truncatePreservingExt(cleaned, 100);
+  const dot = cleaned.indexOf('.');
+  const stem = dot === -1 ? cleaned : cleaned.slice(0, dot);
+  const guarded = WIN_RESERVED_NAME_RE.test(stem) ? `_${cleaned}` : cleaned;
+  const base = truncatePreservingExt(guarded, 100);
   if (!base || base === '.' || base === '..' || !/[\p{L}\p{N}]/u.test(base)) return fallback;
   return base;
 }

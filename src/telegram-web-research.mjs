@@ -77,21 +77,60 @@ export function extractSafeUrls(text, { entities = null } = {}) {
   return safe;
 }
 
+function escapeXmlAttr(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function wrapUntrustedWebContent(content, { url = '', source = '' } = {}) {
-  const attr = url ? ` url="${String(url).replace(/"/g, '&quot;')}"` : (source ? ` source="${String(source).replace(/"/g, '&quot;')}"` : '');
-  const body = String(content || '').trim().slice(0, MAX_TEXT_CHARS);
+  const attr = url ? ` url="${escapeXmlAttr(url)}"` : (source ? ` source="${escapeXmlAttr(source)}"` : '');
+  const body = String(content || '')
+    .trim()
+    .replace(/<(\s*\/?\s*untrusted_web_content\b)/gi, '&lt;$1')
+    .slice(0, MAX_TEXT_CHARS);
   return `<untrusted_web_content${attr}>\n${body}\n</untrusted_web_content>`;
+}
+
+function stripHtmlBlockLinear(html, tagName) {
+  const lower = html.toLowerCase();
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}`;
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const start = lower.indexOf(openToken, pos);
+    if (start === -1) {
+      out += html.slice(pos);
+      break;
+    }
+    const nextChar = lower[start + openToken.length] || '';
+    if (nextChar && !/[\s>/]/.test(nextChar)) {
+      out += html.slice(pos, start + openToken.length);
+      pos = start + openToken.length;
+      continue;
+    }
+    out += html.slice(pos, start) + ' ';
+    const openEnd = lower.indexOf('>', start + openToken.length);
+    if (openEnd === -1) break;
+    const closeStart = lower.indexOf(closeToken, openEnd + 1);
+    if (closeStart === -1) break;
+    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    pos = closeEnd === -1 ? html.length : closeEnd + 1;
+  }
+  return out;
 }
 
 export function extractReadableHtml(html) {
   const raw = String(html || '');
   const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = decodeHtmlEntities(titleMatch?.[1] || '').replace(/\s+/g, ' ').trim();
-  const stripped = raw
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ');
+  const stripped = stripHtmlBlockLinear(
+    stripHtmlBlockLinear(stripHtmlBlockLinear(raw, 'script'), 'style'),
+    'noscript',
+  ).replace(/<[^>]+>/g, ' ');
   const text = decodeHtmlEntities(stripped).replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_CHARS);
   return { title, text };
 }

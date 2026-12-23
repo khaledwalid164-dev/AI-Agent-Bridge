@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { readDaemonSecret, readVaultSecret } from './lib/vault-secret.mjs';
-import { redactSensitiveText } from '../src/security.mjs';
+import { assertPublicUrl, redactSensitiveText } from '../src/security.mjs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,6 +55,7 @@ export const LOCAL_MCP_SERVER_CONFIGS = Object.freeze({
 });
 
 const GATEWAY_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
+const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? (process.platform === 'win32'
   ? 'E:\\AI-Workspace\\state\\mcp-registry.json'
   : path.join(os.tmpdir(), 'ai-agent-bridge', 'mcp-registry.json'));
@@ -63,6 +64,10 @@ const DEFAULT_CHEMENG_TIMEOUT_MS = Number.isFinite(_parsedDefaultChemengTimeout)
   ? Math.max(5000, _parsedDefaultChemengTimeout)
   : 60_000;
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+function extractRawHost(raw) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?(\[[^\]]+\]|[^/?#:]+)/i.exec(raw);
+  return m ? m[1].toLowerCase() : '';
+}
 function resolveGatewayEndpoint(explicitEndpoint, env = process.env) {
   const raw = String(explicitEndpoint ?? env?.BRIDGE_WORKER_URL ?? env?.BRIDGE_URL ?? '').trim().replace(/\/+$/, '');
   if (!raw) {
@@ -73,9 +78,13 @@ function resolveGatewayEndpoint(explicitEndpoint, env = process.env) {
     throw new Error('Gateway bridge endpoint must not embed credentials');
   }
   const hostLower = parsed.hostname.toLowerCase();
-  const isLoopback = LOOPBACK_HOSTS.includes(hostLower);
+  const rawHost = extractRawHost(raw);
+  const isLoopback = LOOPBACK_HOSTS.includes(hostLower) && LOOPBACK_HOSTS.includes(rawHost);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
     throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
+  }
+  if (!isLoopback) {
+    assertPublicUrl(raw);
   }
   const allowed = new Set(
     String(env?.BRIDGE_ALLOWED_HOSTS ?? LOOPBACK_HOSTS.join(','))
@@ -460,6 +469,7 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
     const endpoint = resolveGatewayEndpoint(options.endpoint, options.env ?? process.env);
     const response = await requestFn(`${endpoint}/mcp`, {
       method: 'POST',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${secret}`, accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: toolName, arguments: args } }),
       signal: AbortSignal.timeout(20_000),
