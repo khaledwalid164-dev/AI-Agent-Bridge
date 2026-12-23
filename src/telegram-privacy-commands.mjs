@@ -273,6 +273,17 @@ export async function handleTelegramPrivacyCommand(text, {
     if (!handledByStore) {
       exportedData = sanitizeExportedProfile(currentProfile, userId, chatId);
     }
+    if (
+      exportedData
+      && typeof exportedData === 'object'
+      && exportedData.profile === null
+      && exportedData.telegram_user === null
+      && (!Array.isArray(exportedData.memory_notes) || exportedData.memory_notes.length === 0)
+      && (!Array.isArray(exportedData.conversation_turns) || exportedData.conversation_turns.length === 0)
+      && exportedData.chat_context === null
+    ) {
+      exportedData = {};
+    }
     return {
       handled: true,
       command: 'mydata',

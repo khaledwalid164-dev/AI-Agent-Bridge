@@ -349,21 +349,30 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   if (daemonState === 'NOT_REGISTERED' || daemonState === 'Disabled' || daemonState === 'UNKNOWN') {
     failures.push({ id: 'daemon_unavailable', repairable: false, detail: `scheduled daemon state: ${daemonState}` });
   }
-  const bridgeDaemon = await probeBridgeDaemonStatus();
+  const hasBridgeUrl = Boolean(resolveBridgeBaseUrl(process.env));
+  const skipRemoteProbesCi = ci && !hasBridgeUrl;
+  const bridgeDaemon = skipRemoteProbesCi
+    ? { ok: true, skipped: true, reason: 'missing_bridge_url_ci' }
+    : await probeBridgeDaemonStatus();
   if (!bridgeDaemon.ok) failures.push({ id: 'bridge_mcp_unavailable', repairable: false, detail: `authenticated bridge status unavailable (${bridgeDaemon.reason})` });
   else if (!bridgeDaemon.skipped) {
     const disconnected = classifyDaemonHealth(daemonState, bridgeDaemon.status);
     if (disconnected) failures.push(disconnected);
   }
 
-  for (const pathname of ['/health', '/.well-known/agent-card.json']) {
-    let result;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      result = await probeHttp(pathname);
-      if (result.ok) break;
-      if (attempt < 2) await delay(500 * (attempt + 1));
+  let liveProbes = { skipped: false };
+  if (skipRemoteProbesCi) {
+    liveProbes = { skipped: true, status: 'skipped', reason: 'missing_bridge_url_ci' };
+  } else {
+    for (const pathname of ['/health', '/.well-known/agent-card.json']) {
+      let result;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        result = await probeHttp(pathname);
+        if (result.ok) break;
+        if (attempt < 2) await delay(500 * (attempt + 1));
+      }
+      if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
     }
-    if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
   }
 
   const skipNestedTests = Number(process.env.BRIDGE_SELF_HEAL_DEPTH || 0) >= 1 || Boolean(process.env.NODE_TEST_CONTEXT);
@@ -397,6 +406,7 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
       daemon_task_state: daemonState,
       bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null,
       control_mode: bridgeDaemon.status?.control_mode ?? null,
+      live_probes: liveProbes,
       ...(skipNestedTests ? { tests_skipped_nested: true } : {}),
       ...maintenance.data,
     },

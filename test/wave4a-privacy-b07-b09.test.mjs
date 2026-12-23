@@ -90,11 +90,11 @@ test('B25: guest /start stays ephemeral, /memory on persists, /mydata export ret
     assert.match(replies.at(-1), /\{\}\s*$/);
     replies.length = 0;
 
-    // 3. /memory on sets memory_opt_in = 1
+    // 3. /memory on sets memory_opt_in = true (1 in SQLite)
     await handleIngress(telegramReq('/memory on', { seq: 103 }), env);
     await rig.flushWaitUntil();
     assert.equal(countProfiles(), 1);
-    assert.equal(doState.getClientProfile('47821', '47821')?.memory_opt_in, 1);
+    assert.equal(Boolean(doState.getClientProfile('47821', '47821')?.memory_opt_in), true);
     assert.equal(resolveTelegramPrivacyState(doState.getClientProfile('47821', '47821')).memoryEnabled, true);
     assert.equal(countJobs(), 0);
     replies.length = 0;
@@ -111,7 +111,7 @@ test('B25: guest /start stays ephemeral, /memory on persists, /mydata export ret
     const exportedJson = JSON.parse(replies.at(-1).split('\n').slice(1).join('\n'));
     assert.equal(exportedJson.user_id, '47821');
     assert.equal(exportedJson.memory_opt_in, true);
-    assert.equal(exportedJson.profile?.memory_opt_in, 1);
+    assert.equal(Boolean(exportedJson.profile?.memory_opt_in), true);
     replies.length = 0;
 
     // 6. Seed additional tables to verify full deletion
@@ -128,10 +128,10 @@ test('B25: guest /start stays ephemeral, /memory on persists, /mydata export ret
       "INSERT INTO telegram_chat_context (user_id,chat_id,updated_at,expires_at) VALUES ('47821','47821',1,9999999999999)",
     ).run();
 
-    // 7. /memory off resets opt-in to 0
+    // 7. /memory off resets opt-in to false (0 in SQLite)
     await handleIngress(telegramReq('/memory off', { seq: 106 }), env);
     await rig.flushWaitUntil();
-    assert.equal(doState.getClientProfile('47821', '47821')?.memory_opt_in, 0);
+    assert.equal(Boolean(doState.getClientProfile('47821', '47821')?.memory_opt_in), false);
     assert.equal(countJobs(), 0);
     replies.length = 0;
 
