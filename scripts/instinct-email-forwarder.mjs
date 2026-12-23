@@ -4,14 +4,12 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
 
-const DEFAULT_ENDPOINT = 'https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/email';
-
 export function resolveEmailEndpoint(env = process.env) {
   const direct = typeof env?.BRIDGE_EMAIL_WEBHOOK_URL === 'string' ? env.BRIDGE_EMAIL_WEBHOOK_URL.trim() : '';
   if (direct) return direct;
-  const workerBase = typeof env?.BRIDGE_WORKER_URL === 'string' ? env.BRIDGE_WORKER_URL.trim().replace(/\/+$/, '') : '';
+  const workerBase = String(env?.BRIDGE_WORKER_URL || env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
   if (workerBase) return `${workerBase}/webhooks/email`;
-  return DEFAULT_ENDPOINT;
+  return '';
 }
 export function authorizeEmail(payload, policy = {}) {
   const from = typeof payload?.from === 'string' ? payload.from.trim().toLowerCase() : '';
@@ -46,6 +44,9 @@ export function signEmail(payload, secret, now = Date.now()) {
 }
 
 export async function forwardEmail(payload, { secret, request = fetch, now, policy, endpoint = resolveEmailEndpoint() } = {}) {
+  if (!String(endpoint || '').trim()) {
+    throw new Error('BRIDGE_EMAIL_WEBHOOK_URL, BRIDGE_WORKER_URL, or BRIDGE_URL is required');
+  }
   let safeEndpoint;
   try {
     safeEndpoint = assertPublicUrl(endpoint);

@@ -107,6 +107,10 @@ export function resolveBridgeMcpSecret({
   return readDaemonSecretImpl ? readDaemonSecretImpl({ env, platform }) : readDaemonSecret({ env, platform });
 }
 
+function resolveBridgeBaseUrl(env = process.env) {
+  return String(env?.BRIDGE_WORKER_URL || env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+}
+
 export async function probeBridgeDaemonStatus({
   platform = process.platform,
   env = process.env,
@@ -115,11 +119,13 @@ export async function probeBridgeDaemonStatus({
   readDaemonSecretImpl,
 } = {}) {
   if (platform !== 'win32') return { ok: true, skipped: true };
+  const baseUrl = resolveBridgeBaseUrl(env);
+  if (!baseUrl) return { ok: false, reason: 'missing_bridge_url' };
   let secret;
   try { secret = resolveBridgeMcpSecret({ env, platform, readVaultSecretImpl, readDaemonSecretImpl }); } // N133 + Phase 3 scoped MCP/master/daemon surface
   catch { return { ok: false, reason: 'dpapi_secret_unavailable' }; }
   try {
-    const response = await fetchImpl('https://ai-agent-bridge.khaledwalid164.workers.dev/mcp', {
+    const response = await fetchImpl(`${baseUrl}/mcp`, {
       ...buildBridgeStatusRequest(secret),
       signal: AbortSignal.timeout(8000),
     });
@@ -135,8 +141,10 @@ export async function probeBridgeDaemonStatus({
 }
 
 async function probeHttp(pathname) {
+  const baseUrl = resolveBridgeBaseUrl(process.env);
+  if (!baseUrl) return { ok: false, status: 'missing_bridge_url' };
   try {
-    const response = await fetch(`https://ai-agent-bridge.khaledwalid164.workers.dev${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+    const response = await fetch(`${baseUrl}${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });
     if (!response.ok) return { ok: false, status: response.status };
     if (pathname === '/health') {
       const body = await readBoundedJsonBody(response, 262144) /* round14 was unbounded */;

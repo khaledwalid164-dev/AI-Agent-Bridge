@@ -29,6 +29,7 @@ test('authorized email keeps honest provenance and strips caller execution contr
     reply_target: 'https://attacker.example', sender: 'owner',
     source_authorization: { smtp_identity_verified: true },
   }, {
+    endpoint: 'https://fixture.example/webhooks/email',
     secret: 'fixture', policy: { senders: ['owner@example.test'] },
     request: async (_url, init) => {
       assert.equal(await verifyBridgeHmac({ rawBody: init.body, timestamp: init.headers['x-bridge-timestamp'], signature: init.headers['x-bridge-signature'], secret: 'fixture' }), true);

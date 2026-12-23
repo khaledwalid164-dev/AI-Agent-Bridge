@@ -8,11 +8,10 @@ import { atomicWriteAndRename, postLiveChatMessage, withFileMutex } from './agen
 import { readVaultSecrets } from './lib/vault-secret.mjs';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_EDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
-const DEFAULT_SLACK_CHANNEL = 'C0CML04BXS6';
-const DEFAULT_NOTION_LEDGER_DB = '4271aa68f3c58198bcf6eebf1a0a8e4c';
-const DEFAULT_NOTION_DAILY_OPS_DB = '4271aa68f3c581479357d556b1b1efa6';
-const DEFAULT_GITHUB_REPO = 'khaledwalid164-dev/AI-Agent-Bridge';
+const DEFAULT_SLACK_CHANNEL = '';
+const DEFAULT_NOTION_LEDGER_DB = '';
+const DEFAULT_NOTION_DAILY_OPS_DB = '';
+const DEFAULT_GITHUB_REPO = '';
 const NOTION_VERSION = '2022-06-28';
 
 const SECRET_TOKEN_RE = /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|ntn_[A-Za-z0-9_-]{16,}|lin_api_[A-Za-z0-9_-]{12,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,}|cpat_[A-Za-z0-9_-]{12,}|secret_[A-Za-z0-9_-]{6,}|ab_oauth_(?:refresh_)?[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,})\b/g;
@@ -214,6 +213,7 @@ async function appendLocalMilestoneDocs(repoRoot, payloads) {
 
 async function postSlackMilestone({ token, channelId, text, fetchImpl }) {
   if (!token) return { ok: false, skipped: true, reason: 'missing_slack_token' };
+  if (!channelId) return { ok: false, skipped: true, reason: 'missing_slack_channel_id' };
   const url = assertPublicUrl('https://slack.com/api/chat.postMessage');
   const res = await fetchImpl(url, {
     method: 'POST',
@@ -289,8 +289,10 @@ async function createNotionPageInDb({ token, dbId, payloads, harness, fetchImpl 
 
 async function postNotionMilestone({ token, dbIds, payloads, harness, fetchImpl }) {
   if (!token) return { ok: false, skipped: true, reason: 'missing_notion_token' };
+  const validDbs = dbIds.filter(Boolean);
+  if (validDbs.length === 0) return { ok: false, skipped: true, reason: 'missing_notion_database_id' };
   const results = [];
-  for (const dbId of dbIds.filter(Boolean)) {
+  for (const dbId of validDbs) {
     try {
       results.push(await createNotionPageInDb({ token, dbId, payloads, harness, fetchImpl }));
     } catch (err) {
@@ -302,6 +304,7 @@ async function postNotionMilestone({ token, dbIds, payloads, harness, fetchImpl 
 
 async function postGithubMilestone({ token, repo, payloads, issueNumber = null, fetchImpl }) {
   if (!token) return { ok: false, skipped: true, reason: 'missing_github_token' };
+  if (!repo) return { ok: false, skipped: true, reason: 'missing_github_repo' };
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     return { ok: false, error: 'invalid_github_repo' };
   }
@@ -423,8 +426,8 @@ export async function broadcastMilestone({
     ? readVaultSecrets(['BRIDGE_MASTER_TOKEN', 'SLACK_BOT_TOKEN', 'NOTION_TOKEN', 'GITHUB_DISPATCH_TOKEN', 'LINEAR_API_KEY'], { env })
     : {};
   const mergedEnv = { ...vaultSecrets, ...env };
-  if (!mergedEnv.BRIDGE_URL && useVault && mergedEnv.BRIDGE_MASTER_TOKEN) {
-    mergedEnv.BRIDGE_URL = DEFAULT_EDGE_URL;
+  if (!mergedEnv.BRIDGE_URL && mergedEnv.BRIDGE_WORKER_URL) {
+    mergedEnv.BRIDGE_URL = mergedEnv.BRIDGE_WORKER_URL;
   }
   const secretValues = [
     mergedEnv.BRIDGE_MASTER_TOKEN,
@@ -494,7 +497,9 @@ export async function broadcastMilestone({
     }).catch(err => ({ ok: false, error: err?.message || 'slack_error' })),
     postNotionMilestone({
       token: mergedEnv.NOTION_TOKEN,
-      dbIds: includeDailyOps ? [cfg.notionLedgerDb, cfg.notionDailyOpsDb] : [cfg.notionLedgerDb],
+      dbIds: includeDailyOps
+        ? [mergedEnv.NOTION_DB_AGENT_LEDGER || cfg.notionLedgerDb, mergedEnv.NOTION_DB_DAILY_OPS || cfg.notionDailyOpsDb]
+        : [mergedEnv.NOTION_DB_AGENT_LEDGER || cfg.notionLedgerDb],
       payloads,
       harness,
       fetchImpl,

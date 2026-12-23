@@ -35,6 +35,7 @@ export { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION };
 const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its ingress callers
 import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
 import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
+import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './telegram-privacy-commands.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -1095,25 +1096,19 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdMute = /^\/mute(?:\s|$)/i.test(text);
   const arabicUser = resolveTelegramMessageLanguage(text, message.from ?? {}, displayName) === 'ar';
   const resetMediaCtx = () => applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text, messageId: message.message_id, isStatusOrCommand: true });
+  const privCmd = media.type === 'text' ? await handleTelegramPrivacyCommand(text, { userId, chatId, doState, arabic: arabicUser, expectedBotUsername: env.TELEGRAM_BOT_USERNAME }) : null;
+  if (privCmd?.handled) { typingHeartbeat?.stop(); await sendTelegramReply(env, chatId, privCmd.text, message.message_thread_id); return; }
+  const allowSave = await canPersistTelegramIdentity({ doState, userId, chatId, isOwner });
+  const recAct = (extra = {}) => allowSave ? doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), event_id: eventId, ...extra }) : null;
   if (startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')))) {
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
-    await doState.upsertClientProfile?.({
-      user_id: userId,
-      chat_id: chatId,
-      preferred_name: realName || null,
-      first_use_notified_at: Date.now(),
-      onboarding_stage: realName ? 'named' : 'awaiting_name',
-      updated_at: Date.now(),
-    });
-    const replyText = startCommand
-      ? telegramWelcome(message.from ?? {}, displayName, { hasRealName: Boolean(realName) })
-      : telegramContactSavedReply(message.from ?? {}, displayName);
+    if (allowSave) { await recAct({ media_type: 'text', text }); await doState.upsertClientProfile?.({ user_id: userId, chat_id: chatId, preferred_name: realName || null, first_use_notified_at: Date.now(), onboarding_stage: realName ? 'named' : 'awaiting_name', updated_at: Date.now() }); }
+    const replyText = startCommand ? telegramWelcome(message.from ?? {}, displayName, { hasRealName: Boolean(realName), ephemeral: !allowSave, memoryEnabled: allowSave }) : telegramContactSavedReply(message.from ?? {}, displayName);
     typingHeartbeat?.stop();
     await sendTelegramReply(env, chatId, replyText, message.message_thread_id, null, startCommand ? telegramWelcomeKeyboard() : null);
     return;
   }
   if (cmdInterests) {
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    await recAct({ media_type: 'text', text: '' });
     const data = await callDoAnalytics(env, doState, `/analytics/preferences?channel=telegram&user_id=${encodeURIComponent(userId)}`);
     const top = Array.isArray(data?.interests) && data.interests.length
       ? data.interests.slice(0, 8).map(item => `${item.topic} (${item.category || 'general'})`).join(', ')
@@ -1123,7 +1118,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
   if (cmdPreferences) {
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    await recAct({ media_type: 'text', text: '' });
     const prefs = await callDoAnalytics(env, doState, `/analytics/preferences?channel=telegram&user_id=${encodeURIComponent(userId)}`);
     const summary = prefs
       ? `Language: ${prefs.language || 'auto'} | Format: ${prefs.preferred_format || 'concise'} | Proactive: ${prefs.proactive_opt_in === 0 ? 'off' : 'on'}. Use /recommend or /mute <topic>.`
@@ -1133,7 +1128,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
   if (cmdRecommend) {
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    await recAct({ media_type: 'text', text: '' });
     const recs = await callDoAnalytics(env, doState, '/analytics/recommendations', 'POST', { user_id: userId, channel: 'telegram', generate: true });
     const list = Array.isArray(recs) && recs.length
       ? recs.slice(0, 3).map((r, idx) => `${idx + 1}. ${r.title || r.topic}: ${r.suggestion_text || r.reason || ''}`).join('\n')
@@ -1149,7 +1144,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await sendTelegramReply(env, chatId, 'Usage: /mute <topic>', message.message_thread_id);
       return;
     }
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+    await recAct({ media_type: 'text', text: '' });
     await callDoAnalytics(env, doState, '/analytics/preferences', 'POST', { user_id: userId, channel: 'telegram', mute: topic });
     await sendTelegramReply(env, chatId, `Muted topic: "${topic}". Use /recommend to see updated suggestions.`, message.message_thread_id);
     return;
@@ -1178,7 +1173,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       typingHeartbeat?.stop();
       resetMediaCtx();
       await auditFastPath('handled');
-      await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: '', event_id: eventId });
+      await recAct({ media_type: 'text', text: '' });
       const doStatus = fastPath.intent === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
       await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }), message.message_thread_id);
       return;
@@ -1195,7 +1190,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const agentsCommand = media.type === 'text' && parseTelegramAgentsCommand(text, env.TELEGRAM_BOT_USERNAME);
   if (agentsCommand || agentCommand || dualCommand) {
     typingHeartbeat?.stop();
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
+    await recAct({ media_type: media.type, text });
     if (!isOwner) {
       await sendTelegramReply(env, chatId, 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.', message.message_thread_id);
       return;
@@ -1278,7 +1273,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   if (cmdPlane?.handled) {
     typingHeartbeat?.stop();
     resetMediaCtx();
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text, event_id: eventId });
+    await recAct({ media_type: media.type, text });
     await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
     return;
   }
@@ -1294,40 +1289,19 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   const nameIntent = media.type === 'text' ? extractPreferredNameIntent(text) : null;
   let existingProfile = null;
-  if (typeof doState.getClientProfile === 'function') {
+  if (allowSave && typeof doState.getClientProfile === 'function') {
     existingProfile = await Promise.resolve().then(() => doState.getClientProfile(userId, chatId)).catch(() => null);
     if (!existingProfile || existingProfile.first_use_notified_at == null) {
-      await doState.upsertClientProfile?.({
-        user_id: userId,
-        chat_id: chatId,
-        preferred_name: nameIntent?.name || realName || existingProfile?.preferred_name || null,
-        first_use_notified_at: Date.now(),
-        onboarding_stage: (nameIntent?.name || realName || existingProfile?.preferred_name) ? 'named' : 'awaiting_name',
-        updated_at: Date.now(),
-      });
-      if (!nameIntent?.standalone) {
-        await sendTelegramReply(
-          env,
-          chatId,
-          telegramFirstUseNotice(message.from ?? {}, displayName, { hasRealName: Boolean(realName || existingProfile?.preferred_name) }),
-          message.message_thread_id,
-        );
-      }
+      await doState.upsertClientProfile?.({ user_id: userId, chat_id: chatId, preferred_name: nameIntent?.name || realName || existingProfile?.preferred_name || null, first_use_notified_at: Date.now(), onboarding_stage: (nameIntent?.name || realName || existingProfile?.preferred_name) ? 'named' : 'awaiting_name', updated_at: Date.now() });
+      if (!nameIntent?.standalone) await sendTelegramReply(env, chatId, telegramFirstUseNotice(message.from ?? {}, displayName, { hasRealName: Boolean(realName || existingProfile?.preferred_name), ephemeral: false, memoryEnabled: true }), message.message_thread_id);
     }
   }
 
-  if (nameIntent) {
-    await doState.upsertClientProfile?.({
-      user_id: userId,
-      chat_id: chatId,
-      preferred_name: nameIntent.name,
-      first_use_notified_at: existingProfile?.first_use_notified_at ?? Date.now(),
-      onboarding_stage: 'named',
-      updated_at: Date.now(),
-    });
+  if (nameIntent && allowSave) {
+    await doState.upsertClientProfile?.({ user_id: userId, chat_id: chatId, preferred_name: nameIntent.name, first_use_notified_at: existingProfile?.first_use_notified_at ?? Date.now(), onboarding_stage: 'named', updated_at: Date.now() });
     if (nameIntent.standalone) {
       typingHeartbeat?.stop();
-      await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, display_name: nameIntent.name, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text, event_id: eventId });
+      await recAct({ display_name: nameIntent.name, media_type: 'text', text });
       const savedReply = arabicUser
         ? `تم حفظ اسمك المفضل (${nameIntent.name}) في ملفك الشخصي! سأستخدمه لتخصيص ردودك وتوصياتك.`
         : `Saved your preferred name (${nameIntent.name}) in your profile! I’ll use it to personalize your replies and recommendations.`;
@@ -1340,13 +1314,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   if (planIntent?.kind === 'digest_toggle') {
     typingHeartbeat?.stop();
-    await doState.upsertClientProfile?.({
-      user_id: userId,
-      chat_id: chatId,
-      digest_enabled: planIntent.enabled ? 1 : 0,
-      updated_at: Date.now(),
-    });
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: effectiveText, event_id: eventId });
+    if (allowSave) await doState.upsertClientProfile?.({ user_id: userId, chat_id: chatId, digest_enabled: planIntent.enabled ? 1 : 0, updated_at: Date.now() });
+    await recAct({ media_type: 'text', text: effectiveText });
     const toggleMsg = arabicUser
       ? (planIntent.enabled ? 'تم تفعيل الملخص الدوري المخصص لك.' : 'تم إيقاف الملخص الدوري مؤقتاً كما طلبت.')
       : (planIntent.enabled ? 'Your personalized digest is now enabled.' : 'Your periodic digest has been paused as requested.');
@@ -1354,7 +1323,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
 
-  if (planIntent?.kind === 'plan') {
+  if (planIntent?.kind === 'plan' && allowSave) {
     const nowMs = Date.now();
     await doState.addClientPlan?.({
       id: `plan_${eventId}`,
@@ -1377,7 +1346,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     });
     if (planIntent.explicit) {
       typingHeartbeat?.stop();
-      await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: 'text', text: effectiveText, event_id: eventId });
+      await recAct({ media_type: 'text', text: effectiveText });
       const planMsg = arabicUser
         ? `تم حفظ خطتك المجدولة (${planIntent.title}) كل ${planIntent.cadenceMinutes} دقيقة.`
         : `Saved your scheduled plan (${planIntent.title}) every ${planIntent.cadenceMinutes} minutes.`;
@@ -1399,7 +1368,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   });
   if (genResult.handled && genResult.delivered) {
     typingHeartbeat?.stop();
-    await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), media_type: media.type, text: effectiveText, event_id: eventId });
+    await recAct({ media_type: media.type, text: effectiveText });
     return;
   }
 
@@ -1482,8 +1451,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   const user_text = buildTelegramDispatchUserText({ text, media, understood, album: message.__album, replyContext });
 
-  await doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, task_text: effectiveText, media_ref: media.type !== 'text' ? { ...media, media_unreadable: understood.media_unreadable, media_unreadable_reason: understood.media_unreadable_reason } : null, message_id: message.message_id, event_id: eventId });
-  await doState.recordCrossChannelActivity?.({
+  await recAct({ handle_masked: mediaPayload.handle_masked, media_type: media.type, language_code: languageCode, text: user_text, task_text: effectiveText, media_ref: media.type !== 'text' ? { ...media, media_unreadable: understood.media_unreadable, media_unreadable_reason: understood.media_unreadable_reason } : null, message_id: message.message_id });
+  if (allowSave) await doState.recordCrossChannelActivity?.({
     source: 'telegram',
     user_id: userId,
     chat_id: chatId,

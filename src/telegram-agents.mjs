@@ -212,7 +212,7 @@ export function labelAgentReply(agent, text) {
 }
 
 // ---- Real-time coordination protocol (pure helpers) ----
-// Slack #chatgpt-instinct (C0CML04BXS6) is the coordination channel;
+// Configured coordination Slack channel (SLACK_CHANNEL_ID);
 // one thread per correlation_id gives ordering. Signatures:
 // [Muse → Instinct] / [Instinct → Muse]. Claim-before-reply: an agent
 // posts CLAIM before completing a Telegram handoff. For /both the

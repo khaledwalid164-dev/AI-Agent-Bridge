@@ -23,7 +23,7 @@ export const MAX_SKILL_MD_BYTES = 32_768;
 export const MAX_SKILLS_TOTAL_BYTES = 1_750_000;
 export const MAX_SKILLS_TOTAL_FILES = 220;
 
-const base = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+const base = String(process.env.BRIDGE_WORKER_URL || process.env.BRIDGE_URL || '').trim().replace(/\/+$/, '');
 const workspaceRoot = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.tmpdir(), 'ai-agent-bridge'));
 const gooseExecutable = process.platform === 'win32' ? 'goose.exe' : 'goose';
 const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs']
@@ -269,6 +269,9 @@ export async function lintSkillsDirectory(
 }
 
 async function http(pathname) {
+  if (!base) {
+    return { ok: false, status: 'missing_bridge_url', error: 'BRIDGE_WORKER_URL or BRIDGE_URL is required' };
+  }
   try {
     const r = await fetch(base + pathname, { signal: AbortSignal.timeout(10000) });
     return { ok: r.ok, status: r.status };

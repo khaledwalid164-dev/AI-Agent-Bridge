@@ -11,7 +11,7 @@ test('forwarder signs exact Unicode payload using live ingress contract', async 
   assert.throws(() => signEmail({ message_id: 'x', text: 'x'.repeat(32768) }, 'fixture-secret'), /32 KiB/);
 });
 test('forwarder rejects HTTP failure without disclosing response body', async () => {
-  await assert.rejects(forwardEmail({ message_id: 'fixture', from: 'owner@example.test' }, { policy: { senders: ['owner@example.test'] }, secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
+  await assert.rejects(forwardEmail({ message_id: 'fixture', from: 'owner@example.test' }, { endpoint: 'https://fixture.example/webhooks/email', policy: { senders: ['owner@example.test'] }, secret: 'fixture-secret', request: async () => new Response('private response', { status: 401 }) }), /^Error: Email webhook HTTP 401$/);
 });
 
 test('forwarder formats approved sender, preserves subject/body, and rejects SSRF endpoints', async () => {

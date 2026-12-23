@@ -9,6 +9,40 @@ import {
   shouldAutoSaveIdentity,
 } from './telegram-identity.mjs';
 import { commandSuffixAllowed } from './telegram-agents.mjs';
+import {
+  deleteClientPrivacyData,
+  ensurePrivacySchema,
+  exportClientPrivacyData,
+  getClientMemoryOptIn,
+  setClientMemoryOptIn,
+} from './client-privacy-store.mjs';
+
+function hasSqlStorage(doState) {
+  return Boolean(
+    typeof doState?.exec === 'function'
+    || typeof doState?.ctx?.storage?.sql?.exec === 'function'
+    || typeof doState?.storage?.sql?.exec === 'function'
+    || typeof doState?.sql?.exec === 'function',
+  );
+}
+
+export async function canPersistTelegramIdentity({ doState = null, userId = null, chatId = null, isOwner = false } = {}) {
+  if (isOwner) return true;
+  if (!userId || !chatId || !doState) return false;
+  if (typeof doState.getMemoryOptIn === 'function') {
+    const res = await Promise.resolve().then(() => doState.getMemoryOptIn(userId, chatId)).catch(() => null);
+    if (res && typeof res === 'object') return Boolean(res.opted_in ?? Number(res.memory_opt_in) === 1);
+    return res === true || res === 1;
+  }
+  if (hasSqlStorage(doState)) {
+    return getClientMemoryOptIn(doState, userId, chatId).opted_in;
+  }
+  if (typeof doState.getClientProfile === 'function') {
+    const profile = await Promise.resolve().then(() => doState.getClientProfile(userId, chatId)).catch(() => null);
+    return shouldAutoSaveIdentity(profile);
+  }
+  return false;
+}
 
 function normalizeCmdText(text) {
   return String(text ?? '')
@@ -171,30 +205,45 @@ export async function handleTelegramPrivacyCommand(text, {
     };
   }
 
-  const currentProfile = profile ?? (typeof doState?.getClientProfile === 'function' && userId && chatId
+  if (hasSqlStorage(doState)) ensurePrivacySchema(doState);
+  let currentProfile = profile ?? (typeof doState?.getClientProfile === 'function' && userId && chatId
     ? await Promise.resolve().then(() => doState.getClientProfile(userId, chatId)).catch(() => null)
     : null);
+  if (!currentProfile && typeof doState?.getMemoryOptIn === 'function' && userId && chatId) {
+    const opt = await Promise.resolve().then(() => doState.getMemoryOptIn(userId, chatId)).catch(() => null);
+    if (opt) currentProfile = { user_id: userId, chat_id: chatId, ...opt };
+  }
 
   if (parsed.command === 'memory' && (parsed.action === 'on' || parsed.action === 'off')) {
     const enable = parsed.action === 'on';
-    const nextProfile = {
-      ...(currentProfile ?? {}),
-      user_id: userId ?? currentProfile?.user_id ?? null,
-      chat_id: chatId ?? currentProfile?.chat_id ?? null,
-      memory_opt_in: enable,
-      memory_enabled: enable,
-      retention_days: retentionDays,
-    };
     let persisted = false;
-    if (typeof doState?.upsertClientProfile === 'function' && userId && chatId) {
+    let storedProfile = null;
+    if (typeof doState?.setMemoryOptIn === 'function' && userId && chatId) {
+      storedProfile = await Promise.resolve()
+        .then(() => doState.setMemoryOptIn(userId, chatId, enable, { retentionDays }))
+        .then(res => { persisted = true; return res; })
+        .catch(() => null);
+    } else if (hasSqlStorage(doState) && userId && chatId) {
+      storedProfile = setClientMemoryOptIn(doState, userId, chatId, enable, { retentionDays });
+      persisted = storedProfile?.persisted !== false;
+    } else if (typeof doState?.upsertClientProfile === 'function' && userId && chatId) {
       await Promise.resolve().then(() => doState.upsertClientProfile({
         user_id: userId,
         chat_id: chatId,
         memory_opt_in: enable,
         retention_days: retentionDays,
         ...(enable ? {} : { preferred_name: null, preferred_model: null, digest_enabled: false }),
-      })).then(() => { persisted = true; }).catch(() => { persisted = false; });
+      })).then(res => { persisted = true; storedProfile = res ?? null; }).catch(() => { persisted = false; });
     }
+    const nextProfile = {
+      ...(currentProfile ?? {}),
+      ...(storedProfile && typeof storedProfile === 'object' ? storedProfile : {}),
+      user_id: userId ?? currentProfile?.user_id ?? null,
+      chat_id: chatId ?? currentProfile?.chat_id ?? null,
+      memory_opt_in: enable ? 1 : 0,
+      memory_enabled: enable,
+      retention_days: retentionDays,
+    };
     return {
       handled: true,
       command: 'memory',
@@ -212,10 +261,16 @@ export async function handleTelegramPrivacyCommand(text, {
 
   if (parsed.command === 'mydata' && parsed.action === 'export') {
     let exportedData = null;
+    let handledByStore = false;
     if (typeof doState?.exportClientData === 'function' && userId && chatId) {
       exportedData = await Promise.resolve().then(() => doState.exportClientData(userId, chatId)).catch(() => null);
+      if (exportedData !== null && typeof exportedData === 'object') handledByStore = true;
     }
-    if (!exportedData) {
+    if (!handledByStore && hasSqlStorage(doState) && userId && chatId) {
+      exportedData = exportClientPrivacyData(doState, userId, chatId);
+      handledByStore = true;
+    }
+    if (!handledByStore) {
       exportedData = sanitizeExportedProfile(currentProfile, userId, chatId);
     }
     return {
@@ -238,9 +293,16 @@ export async function handleTelegramPrivacyCommand(text, {
   if (parsed.command === 'mydata' && parsed.action === 'delete') {
     let deleted = false;
     let persisted = false;
+    let counts = null;
     if (typeof doState?.deleteClientData === 'function' && userId && chatId) {
       const res = await Promise.resolve().then(() => doState.deleteClientData(userId, chatId)).catch(() => null);
       deleted = Boolean(res?.deleted ?? res?.ok ?? res);
+      counts = res?.counts ?? null;
+      persisted = true;
+    } else if (hasSqlStorage(doState) && userId && chatId) {
+      const res = deleteClientPrivacyData(doState, userId, chatId);
+      deleted = Boolean(res?.deleted);
+      counts = res?.counts ?? null;
       persisted = true;
     } else if (typeof doState?.upsertClientProfile === 'function' && userId && chatId) {
       await Promise.resolve().then(() => doState.upsertClientProfile({
@@ -263,6 +325,7 @@ export async function handleTelegramPrivacyCommand(text, {
       action: 'delete',
       persisted,
       deleted,
+      ...(counts ? { counts } : {}),
       privacyState: resolveTelegramPrivacyState(null),
       text: buildTelegramPrivacyReply({
         action: 'delete',

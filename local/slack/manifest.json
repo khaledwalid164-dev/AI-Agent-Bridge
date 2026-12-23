@@ -9,10 +9,10 @@
   },
   "settings": {
     "event_subscriptions": {
-      "request_url": "https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/slack",
+      "request_url": "https://<your-worker>.workers.dev/webhooks/slack",
       "bot_events": ["app_mention", "message.channels", "message.im"]
     },
-    "interactivity": { "is_enabled": true, "request_url": "https://ai-agent-bridge.khaledwalid164.workers.dev/webhooks/slack/actions" },
+    "interactivity": { "is_enabled": true, "request_url": "https://<your-worker>.workers.dev/webhooks/slack/actions" },
     "org_deploy_enabled": false,
     "socket_mode_enabled": false,
     "token_rotation_enabled": false
