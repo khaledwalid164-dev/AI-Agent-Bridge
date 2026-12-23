@@ -1,6 +1,6 @@
 # AI-Agent-Bridge Ecosystem Interlinks
 
-**Snapshot date:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `c5a17926` (`PR #223`, Wave 6; ref `dcd44fef`) | **Live Worker:** `e60d6a18` (prior: `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87`, rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
+**Snapshot date:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `8bd3384b60cd9906dcbf1716211b4a6821e6226a` (`PR #237`, Wave 10, `v3.8.0`) | **Live Worker:** `44679ecc-e604-4d76-8ad0-3b3c84270e4a` (rollback: `d5a73180-238b-4392-91ca-4bbd69629a5b` -> `e60d6a18` -> `a752ee5b` -> `c22a15a8`)
 
 > **Standing Policy (GitHub-First Documentation):** Under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18), every owner change, decision, fix, deploy, gate flip, PR, and component interlink is documented in `docs/`, PR descriptions, and `CHANGELOG.md` with exact SHAs, PR numbers, CI run IDs, Worker Version IDs, and dates. Secret **NAMES only** appear here — values stay in Cloudflare Worker secrets, GitHub Actions Secrets, provider dashboards, or the Windows DPAPI vault (`E:\AI-Workspace\secrets\master-keys.dpapi`). Docs are re-synced after every merge/deploy, and `AGENTS.md` stays strictly `< 8192 B` by linking into `docs/`.
 

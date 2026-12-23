@@ -1,6 +1,6 @@
 # Owner Change Log (Khaled) — PRs #121..#212
 
-**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `c5a17926` (`PR #223`, Wave 6; ref `dcd44fef`) | **Live Worker:** `e60d6a18` (prior: `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87`, rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
+**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `8bd3384b60cd9906dcbf1716211b4a6821e6226a` (`PR #237`, Wave 10, `v3.8.0`) | **Live Worker:** `44679ecc-e604-4d76-8ad0-3b3c84270e4a` (rollback: `d5a73180-238b-4392-91ca-4bbd69629a5b` -> `e60d6a18` -> `a752ee5b` -> `c22a15a8`)
 
 > **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
 
@@ -10,7 +10,7 @@
 
 Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164.workers.dev`):
 
-`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`) -> `a752ee5b`
+`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`) -> `a752ee5b` -> `e60d6a18` -> `d5a73180` -> `44679ecc`
 
 | Version ID | Timestamp (UTC) | Deployment ID | Code SHA | Trigger / Notes |
 |---|---|---|---|---|
@@ -26,6 +26,8 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | `c22a15a8-6aa9-4792-8528-31f096e24794` (`v515`) | 2026-12-19T04:57:01.331117Z | — (from 2026-12-23 audit snapshot) | `ce4b828` (audited `main`, `PR #206`; exact bundle tag pending) | Live Worker during 2026-12-19 DO `rowsRead` incident and 2026-12-23 `Bridge-All` 38-item audit; current rollback target for `a752ee5b`. See Section 7 below. |
 | `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87` | 2026-12-23 (UTC) | — | `78dd8c1f` (`78dd8c1f5e7b4818d338a017df77c14c16c6d5e4`, `5/5` CI) | Production deploy carrying all 4 merged Slice A–D PRs (`#209` `f4ff7f76`, `#210` `4c94f4d9`, `#212` `3eb3710f`, `#211`+`#207` `78dd8c1f`). Rollback target: `c22a15a8-6aa9-4792-8528-31f096e24794`. |
 | `e60d6a18` | 2026-12-23 (UTC) | — | `64358e55` (`#221` `6cc01cb`, `#222` `64358e5`) | Wave 5 deploy + telemetry: 17h CF `-92%` idle `rowsRead`, `opencode-deepseek-free.cmd`, `15/15` configs synced to `bridge-main`, Antigravity `18,354/20,000` budget. |
+| `d5a73180-238b-4392-91ca-4bbd69629a5b` | 2026-12-23 (UTC) | — | `9065207` (`v3.7.0`, Wave 9 `#228`–`#231`) | Pre-Wave-10 production rollback target. |
+| `44679ecc-e604-4d76-8ad0-3b3c84270e4a` | 2026-12-23T18:16:38.689402Z | — | `8bd3384b60cd9906dcbf1716211b4a6821e6226a` (`v3.8.0`, Wave 10 `#232`–`#237`) | Wave 10 integration deploy (`#232` `a9dc6c2`, `#237` `8bd3384b` integrating `#233` `950ef5a`, `#234` `a9d4777`, `#235` `54e612a`, `#236` `f70b318` + A17/M07 wiring). Pre-merge CI `5/5`: `51403108706`, `51403108759`, `51403108671`. Post-merge CI `5/5`: `51403685199`, `51403685146`, `51403685214`. Upload `1908.17 KiB / gzip: 453.56 KiB`, startup `76 ms`. Live probes green (`daemons_connected: 1`, `pending_update_count: 0`). Rollback: `d5a73180-238b-4392-91ca-4bbd69629a5b`. |
 
 ---
 
