@@ -50,6 +50,16 @@ function createDoRig(extraEnv = {}, { connectedDaemons = 0 } = {}) {
   let alarmAt = null;
   let txDepth = 0;
   const waitUntilTasks = [];
+  const backgroundErrors = [];
+  const origConsoleError = console.error;
+  const consoleErrors = [];
+  const trackBackgroundErrors = () => {
+    console.error = (...args) => {
+      consoleErrors.push(args.map(a => (a instanceof Error ? a.message : String(a))).join(' '));
+      origConsoleError(...args);
+    };
+    return () => { console.error = origConsoleError; };
+  };
   const exec = (query, ...params) => {
     const sql = String(query).trim();
     if (sql.includes(';') && sql.split(';').filter(x => x.trim()).length > 1 && params.length === 0) {
@@ -66,7 +76,13 @@ function createDoRig(extraEnv = {}, { connectedDaemons = 0 } = {}) {
   };
   const sockets = Array.from({ length: connectedDaemons }, () => ({ send() {}, close() {} }));
   const ctx = {
-    waitUntil: p => { if (p && typeof p.then === 'function') waitUntilTasks.push(p); },
+    waitUntil: p => {
+      if (p && typeof p.then === 'function') {
+        waitUntilTasks.push(Promise.resolve(p).catch(err => {
+          backgroundErrors.push(err instanceof Error ? err.message : String(err));
+        }));
+      }
+    },
     getWebSockets: () => sockets,
     storage: {
       sql: { exec },
@@ -120,10 +136,23 @@ function createDoRig(extraEnv = {}, { connectedDaemons = 0 } = {}) {
     resetAlarm: () => { alarmAt = null; },
     flushWaitUntil: async () => {
       while (waitUntilTasks.length) {
-        await Promise.allSettled(waitUntilTasks.splice(0));
+        await Promise.all(waitUntilTasks.splice(0));
       }
     },
+    getBackgroundErrors: () => [...backgroundErrors],
+    getConsoleErrors: () => [...consoleErrors],
+    trackBackgroundErrors,
     close: () => db.close(),
+    closeClean: async () => {
+      try {
+        while (waitUntilTasks.length) {
+          await Promise.all(waitUntilTasks.splice(0));
+        }
+      } finally {
+        db.close();
+      }
+      assert.deepEqual(backgroundErrors, [], `unexpected waitUntil errors: ${backgroundErrors.join('; ')}`);
+    },
   };
 }
 
@@ -209,7 +238,7 @@ test('P0 #1: explicit fallback boolean preserved across email, MCP, Telegram, re
     const tgRow = JSON.parse(rig.db.prepare('SELECT decision_json FROM jobs WHERE idempotency_key=?').get('tg-7001').decision_json);
     assert.equal(tgRow.fallback, true);
   } finally {
-    rig.close();
+    await rig.closeClean();
   }
 });
 
@@ -315,7 +344,7 @@ test('P0 #4: email sender authorization parses RFC-5322 display names and fails 
     });
     assert.equal(whRes.status, 403);
   } finally {
-    rigUnconfigured.close();
+    await rigUnconfigured.closeClean();
   }
 
   const rig = createDoRig({ ALLOWED_EMAIL_SENDERS: 'boss@trusted.example' });
@@ -340,7 +369,7 @@ test('P0 #4: email sender authorization parses RFC-5322 display names and fails 
       assert.equal(badRes.status, 403);
     }
   } finally {
-    rig.close();
+    await rig.closeClean();
   }
 });
 
@@ -382,7 +411,7 @@ test('P0 #5 & P1 #7 & P2 #15: DO internalAuth rejects BRIDGE_MASTER_TOKEN (N110)
     }));
     assert.equal(badEncode.status, 400);
   } finally {
-    rig.close();
+    await rig.closeClean();
   }
 });
 
@@ -391,6 +420,7 @@ test('P1 #6: resumeCloudJobs sweeps expired leases, claims early stalledLocalRet
   const rig = createDoRig({
     AI: { run: async (_m, body) => { executed.push(body); return { response: 'CLOUD_RECOVERED' }; } },
   }, { connectedDaemons: 1 });
+  const stopTracking = rig.trackBackgroundErrors();
   try {
     rig.state.setControlMode('RUNNING');
     const now = Date.now();
@@ -424,8 +454,13 @@ test('P1 #6: resumeCloudJobs sweeps expired leases, claims early stalledLocalRet
     await rig.state.resumeCloudJobs(now);
     assert.equal((await rig.state.jobStatus('busy-running')).status, 'retry_wait');
   } finally {
-    rig.close();
+    try {
+      await rig.closeClean();
+    } finally {
+      stopTracking();
+    }
   }
+  assert.deepEqual(rig.getConsoleErrors(), [], `unexpected background console.error: ${rig.getConsoleErrors().join('; ')}`);
 });
 
 test('P1 #8, #9, #11, #13, #14 & P2 #16, #17, #18, #22: profile/pref validation, GitHub/Notion/email keys, OpenClaw cloud wiring, media_reply, plans, group turn safety, and Slack escaping', async () => {
@@ -586,6 +621,6 @@ test('P1 #8, #9, #11, #13, #14 & P2 #16, #17, #18, #22: profile/pref validation,
     assert.match(mrkdwn, /&lt;!here&gt; &amp; &lt;https:\/\/evil\.test\|click&gt;/);
   } finally {
     globalThis.fetch = origFetch;
-    rig.close();
+    await rig.closeClean();
   }
 });

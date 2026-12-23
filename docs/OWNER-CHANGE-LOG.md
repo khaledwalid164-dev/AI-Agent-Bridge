@@ -10,7 +10,7 @@
 
 Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164.workers.dev`):
 
-`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d`
+`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`)
 
 | Version ID | Timestamp (UTC) | Deployment ID | Code SHA | Trigger / Notes |
 |---|---|---|---|---|
@@ -23,6 +23,7 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | `0f326bc7-77b0-4164-b64d-fcef4c63101a` | 2026-12-17T19:26:54Z..19:27:55Z | `2be451a8-2dd1-45b4-9904-b5e2d7729e04` | `0000e33` | PR `#199` deploy (`fix/telegram-ar-status-and-chat-guard`), gates OFF, `daemons_connected=1`. |
 | `33eb767d-d4ac-473d-8463-3edb2a72435a` | 2026-12-17T19:31Z | `a8a6c6de-2b43-4224-ad10-79c2bacfb66c` | `0000e33` | Stage 1 gate flip: `MUSE_ENABLED=1` via stdin (executor/self-reported; other agent/consensus gates OFF). **60m soak PASS** (`rowsWritten` `81,385 -> 85,781`, `+4,396`, `68.96/min`, `0` new `scriptThrewException`, `daemons_connected=1` — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]). |
 | `5203060d-57a6-4d19-858b-d4db11596c46` | 2026-12-17T22:28:37.70778Z | — (read back via `/status`) | `f0f796f` (post-`#200` merge `22:25:03Z`) | Observed live on `GET /status` (`ok: true`, `budget: "$0"`). Carries PR `#200` Telegram vision models, thumbnail fallback, `media_unreadable` telemetry, and `*-connector` handoff isolation. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on PR `#203`). |
+| `c22a15a8-6aa9-4792-8528-31f096e24794` (`v515`) | 2026-12-19T04:57:01.331117Z | — (from 2026-12-23 audit snapshot) | `ce4b828` (audited `main`, `PR #206`; exact bundle tag pending) | Live Worker during 2026-12-19 DO `rowsRead` incident and 2026-12-23 `Bridge-All` 38-item audit. See Section 7 below. |
 
 ---
 
@@ -234,3 +235,38 @@ Recorded in `full-ecosystem-audit.json`, `oauth-outlook-hidserv-check.json`, `ou
 | `#203` | MERGED | 2026-12-18T00:28:03Z | `6521d8d` | `feat/media-context` | feat(quota,media,context): DO quota guard, gated media gen, durable context, and personalization |
 | `#204` | MERGED | 2026-12-18T00:33:53Z | `584a0eb` | `fix/wqXKa-residual-hardening` | fix(security): harden strict openclaw fallback, notion allowlist, dsh vault plan, and two-phase flash |
 | `#205` | OPEN | — | — | `feat/telegram-superpower-web-research` | feat(telegram): add isolated web research (`src/telegram-web-research.mjs`), `/deep` & 3-model `$0` superpower synthesis (`src/telegram-superpower.mjs`), and SSRF/prompt-injection isolation |
+
+---
+
+## 7. Dec 19 DO `rowsRead` Incident, Dec 23 `Bridge-All` Audit & `n8n` Finding
+
+### 7.1 Cloudflare Durable Objects `rowsRead` Quota Incident (2026-12-19)
+Source: de-identified Cloudflare GraphQL & Worker log snapshot (`2026-12-23T04:19:19Z`), Worker v515 `c22a15a8-6aa9-4792-8528-31f096e24794` (deployed `2026-12-19T04:57:01.331117Z`).
+
+| Date (UTC) | `rowsRead` | `rowsWritten` | CPU / Memory Errors |
+|---|---|---|---|
+| `2026-12-17` | `2,698,257` | `91,870` | `0 / 0` |
+| `2026-12-18` | `743,085` | `14,743` | `0 / 0` |
+| `2026-12-19` | **`5,072,489`** | `3,871` | `0 / 0` |
+| `2026-12-20` | `1,922,142` | `3,538` | `0 / 0` |
+| `2026-12-21` | `175,727` | `910` | `0 / 0` |
+| `2026-12-22` | `226,546` | `649` | `0 / 0` |
+| `2026-12-23` *(partial)* | `94,161` | `452` | `0 / 0` |
+
+- Worker window (`sinceDeploy`): `23,222` requests, `195` Worker errors.
+- Exception log window: `392` matching entries, all `"Exceeded allowed rows read in Durable Objects free tier."` (`routes`: `/sync`: `162`, `/daemon`: `94`, `other`: `69`, `/status`: `45`, `/jobs/`: `22`). Note that log entries differ from distinct Worker request errors.
+- Tracked under **B01** (quota backpressure/backoff) and **B10** (incremental status counters instead of repeated `GROUP BY` scans).
+
+### 7.2 `Bridge-All` 38-Item Audit Tracking (2026-12-23)
+Audited against `main` `ce4b828a2b378e7e03bad613721f7d71f4d1d040` (`PR #206`) and draft `PR #207` (`5f2271c67b62f1614d95b0b8d1f48238fdb39afe`): **38 findings** (`12` P0, `18` P1, `8` P2).
+
+- **P0 (12):** `B01` (DO `rowsRead` quota), `B02` (attachment delivery status), `B03` (file job contract), `B04` (report attachment truncation), `B05` (winner model attribution), `B06` (live-sync lock overlap), `B07` (self-host default endpoint), `B08` (invalid `olderThan` purge widening), `B09` (shared single-DO capacity), `B35` (head-of-line blocking in outbox drain), `B36` (sync catch-up byte-budget overflow), `B37` (same-text event collapse).
+- **P1 (18):** `B10–B26`, `B38` (status counter reads, health window mixing, stuck queued target, 409 reason separation, idempotent re-ack, maintenance SQL filter pushdown, retention map, citation grounding, negation parsing, superpower channel scoping, Windows installer portability, workspace root enforcement, tail latency metrics, durable Telegram inbox proof, **B24** public repo vs owner config hygiene, privacy/deletion onboarding, watch failure separation, catch-up fallback contract parity).
+- **P2 (8):** `B27–B34` (Arabic filename collisions, Arabic comma URL stripping, help/role matrix, multiline truncation marker, **B31** background test error in `security-worker-hardening.test.mjs`, **B32** `.env.example` completeness, **B33** stale deployed-version note in README, **B34** repository onboarding/demo/metadata).
+- **Slice D (Branch `feat/oss-launch-docs-b31-b34`):** Addresses **B24** (`wrangler.selfhost.example.jsonc` + `docs/SELF-HOSTING.md`, keeping live `wrangler.jsonc` intact), **B31** (flush `waitUntil` + fail on unexpected background errors), **B32** (clean `.env.example`, secret NAMES only), **B33/B34** (`README.md` refresh, zero-key `examples/demo.mjs`, GitHub metadata), and this documentation sync.
+
+### 7.3 `n8n` Cloud Auto-Hibernation Diagnosis (2026-12-23)
+- Plugin `n8n-skills` (`v1.3.0`) MCP endpoint `<workspace>.app.n8n.cloud/mcp-server/http` failed OAuth/connect due to **n8n Cloud workspace auto-hibernation**, not a missing local runtime (`node`, `npx`, `uv`, `python` installed and not required) or invalid URL.
+- Pre-wake-up probes returned HTTP `200` HTML (`<title>Reactivating workspace</title>`) on `/mcp-server/http` and `/.well-known/oauth-*`, HTTP `503` on `/healthz`, and HTTP `404` on `POST /mcp-oauth/token`.
+- Post-wake-up probes confirmed `/healthz` (`200 {"status":"ok"}`), `/.well-known/oauth-authorization-server` (`200` JSON), `/mcp-server/http` (`401` JSON with `WWW-Authenticate: Bearer`), and `POST /mcp-oauth/token` (`400` JSON live OAuth endpoint).
+- Bundled `mcp_config.json` supports OAuth sign-in only (no API-key env var). Follow-up options: reconnect OAuth while awake, add periodic `/healthz` keep-alive ping, self-host n8n, or keep plugin disabled when idle.

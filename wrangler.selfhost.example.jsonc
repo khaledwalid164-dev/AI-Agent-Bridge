@@ -1,0 +1,38 @@
+// Neutral self-hosted Cloudflare Worker configuration template.
+// Copy this file to wrangler.local.jsonc (gitignored) or edit your own fork,
+// then replace placeholder values before running `npx wrangler deploy`.
+// Do NOT put secrets in this file — bind secrets with `npx wrangler secret put <NAME>`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "my-ai-agent-bridge",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-28",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false, "persist": false }
+  },
+  "workers_dev": true,
+  "ai": { "binding": "AI" },
+  "vars": {
+    "BRIDGE_ENV": "production",
+    "SLACK_CHANNEL_ID": "REPLACE_WITH_SLACK_CHANNEL_ID",
+    "NOTION_DB_DAILY_OPS": "REPLACE_WITH_NOTION_DB_ID",
+    "NOTION_DB_CONTENT_PIPELINE": "REPLACE_WITH_NOTION_DB_ID",
+    "NOTION_DB_AGENT_LEDGER": "REPLACE_WITH_NOTION_DB_ID",
+    "GITHUB_REPO": "REPLACE_WITH_OWNER/REPO"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BRIDGE_STATE", "class_name": "BridgeState" },
+      { "name": "OAUTH_STATE", "class_name": "OAuthState" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BridgeState"] },
+    { "tag": "v2", "new_sqlite_classes": ["OAuthState"] }
+  ],
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }]
+}
