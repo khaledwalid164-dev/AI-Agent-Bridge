@@ -156,7 +156,7 @@ async function resolveOAuthClient(clientId, redirectUri, state, env, opts = {}) 
   if (!cacheable) return resolveOAuthClientUncached(clientId, redirectUri, state, env, opts);
   let cache = cimdCaches.get(env);
   if (!cache) { cache = new Map(); cimdCaches.set(env, cache); }
-  const key = `${clientId}\n${opts.skipRedirectCheck ? '' : (redirectUri ?? '')}`;
+  const key = `${clientId}\n${opts.skipRedirectCheck ? '1' : '0'}\n${String(redirectUri ?? '')}`;
   const now = Date.now();
   const hit = cache.get(key);
   if (hit && hit.expiresAt > now) return hit.promise;
@@ -439,32 +439,33 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
 
 export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null, legacyState = null) {
   const auth = request.headers.get('authorization') || '';
-  if (!auth.toLowerCase().startsWith('bearer ')) {
-    return { authorized: false };
-  }
+  if (!auth.toLowerCase().startsWith('bearer ')) return { authorized: false };
   const token = auth.slice(7).trim();
   if (!token) return { authorized: false };
-  // F1 + scoped tokens: static MCP credentials are the daemon and
-  // internal-mcp purpose tokens (legacy shared secret only until
-  // either purpose token is issued, and never under
-  // SCOPED_TOKENS_STRICT=1). They keep MCP read/write (dispatch,
-  // email lease, chat) but bridge:control is reserved for the master
-  // token or an OAuth-allowlisted scope. Static is checked first so
-  // even if values collided the reduced scope wins — and a purpose
-  // token colliding with another surface fails closed entirely.
-  const anyMcpPurposeIssued = ['BRIDGE_DAEMON_TOKEN', 'BRIDGE_INTERNAL_MCP_TOKEN']
-    .some(name => typeof env[name] === 'string' && env[name].trim());
+  const requestedWs = String(request.headers.get('x-bridge-workspace') ?? '').trim();
+  const checkWs = (boundRaw) => {
+    const bound = String(boundRaw ?? '').trim().replace(/^ws:/, '');
+    if (!bound) return null;
+    if (requestedWs && requestedWs !== bound) {
+      return { authorized: false, status: 403, error: 'workspace_mismatch', bound_workspace: bound, requested_workspace: requestedWs };
+    }
+    return bound;
+  };
+  const multiWs = env?.BRIDGE_MULTI_WORKSPACE === '1' ? (env?.BRIDGE_WORKSPACE_ID ?? env?.BRIDGE_DO_NAME) : null;
+  const anyMcpPurposeIssued = ['BRIDGE_DAEMON_TOKEN', 'BRIDGE_INTERNAL_MCP_TOKEN'].some(n => typeof env[n] === 'string' && env[n].trim());
   for (const purpose of ['daemon', 'internal-mcp']) {
     const verdict = verifyPurposeToken(env, purpose, token);
-    // Once either MCP purpose token exists, the legacy shared secret
-    // no longer enters MCP through the other purpose's fallback.
     if (verdict.authorized && !(anyMcpPurposeIssued && verdict.source === 'legacy-shared')) {
-      return { authorized: true, method: 'static', scope: verdict.scope, actor: verdict.actor, purpose, source: verdict.source };
+      const ws = checkWs(verdict.workspace ?? (purpose === 'daemon' ? env?.BRIDGE_DAEMON_WORKSPACE : env?.BRIDGE_INTERNAL_MCP_WORKSPACE) ?? env?.BRIDGE_TOKEN_WORKSPACE ?? multiWs);
+      if (ws && typeof ws === 'object') return ws;
+      return { authorized: true, method: 'static', scope: verdict.scope, actor: verdict.actor, purpose, source: verdict.source, ...(ws ? { workspace: ws } : {}) };
     }
   }
   const masterVerdict = verifyPurposeToken(env, 'operator', token);
   if (masterVerdict.authorized) {
-    return { authorized: true, method: 'master', scope: masterVerdict.scope, actor: masterVerdict.actor, purpose: 'operator', source: masterVerdict.source };
+    const ws = checkWs(masterVerdict.workspace ?? env?.BRIDGE_MASTER_WORKSPACE ?? multiWs);
+    if (ws && typeof ws === 'object') return ws;
+    return { authorized: true, method: 'master', scope: masterVerdict.scope, actor: masterVerdict.actor, purpose: 'operator', source: masterVerdict.source, ...(ws ? { workspace: ws } : {}) };
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
@@ -475,7 +476,9 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
     const expectedNorm = normalizeResourceUrl(expectedAudience);
     const verifiedNorm = normalizeResourceUrl(verified?.audience);
     if (verified?.valid && (!expectedNorm || verifiedNorm === expectedNorm)) {
-      return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id };
+      const ws = checkWs(verified.workspace ?? multiWs);
+      if (ws && typeof ws === 'object') return ws;
+      return { authorized: true, method: 'oauth', client_id: verified.client_id, scope: verified.scope, actor: verified.client_id, ...(ws ? { workspace: ws } : {}) };
     }
   }
   return { authorized: false };
@@ -485,41 +488,30 @@ export const EXPOSE_HEADERS = 'WWW-Authenticate, Retry-After, X-Queue-Depth';
 
 export function buildWwwAuthenticateHeader(origin, { error = null, scope = null, resourceMetadataPath = '/.well-known/oauth-protected-resource' } = {}) {
   if (!origin) throw new TypeError('buildWwwAuthenticateHeader requires an explicit origin (no hardcoded production fallback)');
-  const base = origin;
-  const parts = [`resource_metadata="${new URL(resourceMetadataPath, base).href}"`];
+  const parts = [`resource_metadata="${new URL(resourceMetadataPath, origin).href}"`];
   if (error) parts.push(`error="${error}"`);
   if (scope) parts.push(`scope="${scope}"`);
   return `Bearer ${parts.join(', ')}`;
 }
 
 function oauthJson(data, status = 200, extraHeaders = {}) {
-  return Response.json(data, {
-    status,
-    headers: {
-      'access-control-allow-origin': '*',
-      'access-control-expose-headers': EXPOSE_HEADERS,
-      ...extraHeaders,
-    },
-  });
+  return Response.json(data, { status, headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS, ...extraHeaders } });
 }
 
 async function parseOAuthBody(request) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
-  const raw = await readBoundedTextBody(request, 32768); // round5/6 streaming cap (was full-buffer then check)
-  let parsed;
-  if (contentType.includes('application/x-www-form-urlencoded') || (raw.trim() && !raw.trim().startsWith('{') && !raw.trim().startsWith('['))) {
-    parsed = Object.fromEntries(new URLSearchParams(raw).entries());
-  } else {
-    parsed = JSON.parse(raw || '{}');
-  }
+  const raw = await readBoundedTextBody(request, 32768);
+  const trimmed = raw.trim();
+  const parsed = contentType.includes('application/x-www-form-urlencoded') || (!contentType.includes('application/json') && trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('['))
+    ? Object.fromEntries(new URLSearchParams(raw).entries())
+    : JSON.parse(raw || '{}');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Request body must be a JSON object');
   const auth = request.headers.get('authorization') || '';
   if (auth.toLowerCase().startsWith('basic ')) {
     try {
-      const decodedBytes = Uint8Array.from(atob(auth.slice(6).trim()), c => c.charCodeAt(0));
-      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes);
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(auth.slice(6).trim()), c => c.charCodeAt(0)));
       const colonIdx = decoded.indexOf(':');
       if (colonIdx > 0) {
-        // N138: Basic secret cannot be verified — reject rather than ignore.
         if (decoded.slice(colonIdx + 1)) throw Object.assign(new Error('client_secret_basic unsupported'), { code: 'client_secret_basic_unsupported' });
         if (!parsed.client_id) parsed.client_id = decodeURIComponent(decoded.slice(0, colonIdx));
       }
@@ -889,6 +881,9 @@ export async function handleOAuthRequest(request, env, getState) {
     try { body = await parseOAuthBody(request); } catch {
       return oauthJson({ error: 'invalid_request' }, 400);
     }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return oauthJson({ error: 'invalid_request', error_description: 'Request body must be a JSON object' }, 400);
+    }
     const token = typeof body?.token === 'string' ? body.token.trim() : '';
     if (!token) {
       return oauthJson({ error: 'invalid_request', error_description: 'token is required' }, 400);
@@ -918,6 +913,9 @@ export async function handleOAuthRequest(request, env, getState) {
     let body;
     try { body = await parseOAuthBody(request); } catch {
       return oauthJson({ error: 'invalid_request' }, 400);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return oauthJson({ error: 'invalid_request', error_description: 'Request body must be a JSON object' }, 400);
     }
     const assertionCheck = await verifyClientAssertionIfPresent(body, issuer, doState, env);
     if (!assertionCheck.ok) {

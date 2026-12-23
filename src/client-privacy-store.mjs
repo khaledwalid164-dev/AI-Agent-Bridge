@@ -175,28 +175,99 @@ export function setClientMemoryOptIn(target, userId, chatId, enabled, {
   return { ...(rows?.[0] ?? { user_id: uid, chat_id: cid, memory_opt_in: optVal, retention_days: safeDays }), ok: true, persisted: true };
 }
 
+const EXPORT_ROW_LIMIT = 1000;
+const EXPORT_REMINDERS_LIMIT = 1000;
+
+function readExportTable(sql, table, query, params, failedTables) {
+  try {
+    const res = sql.exec(query, ...params);
+    if (res && typeof res.toArray === 'function') return res.toArray();
+    if (Array.isArray(res)) return res;
+    return [];
+  } catch (err) {
+    if (isMissingTableError(err)) return [];
+    failedTables.push({ table, error: String(err?.message ?? err).slice(0, 200) });
+    return null;
+  }
+}
+
 export function exportClientPrivacyData(target, userId, chatId) {
   const uid = normalizeId(userId);
   const cid = normalizeId(chatId);
   const sql = resolveSql(target);
   if (!sql || !uid || !cid) return {};
-  ensurePrivacySchema(sql);
+  try {
+    ensurePrivacySchema(sql);
+  } catch (err) {
+    return { ok: false, error: 'export_read_failed', failed_tables: ['client_profiles'], message: String(err?.message ?? err).slice(0, 200), user_id: uid, chat_id: cid };
+  }
 
-  const profileRows = queryRows(sql, 'SELECT * FROM client_profiles WHERE user_id=? AND chat_id=? LIMIT 1', uid, cid);
-  const userRows = queryRows(sql, 'SELECT * FROM telegram_users WHERE user_id=? AND chat_id=? LIMIT 1', uid, cid);
-  const memoryRows = queryRows(sql, 'SELECT * FROM client_memory_notes WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 100', uid, cid);
-  const turnRows = queryRows(sql, 'SELECT * FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 100', uid, cid);
-  const contextRows = queryRows(sql, 'SELECT * FROM telegram_chat_context WHERE user_id=? AND chat_id=? LIMIT 1', uid, cid);
-  const reminderRows = queryRows(sql, 'SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at FROM telegram_reminders WHERE user_id=? AND chat_id=? ORDER BY due_at ASC LIMIT 100', uid, cid);
+  const failedTables = [];
+  const profileRows = readExportTable(sql, 'client_profiles', 'SELECT * FROM client_profiles WHERE user_id=? AND chat_id=? LIMIT 1', [uid, cid], failedTables);
+  const userRows = readExportTable(sql, 'telegram_users', 'SELECT * FROM telegram_users WHERE user_id=? AND chat_id=? LIMIT 1', [uid, cid], failedTables);
+  const memoryRows = readExportTable(sql, 'client_memory_notes', 'SELECT * FROM client_memory_notes WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 100', [uid, cid], failedTables);
+  const turnRows = readExportTable(sql, 'conversation_turns', 'SELECT * FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 100', [uid, cid], failedTables);
+  const contextRows = readExportTable(sql, 'telegram_chat_context', 'SELECT * FROM telegram_chat_context WHERE user_id=? AND chat_id=? LIMIT 1', [uid, cid], failedTables);
+  const rawReminders = readExportTable(
+    sql,
+    'telegram_reminders',
+    "SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at FROM telegram_reminders WHERE user_id=? AND chat_id=? ORDER BY CASE WHEN status IN ('pending','sending') THEN 0 ELSE 1 END ASC, due_at ASC LIMIT ?",
+    [uid, cid, EXPORT_REMINDERS_LIMIT + 1],
+    failedTables,
+  );
+  const userEventsRows = readExportTable(sql, 'telegram_user_events', 'SELECT id, user_id, chat_id, media_type, topics_json, created_at FROM telegram_user_events WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
+  const userInterestsRows = readExportTable(sql, 'telegram_user_interests', 'SELECT user_id, chat_id, topic, category, score, hit_count, last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY last_seen_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
+  const clientPlansRows = readExportTable(sql, 'client_plans', 'SELECT id, user_id, chat_id, title, task_prompt, cadence_minutes, next_run_at, status, last_run_at, last_summary, created_at, updated_at FROM client_plans WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
+  const sentDigestsRows = readExportTable(sql, 'sent_digests', 'SELECT id, user_id, chat_id, topic, summary, sent_at FROM sent_digests WHERE user_id=? AND chat_id=? ORDER BY sent_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
 
   const profile = profileRows?.[0] ?? null;
   const telegramUser = userRows?.[0] ?? null;
   const memoryNotes = memoryRows ?? [];
   const conversationTurns = turnRows ?? [];
   const chatContext = contextRows?.[0] ?? null;
-  const reminders = reminderRows ?? [];
+  const remindersList = rawReminders ?? [];
+  const remindersHasMore = remindersList.length > EXPORT_REMINDERS_LIMIT;
+  const reminders = remindersHasMore ? remindersList.slice(0, EXPORT_REMINDERS_LIMIT) : remindersList;
+  const userEvents = userEventsRows ?? [];
+  const userInterests = userInterestsRows ?? [];
+  const clientPlans = clientPlansRows ?? [];
+  const sentDigests = sentDigestsRows ?? [];
 
-  if (!profile && !telegramUser && memoryNotes.length === 0 && conversationTurns.length === 0 && !chatContext && reminders.length === 0) {
+  let remindersTotal = reminders.length;
+  if (remindersHasMore) {
+    const cntRows = readExportTable(sql, 'telegram_reminders', 'SELECT COUNT(*) AS n FROM telegram_reminders WHERE user_id=? AND chat_id=?', [uid, cid], failedTables);
+    if (cntRows?.[0]?.n != null) remindersTotal = Number(cntRows[0].n) || reminders.length;
+  }
+
+  const hasAny = Boolean(
+    profile || telegramUser || memoryNotes.length || conversationTurns.length || chatContext
+    || reminders.length || userEvents.length || userInterests.length || clientPlans.length || sentDigests.length,
+  );
+
+  if (failedTables.length > 0) {
+    const errOut = {
+      ok: false,
+      error: 'export_read_failed',
+      partial: hasAny,
+      failed_tables: [...new Set(failedTables.map(f => f.table))],
+      details: failedTables,
+      user_id: uid,
+      chat_id: cid,
+    };
+    if (profile) errOut.profile = profile;
+    if (telegramUser) errOut.telegram_user = telegramUser;
+    if (memoryNotes.length) errOut.memory_notes = memoryNotes;
+    if (conversationTurns.length) errOut.conversation_turns = conversationTurns;
+    if (chatContext) errOut.chat_context = chatContext;
+    if (reminders.length) errOut.reminders = reminders;
+    if (userEvents.length) errOut.telegram_user_events = userEvents;
+    if (userInterests.length) errOut.telegram_user_interests = userInterests;
+    if (clientPlans.length) errOut.client_plans = clientPlans;
+    if (sentDigests.length) errOut.sent_digests = sentDigests;
+    return errOut;
+  }
+
+  if (!hasAny) {
     return {};
   }
 
@@ -218,7 +289,45 @@ export function exportClientPrivacyData(target, userId, chatId) {
   if (conversationTurns.length) out.conversation_turns = conversationTurns;
   if (chatContext) out.chat_context = chatContext;
   if (reminders.length) out.reminders = reminders;
+  if (remindersHasMore) {
+    out.has_more = true;
+    out.truncated = true;
+    out.reminders_has_more = true;
+    out.reminders_total = remindersTotal;
+  }
+  if (userEvents.length) out.telegram_user_events = userEvents;
+  if (userInterests.length) out.telegram_user_interests = userInterests;
+  if (clientPlans.length) out.client_plans = clientPlans;
+  if (sentDigests.length) out.sent_digests = sentDigests;
   return out;
+}
+
+export function pruneExpiredReminders(target, {
+  now = Date.now(),
+  retentionDays = DEFAULT_PRIVACY_RETENTION_DAYS,
+  retentionMs = null,
+  limit = 500,
+} = {}) {
+  const sql = resolveSql(target);
+  if (!sql) return 0;
+  const cols = queryRows(sql, 'PRAGMA table_info(telegram_reminders)');
+  if (!cols || cols.length === 0) return 0;
+  const colNames = new Set(cols.map(c => c?.name).filter(Boolean));
+  const safeMs = Number.isFinite(Number(retentionMs)) && Number(retentionMs) >= 0
+    ? Number(retentionMs)
+    : Math.max(1, Number(retentionDays) || DEFAULT_PRIVACY_RETENTION_DAYS) * 86_400_000;
+  const cutoff = Math.trunc(now - safeMs);
+  const safeLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || 500)));
+  const tsExpr = colNames.has('updated_at')
+    ? 'COALESCE(fired_at, updated_at, due_at, created_at)'
+    : 'COALESCE(fired_at, due_at, created_at)';
+  const res = execSafe(
+    sql,
+    `DELETE FROM telegram_reminders WHERE rowid IN (SELECT rowid FROM telegram_reminders WHERE status IN ('fired','cancelled','failed') AND ${tsExpr} < ? LIMIT ?)`,
+    cutoff,
+    safeLimit,
+  );
+  return Number(res?.rowsWritten ?? res?.changes ?? 0) || 0;
 }
 
 const PRIVACY_DELETE_TABLES = [

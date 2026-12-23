@@ -472,7 +472,7 @@ export function evaluateConsensus(aVote, bVote) {
 // participants, so 2/3 and 3/4 decide, 2/4 never does. Dissenting ok
 // votes, failed, and still-pending participants are all reported.
 export function evaluateMultiConsensus(votes = {}, participants = DUAL_CONSENSUS_AGENTS) {
-  const expected = [...participants];
+  const expected = [...new Set((Array.isArray(participants) ? participants : []).filter(Boolean))];
   const okAgents = expected.filter(a => votes[a]?.ok);
   const failed = expected.filter(a => votes[a] && !votes[a].ok);
   const pending = expected.filter(a => !votes[a]);

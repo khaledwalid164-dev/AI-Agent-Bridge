@@ -10,34 +10,27 @@ import { recommendModelForUser, renderClientAnalyticsReport } from './client-int
 import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
 import { PUBLIC_REACH_MCP_TOOL, publicReachStatus, runPublicReachTool } from './public-reach.mjs';
 import { attachPreparedArtifacts, prepareCloudArtifacts } from './cloud-artifact-attachment.mjs';
-import { resolveWorkspaceDoName } from './sync-catchup.mjs';
+import { checkWorkspaceBinding, resolveWorkspaceDoName } from './sync-catchup.mjs';
 
 const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
 
-async function callBridgeState(env, path, init = {}, request = null) {
+async function callBridgeState(env, path, init = {}, request = null, boundWorkspace = null) {
   const namespace = env?.BRIDGE_STATE;
   if (!namespace || typeof namespace.getByName !== 'function') throw new Error('BridgeState is unavailable');
-  const state = namespace.getByName(resolveWorkspaceDoName(env, request));
+  const state = namespace.getByName(resolveWorkspaceDoName(env, request, boundWorkspace));
   if (!state || typeof state.fetch !== 'function') throw new Error('BridgeState analytics endpoint is unavailable');
   const headers = new Headers(init.headers ?? {});
-  // N110 + scoped tokens: internal DO calls carry only the
-  // internal-do purpose token (legacy shared until issued), never master.
   const internalToken = resolvePurposeToken(env, 'internal-do').token;
   if (internalToken) headers.set('authorization', `Bearer ${internalToken}`);
-  const response = await state.fetch(new Request(`https://bridge-state${path}`, {
-    ...init,
-    method: init.method ?? 'GET',
-    headers,
-  }));
+  const response = await state.fetch(new Request(`https://bridge-state${path}`, { ...init, method: init.method ?? 'GET', headers }));
   if (!response.ok) throw new Error(`BridgeState request failed (${response.status})`);
-  const value = await readBoundedJsonBody(response, 1_048_576); // round8b: internal DO body capped too
-  return sanitizeTelegramData(value);
+  return sanitizeTelegramData(await readBoundedJsonBody(response, 1_048_576), '', envSecrets(env));
 }
 
-function sanitizeTelegramData(value, key = '') {
-  if (Array.isArray(value)) return value.map(item => sanitizeTelegramData(item));
+function sanitizeTelegramData(value, key = '', secrets = []) {
+  if (Array.isArray(value)) return value.map(item => sanitizeTelegramData(item, key, secrets));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([childKey, child]) => [childKey, sanitizeTelegramData(child, childKey)]));
+    return Object.fromEntries(Object.entries(value).map(([childKey, child]) => [childKey, sanitizeTelegramData(child, childKey, secrets)]));
   }
   if (typeof value !== 'string') return value;
   if (/(?:token|secret|authorization|credential)/i.test(key)) return '[REDACTED]';
@@ -45,11 +38,8 @@ function sanitizeTelegramData(value, key = '') {
     const digits = value.replace(/\D/g, '');
     return digits.length >= 2 ? `+${'*'.repeat(Math.max(4, digits.length - 2))}${digits.slice(-2)}` : '[REDACTED]';
   }
-  return redactSensitiveText(value, [], 4000) // N148 no 500-char mangling
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => {
-      const [local, domain] = email.split('@');
-      return `${local.slice(0, 1)}***@${domain}`;
-    });
+  return redactSensitiveText(value, secrets, 4000)
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => `${email.split('@')[0].slice(0, 1)}***@${email.split('@')[1]}`);
 }
 
 function mcpJson(body, init = {}) {
@@ -516,24 +506,18 @@ export async function handleMcpRequest({
       },
     });
   }
+  const SIDE_EFFECT_TOOLS = new Set(['bridge_dispatch', 'bridge_email_route', 'bridge_email_release', 'bridge_record_feedback', 'bridge_chat_post', 'bridge_control']);
   const doState = state();
   const authState = typeof oauthState === 'function' ? oauthState() : doState;
   const auth = await verifyBearerOrOAuthToken(request, env, authState, `${env.OAUTH_ISSUER || url.origin}/mcp`, doState);
+  if (auth.error === 'workspace_mismatch') return mcpJson({ error: 'workspace_mismatch' }, { status: 403 });
   if (!auth.authorized) {
-    return new Response('Unauthorized', {
-      status: 401,
-      headers: {
-        ...MCP_CORS_HEADERS,
-        'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin),
-      },
-    });
+    return new Response('Unauthorized', { status: 401, headers: { ...MCP_CORS_HEADERS, 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin) } });
   }
-  if (request.method !== 'POST') {
-    return new Response('Method Not Allowed', {
-      status: 405,
-      headers: { ...MCP_CORS_HEADERS, allow: 'POST, OPTIONS' },
-    });
-  }
+  const wsCheck = checkWorkspaceBinding(env, request, auth.workspace ?? null);
+  if (!wsCheck.ok) return mcpJson({ error: wsCheck.error }, { status: 403 });
+  const boundWs = auth.workspace ?? null;
+  if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { ...MCP_CORS_HEADERS, allow: 'POST, OPTIONS' } });
   const accept = request.headers.get('accept') || '';
   if (accept && !accept.includes('application/json') && !accept.includes('text/event-stream') && !accept.includes('*/*')) {
     return new Response('Unsupported Accept header', { status: 406, headers: MCP_CORS_HEADERS });
@@ -543,8 +527,9 @@ export async function handleMcpRequest({
     return mcpJson({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status === 413 ? 413 : 400 });
   }
   const body = parsed.data;
-  if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
-    return mcpJson({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
+  const validId = body?.id === undefined || body?.id === null || typeof body?.id === 'string' || (typeof body?.id === 'number' && Number.isFinite(body.id));
+  if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string' || !validId) {
+    return mcpJson({ jsonrpc: '2.0', id: validId ? (body?.id ?? null) : null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
   }
   if (body.method === 'notifications/initialized') return new Response(null, { status: 202, headers: MCP_CORS_HEADERS });
 
@@ -734,6 +719,9 @@ export async function handleMcpRequest({
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       return mcpJson({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'Tool arguments must be a JSON object' } }, { status: 200 });
     }
+    if (body.id === undefined && SIDE_EFFECT_TOOLS.has(name) && !(name === 'bridge_control' && args.mode === undefined)) {
+      return mcpJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Side-effecting tool calls require a JSON-RPC id' } }, { status: 400 });
+    }
     const requiredScope = Object.hasOwn(TOOL_REQUIRED_SCOPE, name) ? TOOL_REQUIRED_SCOPE[name] : null;
     if (requiredScope && !hasRequiredScope(auth.scope, requiredScope)) {
       await doState.recordSecurityEvent?.('scope_denied', 'mcp', { required_scope: requiredScope, operation: name });
@@ -764,10 +752,9 @@ export async function handleMcpRequest({
         value.public_reach = publicReachStatus(env); // names/counts only, gate exact-'1' default-off
       }
       else if (name === 'bridge_capabilities') {
-        value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: args.media ?? [], links: args.links ?? [], tools: args.tools ?? [] }, env, namedAgent: args.named_agent ?? null }),
-          // Expand-2203: ecosystem reachability was pure dead code with
-          // no runtime surface; expose the honest summary (fully_live
-          // stays false, no pair claimed proven) + mesh routing status.
+        if (args.text !== undefined && typeof args.text !== 'string') throw new Error('text must be a string');
+        if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
+        value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: Array.isArray(args.media) ? args.media : [], links: Array.isArray(args.links) ? args.links : [], tools: Array.isArray(args.tools) ? args.tools : [] }, env, namedAgent: args.named_agent ?? null }),
           ecosystem: allToAllSummary(env), agent_mesh_routing: agentMeshRoutingStatus(env) };
       }
       else if (name === 'bridge_public_reach') value = await runPublicReachTool(args, env);
@@ -775,8 +762,9 @@ export async function handleMcpRequest({
       else if (name === 'bridge_email_release') {
         if (typeof args.lease_id !== 'string' || !args.lease_id.trim()) throw new Error('lease_id is required');
         if (args.ok !== undefined && typeof args.ok !== 'boolean') throw new Error('ok must be boolean');
-        const releaseOk = args.ok === undefined ? true : args.ok;
-        value = await doState.releaseEmail(args.lease_id, { ok: releaseOk, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
+        if (args.message_id !== undefined && typeof args.message_id !== 'string') throw new Error('message_id must be a string');
+        if (args.rate_limited !== undefined && typeof args.rate_limited !== 'boolean') throw new Error('rate_limited must be boolean');
+        value = await doState.releaseEmail(args.lease_id, { ok: args.ok ?? true, messageId: args.message_id ?? null, rateLimited: Boolean(args.rate_limited) });
         if (!value.released) value = { error: 'Lease not found or already released' };
       } else if (name === 'bridge_job_status' || name === 'bridge_job_result') {
         const lookupKey = args.idempotency_key ?? args.job_id ?? args.id;
@@ -784,29 +772,23 @@ export async function handleMcpRequest({
         const found = await doState.jobStatus(lookupKey);
         value = addMuseHandoffMetadata(found ? sanitizePublicJob(found, envSecrets(env)) : { error: 'Job not found' });
       } else if (name === 'bridge_jobs_list') {
+        const VALID_JOB_ST = ['queued', 'running', 'retry_wait', 'blocked', 'succeeded', 'dead_letter'];
+        if (args.status !== undefined && !VALID_JOB_ST.includes(args.status)) throw new Error('invalid status');
+        if (args.provider !== undefined && typeof args.provider !== 'string') throw new Error('provider must be a string');
+        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) throw new Error('limit must be 1..100');
+        if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) throw new Error('offset must be >= 0');
         const secrets = envSecrets(env);
-        const listed = await doState.listJobs({
-          status: args.status ?? null,
-          provider: args.provider ?? null,
-          limit: args.limit ?? 50,
-          offset: args.offset ?? 0,
-        });
-        if (Array.isArray(listed)) {
-          value = { jobs: listed.map(j => sanitizePublicJob(j, secrets)), total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
-        } else {
-          value = { ...listed, jobs: (listed?.jobs ?? []).map(j => sanitizePublicJob(j, secrets)) };
-        }
+        const listed = await doState.listJobs({ status: args.status ?? null, provider: args.provider ?? null, limit: args.limit ?? 50, offset: args.offset ?? 0 });
+        value = Array.isArray(listed)
+          ? { jobs: listed.map(j => sanitizePublicJob(j, secrets)), total: listed.length, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false }
+          : { ...listed, jobs: (listed?.jobs ?? []).map(j => sanitizePublicJob(j, secrets)) };
       } else if (name === 'bridge_audit_list') {
-        if (typeof doState.listAudits !== 'function') {
-          value = { audits: [], total: 0, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false };
-        } else {
-          const rawAudits = await doState.listAudits({
-            eventType: args.event_type ?? null,
-            limit: args.limit ?? 50,
-            offset: args.offset ?? 0,
-          });
-          value = redactPublicValue(rawAudits, envSecrets(env));
-        }
+        if (args.event_type !== undefined && typeof args.event_type !== 'string') throw new Error('event_type must be a string');
+        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) throw new Error('limit must be 1..100');
+        if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) throw new Error('offset must be >= 0');
+        value = typeof doState.listAudits !== 'function'
+          ? { audits: [], total: 0, limit: args.limit ?? 50, offset: args.offset ?? 0, has_more: false }
+          : redactPublicValue(await doState.listAudits({ eventType: args.event_type ?? null, limit: args.limit ?? 50, offset: args.offset ?? 0 }), envSecrets(env));
       } else if (name === 'bridge_telegram_user_analytics') {
         if (args.activity_status !== undefined && typeof args.activity_status !== 'string') throw new Error('activity_status must be a string');
         if (args.topic !== undefined && typeof args.topic !== 'string') throw new Error('topic must be a string');
@@ -815,26 +797,25 @@ export async function handleMcpRequest({
         if (args.activity_status) query.set('activity_status', args.activity_status);
         if (args.limit !== undefined) query.set('limit', String(args.limit));
         if (args.topic) query.set('topic', args.topic);
-        value = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`, {}, request);
+        value = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`, {}, request, boundWs);
       } else if (name === 'bridge_telegram_user_profile') {
         if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id is required');
-        value = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`, {}, request);
+        value = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`, {}, request, boundWs);
       } else if (name === 'bridge_client_report') {
         if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
         if (args.activity_status !== undefined && typeof args.activity_status !== 'string') throw new Error('activity_status must be a string');
         if (args.topic !== undefined && typeof args.topic !== 'string') throw new Error('topic must be a string');
         if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50)) throw new Error('limit must be an integer from 1 to 50');
         if (args.include_svg !== undefined && typeof args.include_svg !== 'boolean') throw new Error('include_svg must be a boolean');
-
         let raw;
         if (args.user_id) {
-          raw = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`, {}, request);
+          raw = await callBridgeState(env, `/analytics/users/${encodeURIComponent(args.user_id.trim())}`, {}, request, boundWs);
         } else {
           const query = new URLSearchParams();
           if (args.activity_status) query.set('activity_status', args.activity_status);
           if (args.limit !== undefined) query.set('limit', String(args.limit));
           if (args.topic) query.set('topic', args.topic);
-          raw = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`, {}, request);
+          raw = await callBridgeState(env, `/analytics/users${query.size ? `?${query}` : ''}`, {}, request, boundWs);
         }
         if (raw && !Array.isArray(raw) && raw.error) throw new Error(raw.error);
         const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.users) ? raw.users : (raw && typeof raw === 'object' ? [raw] : []));
@@ -842,18 +823,7 @@ export async function handleMcpRequest({
         const { svg_chart: svgMarkup, ...reportWithoutSvg } = report;
         const baseReport = args.include_svg === false ? reportWithoutSvg : { ...reportWithoutSvg, svg_chart: svgMarkup };
         value = args.user_id && rows[0]
-          ? {
-              ...baseReport,
-              scope: 'single_user',
-              user: {
-                user_id: rows[0].user_id ?? args.user_id.trim(),
-                display_name: rows[0].display_name ?? null,
-                handle_masked: rows[0].handle_masked ?? null,
-                phone_number: rows[0].phone_number ?? null,
-                activity_status: rows[0].activity_status ?? 'dormant',
-              },
-              recommended_model: recommendModelForUser(rows[0], report.category_breakdown_pct),
-            }
+          ? { ...baseReport, scope: 'single_user', user: { user_id: rows[0].user_id ?? args.user_id.trim(), display_name: rows[0].display_name ?? null, handle_masked: rows[0].handle_masked ?? null, phone_number: rows[0].phone_number ?? null, activity_status: rows[0].activity_status ?? 'dormant' }, recommended_model: recommendModelForUser(rows[0], report.category_breakdown_pct) }
           : { ...baseReport, scope: 'cohort' };
       } else if (name === 'bridge_user_preferences') {
         const query = new URLSearchParams();
@@ -861,7 +831,7 @@ export async function handleMcpRequest({
           if (typeof args.user_id !== 'string' || !args.user_id.trim()) throw new Error('user_id must be a non-empty string');
           query.set('user_id', args.user_id.trim());
         }
-        value = await callBridgeState(env, `/analytics/preferences${query.size ? `?${query}` : ''}`, {}, request);
+        value = await callBridgeState(env, `/analytics/preferences${query.size ? `?${query}` : ''}`, {}, request, boundWs);
       } else if (name === 'bridge_user_recommendations') {
         const query = new URLSearchParams();
         if (args.user_id !== undefined) {
@@ -872,67 +842,39 @@ export async function handleMcpRequest({
           if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 50) throw new Error('limit must be an integer from 1 to 50');
           query.set('limit', String(args.limit));
         }
-        value = await callBridgeState(env, `/analytics/recommendations${query.size ? `?${query}` : ''}`, {}, request);
+        value = await callBridgeState(env, `/analytics/recommendations${query.size ? `?${query}` : ''}`, {}, request, boundWs);
       } else if (name === 'bridge_record_feedback') {
+        const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
         if (args.user_id !== undefined && (typeof args.user_id !== 'string' || !args.user_id.trim())) throw new Error('user_id must be a non-empty string');
         if (!args.feedback && !args.mute && !args.preferences) throw new Error('feedback, mute, or preferences is required');
-        value = await callBridgeState(env, '/analytics/preferences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) }, request);
+        if ((args.feedback !== undefined && !isObj(args.feedback)) || (args.mute !== undefined && !isObj(args.mute)) || (args.preferences !== undefined && !isObj(args.preferences))) throw new Error('feedback, mute, and preferences must be objects');
+        value = await callBridgeState(env, '/analytics/preferences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) }, request, boundWs);
       } else if (name === 'bridge_chat_read') {
-        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) {
-          throw new Error('limit must be an integer from 1 to 100');
-        }
-        if (args.since_seq !== undefined && (!Number.isInteger(args.since_seq) || args.since_seq < 0)) {
-          throw new Error('since_seq must be an integer >= 0');
-        }
-        if (args.topic !== undefined && typeof args.topic !== 'string') {
-          throw new Error('topic must be a string');
-        }
+        if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100)) throw new Error('limit must be an integer from 1 to 100');
+        if (args.since_seq !== undefined && (!Number.isInteger(args.since_seq) || args.since_seq < 0)) throw new Error('since_seq must be an integer >= 0');
+        if (args.topic !== undefined && typeof args.topic !== 'string') throw new Error('topic must be a string');
         const query = new URLSearchParams();
         if (args.limit !== undefined) query.set('limit', String(args.limit));
         if (args.since_seq !== undefined) query.set('since_seq', String(args.since_seq));
         if (args.topic !== undefined && args.topic.trim()) query.set('topic', args.topic.trim());
-        value = await callBridgeState(env, '/chat/sync' + (query.size ? '?' + query : ''), {}, request);
+        value = await callBridgeState(env, '/chat/sync' + (query.size ? '?' + query : ''), {}, request, boundWs);
       } else if (name === 'bridge_chat_post') {
-        if (typeof args.message !== 'string' || !args.message.trim()) {
-          throw new Error('message must be a non-empty string');
-        }
+        if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('message must be a non-empty string');
         const VALID_CHAT_STATUSES = ['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved'];
-        if (args.status !== undefined && (typeof args.status !== 'string' || !VALID_CHAT_STATUSES.includes(args.status.trim()))) {
-          throw new Error(`status must be one of: ${VALID_CHAT_STATUSES.join(', ')}`);
-        }
-        if (args.topic !== undefined && typeof args.topic !== 'string') {
-          throw new Error('topic must be a string');
-        }
-        // N127 (OMEGA-14): harness identity must come from the
-        // authenticated credential, not the request body, wherever the
-        // credential carries an identity. OAuth writers are recorded as
-        // oauth:<client_id> and args.harness is ignored, so an OAuth
-        // client cannot post as another harness. Residual: the static
-        // shared-secret credential is one credential shared by every
-        // local harness (actor 'daemon', no per-harness identity exists
-        // in the protocol), so for static writers the claimed name is
-        // still self-asserted; it is therefore restricted to the known
-        // harness allowlist (anything else records 'mcp-client') until
-        // per-harness credentials are issued.
+        if (args.status !== undefined && (typeof args.status !== 'string' || !VALID_CHAT_STATUSES.includes(args.status.trim()))) throw new Error(`status must be one of: ${VALID_CHAT_STATUSES.join(', ')}`);
+        if (args.topic !== undefined && typeof args.topic !== 'string') throw new Error('topic must be a string');
+        // OAuth writers record oauth:<client_id>; shared-secret writers use KNOWN_CHAT_HARNESSES allowlist.
         const claimedHarness = (typeof args.harness === 'string' && args.harness.trim()) ? args.harness.trim().toLowerCase() : '';
         const harness = auth.method === 'oauth' && auth.client_id
           ? `oauth:${String(auth.client_id).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 56)}`
           : (KNOWN_CHAT_HARNESSES.has(claimedHarness) ? claimedHarness : 'mcp-client');
-        value = await callBridgeState(env, '/chat/sync', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            harness,
-            message: args.message.trim(),
-            ...(args.topic ? { topic: String(args.topic).trim() } : {}),
-            ...(args.status ? { status: String(args.status).trim() } : {}),
-          }),
-        }, request);
+        value = await callBridgeState(env, '/chat/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harness, message: args.message.trim(), ...(args.topic ? { topic: String(args.topic).trim() } : {}), ...(args.status ? { status: String(args.status).trim() } : {}) }) }, request, boundWs);
       } else if (name === 'bridge_control') {
-        if (args.mode !== undefined && typeof args.mode !== 'string') throw new Error('mode must be a string');
+        if (args.mode !== undefined && (typeof args.mode !== 'string' || !['RUNNING', 'PAUSED', 'STOPPED'].includes(args.mode))) throw new Error('mode must be RUNNING, PAUSED, or STOPPED');
         value = args.mode !== undefined ? await doState.setControlMode(args.mode) : { mode: await doState.controlMode() };
       } else if (name === 'search') {
-        const q = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        if (typeof args.query !== 'string') throw new Error('query must be a string');
+        const q = args.query.trim().toLowerCase();
         const matches = [];
         for (let page = 0; page < 1 && matches.length < 20; page += 1) { // N148 scan <=50
           const listed = await doState.listJobs({ limit: 50, offset: page * 50 });
@@ -967,6 +909,8 @@ export async function handleMcpRequest({
         }
       } else if (name === 'bridge_dispatch') {
         if (typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim()) throw new Error('idempotency_key is required');
+        if (args.fallback !== undefined && typeof args.fallback !== 'boolean') throw new Error('fallback must be a boolean');
+        if (args.approval_id !== undefined && typeof args.approval_id !== 'string') throw new Error('approval_id must be a string');
         const rawTask = args.task ?? args.prompt;
         validateTaskSize(rawTask);
         const mode = resolveValidMode(args.mode, extractCommandPrefix(rawTask));
