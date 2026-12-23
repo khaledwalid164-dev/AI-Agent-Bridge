@@ -604,8 +604,8 @@ function createConsensusWorkerRig(envExtra = {}) {
   return { db, ctx, env, state };
 }
 
-test('Instinct review 1: full parity between 39 VALID_TARGET_AGENTS + external lanes and TELEGRAM_ROUTING_TABLE', () => {
-  assert.equal(VALID_TARGET_AGENTS.length, 39);
+test('Instinct review 1: full parity between 42 VALID_TARGET_AGENTS + external lanes and TELEGRAM_ROUTING_TABLE', () => {
+  assert.equal(VALID_TARGET_AGENTS.length, 42);
   const externalLanes = ECOSYSTEM_LANES.filter(l => l.dispatch_target === false).map(l => l.entity);
   assert.ok(externalLanes.length >= 6);
 

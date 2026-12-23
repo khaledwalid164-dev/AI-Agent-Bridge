@@ -159,13 +159,13 @@ test('0013: dead tables absent after construction; memory notes still writable',
 
 test('registry: independence groups collapse shared-upstream names', () => {
   const reg = JSON.parse(readFileSync(new URL('../registry/agents.json', import.meta.url), 'utf8'));
-  assert.equal(reg.agents.length, 39);
+  assert.equal(reg.agents.length, 42);
   for (const a of reg.agents) assert.ok(a.independence_group && a.upstream_model_family, a.name);
   const group = n => reg.agents.find(a => a.name === n).independence_group;
   assert.equal(group('gemini'), group('antigravity-cloud'));
   assert.equal(group('gemini'), group('gemini-api'));
   assert.notEqual(group('gemini'), group('zai'));
-  assert.ok(new Set(reg.agents.map(a => a.independence_group)).size < 39, '39 names != 39 minds');
+  assert.ok(new Set(reg.agents.map(a => a.independence_group)).size < 42, '42 names != 42 minds');
 });
 
 test('chemeng cloud workflow installs cantera; skills index parity', () => {
