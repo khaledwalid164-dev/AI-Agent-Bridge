@@ -460,3 +460,51 @@ test('P08: executeTelegramLifeCommand surfaces deliveryError and logs warning on
     console.warn = origWarn;
   }
 });
+
+// ---- L03 bonus: live webhook /weather Paris forwards language_code hint ----
+
+test('L03: live webhook /weather Paris forwards message.from.language_code for 21-language headers', async () => {
+  const rig = createDoHarness(TE);
+  const s = rig.doInstance;
+  s.setControlMode('RUNNING');
+  const env = { ...TE, BRIDGE_STATE: { getByName: () => s } };
+  const sent = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init) => {
+    const url = String(u);
+    if (url.includes('geocoding')) return Response.json({ results: [{ name: 'Paris', latitude: 48.85, longitude: 2.35, country_code: 'FR' }] });
+    if (url.includes('open-meteo')) return Response.json({ current: { temperature_2m: 18, relative_humidity_2m: 60, wind_speed_10m: 12 } });
+    if (url.endsWith('/sendMessage')) {
+      sent.push(JSON.parse(init.body).text);
+      return Response.json({ ok: true, result: { message_id: sent.length } });
+    }
+    return Response.json({ ok: true, result: {} });
+  };
+  try {
+    const makeLangReq = (lang, seq) => new Request('https://fixture.invalid/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'x-telegram-bot-api-secret-token': TE.TELEGRAM_WEBHOOK_SECRET, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        update_id: seq,
+        message: {
+          message_id: seq,
+          date: Math.floor(Date.now() / 1000),
+          from: { id: 47821, first_name: 'Guest', language_code: lang },
+          chat: { type: 'private', id: 47821 },
+          text: '/weather Paris',
+        },
+      }),
+    });
+    const rFr = await handleIngress(makeLangReq('fr', 501), env);
+    assert.equal(rFr.status, 200);
+    assert.match(sent.at(-1), /Météo/i);
+
+    const rJa = await handleIngress(makeLangReq('ja', 502), env);
+    assert.equal(rJa.status, 200);
+    assert.match(sent.at(-1), /天気/);
+  } finally {
+    globalThis.fetch = origFetch;
+    await rig.flushWaitUntil();
+    rig.close();
+  }
+});

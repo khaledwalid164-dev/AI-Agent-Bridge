@@ -1292,7 +1292,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     resetMediaCtx();
     await recAct({ media_type: media.type, text });
     if (isTelegramLifeCommand(cmdPlane)) {
-      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
+      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
       if (!lr?.delivered) await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
       return;
     }

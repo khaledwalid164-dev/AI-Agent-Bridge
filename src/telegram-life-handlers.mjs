@@ -184,14 +184,20 @@ export async function executeTelegramLifeCommand({
   arabic = false,
   text = '',
   langMeta = null,
+  from = null,
+  hintLang = null,
   deps = {},
 } = {}) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const sendReply = deps.sendReply;
   const sendMultipart = deps.sendMultipart;
   const now = typeof deps.now === 'number' ? deps.now : Date.now();
-  const resolvedLang = langMeta ?? detectUserLanguage(text, { fallbackCode: arabic ? 'ar' : 'en' });
-  const langCode = resolvedLang?.code || (arabic ? 'ar' : 'en');
+  const fromObj = from ?? (hintLang ? { language_code: hintLang } : null);
+  const rawHint = String(hintLang ?? from?.language_code ?? '').trim().toLowerCase().split(/[-_]/)[0];
+  const detectedLang = langMeta ?? detectUserLanguage(text, { fallbackCode: arabic ? 'ar' : 'en', from: fromObj });
+  const langCode = (!langMeta && detectedLang?.confidence <= 0.6 && rawHint && /^[a-z]{2}$/.test(rawHint))
+    ? rawHint
+    : (detectedLang?.code || (arabic ? 'ar' : 'en'));
   const isArabic = langCode === 'ar' || arabic;
 
   const reply = async (msgText) => {
