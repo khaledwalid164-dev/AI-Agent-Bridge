@@ -223,7 +223,7 @@ test('status() rowsRead cache: 0 jobs/audit_events re-scans across job inserts, 
     assert.equal(cold.audit_window.retained, 0);
     assert.equal(rig.counters.jobStatusScans, 0);
     assert.equal(rig.counters.jobStatusCounterReads, 1);
-    assert.equal(rig.counters.auditCountScans, 1);
+    assert.equal(rig.counters.auditCountScans, 0); // B01: O(1) durable audit_row_count metric avoids cold-start COUNT(*) scan
     rig.reset();
 
     // Pure warm status() poll issues 0 SQL queries and increments rows_read_cache_hits

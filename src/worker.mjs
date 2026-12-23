@@ -22,8 +22,9 @@ import { withConsensusSweep } from './consensus-sweep.mjs';
 import { runCloudExecutionForJob } from './mcp.mjs';
 import { canonicalJsonStringify, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 import { loadDurableChatContext, pruneExpiredDurableChatContext, recordDurableChatTurn } from './telegram-context-durable.mjs';
-import { applyJobStatusTransition, createDoQuotaGuard, ensureJobStatusCountsTable, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics, reconcileJobStatusCounts, resolveStatusCaches } from './do-quota-guard.mjs';
-import { DEFAULT_PREFLIGHT_WAIT_MS, computeWindowedHealth, evaluateDispatchPreflight, executePurgeJobs, resumeBlockedJob, selectEligibleOutboxBatch, sweepExpiredPreflightJobs } from './worker-quota-maintenance.mjs';
+import { applyJobStatusTransition, buildQuotaExhaustedResponse, createDoQuotaGuard, ensureDurableCounterMetrics, ensureJobStatusCountsTable, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics, readDurableMetricCount, reconcileJobStatusCounts, resolveStatusCaches } from './do-quota-guard.mjs';
+import { DEFAULT_PREFLIGHT_WAIT_MS, computeWindowedHealth, deleteClientPrivacyData, evaluateDispatchPreflight, executePurgeJobs, executeUpsertClientProfile, exportClientPrivacyData, getClientMemoryOptIn, normalizeClientProfileRow, resumeBlockedJob, selectEligibleOutboxBatch, setClientMemoryOptIn, sweepExpiredPreflightJobs } from './worker-quota-maintenance.mjs';
+import { computeServerOutputFingerprint, ensureWave4bSchema, executeDrainPendingDeliveries } from './outbox-artifact-store.mjs';
 import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
@@ -137,7 +138,7 @@ export class OAuthState extends DurableObject {
   recordHopTelemetry(jobId, event, { agent = 'oauth', status = 'ok', latencyMs = null, source = 'oauth', extra = null } = {}, now = Date.now()) {
     const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }, this.sensitiveValues ?? []); // N146
     if (this._oauthAuditRowCount == null) {
-      this._oauthAuditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_audit_events').toArray()[0]?.c ?? 0;
+      this._oauthAuditRowCount = readDurableMetricCount(this.ctx.storage.sql, 'oauth_audit_row_count', 'oauth_audit_events');
     }
     if (this._oauthAuditChainHead == null) {
       this._oauthAuditChainHead = this.ctx.storage.sql.exec('SELECT entry_hash FROM oauth_audit_events WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1').toArray()[0]?.entry_hash ?? AUDIT_CHAIN_GENESIS;
@@ -642,6 +643,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         CREATE INDEX IF NOT EXISTS idx_delivery_outbox_status_sent ON delivery_outbox(status, sent_at, updated_at);
         INSERT INTO bridge_meta(key, value) VALUES ('slice_a_schema_stamp', 'slice-a-v1') ON CONFLICT(key) DO UPDATE SET value=excluded.value;`);
     }
+    const w4bStamp = this.ctx.storage.sql.exec("SELECT value FROM bridge_meta WHERE key='w4b_schema_stamp'").toArray()[0]?.value;
+    if (w4bStamp !== 'w4b-v1') {
+      ensureWave4bSchema(this.ctx.storage.sql);
+      ensureDurableCounterMetrics(this.ctx.storage.sql);
+      this.ctx.storage.sql.exec("INSERT INTO bridge_meta(key, value) VALUES ('w4b_schema_stamp', 'w4b-v1') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    }
     this._hasJobStatusCountsTable = true;
     // DOT-3 named scopes: attribute SQL by entry point without
     // touching method bodies. Innermost scope wins for nesting
@@ -664,6 +671,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const userId = String(activity.user_id ?? '').slice(0, 128);
     const chatId = String(activity.chat_id ?? '').slice(0, 128);
     if (!userId || !chatId) throw new Error('telegram user_id and chat_id are required');
+    if (activity.guestGuard === true && !getClientMemoryOptIn(this.ctx.storage.sql, userId, chatId).memory_opt_in) return { skipped: true, reason: 'guest_mode_no_opt_in', memory_opt_in: false };
     const now = Number.isFinite(activity.timestamp) ? Math.trunc(activity.timestamp) : Date.now();
     const day = new Date(now).toISOString().slice(0, 10);
     const mediaType = ['text', 'photo', 'voice', 'audio', 'video', 'video_note', 'document', 'sticker'].includes(activity.media_type) ? activity.media_type : 'text';
@@ -1010,6 +1018,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const readJsonBody = async () => { try { return JSON.parse(await readBoundedTextBody(request, 32768) || '{}'); } catch { return {}; } }; // round5/6 defense-in-depth cap
       if (url.pathname === '/chat/sync') {
+        if (this._quotaGuard?.currentQuotaState?.(Date.now()) === 'exhausted') return buildQuotaExhaustedResponse(this._quotaGuard);
         if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode') }));
         if (request.method === 'POST') return Response.json(this.postLiveChat(await readJsonBody()));
       }
@@ -1276,7 +1285,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
     const total = correlationId
       ? this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM mesh_envelopes WHERE correlation_id=?', String(correlationId).slice(0, 128)).toArray()[0]?.c ?? 0
-      : this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM mesh_envelopes').toArray()[0]?.c ?? 0;
+      : readDurableMetricCount(this.ctx.storage.sql, 'mesh_envelope_count', 'mesh_envelopes');
     const envelopes = this.meshEnvelopesFor(correlationId || null, { limit: safeLimit, offset: safeOffset });
     const hasMore = safeOffset + envelopes.length < total;
     return { ...(await meshDigest(envelopes)), correlation_id: correlationId || null,
@@ -1381,82 +1390,15 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   getProviderHealthMap() { return Object.fromEntries(this.ctx.storage.sql.exec('SELECT * FROM provider_health ORDER BY provider').toArray().map(row => [row.provider, row])); }
 
-  getClientProfile(userId, chatId) { return this.ctx.storage.sql.exec('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', String(userId || '').slice(0,128), String(chatId || '').slice(0,128)).toArray()[0] ?? null; }
+  getClientProfile(userId, chatId) { return normalizeClientProfileRow(this.ctx.storage.sql.exec('SELECT * FROM client_profiles WHERE user_id=? AND chat_id=?', String(userId || '').slice(0,128), String(chatId || '').slice(0,128)).toArray()[0] ?? null); }
+  getMemoryOptIn(userId, chatId) { return getClientMemoryOptIn(this.ctx.storage.sql, userId, chatId); }
+  setMemoryOptIn(userId, chatId, enabled, opts) { return setClientMemoryOptIn(this.ctx.storage.sql, userId, chatId, enabled, opts); }
+  exportClientData(userId, chatId) { return exportClientPrivacyData(this.ctx.storage.sql, userId, chatId); }
+  deleteClientData(userId, chatId) { return this.tx(() => deleteClientPrivacyData(this.ctx.storage.sql, userId, chatId)); }
+  recordTelegramUser(activity = {}) { return this.recordTelegramUserActivity(activity); }
 
   upsertClientProfile(profile = {}) {
-    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('invalid client profile');
-    const userId = String(profile.user_id || '').trim().slice(0, 128);
-    const chatId = String(profile.chat_id || '').trim().slice(0, 128);
-    if (!userId || !chatId) throw new Error('user_id and chat_id are required');
-    const now = Date.now();
-    const current = this.getClientProfile(userId, chatId);
-
-    let preferredName = current?.preferred_name ?? null;
-    if (profile.preferred_name !== undefined) {
-      if (profile.preferred_name === null || profile.preferred_name === '') preferredName = null;
-      else if (typeof profile.preferred_name !== 'string') throw new Error('invalid preferred_name');
-      else {
-        const cleanedName = sanitizeExtractedMemory(profile.preferred_name, 80)
-          .replace(/[\u0000-\u001F\u007F]/g, '')
-          .trim()
-          .slice(0, 80);
-        preferredName = cleanedName || null;
-      }
-    }
-
-    let preferredModel = current?.preferred_model ?? null;
-    if (profile.preferred_model !== undefined) {
-      if (profile.preferred_model === null || profile.preferred_model === '') preferredModel = null;
-      else {
-        const modelStr = typeof profile.preferred_model === 'string' ? profile.preferred_model.trim() : '';
-        if (!modelStr || modelStr.length > 120 || PROTOTYPE_POISON_KEYS.has(modelStr) || !/^[A-Za-z0-9._:/@-]{1,120}$/.test(modelStr)) {
-          throw new Error('invalid preferred_model');
-        }
-        preferredModel = modelStr;
-      }
-    }
-
-    const firstUseNotifiedAt = profile.first_use_notified_at !== undefined
-      ? (profile.first_use_notified_at === null ? null : clampInt(profile.first_use_notified_at, now, 0, Number.MAX_SAFE_INTEGER))
-      : (current?.first_use_notified_at ?? null);
-
-    let onboardingStage = current?.onboarding_stage ?? 'new';
-    if (profile.onboarding_stage !== undefined && profile.onboarding_stage !== null) {
-      const stage = String(profile.onboarding_stage).trim();
-      if (!ONBOARDING_STAGES.has(stage)) throw new Error('invalid onboarding_stage');
-      onboardingStage = stage;
-    }
-
-    const digestEnabled = profile.digest_enabled !== undefined && profile.digest_enabled !== null
-      ? (Number(profile.digest_enabled) ? 1 : 0)
-      : (Number(current?.digest_enabled ?? 1) ? 1 : 0);
-
-    const digestCadenceHours = clampInt(
-      profile.digest_cadence_hours !== undefined ? profile.digest_cadence_hours : (current?.digest_cadence_hours ?? 24),
-      24, 1, 720,
-    );
-
-    const timezoneOffsetMin = clampInt(
-      profile.timezone_offset_min !== undefined ? profile.timezone_offset_min : (current?.timezone_offset_min ?? 0),
-      0, -720, 840,
-    );
-
-    const lastDigestAt = profile.last_digest_at !== undefined
-      ? (profile.last_digest_at === null ? null : clampInt(profile.last_digest_at, now, 0, Number.MAX_SAFE_INTEGER))
-      : (current?.last_digest_at ?? null);
-
-    const values = [preferredName, preferredModel, firstUseNotifiedAt, onboardingStage, digestEnabled, digestCadenceHours, timezoneOffsetMin, lastDigestAt];
-    this.ctx.storage.sql.exec('INSERT INTO client_profiles(user_id,chat_id,preferred_name,preferred_model,first_use_notified_at,onboarding_stage,digest_enabled,digest_cadence_hours,timezone_offset_min,last_digest_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET preferred_name=excluded.preferred_name,preferred_model=excluded.preferred_model,first_use_notified_at=excluded.first_use_notified_at,onboarding_stage=excluded.onboarding_stage,digest_enabled=excluded.digest_enabled,digest_cadence_hours=excluded.digest_cadence_hours,timezone_offset_min=excluded.timezone_offset_min,last_digest_at=excluded.last_digest_at,updated_at=excluded.updated_at', userId, chatId, ...values, now);
-    // N141 + deep-exam coalesce: reconcile only when a digest-relevant
-    // field actually changed (or the profile is new). A name/model/
-    // onboarding-only upsert cannot move eligibility or the deadline,
-    // so it must not pay the full reconcileAlarm MIN() sweep.
-    const digestChanged = !current
-      || Number(current.digest_enabled ?? 1) !== digestEnabled
-      || Number(current.digest_cadence_hours ?? 24) !== digestCadenceHours
-      || (current.last_digest_at ?? null) !== lastDigestAt;
-    if (digestChanged) this.ctx.waitUntil?.(this.scheduleMaintenance(now).catch(() => {}));
-    return this.getClientProfile(userId, chatId);
+    return executeUpsertClientProfile(this, profile, { sanitizeExtractedMemory, onboardingStages: ONBOARDING_STAGES, prototypePoisonKeys: PROTOTYPE_POISON_KEYS });
   }
 
   addClientPlan({ id = crypto.randomUUID(), user_id, chat_id, title, task_prompt, cadence_minutes = 0, next_run_at } = {}) {
@@ -1584,7 +1526,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const cleanExtra = this._quotaGuard ? this._quotaGuard.pruneAuditExtra(extra) : extra;
     const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(cleanExtra ?? {}) }, this.sensitiveValues ?? []);
     if (this._auditRowCount == null) {
-      this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+      this._auditRowCount = readDurableMetricCount(this.ctx.storage.sql, 'audit_row_count', 'audit_events');
     }
     if (this._auditTotalEver == null) {
       // F11: exact total lives in memory + MAX(seq) (seq is the rowid
@@ -2416,7 +2358,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (typeof status === 'string' && status.trim()) { clauses.push('status = ?'); params.push(status.trim()); }
     if (typeof provider === 'string' && provider.trim()) { clauses.push('provider = ?'); params.push(provider.trim()); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const total = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM jobs ${where}`, ...params).toArray()[0]?.total ?? 0;
+    const total = where
+      ? (this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM jobs ${where}`, ...params).toArray()[0]?.total ?? 0)
+      : (this.ctx.storage.sql.exec('SELECT COALESCE(SUM(n), 0) AS total FROM job_status_counts').toArray()[0]?.total ?? 0);
     const rows = this.ctx.storage.sql.exec(
       `SELECT idempotency_key,status,attempts,provider,target_agent,reply_target,correlation_id,execution_plane,last_error,error_details,updated_at FROM jobs ${where} ORDER BY updated_at DESC, idempotency_key ASC LIMIT ? OFFSET ?`,
       ...params, safeLimit, safeOffset,
@@ -2465,7 +2409,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     let total;
     if (!where) {
       if (this._auditRowCount == null) {
-        this._auditRowCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+        this._auditRowCount = readDurableMetricCount(this.ctx.storage.sql, 'audit_row_count', 'audit_events');
       }
       total = this._auditRowCount;
     } else {
@@ -2601,23 +2545,26 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     });
   }
 
-  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null, executor = null }) {
+  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null, executor = null, artifacts = undefined }) {
     const now = Date.now();
     const result = this.tx(() => {
       this.sweepExpiredLeases(now);
-      const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,lease_generation,lease_until,legacy_fence_mode,attempts_summary,payload_json,decision_json,reply_target,target_agent,execution_plane FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+      const row = this.ctx.storage.sql.exec('SELECT attempts,status,lease_token,lease_generation,lease_until,legacy_fence_mode,attempts_summary,payload_json,decision_json,reply_target,target_agent,execution_plane,result_json,output_fingerprint FROM jobs WHERE idempotency_key=?', key).toArray()[0];
       if (!row) return { updated: false };
       const fenced = this._checkLeaseGenerationFence(row, lease_generation);
       if (fenced) return fenced;
       const isMatchingLease = row.lease_token > 0 && lease_token != null && Number(lease_token) === Number(row.lease_token);
       if (row.status !== 'running') {
         if (ok && row.status === 'succeeded') {
-          // Duplicate completion after a crash between result-save and
-          // delivery: hand back the durable outbox state so the
-          // caller can finish delivery instead of a bare 409.
-          return { updated: false, already_succeeded: true, status: 'succeeded',
-            reply_target: row.reply_target ?? null,
-            delivery_outbox: this.listDeliveryOutbox(key) };
+          const hasArts = Array.isArray(artifacts) && artifacts.length > 0;
+          const incomingFp = computeServerOutputFingerprint({ outputText: output, artifacts: hasArts ? artifacts : [], leaseGeneration: row.lease_generation ?? lease_generation ?? 0 });
+          const storedFp = row.output_fingerprint || (row.result_json != null ? computeServerOutputFingerprint({ outputText: safeJsonParse(row.result_json, ''), artifacts: [], leaseGeneration: row.lease_generation ?? 0 }) : null);
+          if (!storedFp || incomingFp !== storedFp) {
+            return { ok: false, updated: false, output_mismatch: true, error: 'output_mismatch' };
+          }
+          return { ok: true, updated: false, already_succeeded: true, status: 'succeeded',
+            output_fingerprint: storedFp, fingerprint_version: 'v2', fingerprint_has_artifacts: hasArts, lease_generation: row.lease_generation ?? 0,
+            reply_target: row.reply_target ?? null, delivery_outbox: this.listDeliveryOutbox(key) };
         }
         if (isMatchingLease && !ok && (row.status === 'dead_letter' || row.status === 'blocked')) {
           // Allow active lease holder to finalize failure details on a transitioned false-success job
@@ -2704,10 +2651,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus: this.failConsensusJobVote(key) };
         }
         const serializedOutput = JSON.stringify(output);
+        const outputFp = computeServerOutputFingerprint({ outputText: output, artifacts: Array.isArray(artifacts) ? artifacts : [], leaseGeneration: row.lease_generation ?? lease_generation ?? 0 });
         try {
           this.ctx.storage.sql.exec(
-            "UPDATE jobs SET status='succeeded',result_json=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,last_error_code=NULL,attempts_summary=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
-            serializedOutput, exit_code, provider, plane, now, key,
+            "UPDATE jobs SET status='succeeded',result_json=?,output_fingerprint=?,exit_code=?,provider=?,execution_plane=?,last_error=NULL,error_details=NULL,last_error_code=NULL,attempts_summary=NULL,lease_until=NULL,updated_at=? WHERE idempotency_key=?",
+            serializedOutput, outputFp, exit_code, provider, plane, now, key,
           );
           this.trackJobStatusTransition(row.status, 'succeeded');
         } catch (err) {
@@ -2825,17 +2773,23 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     );
     return this.ctx.storage.sql.exec('SELECT id,job_key,channel,part,status,attempts,created_at,updated_at,sent_at FROM delivery_outbox WHERE id=?', id).toArray()[0] ?? null;
   }
+  getDeliveryOutboxRow(id) {
+    return this.ctx.storage.sql.exec('SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,artifacts_json,artifacts_fingerprint,text_sent,text_message_ids_json,created_at,updated_at,sent_at FROM delivery_outbox WHERE id=?', id).toArray()[0] ?? null;
+  }
+  saveDeliveryProgress(id, { status, error = null, artifactStates = [], artifactsFingerprint = null, textSent = false, textMessageIds = [] } = {}, now = Date.now()) {
+    if (!['sent', 'ambiguous', 'failed', 'pending'].includes(status)) return null;
+    const rows = this.ctx.storage.sql.exec(
+      'UPDATE delivery_outbox SET status=?,last_error=?,artifacts_json=?,artifacts_fingerprint=COALESCE(?,artifacts_fingerprint),text_sent=?,text_message_ids_json=?,updated_at=?,sent_at=? WHERE id=? RETURNING id,status,attempts,sent_at,text_sent',
+      status, error ? String(error).slice(0, 300) : null, JSON.stringify(artifactStates ?? []), artifactsFingerprint ?? null, textSent ? 1 : 0, JSON.stringify(textMessageIds ?? []), now, status === 'sent' ? now : null, id,
+    ).toArray();
+    return rows[0] ?? null;
+  }
   listDeliveryOutbox(jobKey = null, { status = null, limit = 50 } = {}) {
     const safeLimit = clampInt(limit, 50, 1, 200);
-    if (jobKey) return this.ctx.storage.sql.exec(
-      'SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,created_at,updated_at,sent_at FROM delivery_outbox WHERE job_key=? ORDER BY part,created_at LIMIT ?',
-      jobKey, safeLimit).toArray();
-    if (status) return this.ctx.storage.sql.exec(
-      'SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,created_at,updated_at,sent_at FROM delivery_outbox WHERE status=? ORDER BY created_at LIMIT ?',
-      status, safeLimit).toArray();
-    return this.ctx.storage.sql.exec(
-      'SELECT id,job_key,channel,part,reply_target,status,attempts,last_error,created_at,updated_at,sent_at FROM delivery_outbox ORDER BY created_at LIMIT ?',
-      safeLimit).toArray();
+    const cols = 'id,job_key,channel,part,reply_target,status,attempts,last_error,artifacts_fingerprint,text_sent,created_at,updated_at,sent_at';
+    if (jobKey) return this.ctx.storage.sql.exec(`SELECT ${cols} FROM delivery_outbox WHERE job_key=? ORDER BY part,created_at LIMIT ?`, jobKey, safeLimit).toArray();
+    if (status) return this.ctx.storage.sql.exec(`SELECT ${cols} FROM delivery_outbox WHERE status=? ORDER BY created_at LIMIT ?`, status, safeLimit).toArray();
+    return this.ctx.storage.sql.exec(`SELECT ${cols} FROM delivery_outbox ORDER BY created_at LIMIT ?`, safeLimit).toArray();
   }
   // Claim a pending intent for one delivery attempt. 'ambiguous' and
   // 'sent' rows are never claimable (no auto-resend of maybe-sent).
@@ -2869,50 +2823,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   // and claiming would burn attempts toward a false 'failed'.
   // A 60s floor after the last update avoids hot-looping a failing
   // channel on every alarm tick.
-  async drainPendingDeliveries(now = Date.now(), limit = 10) {
-    if (this.controlMode() !== 'RUNNING') return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0 };
-    const { rows: pending, orphanSkipped } = selectEligibleOutboxBatch(this.ctx.storage.sql, { cutoffMs: now - 60_000, limit });
-    let drained = 0; let sent = 0; let failed = 0; let ambiguous = 0; let skipped = orphanSkipped;
-    for (const row of pending) {
-      if (this.controlMode() !== 'RUNNING') break;
-      const replyTarget = row.reply_target || row.job_reply_target || null;
-      if (!replyTarget) { skipped += 1; continue; }
-      const claimed = this.claimDeliveryIntent(row.id, now);
-      if (!claimed) continue;
-      const payload = safeJsonParse(row.payload_json, {});
-      const rawTask = payload?.task ?? row.job_key;
-      const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), this.sensitiveValues ?? []).slice(0, 180);
-      const parsedRes = safeJsonParse(row.result_json, row.result_json);
-      const rawOutput = typeof parsedRes === 'string'
-        ? parsedRes
-        : (parsedRes != null ? JSON.stringify(parsedRes) : (row.last_error || ''));
-      const resultSummary = redactSensitiveText(String(rawOutput), this.sensitiveValues ?? [], 16000);
-      let replyStatus;
-      try {
-        replyStatus = await deliverReplyTarget({
-          env: this.env,
-          replyTarget,
-          idempotencyKey: row.job_key,
-          taskSummary,
-          resultSummary,
-          ok: row.job_status === 'succeeded',
-          provider: row.provider ?? row.target_agent ?? 'bridge',
-          jobStatus: row.job_status,
-          body: {}, trustedAuthorAgent: row.target_agent ?? null,
-          secrets: this.sensitiveValues ?? [],
-          state: this,
-        });
-      } catch (err) {
-        replyStatus = { delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) };
-      }
-      const mark = replyStatus?.delivered ? 'sent' : replyStatus?.ambiguous ? 'ambiguous' : 'failed';
-      this.markDeliveryIntent(row.id, mark, replyStatus?.error ?? null, Date.now());
-      if (mark === 'sent') sent += 1;
-      else if (mark === 'ambiguous') ambiguous += 1;
-      else failed += 1;
-      drained += 1;
-    }
-    return { drained, sent, failed, ambiguous, skipped };
+  drainPendingDeliveries(now = Date.now(), limit = 10) {
+    return executeDrainPendingDeliveries(this, { now, limit, selectEligibleOutboxBatch, deliverReplyTarget, redactSensitiveText, safeJsonParse });
   }
   recordExecutorIdentity(jobKey, identity = {}, now = Date.now()) {
     const intended = identity.intended_agent ? String(identity.intended_agent).slice(0, 80) : null;
@@ -3339,13 +3251,18 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   status(options = {}) {
     const now = Date.now();
-    // N140 + durable O(1) job_status_counts cache (60s TTL); 15s detail cache; incremental _auditRowCount.
-    const { jobCounts, email, audits, auditTotalRetained, auditTotalEver } = resolveStatusCaches(this, now, { light: options?.light === true });
+    // N140 + durable O(1) job_status_counts cache (60s TTL); quota backoff returns cached/429 with zero SQL.
+    const cache = resolveStatusCaches(this, now, { light: options?.light === true });
+    if (cache.quotaBackoff) {
+      return { ...(this._lastStatusSnapshot ?? { jobs: cache.jobCounts, dead_letter: cache.jobCounts.dead_letter ?? 0, email: cache.email, recent_audits: [] }), ok: Boolean(cache.cached), quota_backoff: true, quota_state: 'exhausted', status_code: cache.cached ? 200 : 429, retry_after_sec: cache.retryAfterSec, quota_guard: this._quotaGuard?.snapshot(now) ?? null };
+    }
+    const { jobCounts, email, audits, auditTotalRetained, auditTotalEver } = cache;
     const wsConnected = this.activeDaemonSockets().length;
     const quotaState = this._quotaGuard?.currentQuotaState?.(now) ?? 'normal';
-    return {
-      control_mode: this.controlMode(),
-      health: deriveBridgeHealth({ controlMode: this.controlMode(), daemonsConnected: wsConnected, jobs: jobCounts, email, now, quotaState }),
+    const mode = this.controlMode();
+    const out = {
+      control_mode: mode,
+      health: deriveBridgeHealth({ controlMode: mode, daemonsConnected: wsConnected, jobs: jobCounts, email, now, quotaState }),
       daemons_connected: wsConnected,
       // N117: daemon inventory (count + socket ages; no identity exists)
       daemons: this.activeDaemonSockets().map(ws => {
@@ -3368,6 +3285,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       subject_router: { enabled: isSubjectRouterEnabled(this.env) },
       last_trace: this._lastTrace,
     };
+    this._lastStatusSnapshot = out;
+    return out;
   }
 
   syncEmailInflight(now = Date.now()) {

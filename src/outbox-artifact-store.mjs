@@ -1,0 +1,346 @@
+// Durable partial-delivery outbox state + server-side completion fingerprint helpers (B02 + B14 + B01 schema).
+// Pure JS (zero Node-only imports) so it runs synchronously inside DO transactionSync in both workerd and Node.
+
+import { normalizeArtifacts } from './telegram-artifacts.mjs';
+import { redactSensitiveText } from './security.mjs';
+
+const MAX_PERSISTED_ARTIFACT_BYTES = 512 * 1024;
+const TEXT_ARTIFACT_MIME_RE = /^(?:text\/|application\/(?:json|sql|xml|javascript|typescript|x-python|x-yaml|yaml))/i;
+const TEXT_ARTIFACT_EXT_RE = /\.(?:txt|md|csv|json|html|css|js|mjs|ts|py|ya?ml|sql|xml|svg)$/i;
+
+// Compact FIPS 180-4 SHA-256 (synchronous, Worker-safe, zero deps).
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256HexSync(input) {
+  const bytes = input instanceof Uint8Array
+    ? input
+    : input instanceof ArrayBuffer
+      ? new Uint8Array(input)
+      : new TextEncoder().encode(String(input ?? ''));
+  const len = bytes.length;
+  const bitLen = len * 8;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const ror = (x, n) => (x >>> n) | (x << (32 - n));
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ror(e, 6) ^ ror(e, 11) ^ ror(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ror(a, 2) ^ ror(a, 13) ^ ror(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map(v => v.toString(16).padStart(8, '0')).join('');
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function isTextArtifact(filename = '', mimeType = '') {
+  return TEXT_ARTIFACT_MIME_RE.test(mimeType) || TEXT_ARTIFACT_EXT_RE.test(filename);
+}
+
+export function extractArtifactMetaList(rawArtifacts) {
+  if (!Array.isArray(rawArtifacts) || rawArtifacts.length === 0) return [];
+  const normalized = normalizeArtifacts(rawArtifacts);
+  return normalized.map((art, i) => ({
+    part: i + 1,
+    part_index: i,
+    filename: art.filename,
+    mimeType: art.mimeType,
+    kind: art.kind,
+    required: art.required !== false,
+    sha256: sha256HexSync(art.bytes),
+    byteLength: art.bytes.byteLength,
+  }));
+}
+
+export function computeArtifactsFingerprint(rawArtifacts) {
+  const meta = Array.isArray(rawArtifacts) && rawArtifacts.length > 0 && rawArtifacts[0]?.sha256
+    ? rawArtifacts.map(a => ({ filename: a.filename, sha256: a.sha256, byteLength: a.byteLength }))
+    : extractArtifactMetaList(rawArtifacts).map(a => ({ filename: a.filename, sha256: a.sha256, byteLength: a.byteLength }));
+  if (!meta.length) return null;
+  return sha256HexSync(JSON.stringify(meta));
+}
+
+export function computeServerOutputFingerprint({
+  outputText = '',
+  artifacts = [],
+  leaseGeneration = 0,
+} = {}) {
+  const meta = Array.isArray(artifacts) && artifacts.length > 0 && artifacts[0]?.sha256
+    ? artifacts.map(a => ({ filename: a.filename, sha256: a.sha256, byteLength: a.byteLength }))
+    : extractArtifactMetaList(artifacts).map(a => ({ filename: a.filename, sha256: a.sha256, byteLength: a.byteLength }));
+  const gen = Number.isFinite(Number(leaseGeneration)) ? Math.trunc(Number(leaseGeneration)) : 0;
+  return sha256HexSync(JSON.stringify({
+    output_text: String(outputText ?? ''),
+    artifacts: meta,
+    lease_generation: gen,
+  }));
+}
+
+export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], priorEntries = [] } = {}) {
+  if (!Array.isArray(rawArtifacts) || rawArtifacts.length === 0) return Array.isArray(priorEntries) ? priorEntries : [];
+  const normalized = normalizeArtifacts(rawArtifacts);
+  const priorList = Array.isArray(priorEntries) ? priorEntries : [];
+  return normalized.map((art, i) => {
+    const part = i + 1;
+    const sha256 = sha256HexSync(art.bytes);
+    const prior = priorList.find(p =>
+      p && typeof p === 'object' && (
+        (p.sha256 && p.sha256 === sha256 && p.filename === art.filename) ||
+        (p.part === part && p.filename === art.filename && p.byteLength === art.bytes.byteLength)
+      )
+    ) || null;
+
+    let contentRedacted = prior?.content_redacted ?? null;
+    let base64 = prior?.base64 ?? null;
+    if (base64 == null && art.bytes.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES) {
+      if (isTextArtifact(art.filename, art.mimeType) && secrets.length > 0) {
+        const decoded = new TextDecoder().decode(art.bytes);
+        const redacted = redactSensitiveText(decoded, secrets, MAX_PERSISTED_ARTIFACT_BYTES);
+        contentRedacted = redacted;
+        base64 = bytesToBase64(new TextEncoder().encode(redacted));
+      } else {
+        base64 = bytesToBase64(art.bytes);
+      }
+    }
+
+    return {
+      part,
+      part_index: i,
+      filename: art.filename,
+      mimeType: art.mimeType,
+      kind: art.kind,
+      required: art.required !== false,
+      sha256,
+      byteLength: art.bytes.byteLength,
+      fingerprint: prior?.fingerprint ?? sha256.slice(0, 16),
+      status: prior?.status ?? 'pending',
+      message_id: prior?.message_id ?? null,
+      error: prior?.error ?? null,
+      ...(contentRedacted !== null ? { content_redacted: contentRedacted } : {}),
+      ...(base64 !== null ? { base64 } : {}),
+    };
+  });
+}
+
+export function mergeArtifactStates(persistedEntries, returnedStates = []) {
+  const base = Array.isArray(persistedEntries) ? persistedEntries : [];
+  const updates = Array.isArray(returnedStates) ? returnedStates : [];
+  if (!base.length) return updates.map(s => ({ ...s }));
+  if (!updates.length) return base.map(e => ({ ...e }));
+
+  return base.map((entry, idx) => {
+    const match = updates.find(u =>
+      u && typeof u === 'object' && (
+        (u.part != null && u.part === entry.part) ||
+        (u.filename && u.filename === entry.filename && u.fingerprint && u.fingerprint === entry.fingerprint)
+      )
+    ) || updates[idx] || null;
+    if (!match) return { ...entry };
+    const nextStatus = entry.status === 'sent'
+      ? 'sent'
+      : entry.status === 'ambiguous'
+        ? 'ambiguous'
+        : (match.status || entry.status || 'pending');
+    return {
+      ...entry,
+      fingerprint: match.fingerprint ?? entry.fingerprint ?? null,
+      required: match.required !== undefined ? match.required !== false : entry.required !== false,
+      status: nextStatus,
+      message_id: match.message_id ?? entry.message_id ?? null,
+      error: nextStatus === 'sent' ? null : (match.error ?? entry.error ?? null),
+    };
+  });
+}
+
+export function parsePersistedOutboxState(row) {
+  if (!row || typeof row !== 'object') {
+    return { artifacts: [], artifactStates: [], artifactsFingerprint: null, textSent: false, textMessageIds: [] };
+  }
+  let parsed = [];
+  if (typeof row.artifacts_json === 'string' && row.artifacts_json.trim()) {
+    try {
+      const val = JSON.parse(row.artifacts_json);
+      if (Array.isArray(val)) parsed = val;
+    } catch { parsed = []; }
+  }
+  let textMessageIds = [];
+  if (typeof row.text_message_ids_json === 'string' && row.text_message_ids_json.trim()) {
+    try {
+      const val = JSON.parse(row.text_message_ids_json);
+      if (Array.isArray(val)) textMessageIds = val;
+    } catch { textMessageIds = []; }
+  }
+  const artifacts = parsed
+    .filter(a => a && typeof a === 'object' && (typeof a.base64 === 'string' || typeof a.content_redacted === 'string'))
+    .map(a => ({
+      filename: a.filename,
+      mimeType: a.mimeType || 'application/octet-stream',
+      required: a.required !== false,
+      base64: typeof a.base64 === 'string'
+        ? a.base64
+        : bytesToBase64(new TextEncoder().encode(String(a.content_redacted ?? ''))),
+    }));
+  return {
+    artifacts,
+    artifactStates: parsed,
+    artifactsFingerprint: row.artifacts_fingerprint || null,
+    textSent: Number(row.text_sent ?? 0) === 1 || row.text_sent === true,
+    textMessageIds,
+  };
+}
+
+export function allRequiredPartsSent(artifactStates = [], textSent = false) {
+  if (!textSent) return false;
+  for (const state of artifactStates) {
+    if (state && state.required !== false && state.status !== 'sent') return false;
+  }
+  return true;
+}
+
+export function ensureWave4bSchema(sql) {
+  const addCol = (table, col, def) => {
+    try {
+      const cols = sql.exec(`PRAGMA table_info(${table})`).toArray();
+      if (cols.length && !cols.some(c => c.name === col)) {
+        sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      }
+    } catch {}
+  };
+  // B02: durable per-part outbox state
+  addCol('delivery_outbox', 'artifacts_json', 'TEXT');
+  addCol('delivery_outbox', 'artifacts_fingerprint', 'TEXT');
+  addCol('delivery_outbox', 'text_sent', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('delivery_outbox', 'text_message_ids_json', 'TEXT');
+  // B14: server-side completion fingerprint
+  addCol('jobs', 'output_fingerprint', 'TEXT');
+  // B25: persistent privacy opt-in columns
+  addCol('client_profiles', 'memory_opt_in', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('client_profiles', 'retention_days', 'INTEGER NOT NULL DEFAULT 30');
+  addCol('client_profiles', 'memory_opt_in_at', 'INTEGER');
+  // B01: missing SQLite indexes for prune & polling hot paths
+  const indexes = [
+    'CREATE INDEX IF NOT EXISTS idx_live_chat_messages_created ON live_chat_messages(created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_hitl_approvals_expires ON hitl_approvals(expires_at)',
+    'CREATE INDEX IF NOT EXISTS idx_telegram_inbox_status_updated ON telegram_inbox(status, updated_at)',
+    'CREATE INDEX IF NOT EXISTS idx_telegram_album_buffer_status_updated ON telegram_album_buffer(status, updated_at)',
+    'CREATE INDEX IF NOT EXISTS idx_provider_health_updated ON provider_health(updated_at)',
+    'CREATE INDEX IF NOT EXISTS idx_client_memory_notes_expires ON client_memory_notes(expires_at)',
+  ];
+  for (const stmt of indexes) {
+    try { sql.exec(stmt); } catch {}
+  }
+}
+
+export async function executeDrainPendingDeliveries(state, {
+  now = Date.now(),
+  limit = 10,
+  selectEligibleOutboxBatch,
+  deliverReplyTarget,
+  redactSensitiveText,
+  safeJsonParse,
+} = {}) {
+  if (state.controlMode() !== 'RUNNING') return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0 };
+  const { rows: pending, orphanSkipped } = selectEligibleOutboxBatch(state.ctx.storage.sql, { cutoffMs: now - 60_000, limit });
+  let drained = 0; let sent = 0; let failed = 0; let ambiguous = 0; let skipped = orphanSkipped;
+  for (const row of pending) {
+    if (state.controlMode() !== 'RUNNING') break;
+    const replyTarget = row.reply_target || row.job_reply_target || null;
+    if (!replyTarget) { skipped += 1; continue; }
+    const claimed = state.claimDeliveryIntent(row.id, now);
+    if (!claimed) continue;
+    const payload = safeJsonParse(row.payload_json, {});
+    const rawTask = payload?.task ?? row.job_key;
+    const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), state.sensitiveValues ?? []).slice(0, 180);
+    const parsedRes = safeJsonParse(row.result_json, row.result_json);
+    const rawOutput = typeof parsedRes === 'string'
+      ? parsedRes
+      : (parsedRes != null ? JSON.stringify(parsedRes) : (row.last_error || ''));
+    const resultSummary = redactSensitiveText(String(rawOutput), state.sensitiveValues ?? [], 16000);
+    const persisted = parsePersistedOutboxState(row);
+    const retryBody = {
+      ...(persisted.artifacts.length ? { artifacts: persisted.artifacts } : {}),
+      ...(persisted.artifactStates.length ? { artifact_states: persisted.artifactStates } : {}),
+      text_sent: persisted.textSent,
+      sent_message_ids: persisted.textMessageIds,
+    };
+    let replyStatus;
+    try {
+      replyStatus = await deliverReplyTarget({
+        env: state.env,
+        replyTarget,
+        idempotencyKey: row.job_key,
+        taskSummary,
+        resultSummary,
+        ok: row.job_status === 'succeeded',
+        provider: row.provider ?? row.target_agent ?? 'bridge',
+        jobStatus: row.job_status,
+        body: retryBody,
+        trustedAuthorAgent: row.target_agent ?? null,
+        secrets: state.sensitiveValues ?? [],
+        state,
+      });
+    } catch (err) {
+      replyStatus = { delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) };
+    }
+    const mergedStates = mergeArtifactStates(persisted.artifactStates, replyStatus?.artifact_states ?? []);
+    const nextTextSent = Boolean(persisted.textSent || replyStatus?.text_sent === true || replyStatus?.text_delivered === true || replyStatus?.delivered === true);
+    const nextMsgIds = Array.isArray(replyStatus?.sent_message_ids) && replyStatus.sent_message_ids.length ? replyStatus.sent_message_ids : persisted.textMessageIds;
+    const hasAmbiguousPart = mergedStates.some(s => s && s.required !== false && s.status === 'ambiguous');
+    const allSent = replyStatus?.delivered === true && allRequiredPartsSent(mergedStates, nextTextSent);
+    const mark = allSent ? 'sent' : (replyStatus?.ambiguous || hasAmbiguousPart) ? 'ambiguous' : 'failed';
+    state.saveDeliveryProgress(row.id, {
+      status: mark,
+      error: mark === 'sent' ? null : (replyStatus?.error ?? null),
+      artifactStates: mergedStates,
+      artifactsFingerprint: persisted.artifactsFingerprint,
+      textSent: nextTextSent,
+      textMessageIds: nextMsgIds,
+    }, Date.now());
+    if (mark === 'sent') sent += 1;
+    else if (mark === 'ambiguous') ambiguous += 1;
+    else failed += 1;
+    drained += 1;
+  }
+  return { drained, sent, failed, ambiguous, skipped };
+}

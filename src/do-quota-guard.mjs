@@ -19,6 +19,7 @@ export const DEFAULT_STATUS_DETAIL_TTL_MS = 60_000;
 export const DEFAULT_QUOTA_BACKOFF_BASE_MS = 30_000;
 export const DEFAULT_QUOTA_BACKOFF_MAX_MS = 15 * 60_000;
 export const DEFAULT_QUOTA_RESERVE_RATIO = 0.15;
+export const DEFAULT_PRUNE_BATCH_LIMIT = 500;
 
 export const CRITICAL_ROUTE_CLASSES = new Set([
   'sync',
@@ -133,9 +134,85 @@ export function applyJobStatusTransition(cache, oldStatus, newStatus) {
   return cache;
 }
 
+export function ensureDurableCounterMetrics(sql) {
+  const defs = [
+    ['audit_row_count', 'audit_events'],
+    ['oauth_audit_row_count', 'oauth_audit_events'],
+    ['mesh_envelope_count', 'mesh_envelopes'],
+  ];
+  for (const [metric, table] of defs) {
+    try {
+      const exists = sql.exec('SELECT 1 AS x FROM bridge_metrics WHERE name=?', metric).toArray().length > 0;
+      if (!exists) {
+        const count = sql.exec(`SELECT COUNT(*) AS c FROM ${table}`).toArray()[0]?.c ?? 0;
+        sql.exec('INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES (?, ?)', metric, Number(count) || 0);
+      }
+      sql.exec(`
+        CREATE TRIGGER IF NOT EXISTS trg_${metric}_ai AFTER INSERT ON ${table}
+        BEGIN
+          INSERT INTO bridge_metrics(name, value) VALUES ('${metric}', 1)
+          ON CONFLICT(name) DO UPDATE SET value = value + 1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS trg_${metric}_ad AFTER DELETE ON ${table}
+        BEGIN
+          UPDATE bridge_metrics SET value = MAX(0, value - 1) WHERE name = '${metric}';
+        END;
+      `);
+    } catch {}
+  }
+}
+
+export function readDurableMetricCount(sql, metric, table) {
+  try {
+    const row = sql.exec('SELECT value FROM bridge_metrics WHERE name=?', metric).toArray()[0];
+    if (row && row.value != null) return Math.max(0, Number(row.value) || 0);
+  } catch {}
+  try {
+    const count = Number(sql.exec(`SELECT COUNT(*) AS c FROM ${table}`).toArray()[0]?.c ?? 0) || 0;
+    try {
+      sql.exec('INSERT INTO bridge_metrics(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value', metric, count);
+    } catch {}
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+export function buildQuotaExhaustedResponse(guard, now = Date.now()) {
+  const snap = guard?.snapshot?.(now) ?? {};
+  const retryAfter = Math.max(1, Number(snap.retry_after_sec) || Math.ceil(DEFAULT_QUOTA_BACKOFF_BASE_MS / 1000));
+  return Response.json(
+    {
+      ok: false,
+      error: 'quota_exhausted',
+      quota_state: snap.quota_state || 'exhausted',
+      retry_after_sec: retryAfter,
+    },
+    { status: 429, headers: { 'Retry-After': String(retryAfter) } },
+  );
+}
+
 export function resolveStatusCaches(state, now = Date.now(), { light = false } = {}) {
   const guard = state._quotaGuard;
   const sql = state.ctx.storage.sql;
+  const quotaState = guard?.currentQuotaState?.(now) ?? 'normal';
+  if (quotaState === 'exhausted') {
+    guard?.recordRowsReadCacheHit?.();
+    const retryAfterSec = Math.max(1, Number(guard?.snapshot?.(now)?.retry_after_sec) || Math.ceil(DEFAULT_QUOTA_BACKOFF_BASE_MS / 1000));
+    const cachedAudits = state._statusDetailCache?.audits ?? [];
+    const cachedEmail = state._statusDetailCache?.email ?? [];
+    const retained = state._auditRowCount ?? 0;
+    return {
+      jobCounts: { ...(state._jobsStatusCounts?.data ?? {}) },
+      email: cachedEmail,
+      audits: light ? [] : cachedAudits,
+      auditTotalRetained: retained,
+      auditTotalEver: state._statusDetailCache?.auditTotalEver ?? state._auditTotalEver ?? retained,
+      quotaBackoff: true,
+      retryAfterSec,
+      cached: Boolean(state._jobsStatusCounts || state._statusDetailCache),
+    };
+  }
   let jobsCache = state._jobsStatusCounts;
   if (!jobsCache || jobsCache.dirty || (now - (jobsCache.at ?? jobsCache.seededAt ?? 0)) >= DEFAULT_JOBS_STATUS_TTL_MS) {
     let rows;
@@ -170,7 +247,7 @@ export function resolveStatusCaches(state, now = Date.now(), { light = false } =
     guard?.recordRowsReadCacheHit?.();
   }
   if (state._auditRowCount == null) {
-    state._auditRowCount = sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0;
+    state._auditRowCount = readDurableMetricCount(sql, 'audit_row_count', 'audit_events');
   } else {
     guard?.recordRowsReadCacheHit?.();
   }
@@ -584,12 +661,14 @@ export function executePruneExpired(sql, {
   albumDeadLetterRetentionMs,
   inboxDeadLetterRetentionMs,
   maxAuditRows = RETENTION_POLICY.audit_events_max_rows,
+  batchLimit = DEFAULT_PRUNE_BATCH_LIMIT,
   syncEmailInflight,
   invalidateJobsStatusCounts,
   checkpointAuditPrune,
   pruneOAuthStorage,
   pruneDurableChatContext,
 } = {}) {
+  const limit = clampInt(batchLimit, DEFAULT_PRUNE_BATCH_LIMIT, 1, 5000);
   const cutoff = now - retentionMs;
   // Separate dedup tombstone TTL from content TTL so pruned jobs cannot be replayed.
   const effectiveTombstoneMs = tombstoneRetentionMs ?? Math.max(retentionMs, RETENTION_POLICY.inbound_events_tombstone_ms);
@@ -599,39 +678,41 @@ export function executePruneExpired(sql, {
   const liveChatCutoff = now - (liveChatRetentionMs ?? retentionMs);
   const nowIso = new Date(now).toISOString();
   syncEmailInflight(now);
-  sql.exec('DELETE FROM notion_verification WHERE expires_at <= ?', now);
-  const inbound = sql.exec('DELETE FROM inbound_events WHERE received_at < ?', tombstoneCutoff).rowsWritten;
-  sql.exec("DELETE FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ?", now - albumDeadLetterRetentionMs);
-  sql.exec("DELETE FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ?", now - inboxDeadLetterRetentionMs);
-  const slack = sql.exec('DELETE FROM slack_inbox WHERE received_at < ?', cutoff).rowsWritten;
-  const emailLogs = sql.exec('DELETE FROM email_send_log WHERE sent_at < ?', cutoff).rowsWritten;
-  const jobs = sql.exec("DELETE FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ?", cutoff).rowsWritten;
+  sql.exec('DELETE FROM notion_verification WHERE rowid IN (SELECT rowid FROM notion_verification WHERE expires_at <= ? LIMIT ?)', now, limit);
+  const inbound = sql.exec('DELETE FROM inbound_events WHERE rowid IN (SELECT rowid FROM inbound_events WHERE received_at < ? LIMIT ?)', tombstoneCutoff, limit).rowsWritten;
+  sql.exec("DELETE FROM telegram_album_buffer WHERE rowid IN (SELECT rowid FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ? LIMIT ?)", now - albumDeadLetterRetentionMs, limit);
+  sql.exec("DELETE FROM telegram_inbox WHERE rowid IN (SELECT rowid FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ? LIMIT ?)", now - inboxDeadLetterRetentionMs, limit);
+  const slack = sql.exec('DELETE FROM slack_inbox WHERE rowid IN (SELECT rowid FROM slack_inbox WHERE received_at < ? LIMIT ?)', cutoff, limit).rowsWritten;
+  const emailLogs = sql.exec('DELETE FROM email_send_log WHERE rowid IN (SELECT rowid FROM email_send_log WHERE sent_at < ? LIMIT ?)', cutoff, limit).rowsWritten;
+  const jobs = sql.exec("DELETE FROM jobs WHERE rowid IN (SELECT rowid FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ? LIMIT ?)", cutoff, limit).rowsWritten;
   if (jobs > 0) invalidateJobsStatusCounts();
   // Prune completed outbox rows and expired non-pending failed rows; protect pending/sending/ambiguous.
   let outboxSent = 0;
   let outboxFailed = 0;
   try {
-    outboxSent = sql.exec("DELETE FROM delivery_outbox WHERE status='sent' AND COALESCE(sent_at, updated_at) < ?", outboxSentCutoff).rowsWritten;
-    outboxFailed = sql.exec("DELETE FROM delivery_outbox WHERE status='failed' AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key=delivery_outbox.job_key AND j.status IN ('queued','running','retry_wait'))", outboxFailedCutoff).rowsWritten;
+    outboxSent = sql.exec("DELETE FROM delivery_outbox WHERE rowid IN (SELECT rowid FROM delivery_outbox WHERE status='sent' AND COALESCE(sent_at, updated_at) < ? LIMIT ?)", outboxSentCutoff, limit).rowsWritten;
+    outboxFailed = sql.exec("DELETE FROM delivery_outbox WHERE rowid IN (SELECT rowid FROM delivery_outbox WHERE status='failed' AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key=delivery_outbox.job_key AND j.status IN ('queued','running','retry_wait')) LIMIT ?)", outboxFailedCutoff, limit).rowsWritten;
   } catch {}
   let liveChat = 0;
   try {
-    const floor = sql.exec('SELECT MAX(seq) AS max_seq FROM live_chat_messages WHERE created_at < ?', liveChatCutoff).toArray()[0]?.max_seq;
-    liveChat = sql.exec('DELETE FROM live_chat_messages WHERE created_at < ?', liveChatCutoff).rowsWritten;
+    const floor = sql.exec('SELECT MAX(seq) AS max_seq FROM (SELECT seq FROM live_chat_messages WHERE created_at < ? ORDER BY seq ASC LIMIT ?)', liveChatCutoff, limit).toArray()[0]?.max_seq;
+    liveChat = sql.exec('DELETE FROM live_chat_messages WHERE seq IN (SELECT seq FROM live_chat_messages WHERE created_at < ? ORDER BY seq ASC LIMIT ?)', liveChatCutoff, limit).rowsWritten;
     if (liveChat > 0 && floor != null) {
       sql.exec("INSERT INTO bridge_meta(key, value) VALUES ('pruned_sync_floor_seq', ?) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN CAST(excluded.value AS INTEGER) > CAST(bridge_meta.value AS INTEGER) THEN excluded.value ELSE bridge_meta.value END", String(floor));
     }
   } catch {}
-  sql.exec('DELETE FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?)', now - retentionMs, cutoff);
+  sql.exec('DELETE FROM hitl_approvals WHERE rowid IN (SELECT rowid FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?) LIMIT ?)', now - retentionMs, cutoff, limit);
   const auditFloor = sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', maxAuditRows - 1).toArray()[0]?.seq;
-  if (auditFloor != null) checkpointAuditPrune(sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC', auditFloor).toArray(), now);
-  const audits = sql.exec('DELETE FROM audit_events WHERE seq < (SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?)', maxAuditRows - 1).rowsWritten;
+  if (auditFloor != null) checkpointAuditPrune(sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC LIMIT ?', auditFloor, limit).toArray(), now);
+  const audits = auditFloor != null
+    ? sql.exec('DELETE FROM audit_events WHERE seq IN (SELECT seq FROM audit_events WHERE seq < ? ORDER BY seq ASC LIMIT ?)', auditFloor, limit).rowsWritten
+    : 0;
   for (const [table, col] of [['telegram_user_events', 'created_at'], ['sent_digests', 'sent_at'], ['proactive_recommendations', 'created_at'], ['conversation_turns', 'created_at']]) {
-    try { sql.exec(`DELETE FROM ${table} WHERE ${col} < ?`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff); } catch {}
+    try { sql.exec(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff, limit); } catch {}
   }
-  try { sql.exec('DELETE FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ?', now); } catch {}
-  try { sql.exec('DELETE FROM provider_health WHERE updated_at < ?', cutoff); } catch {}
-  try { sql.exec('DELETE FROM scheduled_timers WHERE due_ms < ?', now - retentionMs); } catch {}
+  try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch {}
+  try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch {}
+  try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch {}
   const chatContexts = pruneDurableChatContext(sql, now);
   const { oauthCodes, oauthTokens } = pruneOAuthStorage(sql, now, nowIso);
   return { inbound, slack, emailLogs, jobs, outboxSent, outboxFailed, liveChat, audits, oauthCodes, oauthTokens, chatContexts, retention: { tombstone_ms: effectiveTombstoneMs } };
