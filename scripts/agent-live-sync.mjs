@@ -11,6 +11,7 @@ export { withFileMutex } from './lib/live-sync-mutex.mjs';
 import { codexHookEvent, codexHookOutput } from './lib/codex-hook-output.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped remote body
+import { validateCatchupPayload } from '../src/sync-catchup.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,6 +19,7 @@ const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
 const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
 const WORKSPACE_HEADER_RE = /^[A-Za-z0-9_-]{1,48}$/;
 const MAX_CURSOR_SCOPES = 50;
+const MAX_SEEN_EPOCHS = 32;
 let cachedDpapiEdgeToken = null;
 let cachedDpapiEdgeAttempted = false;
 let cachedDpapiEdgeUrl = null;
@@ -949,9 +951,23 @@ function extractChatLineAuthorAndTs(line) {
   return m ? { ts: m[1], author: m[2].toLowerCase() } : { ts: '', author: '' };
 }
 
+function normalizeSeenEpochs(list, excludeEpoch = null) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed === excludeEpoch || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.slice(-MAX_SEEN_EPOCHS);
+}
+
 function readCursorScopeState(cursor, workspaceScope) {
   if (!cursor || typeof cursor !== 'object') {
-    return { lastEdgeSeq: -1, cursorEpoch: null, seenEdgeIds: [], hasScopeEntry: false };
+    return { lastEdgeSeq: -1, cursorEpoch: null, seenEdgeIds: [], seenEpochs: [], hasScopeEntry: false };
   }
   const scopes = cursor.scopes && typeof cursor.scopes === 'object' ? cursor.scopes : null;
   if (scopes && Object.hasOwn(scopes, workspaceScope) && scopes[workspaceScope] && typeof scopes[workspaceScope] === 'object') {
@@ -960,6 +976,7 @@ function readCursorScopeState(cursor, workspaceScope) {
       lastEdgeSeq: Number.isFinite(entry.last_edge_seq) && entry.last_edge_seq >= 0 ? entry.last_edge_seq : -1,
       cursorEpoch: typeof entry.stream_epoch === 'string' && entry.stream_epoch.trim() ? entry.stream_epoch.trim() : null,
       seenEdgeIds: Array.isArray(entry.seen_edge_ids) ? entry.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0) : [],
+      seenEpochs: normalizeSeenEpochs(entry.seen_epochs),
       hasScopeEntry: true,
     };
   }
@@ -969,10 +986,11 @@ function readCursorScopeState(cursor, workspaceScope) {
       lastEdgeSeq: Number.isFinite(cursor.last_edge_seq) && cursor.last_edge_seq >= 0 ? cursor.last_edge_seq : -1,
       cursorEpoch: typeof cursor.stream_epoch === 'string' && cursor.stream_epoch.trim() ? cursor.stream_epoch.trim() : null,
       seenEdgeIds: Array.isArray(cursor.seen_edge_ids) ? cursor.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0) : [],
+      seenEpochs: normalizeSeenEpochs(cursor.seen_epochs),
       hasScopeEntry: Boolean(cursor.workspace_scope === workspaceScope),
     };
   }
-  return { lastEdgeSeq: -1, cursorEpoch: null, seenEdgeIds: [], hasScopeEntry: false };
+  return { lastEdgeSeq: -1, cursorEpoch: null, seenEdgeIds: [], seenEpochs: [], hasScopeEntry: false };
 }
 
 async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new Date(), extra = {}) {
@@ -1011,16 +1029,19 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   const hasEdgeUpdate = Number.isFinite(extra.last_edge_seq)
     || (typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim())
     || Array.isArray(extra.seen_edge_ids)
+    || Array.isArray(extra.seen_epochs)
     || Boolean(extra.reset_epoch);
 
   if (hasEdgeUpdate) {
     const scopes = payload.scopes && typeof payload.scopes === 'object' ? { ...payload.scopes } : {};
     // Preserve any legacy top-level scope before updating a different scope.
     if (typeof payload.workspace_scope === 'string' && payload.workspace_scope.trim() && !Object.hasOwn(scopes, payload.workspace_scope)) {
+      const legacySeenEpochs = normalizeSeenEpochs(payload.seen_epochs);
       scopes[payload.workspace_scope] = {
         ...(Number.isFinite(payload.last_edge_seq) && payload.last_edge_seq >= 0 ? { last_edge_seq: payload.last_edge_seq } : {}),
         ...(typeof payload.stream_epoch === 'string' && payload.stream_epoch.trim() ? { stream_epoch: payload.stream_epoch.trim() } : {}),
         ...(Array.isArray(payload.seen_edge_ids) ? { seen_edge_ids: payload.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0).slice(-200) } : {}),
+        ...(legacySeenEpochs.length > 0 ? { seen_epochs: legacySeenEpochs } : {}),
         updated_at: typeof payload.updated_at === 'string' ? payload.updated_at : nowIso,
       };
     }
@@ -1030,8 +1051,18 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
       : (!scopeKey || !payload.workspace_scope || payload.workspace_scope === scopeKey ? payload : {});
     const prevEpoch = typeof prevScope?.stream_epoch === 'string' && prevScope.stream_epoch.trim() ? prevScope.stream_epoch.trim() : null;
     const prevSeq = Number.isFinite(prevScope?.last_edge_seq) && prevScope.last_edge_seq >= 0 ? prevScope.last_edge_seq : -1;
+    const prevSeenEpochs = normalizeSeenEpochs(prevScope?.seen_epochs);
     const nextEpoch = typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim() ? extra.stream_epoch.trim() : prevEpoch;
+    // Reject late/replayed writes attempting to revert to a superseded epoch.
+    if (prevEpoch && nextEpoch && nextEpoch !== prevEpoch && prevSeenEpochs.includes(nextEpoch)) {
+      return { persisted: false, stale_epoch_ignored: true, path: cursorPath };
+    }
     const epochChanged = Boolean(extra.reset_epoch) || Boolean(nextEpoch && prevEpoch && nextEpoch !== prevEpoch);
+    const nextSeenEpochs = normalizeSeenEpochs([
+      ...prevSeenEpochs,
+      ...(Array.isArray(extra.seen_epochs) ? extra.seen_epochs : []),
+      ...(prevEpoch && nextEpoch && nextEpoch !== prevEpoch ? [prevEpoch] : []),
+    ], nextEpoch);
 
     let nextSeq = epochChanged ? 0 : Math.max(0, prevSeq);
     if (Number.isFinite(extra.last_edge_seq) && extra.last_edge_seq >= 0) {
@@ -1048,6 +1079,7 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
         last_edge_seq: nextSeq,
         ...(nextEpoch ? { stream_epoch: nextEpoch } : {}),
         seen_edge_ids: nextSeen,
+        ...(nextSeenEpochs.length > 0 ? { seen_epochs: nextSeenEpochs } : {}),
         updated_at: nowIso,
       };
       const entries = Object.entries(scopes);
@@ -1064,6 +1096,8 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
     if (nextEpoch) payload.stream_epoch = nextEpoch;
     else if (epochChanged) delete payload.stream_epoch;
     payload.seen_edge_ids = nextSeen;
+    if (nextSeenEpochs.length > 0) payload.seen_epochs = nextSeenEpochs;
+    else delete payload.seen_epochs;
     payload.updated_at = nowIso;
   }
 
@@ -1451,6 +1485,11 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   const edgeItems = [];
 
   let edgeSynced = false;
+  let anyPageSucceeded = false;
+  let pageFailed = false;
+  let syncError = '';
+  let syncWarning = '';
+  let staleEpochIgnored = false;
   let cursorPersisted = true;
   let cursorError = '';
   const edge = resolveEdgeChatSyncConfig(env);
@@ -1468,6 +1507,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     let lastEdgeSeq = -1;
     let cursorEpoch = null;
     const seenEdgeKeys = new Set();
+    const seenEpochs = new Set();
     if (cursorPath) {
       try {
         const cursor = JSON.parse(await safeReadText(cursorPath, ''));
@@ -1476,6 +1516,9 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         cursorEpoch = scopeState.cursorEpoch;
         for (const key of scopeState.seenEdgeIds) {
           seenEdgeKeys.add(key);
+        }
+        for (const ep of scopeState.seenEpochs) {
+          seenEpochs.add(ep);
         }
       } catch {}
     }
@@ -1498,36 +1541,87 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       let reqLimit = boundedLimit;
       const fetchedItems = [];
       const fetchedSeenKeys = new Set(seenEdgeKeys);
+      let pendingJsonFailure = false;
       for (let page = 0; page < 64 && fetchedItems.length < boundedLimit; page++) {
+        pendingJsonFailure = false;
         const remainingBudget = boundedLimit - fetchedItems.length;
         const effectiveLimit = Math.min(reqLimit, remainingBudget);
         const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${effectiveLimit}&since_seq=${sinceSeq}`;
-        const res = await fetchImpl(url, {
-          method: 'GET',
-          headers: requestHeaders,
-          signal: AbortSignal.timeout(3000),
-        });
-        if (!res?.ok) break;
+        let res;
+        try {
+          res = await fetchImpl(url, {
+            method: 'GET',
+            headers: requestHeaders,
+            signal: AbortSignal.timeout(3000),
+          });
+        } catch (err) {
+          pageFailed = true;
+          syncError = String(err?.code || err?.message || 'fetch_failed').slice(0, 160);
+          syncWarning = `catchup_fetch_failed: ${syncError}`;
+          break;
+        }
+        if (!res?.ok) {
+          pageFailed = true;
+          const status = Number(res?.status) || 0;
+          syncError = `http_${status}`;
+          syncWarning = `catchup_http_error: ${syncError}`;
+          break;
+        }
         const data = await readBoundedJsonBody(res, 262144).catch(() => null);
         if (!data) {
           if (effectiveLimit > 1) {
+            pendingJsonFailure = true;
             reqLimit = Math.max(1, Math.floor(effectiveLimit / 2));
             continue;
           }
+          pageFailed = true;
+          syncError = 'invalid_json_body';
+          syncWarning = 'catchup_invalid_json';
           break;
         }
-        if (Array.isArray(data)) break; // legacy shape: no cursor advance
-        if (data.stream_epoch && epoch && data.stream_epoch !== epoch && (sinceSeq > 0 || fetchedItems.length > 0)) {
-          epoch = data.stream_epoch;
+        if (Array.isArray(data)) {
+          pageFailed = true;
+          syncError = 'invalid_catchup_payload';
+          syncWarning = 'invalid_catchup_payload: legacy_array';
+          break;
+        }
+        const validation = validateCatchupPayload(data);
+        if (!validation.ok) {
+          pageFailed = true;
+          syncError = validation.error;
+          syncWarning = validation.reason ? `${validation.error}: ${validation.reason}` : validation.error;
+          break;
+        }
+        const incomingEpoch = typeof data.stream_epoch === 'string' && data.stream_epoch.trim()
+          ? data.stream_epoch.trim()
+          : null;
+        if (incomingEpoch && epoch && incomingEpoch !== epoch && seenEpochs.has(incomingEpoch)) {
+          staleEpochIgnored = true;
+          pageFailed = true;
+          syncError = 'stale_epoch_ignored';
+          syncWarning = `stale_epoch_ignored: ${incomingEpoch}`;
+          break;
+        }
+        if (incomingEpoch && !epoch && seenEpochs.has(incomingEpoch)) {
+          staleEpochIgnored = true;
+          pageFailed = true;
+          syncError = 'stale_epoch_ignored';
+          syncWarning = `stale_epoch_ignored: ${incomingEpoch}`;
+          break;
+        }
+        if (incomingEpoch && epoch && incomingEpoch !== epoch && (sinceSeq > 0 || fetchedItems.length > 0)) {
+          seenEpochs.add(epoch);
+          epoch = incomingEpoch;
           sinceSeq = 0;
           epochReset = true;
           fetchedSeenKeys.clear();
           fetchedItems.length = 0;
           reqLimit = boundedLimit;
+          anyPageSucceeded = false;
           continue;
         }
-        if (data.stream_epoch) epoch = data.stream_epoch;
-        const remoteList = Array.isArray(data.messages) ? data.messages : [];
+        if (incomingEpoch) epoch = incomingEpoch;
+        const remoteList = data.messages;
         let pageLastSeq = sinceSeq;
         for (const item of remoteList) {
           if (fetchedItems.length >= boundedLimit) break;
@@ -1543,7 +1637,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           if (edgeKey) fetchedSeenKeys.add(edgeKey);
           fetchedItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey, hasIdentity });
         }
-        edgeSynced = true;
+        anyPageSucceeded = true;
         if (fetchedItems.length >= boundedLimit) break;
         const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
         if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
@@ -1551,12 +1645,21 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         reqLimit = Math.max(1, boundedLimit - fetchedItems.length);
       }
 
-      if (resolvedHarness && edgeSynced) {
+      if (pendingJsonFailure && !pageFailed) {
+        pageFailed = true;
+        syncError = 'invalid_json_body';
+        syncWarning = 'catchup_invalid_json';
+      }
+
+      edgeSynced = anyPageSucceeded && !pageFailed && !staleEpochIgnored;
+
+      if (resolvedHarness && (anyPageSucceeded || fetchedItems.length > 0) && !staleEpochIgnored) {
         try {
           await withFileMutex(`${cursorPath}.lock`, async () => {
             let diskLastEdgeSeq = -1;
             let diskEpoch = null;
             const diskSeenSet = new Set();
+            const diskSeenEpochs = new Set();
             let diskSeenCountBefore = 0;
             try {
               const diskRaw = await readFile(cursorPath, 'utf8');
@@ -1565,19 +1668,27 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
               diskLastEdgeSeq = diskState.lastEdgeSeq;
               diskEpoch = diskState.cursorEpoch;
               for (const key of diskState.seenEdgeIds) diskSeenSet.add(key);
+              for (const ep of diskState.seenEpochs) diskSeenEpochs.add(ep);
               diskSeenCountBefore = diskSeenSet.size;
             } catch {}
+
+            const epochInSeen = Boolean(epoch && diskEpoch && epoch !== diskEpoch && diskSeenEpochs.has(epoch));
+            const epochChangedSinceRead = Boolean(epoch && diskEpoch && epoch !== diskEpoch && diskEpoch !== cursorEpoch);
+            const staleEpochResponse = epochInSeen || epochChangedSinceRead;
+
+            if (staleEpochResponse) {
+              staleEpochIgnored = true;
+              edgeSynced = false;
+              if (!syncError) syncError = 'stale_epoch_ignored';
+              if (!syncWarning) syncWarning = `stale_epoch_ignored: ${epoch}`;
+              return;
+            }
 
             const sameEpochOnDisk = Boolean(!diskEpoch || !epoch || diskEpoch === epoch);
             const isEpochSwitch = Boolean(
               epoch && diskEpoch && epoch !== diskEpoch
               && (epochReset || diskEpoch === cursorEpoch),
             );
-            const staleEpochResponse = Boolean(epoch && diskEpoch && epoch !== diskEpoch && !isEpochSwitch);
-
-            if (staleEpochResponse) {
-              return;
-            }
 
             const effectiveBaseSeq = isEpochSwitch ? -1 : diskLastEdgeSeq;
             const effectiveSeen = isEpochSwitch ? new Set() : diskSeenSet;
@@ -1602,13 +1713,24 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
             const seqAdvanced = isEpochSwitch || advancedSeq > diskLastEdgeSeq;
             const epochChanged = Boolean(epoch !== diskEpoch && (isEpochSwitch || !diskEpoch));
             if (seqAdvanced || epochChanged || hasNewSeen) {
-              await writeSyncCursorFast(agentsDir, resolvedHarness, '', new Date(), {
+              const nextSeenEpochs = isEpochSwitch
+                ? normalizeSeenEpochs([...diskSeenEpochs, diskEpoch], epoch)
+                : normalizeSeenEpochs([...diskSeenEpochs], epoch);
+              const writeRes = await writeSyncCursorFast(agentsDir, resolvedHarness, '', new Date(), {
                 last_edge_seq: Math.max(0, advancedSeq),
                 workspace_scope: workspaceScope,
                 seen_edge_ids: [...effectiveSeen].slice(-200),
+                seen_epochs: nextSeenEpochs,
                 reset_epoch: isEpochSwitch,
                 ...(epoch ? { stream_epoch: epoch } : {}),
               });
+              if (writeRes?.stale_epoch_ignored) {
+                staleEpochIgnored = true;
+                edgeSynced = false;
+                edgeItems.length = 0;
+                if (!syncError) syncError = 'stale_epoch_ignored';
+                if (!syncWarning) syncWarning = `stale_epoch_ignored: ${epoch}`;
+              }
             }
           }, { harness: resolvedHarness });
         } catch (err) {
@@ -1620,10 +1742,11 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
             edgeItems.push(...fetchedItems);
           }
         }
-      } else {
+      } else if (!staleEpochIgnored) {
         edgeItems.push(...fetchedItems);
       }
 
+      const partial = Boolean((pageFailed || !cursorPersisted) && edgeItems.length > 0 && !staleEpochIgnored);
       const allItems = [...localItems, ...edgeItems];
       const returnedItems = allItems.slice(-boundedLimit);
       return {
@@ -1632,9 +1755,18 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         messages: returnedItems.map(entry => entry.text),
         raw_tail: raw.slice(-4000),
         edge_synced: edgeSynced,
-        ...(!cursorPersisted ? { cursor_persisted: false, cursor_error: cursorError, warning: `cursor_write_failed: ${cursorError}` } : {}),
+        ...(partial ? { partial: true } : {}),
+        ...(staleEpochIgnored ? { stale_epoch_ignored: true } : {}),
+        ...(syncError ? { error: syncError } : {}),
+        ...(!cursorPersisted
+          ? { cursor_persisted: false, cursor_error: cursorError, warning: `cursor_write_failed: ${cursorError}` }
+          : (syncWarning ? { warning: syncWarning } : {})),
       };
-    } catch {}
+    } catch (err) {
+      edgeSynced = false;
+      syncError = String(err?.code || err?.message || 'catchup_failed').slice(0, 160);
+      syncWarning = `catchup_failed: ${syncError}`;
+    }
   }
 
   const allItems = [...localItems, ...edgeItems];
@@ -1645,6 +1777,8 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     messages: returnedItems.map(entry => entry.text),
     raw_tail: raw.slice(-4000),
     ...(edge ? { edge_synced: edgeSynced } : {}),
+    ...(syncError ? { error: syncError } : {}),
+    ...(syncWarning ? { warning: syncWarning } : {}),
   };
 }
 
