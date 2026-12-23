@@ -151,19 +151,26 @@ test('dwsim invoker requires optIn and strips secret environment variables', asy
     child.kill = () => {};
     return child;
   };
-  const invoker = createDwsimMcpInvoker({
-    binaryPath: 'dwsim-mcp',
-    allowedRoots: ['E:\\sims'],
-    spawnFn: fakeSpawn,
-    env: { PATH: 'C:\\bin', API_SECRET: 'should-not-leak', BRIDGE_TOKEN: 'secret', DWSIM_HOME: 'E:\\DWSIM' },
-  });
-  await assert.rejects(() => invoker.callJsonRpc({ method: 'ping' }), /opt-in/i);
-  const reply = await invoker.callJsonRpc({ method: 'ping' }, { optIn: true, flowsheetPath: 'E:\\sims\\p.dwxmz' });
-  assert.equal(reply.result.ok, true);
-  assert.equal(capturedEnv.API_SECRET, undefined);
-  assert.equal(capturedEnv.BRIDGE_TOKEN, undefined);
-  assert.equal(capturedEnv.DWSIM_HOME, 'E:\\DWSIM');
-  assert.deepEqual(capturedArgs.slice(0, 2), ['--stdio', '--flowsheet']);
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'dwsim-invoker-'));
+  try {
+    const flowsheetPath = path.join(tmpDir, 'p.dwxmz');
+    const invoker = createDwsimMcpInvoker({
+      binaryPath: 'dwsim-mcp',
+      allowedRoots: [tmpDir],
+      spawnFn: fakeSpawn,
+      env: { PATH: 'C:\\bin', API_SECRET: 'should-not-leak', BRIDGE_TOKEN: 'secret', DWSIM_HOME: 'E:\\DWSIM' },
+    });
+    await assert.rejects(() => invoker.callJsonRpc({ method: 'ping' }), /opt-in/i);
+    const reply = await invoker.callJsonRpc({ method: 'ping' }, { optIn: true, flowsheetPath });
+    assert.equal(reply.result.ok, true);
+    assert.equal(capturedEnv.API_SECRET, undefined);
+    assert.equal(capturedEnv.BRIDGE_TOKEN, undefined);
+    assert.equal(capturedEnv.DWSIM_HOME, 'E:\\DWSIM');
+    assert.deepEqual(capturedArgs.slice(0, 2), ['--stdio', '--flowsheet']);
+    assert.equal(capturedArgs[2], path.resolve(flowsheetPath));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -233,15 +240,22 @@ test('hysys detection, case validation, COM plan opt-in, and unified router work
   assert.equal(det.products.hysys.comRegistered, true);
   assert.equal(det.products.aspenPlus.installed, true);
 
-  assert.throws(() => validateHysysCasePath('../bad.hsc'), /traversal/i);
-  assert.throws(() => buildHysysReadOnlyComPlan({ casePath: 'E:\\cases\\plant.hsc' }), /disabled by default/i);
-  const plan = buildHysysReadOnlyComPlan({
-    casePath: 'E:\\cases\\plant.hsc',
-    allowedRoots: ['E:\\cases'],
-    optIn: true,
-  });
-  assert.equal(plan.readOnly, true);
-  assert.equal(plan.saveOnExit, false);
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'hysys-case-'));
+  try {
+    const casePath = path.join(tmpDir, 'plant.hsc');
+    assert.throws(() => validateHysysCasePath('../bad.hsc'), /traversal/i);
+    assert.throws(() => buildHysysReadOnlyComPlan({ casePath }), /disabled by default/i);
+    const plan = buildHysysReadOnlyComPlan({
+      casePath,
+      allowedRoots: [tmpDir],
+      optIn: true,
+    });
+    assert.equal(plan.readOnly, true);
+    assert.equal(plan.saveOnExit, false);
+    assert.equal(plan.casePath, path.resolve(casePath));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   const unified = verifySimulationResult({
     simulator: 'hysys',
