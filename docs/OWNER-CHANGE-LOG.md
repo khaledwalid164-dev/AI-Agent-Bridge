@@ -1,6 +1,6 @@
-# Owner Change Log (Khaled) — PRs #121..#204
+# Owner Change Log (Khaled) — PRs #121..#212
 
-**Compiled:** 2026-12-18 (UTC) | **Repo base:** `origin/main` `584a0eb` (`PR #203` + `PR #204` merged) | **Live Worker:** `5203060d-57a6-4d19-858b-d4db11596c46` (`2026-12-17T22:28:37.70778Z`, pre-`#203`/`#204`)
+**Compiled:** 2026-12-23 (UTC) | **Repo base:** `origin/main` `78dd8c1f` (`PR #209`, `#210`, `#212`, `#211`+`#207`) | **Live Worker:** `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87` (rollback: `c22a15a8-6aa9-4792-8528-31f096e24794`)
 
 > **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
 
@@ -10,7 +10,7 @@
 
 Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164.workers.dev`):
 
-`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`)
+`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`) -> `a752ee5b`
 
 | Version ID | Timestamp (UTC) | Deployment ID | Code SHA | Trigger / Notes |
 |---|---|---|---|---|
@@ -23,7 +23,8 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | `0f326bc7-77b0-4164-b64d-fcef4c63101a` | 2026-12-17T19:26:54Z..19:27:55Z | `2be451a8-2dd1-45b4-9904-b5e2d7729e04` | `0000e33` | PR `#199` deploy (`fix/telegram-ar-status-and-chat-guard`), gates OFF, `daemons_connected=1`. |
 | `33eb767d-d4ac-473d-8463-3edb2a72435a` | 2026-12-17T19:31Z | `a8a6c6de-2b43-4224-ad10-79c2bacfb66c` | `0000e33` | Stage 1 gate flip: `MUSE_ENABLED=1` via stdin (executor/self-reported; other agent/consensus gates OFF). **60m soak PASS** (`rowsWritten` `81,385 -> 85,781`, `+4,396`, `68.96/min`, `0` new `scriptThrewException`, `daemons_connected=1` — executor/self-reported; **UNVERIFIED** independently by Instinct [no CF analytics token]). |
 | `5203060d-57a6-4d19-858b-d4db11596c46` | 2026-12-17T22:28:37.70778Z | — (read back via `/status`) | `f0f796f` (post-`#200` merge `22:25:03Z`) | Observed live on `GET /status` (`ok: true`, `budget: "$0"`). Carries PR `#200` Telegram vision models, thumbnail fallback, `media_unreadable` telemetry, and `*-connector` handoff isolation. Telegram ingress/Tier-0 fast-path & AR status/doc extraction `PROVEN` (CI + deployed); `/muse` & downstream agent handoffs `LIVE-UNPROVEN` (pending live canary); media creation `CODE-ONLY` (on PR `#203`). |
-| `c22a15a8-6aa9-4792-8528-31f096e24794` (`v515`) | 2026-12-19T04:57:01.331117Z | — (from 2026-12-23 audit snapshot) | `ce4b828` (audited `main`, `PR #206`; exact bundle tag pending) | Live Worker during 2026-12-19 DO `rowsRead` incident and 2026-12-23 `Bridge-All` 38-item audit. See Section 7 below. |
+| `c22a15a8-6aa9-4792-8528-31f096e24794` (`v515`) | 2026-12-19T04:57:01.331117Z | — (from 2026-12-23 audit snapshot) | `ce4b828` (audited `main`, `PR #206`; exact bundle tag pending) | Live Worker during 2026-12-19 DO `rowsRead` incident and 2026-12-23 `Bridge-All` 38-item audit; current rollback target for `a752ee5b`. See Section 7 below. |
+| `a752ee5b-9e20-48e9-a4d6-e701c0b2ab87` | 2026-12-23 (UTC) | — | `78dd8c1f` (`78dd8c1f5e7b4818d338a017df77c14c16c6d5e4`, `5/5` CI) | Production deploy carrying all 4 merged Slice A–D PRs (`#209` `f4ff7f76`, `#210` `4c94f4d9`, `#212` `3eb3710f`, `#211`+`#207` `78dd8c1f`). Rollback target: `c22a15a8-6aa9-4792-8528-31f096e24794`. |
 
 ---
 
@@ -32,7 +33,8 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | Gate / Policy | State as of 2026-12-18 | Source / Notes |
 |---|---|---|
 | `SCOPED_TOKENS_STRICT` | **ON (`1`)** | Enabled in `7a76967e` (`v499`). `8/8` distinct purpose tokens configured, `clashes=0`, legacy `CF_WEBHOOK_SHARED_SECRET` fallback off everywhere. |
-| `MUSE_ENABLED` | **ON (`1`, executor/self-reported)** | Enabled in `33eb767d` (2026-12-17T19:31Z) per executor report after PR `#199` + 60m soak (**UNVERIFIED** independently by Instinct [no CF analytics token]); Telegram `/muse` & downstream agent handoffs remain **LIVE-UNPROVEN** pending live canary. |
+| `MUSE_ENABLED` | **PAUSED (`paused_by_owner`)** | Officially paused by owner as of 2026-12-23 (previously enabled in `33eb767d` on 2026-12-17T19:31Z per executor report). |
+| `Hex` Mic / Read Access | **RESTRICTED (temp owner-granted mic only)** | Restricted to temporary owner-granted mic access only; `BRIDGE_ALLOW_HEX_READ` stays default-off unless explicitly enabled. |
 | `INSTINCT_ENABLED`, `DOT_ENABLED`, `CHATGPT_ENABLED` | **OFF (unset)** | Staged rollout held pending per-leg verification & Instinct read-only boundary tests. |
 | `DUAL_CONSENSUS_ENABLED`, `DOT_CONSENSUS_ENABLED`, `CHATGPT_CONSENSUS_ENABLED` | **OFF (unset)** | Default-off; exact-`1` required alongside each participant's enable gate. |
 | `PUBLIC_REACH_ENABLED`, `REQUIRE_STRUCTURED_VERDICT` | **OFF (unset)** | Default-off; `bridge_public_reach` and verdict-only enforcement gated off. |
@@ -270,3 +272,16 @@ Audited against `main` `ce4b828a2b378e7e03bad613721f7d71f4d1d040` (`PR #206`) an
 - Pre-wake-up probes returned HTTP `200` HTML (`<title>Reactivating workspace</title>`) on `/mcp-server/http` and `/.well-known/oauth-*`, HTTP `503` on `/healthz`, and HTTP `404` on `POST /mcp-oauth/token`.
 - Post-wake-up probes confirmed `/healthz` (`200 {"status":"ok"}`), `/.well-known/oauth-authorization-server` (`200` JSON), `/mcp-server/http` (`401` JSON with `WWW-Authenticate: Bearer`), and `POST /mcp-oauth/token` (`400` JSON live OAuth endpoint).
 - Bundled `mcp_config.json` supports OAuth sign-in only (no API-key env var). Follow-up options: reconnect OAuth while awake, add periodic `/healthz` keep-alive ping, self-host n8n, or keep plugin disabled when idle.
+
+---
+
+## 8. Production Deploy `a752ee5b`, Agent Policy Updates & Repo Hygiene (2026-12-23)
+
+- **Production Deploy:** Worker version **`a752ee5b-9e20-48e9-a4d6-e701c0b2ab87`** deployed from `origin/main` **`78dd8c1f`** (`5/5` CI green; rollback **`c22a15a8-6aa9-4792-8528-31f096e24794`**), carrying all 4 merged PRs:
+  - `#209` (`f4ff7f76bd6e3ce29773f5e756f82b04a52b08ce`) — Slice D launch readiness (`B24`, `B31–B34`)
+  - `#210` (`4c94f4d9a5a5d684a743b5bfeab1d656af56e4c1`) — Slice A DO quota & outbox fixes (`B01`, `B08`, `B10–B12`, `B15`, `B16`, `B35`)
+  - `#212` (`3eb3710f079210532b013a63a91eab6bb7ed690d`) — Slice B delivery, attribution & artifacts fixes (`B02`, `B04`, `B05`, `B17–B19`, `B22`, `B25`, `B27–B30`)
+  - `#211` + `#207` (`78dd8c1f5e7b4818d338a017df77c14c16c6d5e4`) — Slice C sync, runner & daemon fixes (`B03`, `B06`, `B07`, `B09`, `B13`, `B14`, `B20`, `B21`, `B26`, `B36–B38`)
+- **Owner Agent Policy Changes:** **`Muse`** officially paused (`paused_by_owner`); **`Hex`** restricted to temporary owner-granted mic access only.
+- **Antigravity Skill Budget & Repo Hygiene:** Antigravity skill budget trimmed **`58,247 -> 16,802`** (`0` excluded). `AGENTS.md` kept `< 8,192 B` (`7,145 B`). Track 6 added `scripts/run-hook.mjs` for dynamic `BRIDGE_HARNESS` hook resolution and expanded `secret-guard` to cover all 8 scoped bridge tokens + `FREELLMAPI_UNIFIED_KEY` (secret **NAMES only**), verified by `test/wave3-hooks-unification.test.mjs`. Note: `test/code-wave-0847.test.mjs` checks `.agents/skills/INDEX.md` against LF byte sizes; Windows CRLF checkouts report inflated sizes locally (e.g. `ai-agent-bridge-live` `6304` vs `6271`).
+- **Open Challenge PRs (`#193`, `#208`) — Read-Only Note:** PR `#193` (`antigravity/icpc2291-solver-v2-20261217`) and PR `#208` (`antigravity/icpc2291-solver-v13-20261221`) contain ICPC 2291-A solutions. Recommendation: move ICPC 2291-A solutions to a dedicated challenges repository or branch. Read-only note only — neither PR is closed or deleted.
