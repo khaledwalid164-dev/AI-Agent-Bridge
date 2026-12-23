@@ -343,6 +343,205 @@ class ChemEngClosureTests(unittest.TestCase):
         )
         self.assertNotEqual(rec["input_sha256"], res2["reproducibility"]["input_sha256"])
 
+    def test_adversarial_micro_flow_energy_error_rejected(self):
+        # 100% relative energy error on micro-flow must FAIL (not slip under absolute 1e-6 W floor).
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"mass_flow_kg_s": 1e-9, "enthalpy_j_kg": 0.0}],
+                outlet_streams=[{"mass_flow_kg_s": 1e-9, "enthalpy_j_kg": 100.0}],
+            )
+
+    def test_adversarial_overflow_and_non_list_streams_rejected(self):
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams="not-a-list",
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}],
+            )
+        # Equal huge enthalpies cancel cleanly via datum shift without false overflow.
+        huge_ok = SERVER.verify_mass_energy_balance(
+            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1e200}],
+            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1e200}],
+        )
+        self.assertTrue(huge_ok["closed"])
+        # Opposing extreme enthalpies overflow shifted subtraction and must fail closed.
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"mass_flow_kg_s": 1e200, "enthalpy_j_kg": 1e200}],
+                outlet_streams=[{"mass_flow_kg_s": 1e200, "enthalpy_j_kg": -1e200}],
+            )
+
+    def test_adversarial_mechanism_drive_null_and_symlink_escape_rejected(self):
+        for bad in ("C:h2o2.yaml", "h2o2.yaml\x00.txt", "h2o2.yaml\n", "/h2o2.yaml"):
+            with self.subTest(mechanism=bad), self.assertRaises(ValueError):
+                SERVER.reactor_ignition_delay(bad, "H2:2, O2:1", 1200.0, 101325.0)
+
+        data_dir = self.tmp / "ct_data"
+        data_dir.mkdir()
+        outside = self.tmp / "outside.yaml"
+        outside.write_text("dummy", encoding="utf-8")
+        fake_ct = types.ModuleType("cantera")
+        fake_ct.get_data_directories = lambda: [str(data_dir)]
+        link = data_dir / "h2o2.yaml"
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            # Windows without symlink privilege: test confined helper directly with mock.
+            link.write_text("ok", encoding="utf-8")
+            SERVER._verify_mechanism_path_confined("h2o2.yaml", fake_ct)
+        else:
+            with self.assertRaises(ValueError):
+                SERVER._verify_mechanism_path_confined("h2o2.yaml", fake_ct)
+
+    def test_allowed_species_and_case_sensitivity(self):
+        res = SERVER.verify_mass_energy_balance(
+            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"CO": 0.5, "Co": 0.5}}],
+            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"CO": 0.5, "Co": 0.5}}],
+            allowed_species=["CO", "Co"],
+        )
+        self.assertTrue(res["closed"])
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"H2": 1.0}}],
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"H2": 1.0}}],
+                allowed_species=["N2", "O2"],
+            )
+
+    def test_thermo_flash_rejects_overspecified_tpq_and_control_chars(self):
+        with self.assertRaises(ValueError):
+            SERVER.thermo_flash("Water", temp_k=373.15, pressure_pa=101325.0, quality=0.5)
+        with self.assertRaises(ValueError):
+            SERVER.thermo_flash("Water\x00bad", temp_k=300.0, pressure_pa=101325.0)
+
+    def test_reactor_ultra_stiff_step_and_bad_integrator_state(self):
+        def run_with_steps(step_list, end_t=1e-6):
+            fake_ct = types.ModuleType("cantera")
+
+            class FakeGas:
+                def __init__(self, mech):
+                    self.T = 1000.0
+
+                @property
+                def TPX(self):
+                    return (self.T, 101325.0, "")
+
+                @TPX.setter
+                def TPX(self, val):
+                    self.T = val[0]
+
+            class FakeReactor:
+                def __init__(self, gas, clone=True):
+                    self.phase = gas
+
+            class FakeNet:
+                def __init__(self, reactors):
+                    self.reactor = reactors[0]
+                    self.time = 0.0
+                    self._idx = 0
+
+                def step(self):
+                    t, temp = step_list[self._idx]
+                    self._idx += 1
+                    self.time = t
+                    self.reactor.phase.T = temp
+                    return t
+
+            fake_ct.Solution = FakeGas
+            fake_ct.IdealGasConstPressureReactor = FakeReactor
+            fake_ct.ReactorNet = FakeNet
+            prev = sys.modules.get("cantera")
+            sys.modules["cantera"] = fake_ct
+            try:
+                return SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, end_t)
+            finally:
+                if prev is None:
+                    sys.modules.pop("cantera", None)
+                else:
+                    sys.modules["cantera"] = prev
+
+        # Ultra-stiff 1e-19 s step advances cleanly without false stall error.
+        res = run_with_steps([(1e-19, 1000.0001), (1e-6, 1500.0)], end_t=1e-6)
+        self.assertEqual(res["final_time_s"], 1e-6)
+        self.assertTrue(res["ignited"])
+
+        # NaN reactor temperature fails closed.
+        with self.assertRaises(ValueError):
+            run_with_steps([(5e-7, float("nan"))], end_t=1e-6)
+
+        # Negative reactor temperature fails closed.
+        with self.assertRaises(RuntimeError):
+            run_with_steps([(5e-7, -10.0)], end_t=1e-6)
+
+    def test_heat_exchanger_2nd_law_valid_and_adversarial(self):
+        # Balanced counter-current HX with equal terminal delta-T = 20 K (LMTD limit check).
+        ok = SERVER.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 4000.0, "pressure_pa": 200000.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "cp_j_kg_k": 4000.0, "pressure_pa": 190000.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 320.0, "cp_j_kg_k": 4000.0, "pressure_pa": 200000.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 380.0, "cp_j_kg_k": 4000.0, "pressure_pa": 195000.0},
+            arrangement="counter-current",
+            min_approach_k=10.0,
+        )
+        self.assertTrue(ok["valid"])
+        self.assertAlmostEqual(ok["lmtd_k"], 20.0, places=6)
+        self.assertGreater(ok["entropy_generation_w_k"], 0.0)
+        self.assertEqual(ok["score"], 1.0)
+        self.assertTrue(Path(ok["artifact_path"]).exists())
+
+        # Temperature cross (co-current impossible exit) fails.
+        cross = SERVER.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 4000.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "cp_j_kg_k": 4000.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 4000.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 360.0, "cp_j_kg_k": 4000.0},
+            arrangement="co-current",
+        )
+        self.assertFalse(cross["valid"])
+        self.assertFalse(cross["checks"]["temperature_approach"])
+
+        # Second-law negative entropy generation via explicit entropies fails.
+        neg_s = SERVER.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "enthalpy_j_kg": 400000.0, "entropy_j_kg_k": 2000.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 360.0, "enthalpy_j_kg": 360000.0, "entropy_j_kg_k": 1800.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "enthalpy_j_kg": 300000.0, "entropy_j_kg_k": 1000.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "enthalpy_j_kg": 340000.0, "entropy_j_kg_k": 1100.0},
+        )
+        self.assertFalse(neg_s["valid"])
+        self.assertFalse(neg_s["checks"]["second_law_entropy"])
+
+        # Passive pressure gain fails.
+        pg = SERVER.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 4000.0, "pressure_pa": 100000.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 350.0, "cp_j_kg_k": 4000.0, "pressure_pa": 150000.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 4000.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 350.0, "cp_j_kg_k": 4000.0},
+        )
+        self.assertFalse(pg["valid"])
+        self.assertFalse(pg["checks"]["pressure_drop"])
+
+        # Bool inputs rejected.
+        with self.assertRaises(ValueError):
+            SERVER.verify_heat_exchanger_2nd_law(
+                hot_in={"mass_flow_kg_s": True, "temp_k": 400.0, "cp_j_kg_k": 4000.0},
+                hot_out={"mass_flow_kg_s": 1.0, "temp_k": 350.0, "cp_j_kg_k": 4000.0},
+                cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 4000.0},
+                cold_out={"mass_flow_kg_s": 1.0, "temp_k": 350.0, "cp_j_kg_k": 4000.0},
+            )
+
+    def test_carnot_bound_grader(self):
+        grader = SERVER._PHYSICS_GRADER
+        eng_ok = grader.verify_carnot_bound(600.0, 300.0, 0.4, mode="engine")
+        self.assertTrue(eng_ok["valid"])
+        eng_bad = grader.verify_carnot_bound(600.0, 300.0, 0.6, mode="engine")
+        self.assertFalse(eng_bad["valid"])
+        hp_ok = grader.verify_carnot_bound(300.0, 270.0, 8.0, mode="heat_pump")
+        self.assertTrue(hp_ok["valid"])
+        ref_bad = grader.verify_carnot_bound(300.0, 270.0, 12.0, mode="refrigerator")
+        self.assertFalse(ref_bad["valid"])
+        with self.assertRaises(ValueError):
+            grader.verify_carnot_bound(300.0, 400.0, 0.2)
+        with self.assertRaises(ValueError):
+            grader.verify_carnot_bound(True, 300.0, 0.2)
+
 
 if __name__ == "__main__":
     unittest.main()
