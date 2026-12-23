@@ -81,14 +81,14 @@ export function classifyTelegramFastPath(text, expectedBotUsername) {
 // Deterministic reply builder. `now` is injectable for proof tests.
 // Owner-only by caller contract; contains no secret names/values, no
 // tool/action claims, and identifies as the bridge fast-path itself.
-export function buildTelegramFastPathReply(intent, { env = {}, now = Date.now(), arabic = false, doStatus = null } = {}) {
+export function buildTelegramFastPathReply(intent, { env = {}, now = Date.now(), arabic = false, doStatus = null, isOwner = true } = {}) {
   switch (intent) {
     case 'greeting':
       return arabic
         ? 'أهلاً بيك! أنا الـ bridge نفسه (رد Tier-0 سريع — مش Muse ولا Instinct ولا dot). ابعت /help للأوامر، أو اكتب مهمتك على طول وهتتوجّه للمسار العادي.'
         : 'Hello! This is the bridge itself (Tier-0 fast-path reply — not Muse, Instinct, or dot). Send /help for commands, or just write your task and it routes through normal dispatch.';
     case 'help':
-      return buildTelegramHelpReply({ arabic });
+      return buildTelegramHelpReply({ arabic, isOwner, env });
     case 'agents':
       return buildTelegramAgentsSummaryReply({ env, arabic });
     case 'status':

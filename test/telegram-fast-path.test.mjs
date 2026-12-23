@@ -157,8 +157,8 @@ test('handler: complex question with greeting/help words escalates to dispatch',
   assert.equal(audits.filter(a => a.event === 'telegram_fast_path').length, 0);
 });
 
-test('handler: non-owner gets no fast-path info leak; audited denied, normal flow', async () => {
-  for (const text of ['/help', '/status', 'hello']) {
+test('handler: non-owner gets no fast-path info leak; audited denied, guest /help+/time local', async () => {
+  for (const text of ['/status', 'hello']) {
     const { state, dispatched, audits } = stub();
     const sent = await send(state, { TELEGRAM_ALLOW_PUBLIC_USERS: '1', MUSE_ENABLED: '1' }, publicMsg(text), 300 + text.length);
     assert.doesNotMatch(sent.join('\n'), /Bridge commands|Agent gate status|Tier-0|enabled|disabled/, `${text}: no fast-path leak`);
@@ -168,6 +168,17 @@ test('handler: non-owner gets no fast-path info leak; audited denied, normal flo
     assert.equal(audit[0].opts.extra.owner, false);
     assert.equal(dispatched.length, 1, `${text}: falls through to normal dispatch unchanged`);
     assert.equal(dispatched[0].decision.untrusted_source, true);
+  }
+  // C03/C04: guest /help and /time return local guest-safe replies ($0, 0 LLM jobs, no owner leak).
+  for (const [text, pattern] of [['/help', /What you can do here/], ['/time', /Current time/]]) {
+    const { state, dispatched, audits } = stub();
+    const sent = await send(state, { TELEGRAM_ALLOW_PUBLIC_USERS: '1', MUSE_ENABLED: '1' }, publicMsg(text), 350 + text.length);
+    assert.equal(dispatched.length, 0, `${text}: no LLM job for guest`);
+    assert.match(sent.join('\n'), pattern, text);
+    assert.doesNotMatch(sent.join('\n'), /Bridge commands|Agent gate status|Tier-0|enabled|disabled|\/file|\/agents|\/enable|\/muse/, `${text}: no owner leak`);
+    const audit = audits.filter(a => a.event === 'telegram_fast_path');
+    assert.equal(audit.length, 1, `${text}: denied owner fast-path audited`);
+    assert.equal(audit[0].opts.status, 'denied_non_owner');
   }
   // /agents non-owner keeps the existing owner-only refusal, no gate leak.
   const { state, dispatched, audits } = stub();

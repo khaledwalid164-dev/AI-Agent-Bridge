@@ -910,6 +910,12 @@ function consensusAdmissionText({ admitted, rejected, finalText }, participants,
 // honest fallback). Each item's update_id claim already happened in
 // processTelegramUpdate, so the synthetic dispatch must not re-claim.
 const albumPendingContexts = new Map();
+const MAX_ALBUM_PENDING_CONTEXTS = 200;
+const ALBUM_PENDING_GRACE_MS = 5000;
+function pruneAlbumPendingContexts(now = Date.now()) {
+  for (const [k, v] of albumPendingContexts) if (v?.expiresAt && now >= v.expiresAt) albumPendingContexts.delete(k);
+  while (albumPendingContexts.size >= MAX_ALBUM_PENDING_CONTEXTS) albumPendingContexts.delete(albumPendingContexts.keys().next().value);
+}
 const telegramAlbumAggregator = createTelegramAlbumAggregator({
   onFlush: (album, messages, key) => {
     const pending = albumPendingContexts.get(key);
@@ -1049,14 +1055,18 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     const pushed = telegramAlbumAggregator.push(message, { windowMs });
     if (pushed.status === 'buffered' || pushed.status === 'duplicate') {
       if (!albumPendingContexts.has(pushed.key)) {
+        const nowMs = Date.now();
+        pruneAlbumPendingContexts(nowMs);
+        const deadline = nowMs + windowMs + ALBUM_PENDING_GRACE_MS;
         albumPendingContexts.set(pushed.key, {
-          env, ctx, state, doState, updateId: update?.update_id ?? null,
+          env, ctx, state, doState, updateId: update?.update_id ?? null, expiresAt: deadline,
         });
-        // Keep the isolate alive until the window flush dispatches;
-        // the flush promise resolves after the aggregated dispatch.
         ctx.waitUntil(new Promise(resolve => {
-          const check = () => (albumPendingContexts.has(pushed.key)
-            ? setTimeout(check, 100) : resolve());
+          const check = () => {
+            if (!albumPendingContexts.has(pushed.key)) return resolve();
+            if (Date.now() >= deadline) { albumPendingContexts.delete(pushed.key); return resolve(); }
+            setTimeout(check, 100);
+          };
           setTimeout(check, windowMs);
         }));
       }
@@ -1170,6 +1180,12 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     };
     if (!isOwner) {
       await auditFastPath('denied_non_owner');
+      if (fastPath.intent === 'help' || fastPath.intent === 'time') {
+        typingHeartbeat?.stop();
+        resetMediaCtx();
+        await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, isOwner: false }), message.message_thread_id);
+        return;
+      }
     } else {
       typingHeartbeat?.stop();
       resetMediaCtx();
@@ -1275,7 +1291,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     typingHeartbeat?.stop();
     resetMediaCtx();
     await recAct({ media_type: media.type, text });
-    if (isTelegramLifeCommand(cmdPlane)) { await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } }); return; }
+    if (isTelegramLifeCommand(cmdPlane)) {
+      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
+      if (!lr?.delivered) await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
+      return;
+    }
     await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
     return;
   }
@@ -1859,7 +1879,7 @@ export async function handleIngress(request, env, ctx = null) {
     const publicJwk = Object.fromEntries(['kty','crv','x','y','kid','use','alg','n','e'].filter(k => typeof jwk?.[k] === 'string').map(k => [k, jwk[k]]));
     return Response.json({ keys: [publicJwk] });
   }
-  if (request.method === 'GET' && path === '/.well-known/agent-card.json') {
+  if (request.method === 'GET' && (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json')) {
     const card = {
       name: 'AI-Agent-Bridge',
       description: 'Authenticated event-driven agent bridge.',
