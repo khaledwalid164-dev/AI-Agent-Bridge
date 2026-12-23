@@ -114,28 +114,24 @@ export function canonicalizeShapes(text) {
     // Query-string pair: ?success=false / &status=failed
     s = s.replace(/(^|[\s?&])([A-Za-z_][\w-]*)=/g, '$1$2=');
     if (/^\s*[?&]/.test(s)) s = s.replace(/^\s*[?&]/, '');
-    // Alternative separators: success:=false, success -> false, success is false
-    s = s.replace(/\b([A-Za-z_][\w-]*)\s*(?::=|->|===|==)\s*/g, '$1: '); // expand-2203 ==/=== comparison shape
+    // Alt separators: :=, ->, ===, ==, is
+    s = s.replace(/\b([A-Za-z_][\w-]*)\s*(?::=|->|===|==)\s*/g, '$1: ');
     s = s.replace(/\b([A-Za-z_][\w-]*)\s+is\s+(false|true|failed|failure|error|denied|rejected|blocked|down|unavailable|ok|passed|succeeded)\b/gi, '$1: $2');
     // Slash/backslash pair + label-dash verdict, whole-line only.
     s = s.replace(/^\s*"?([A-Za-z_][\w-]*)"?\s*[/\\]\s*"?([A-Za-z0-9_.!-]+)"?\s*$/, '$1: $2');
     s = s.replace(/^\s*(result|status|verdict|outcome)\s*[-\u2013\u2014]\s*(failed|failure|error|denied|rejected|blocked|down|unavailable|passed|succeeded|ok)\s*[.!]?\s*$/i, '$1: $2');
-    // Multiword code keys: status code: 500 / http status: 500
-    s = s.replace(/\b(status|http|response|exit|return|error)\s+(code|status)\s*[:=]\s*/gi, '$1_$2: ');
-    // Expand-2323: dotted bare keys (result.success: false), YAML
-    // tag/anchor values (!!bool false, &a false), space flag keys
-    // (success flag: false, health check: failed) are the same pairs.
-    s = s.replace(/(^|[{,;\s])"?[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*\.(success|ok|status|verdict|result|outcome|state|health|error|failed|failure|passed|completed|approved|healthy|ready|valid|available|alive|online|connected|reachable|operational|working|functional|responsive|verified|confirmed|accepted|resolved|done|finished|complete|error_code|exit_code|return_code|status_code|code)"?\s*(?::=|[:=])\s*/gi, (m, pre, last) => `${pre}${last.toLowerCase()}: `); // last segment verdict-key only: main.c:5:1: error: stays a compiler report
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)(?:!!\w+|!\w+|&[\w-]+)\s+/g, '$1');
-    s = s.replace(/\b(success|ok|passed|succeeded|health)\s+(?:flag|check)\s*[:=]\s*/gi, (m, k) => k.toLowerCase() === 'health' ? 'health: ' : `${k.toLowerCase()}_flag: `);
-    // Cross-mark / negated-true values are false verdicts in any syntax.
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)[\u2717\u2716\u274c\u2718\u2715\u00d7]/g, '$1false');
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)not\s+true\b/gi, '$1false'); s = s.replace(/\b(status|result|verdict|outcome|state|phase|health|conclusion|decision|overall|success|ok|passed|completed|succeeded|approved)"?\s*[:=]\s*"?(not ok|did not succeed|did not complete|not successful|not completed|no success|not working|not responding|not ready|not verified)\b/gi, (m, k, v) => `${k.toLowerCase()}: ${v.toLowerCase().replace(/\s+/g, '_')}`); s = s.replace(/"?(passed|pass|success|successful|completed|succeeded|approved|checks_passed|tests_passed)_count"?\s*[:=]\s*"?0\b/gi, '$1: false'); s = s.replace(/"?(?:(?:tests|checks|jobs|tasks)_(?:run|executed|completed|total)|total_(?:tests|checks|jobs|tasks))"?\s*[:=]\s*"?0\b/gi, 'tests_passed: false'); s = s.replace(/"?(?:failing|broken|errored|failed)_(?:tests|checks|jobs|tasks)"?\s*[:=]\s*"?[1-9]\d*\b/gi, 'failed: true'); s = s.replace(/"?(?:all_skipped|no_tests_run|all_tests_skipped|nothing_ran)"?\s*[:=]\s*"?(?:true|yes|1)\b/gi, 'success: false'); // expand-0051 multiword verdict + generic zero/failing count keys
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)~(?=\s*(?:$|[,}\]]))/g, '$1null');
-    s = s.replace(/^\s*([A-Za-z_][\w-]*)\s*[:=]\s*[nf]\s*$/i, '$1: false');
-    // Wrapped values: success: (false), {"success":{"value":false}}, status: {value: failed}
-    s = s.replace(/([A-Za-z_][\w-]*"?\s*[:=]\s*)\(\s*([^()\n]+?)\s*\)/g, '$1$2');
-    s = s.replace(/("[A-Za-z_][\w-]*"|[A-Za-z_][\w-]*)\s*[:=]\s*\{\s*"?(?:value|result|state|status|verdict|outcome)"?\s*[:=]\s*("[^"]*"|'[^']*'|[^}\n]+?)\s*\}/g, '$1: $2');
+    if (s.includes(':') || s.includes('=')) {
+      s = s.replace(/\b(status|http|response|exit|return|error)\s+(code|status)\s*[:=]\s*/gi, '$1_$2: ');
+      s = s.replace(/(^|[{,;\s])"?[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*\.(success|ok|status|verdict|result|outcome|state|health|error|failed|failure|passed|completed|approved|healthy|ready|valid|available|alive|online|connected|reachable|operational|working|functional|responsive|verified|confirmed|accepted|resolved|done|finished|complete|error_code|exit_code|return_code|status_code|code)"?\s*(?::=|[:=])\s*/gi, (m, pre, last) => `${pre}${last.toLowerCase()}: `);
+      s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)(?:!!\w+|!\w+|&[\w-]+)\s+/g, '$1');
+      s = s.replace(/\b(success|ok|passed|succeeded|health)\s+(?:flag|check)\s*[:=]\s*/gi, (m, k) => k.toLowerCase() === 'health' ? 'health: ' : `${k.toLowerCase()}_flag: `);
+      s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)[\u2717\u2716\u274c\u2718\u2715\u00d7]/g, '$1false');
+      s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)not\s+true\b/gi, '$1false'); s = s.replace(/\b(status|result|verdict|outcome|state|phase|health|conclusion|decision|overall|success|ok|passed|completed|succeeded|approved)"?\s*[:=]\s*"?(not ok|did not succeed|did not complete|not successful|not completed|no success|not working|not responding|not ready|not verified)\b/gi, (m, k, v) => `${k.toLowerCase()}: ${v.toLowerCase().replace(/\s+/g, '_')}`); s = s.replace(/"?(passed|pass|success|successful|completed|succeeded|approved|checks_passed|tests_passed)_count"?\s*[:=]\s*"?0\b/gi, '$1: false'); s = s.replace(/"?(?:(?:tests|checks|jobs|tasks)_(?:run|executed|completed|total)|total_(?:tests|checks|jobs|tasks))"?\s*[:=]\s*"?0\b/gi, 'tests_passed: false'); s = s.replace(/"?(?:failing|broken|errored|failed)_(?:tests|checks|jobs|tasks)"?\s*[:=]\s*"?[1-9]\d*\b/gi, 'failed: true'); s = s.replace(/"?(?:all_skipped|no_tests_run|all_tests_skipped|nothing_ran)"?\s*[:=]\s*"?(?:true|yes|1)\b/gi, 'success: false');
+      s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)~(?=\s*(?:$|[,}\]]))/g, '$1null');
+      s = s.replace(/^\s*([A-Za-z_][\w-]*)\s*[:=]\s*[nf]\s*$/i, '$1: false');
+      s = s.replace(/\b([A-Za-z_][\w-]*"?\s*[:=]\s*)\(\s*([^()\n]+?)\s*\)/g, '$1$2');
+      s = s.replace(/(?:^|(?<=[\s{,]))("[A-Za-z_][\w-]*"|[A-Za-z_][\w-]*)\s*[:=]\s*\{\s*"?(?:value|result|state|status|verdict|outcome)"?\s*[:=]\s*("[^"]*"|'[^']*'|[^}\n]+?)\s*\}/g, '$1: $2');
+    }
     return s;
   }).join('\n');
 }
