@@ -1,13 +1,20 @@
 param(
   [string]$WorkspaceRoot = $env:AI_BRIDGE_WORKSPACE,
   [switch]$Preview,
-  [switch]$AllowProfileWrites
+  [switch]$AllowProfileWrites,
+  [switch]$SkipOptionalProfiles
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoRoot
+
+$stepResults = [ordered]@{}
+function Set-StepStatus {
+  param([string]$Step, [string]$Status, [string]$Detail = '')
+  $script:stepResults[$Step] = [pscustomobject]@{ Step = $Step; Status = $Status; Detail = $Detail }
+}
 
 if ([string]::IsNullOrWhiteSpace($WorkspaceRoot)) {
   if (Test-Path -LiteralPath 'E:\') {
@@ -27,23 +34,23 @@ $env:AI_BRIDGE_WORKSPACE = $WorkspaceRoot
 
 # Preflight (external review P0): list every write destination BEFORE
 # mutating anything. Profile writes (Goose/cc-connect under
-# USERPROFILE) break the E:-only rule when the profile is on C:, so
-# they stop setup unless explicitly allowed. -Preview prints and exits.
+# USERPROFILE) break workspace isolation when USERPROFILE is on C:, so
+# they either use workspace-local dirs or require -AllowProfileWrites.
 $gooseDirPreview = Join-Path $env:USERPROFILE '.config\goose'
 $ccDirPreview = Join-Path $env:USERPROFILE '.config\cc-connect'
 $profileWrites = @($gooseDirPreview, $ccDirPreview) | Where-Object {
   -not $_.StartsWith($WorkspaceRoot, [System.StringComparison]::OrdinalIgnoreCase)
 }
 Write-Host '=== Preflight: write destinations ===' -ForegroundColor Cyan
-Write-Host "Workspace (E:-only target): $WorkspaceRoot"
+Write-Host "Workspace target: $WorkspaceRoot"
 Write-Host "User environment variables: AI_BRIDGE_WORKSPACE, CODEX_HOME, caches/state under workspace"
 foreach ($path in $profileWrites) { Write-Host "PROFILE WRITE (outside workspace): $path" -ForegroundColor Yellow }
 if ($Preview) {
   Write-Host 'Preview only: nothing was written, registered, or installed.'
   return
 }
-if ($profileWrites.Count -gt 0 -and -not $AllowProfileWrites) {
-  throw 'Setup would write Goose/cc-connect config under USERPROFILE (outside the workspace, possibly C:). Re-run with -AllowProfileWrites to accept that, or -Preview to inspect. Nothing was written yet.'
+if ($profileWrites.Count -gt 0 -and -not $AllowProfileWrites -and -not $SkipOptionalProfiles) {
+  throw 'Setup would write Goose/cc-connect config under USERPROFILE (outside the workspace, possibly C:). Re-run with -AllowProfileWrites to accept profile writes, -SkipOptionalProfiles for workspace-only setup, or -Preview to inspect. Nothing was written yet.'
 }
 
 Write-Host "=== 1. Provision workspace directories at $WorkspaceRoot ===" -ForegroundColor Cyan
@@ -80,16 +87,29 @@ foreach ($entry in $workspaceEnvironment.GetEnumerator()) {
   [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'User')
   Set-Item -Path "Env:$($entry.Key)" -Value $entry.Value
 }
+Set-StepStatus '1.Workspace' 'PASS' $WorkspaceRoot
 
 Write-Host '=== 2. Verify Goose & configure local recipes ===' -ForegroundColor Cyan
-$gooseCli = @('E:\Downloads\Goose\resources\bin\goose.exe', (Get-Command goose -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+$gooseCandidates = @()
+if ($env:GOOSE_BIN_DIR) { $gooseCandidates += (Join-Path $env:GOOSE_BIN_DIR 'goose.exe') }
+$gooseFromPath = (Get-Command goose -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+if ($gooseFromPath) { $gooseCandidates += $gooseFromPath }
+$gooseCandidates += 'E:\Downloads\Goose\resources\bin\goose.exe'
+$gooseCli = $gooseCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if ($gooseCli) {
   & $gooseCli --version
 } else {
   Write-Warning 'Goose CLI is not in PATH. Install a current release from https://github.com/block/goose/releases'
 }
 
-$gooseDir = Join-Path $env:USERPROFILE '.config\goose'
+if ($SkipOptionalProfiles) {
+  $gooseDir = Join-Path $WorkspaceRoot 'config\goose'
+  $ccDir = Join-Path $WorkspaceRoot 'config\cc-connect'
+  Set-StepStatus '2.OptionalProfiles' 'SKIP' 'Configured under workspace config dir (no USERPROFILE writes)'
+} else {
+  $gooseDir = Join-Path $env:USERPROFILE '.config\goose'
+  $ccDir = Join-Path $env:USERPROFILE '.config\cc-connect'
+}
 $recipeDir = Join-Path $gooseDir 'recipes'
 New-Item -ItemType Directory -Force -Path $recipeDir | Out-Null
 $gooseConfig = Join-Path $gooseDir 'config.yaml'
@@ -106,31 +126,40 @@ if (-not (Test-Path -LiteralPath $gooseConfig)) {
 }
 
 Copy-Item -Force -Path (Join-Path $repoRoot 'local\goose\recipes\*.yaml') -Destination $recipeDir
-$ccDir = Join-Path $env:USERPROFILE '.config\cc-connect'
 New-Item -ItemType Directory -Force -Path $ccDir | Out-Null
 $ccConfig = Join-Path $ccDir 'config.toml'
 if (-not (Test-Path -LiteralPath $ccConfig)) {
   Copy-Item -LiteralPath (Join-Path $repoRoot 'local\cc-connect\config.example.toml') -Destination $ccConfig
 }
+if (-not $SkipOptionalProfiles) {
+  Set-StepStatus '2.OptionalProfiles' $(if ($gooseCli) { 'PASS' } else { 'WARN' }) $(if ($gooseCli) { "Goose=$gooseCli" } else { 'Goose binary not found' })
+}
 
 Write-Host '=== 3. Verify tests and Cloudflare dry run ===' -ForegroundColor Cyan
 npm.cmd ci
-if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed. Check Node.js/npm and the selected workspace cache path.' }
+if ($LASTEXITCODE -ne 0) { Set-StepStatus '3.Verify' 'FAIL' 'npm ci failed'; throw 'Dependency installation failed. Check Node.js/npm and the selected workspace cache path.' }
 npm.cmd test
-if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+if ($LASTEXITCODE -ne 0) { Set-StepStatus '3.Verify' 'FAIL' 'npm test failed'; throw 'Tests failed' }
 $env:WRANGLER_SEND_METRICS = 'false'
 npx.cmd --no-install wrangler deploy --dry-run --outdir (Join-Path $WorkspaceRoot 'tmp\wrangler-dry-run')
-if ($LASTEXITCODE -ne 0) { throw 'Wrangler dry-run failed' }
+if ($LASTEXITCODE -ne 0) { Set-StepStatus '3.Verify' 'FAIL' 'wrangler dry-run failed'; throw 'Wrangler dry-run failed' }
+Set-StepStatus '3.Verify' 'PASS' 'npm ci, npm test, wrangler dry-run passed'
 
 Write-Host '=== 4. Register (only after tests pass) crash-safe Windows Task Scheduler daemon ===' -ForegroundColor Cyan
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
 $daemonScript = Join-Path $repoRoot 'local\daemon.mjs'
 $dpapiVault = Join-Path $WorkspaceRoot 'secrets\master-keys.dpapi'
 $dpapiLoader = Join-Path $WorkspaceRoot 'scripts\use-vault-secret.ps1'
+if (-not (Test-Path -LiteralPath $dpapiLoader)) {
+  $repoLoader = Join-Path $repoRoot 'scripts\use-vault-secret.ps1'
+  if (Test-Path -LiteralPath $repoLoader) { $dpapiLoader = $repoLoader }
+}
 if (-not $nodeExe) {
   Write-Warning 'Node.js was not found; daemon task was not registered. Install Node.js 24+ and rerun setup.'
+  Set-StepStatus '4.DaemonTask' 'WARN' 'Node.js missing; task not registered'
 } elseif (-not ((Test-Path -LiteralPath $dpapiVault) -and (Test-Path -LiteralPath $dpapiLoader))) {
   Write-Warning "Daemon task was not registered because the DPAPI vault or loader is missing at $WorkspaceRoot. Configure the local vault first, then rerun setup."
+  Set-StepStatus '4.DaemonTask' 'WARN' 'DPAPI vault or use-vault-secret.ps1 missing; task not registered'
 } else {
   $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
   if (-not $pwshExe) { $pwshExe = (Get-Command powershell.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source) }
@@ -149,9 +178,27 @@ if (-not $nodeExe) {
       $trigger = New-ScheduledTaskTrigger -AtLogOn
       Register-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -Action $action -Trigger $trigger -Settings $settings -Force -ErrorAction Stop | Out-Null
     }
+    Set-StepStatus '4.DaemonTask' 'PASS' 'Scheduled task registered'
   } catch {
     Write-Warning "Scheduled task registration requires elevated permissions or already exists: $($_.Exception.Message)"
+    Set-StepStatus '4.DaemonTask' 'WARN' "Task registration skipped: $($_.Exception.Message)"
   }
 }
 
-Write-Host '=== DONE ===' -ForegroundColor Green
+Write-Host '=== Setup Status Summary ===' -ForegroundColor Cyan
+$hasFail = $false
+$hasWarn = $false
+foreach ($item in $stepResults.Values) {
+  $color = switch ($item.Status) { 'PASS' { 'Green' } 'SKIP' { 'Yellow' } 'WARN' { 'Yellow' } default { 'Red' } }
+  if ($item.Status -eq 'FAIL') { $hasFail = $true }
+  if ($item.Status -eq 'WARN') { $hasWarn = $true }
+  Write-Host ("  [{0}] {1}: {2}" -f $item.Status, $item.Step, $item.Detail) -ForegroundColor $color
+}
+if ($hasFail) {
+  Write-Host '=== FAILED ===' -ForegroundColor Red
+  exit 1
+} elseif ($hasWarn) {
+  Write-Host '=== COMPLETED WITH WARNINGS ===' -ForegroundColor Yellow
+} else {
+  Write-Host '=== DONE ===' -ForegroundColor Green
+}

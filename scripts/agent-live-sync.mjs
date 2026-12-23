@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { withFileMutex } from './lib/live-sync-mutex.mjs';
+export { withFileMutex } from './lib/live-sync-mutex.mjs';
+import { codexHookEvent, codexHookOutput } from './lib/codex-hook-output.mjs';
 import { readVaultSecret } from './lib/vault-secret.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped remote body
 
@@ -17,8 +20,8 @@ const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\sta
 let cachedDpapiEdgeToken = null;
 let cachedDpapiEdgeAttempted = false;
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
-const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'cli', 'ci']);
-const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'powershell']);
+const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'opencode', 'openbot', 'gemini', 'cli', 'ci']);
+const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'powershell', 'opencode', 'openbot', 'gemini']);
 const LOCK_TTL_MS = 30 * 60 * 1000;
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const STDIN_TIMEOUT_MS = 40;
@@ -463,72 +466,6 @@ async function writeStateFiles(targets, state, md) {
       await atomicWriteAndRename(target, content);
     }
   });
-}
-
-const MUTEX_STALE_MS = 15_000;
-const MUTEX_DEADLINE_MS = 20_000;
-
-function isPidDead(pid) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (err) {
-    return err?.code === 'ESRCH';
-  }
-}
-
-async function isMutexStale(mutexPath, nowMs = Date.now()) {
-  try {
-    const info = await stat(mutexPath);
-    let lockTs = info.mtimeMs;
-    let lockPid = null;
-    try {
-      const parsed = JSON.parse(await readFile(mutexPath, 'utf8'));
-      if (Number.isFinite(parsed?.createdAt)) lockTs = parsed.createdAt;
-      else if (Number.isFinite(parsed?.ts)) lockTs = parsed.ts;
-      if (Number.isInteger(parsed?.pid)) lockPid = parsed.pid;
-    } catch {}
-    if (lockPid !== null && isPidDead(lockPid)) return true;
-    return (nowMs - lockTs) > MUTEX_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
-export async function withFileMutex(mutexPath, fn, { harness = 'cli' } = {}) {
-  await mkdir(path.dirname(mutexPath), { recursive: true });
-  const deadline = Date.now() + MUTEX_DEADLINE_MS;
-  let handle = null;
-  while (!handle) {
-    try {
-      handle = await open(mutexPath, 'wx');
-      await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now(), harness }), 'utf8');
-    } catch (err) {
-      if ((err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY') && process.platform === 'win32') {
-        // NTFS leaves unlinked lockfiles briefly DELETE_PENDING or locked by scanners; retry cleanly up to deadline.
-      } else if (err?.code !== 'EEXIST') {
-        throw err;
-      }
-      if (err?.code === 'EEXIST' && await isMutexStale(mutexPath, Date.now())) {
-        // Rename to a unique path so contenders cannot unlink one another's new lock.
-        const stalePath = `${mutexPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.stale`;
-        await rename(mutexPath, stalePath).then(async () => {
-          // Re-check the moved inode: it may have been replaced after the stale check.
-          if (await isMutexStale(stalePath, Date.now())) await unlink(stalePath).catch(() => {});
-          else await rename(stalePath, mutexPath).catch(() => {});
-        }).catch(() => {});
-      }
-      if (Date.now() > deadline) throw new Error(`Timed out acquiring mutex: ${path.basename(mutexPath)}`);
-      await new Promise(r => setTimeout(r, 30 + Math.floor(Math.random() * 61)));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    await handle.close().catch(() => {});
-    await unlink(mutexPath).catch(() => {});
-  }
 }
 
 async function updateLockFile(lockPath, updater) {
@@ -991,6 +928,12 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   if (typeof extra.stream_epoch === 'string' && extra.stream_epoch.trim()) {
     payload.stream_epoch = extra.stream_epoch.trim();
   }
+  if (typeof extra.workspace_scope === 'string' && extra.workspace_scope.trim()) {
+    payload.workspace_scope = extra.workspace_scope.trim();
+  }
+  if (Array.isArray(extra.seen_edge_ids)) {
+    payload.seen_edge_ids = extra.seen_edge_ids.filter(v => typeof v === 'string' && v.length > 0).slice(-200);
+  }
 
   try {
     await mkdir(agentsDir, { recursive: true });
@@ -1338,18 +1281,18 @@ function formatRemoteChatItem(item) {
   if (typeof item === 'string') {
     const trimmed = item.trim();
     const withoutBullet = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
-    return withoutBullet.replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 1100);
+    return withoutBullet.replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 4100);
   }
   if (!item || typeof item !== 'object') return '';
   if (typeof item.entry === 'string' && item.entry.trim()) {
     const trimmed = item.entry.trim();
-    return (trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed).replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 1100);
+    return (trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed).replace(/[\x00-\x1F\x7F]+/g, ' ').trim().slice(0, 4100);
   }
   const ts = sanitizeChatText(item.timestamp || item.ts || new Date().toISOString(), 40);
   const h = sanitizeChatText(item.harness || item.author || 'edge', 32) || 'edge';
   const st = VALID_CHAT_STATUSES.has(item.status) ? item.status : 'discuss';
   const topic = item.topic ? ` \`${sanitizeChatText(item.topic, 80)}\`` : '';
-  const msg = sanitizeChatText(item.message || item.text || '', 1000);
+  const msg = sanitizeChatText(item.message || item.text || '', 4000);
   return msg ? `[${ts}] [${h}] (${st})${topic}: ${msg}` : '';
 }
 
@@ -1358,9 +1301,15 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   const raw = await safeReadText(chatPath, '');
   const chatLines = raw.split(/\r?\n/).filter(l => /^\s*-\s+\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s+\[[^\]]+\]/.test(l));
   const boundedLimit = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 30)));
-  const localMessages = chatLines.map(l => l.trim().slice(2));
-  const merged = [...localMessages];
-  const seen = new Set(localMessages);
+  const localItems = chatLines.map(l => ({
+    text: l.trim().slice(2),
+    isRemote: false,
+    seq: null,
+    id: null,
+    edgeKey: null,
+  }));
+  const localTextSet = new Set(localItems.map(x => x.text));
+  const edgeItems = [];
 
   let edgeSynced = false;
   const edge = resolveEdgeChatSyncConfig(env);
@@ -1369,30 +1318,44 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
     } catch {}
 
+    const workspaceId = String(env?.BRIDGE_WORKSPACE_ID || repoRoot || 'default').trim();
+    const workspaceScope = `${edge.baseUrl}\0${workspaceId}`;
     const resolvedHarness = String(harness || env?.BRIDGE_HARNESS || '').trim();
     const cursorPath = resolvedHarness ? path.join(repoRoot, '.agents', `.sync-cursor-${resolvedHarness}.json`) : '';
     let lastEdgeSeq = -1;
     let cursorEpoch = null;
+    const seenEdgeKeys = new Set();
+    let seenCountBefore = 0;
     if (cursorPath) {
       try {
         const cursor = JSON.parse(await safeReadText(cursorPath, ''));
-        if (Number.isFinite(cursor?.last_edge_seq) && cursor.last_edge_seq >= 0) lastEdgeSeq = cursor.last_edge_seq;
-        if (typeof cursor?.stream_epoch === 'string') cursorEpoch = cursor.stream_epoch;
+        const scopeMatches = !cursor?.workspace_scope || cursor.workspace_scope === workspaceScope;
+        if (scopeMatches) {
+          if (Number.isFinite(cursor?.last_edge_seq) && cursor.last_edge_seq >= 0) lastEdgeSeq = cursor.last_edge_seq;
+          if (typeof cursor?.stream_epoch === 'string') cursorEpoch = cursor.stream_epoch;
+          if (Array.isArray(cursor?.seen_edge_ids)) {
+            for (const key of cursor.seen_edge_ids) {
+              if (typeof key === 'string' && key) seenEdgeKeys.add(key);
+            }
+          }
+          seenCountBefore = seenEdgeKeys.size;
+        }
       } catch {}
     }
 
     try {
-      // Catch-up paging: oldest-first from the cursor, advance the
-      // cursor ONLY to the last edge message actually returned to
-      // the caller (no silent tail-skip when edge backlog > limit).
-      // Epoch change = stream was reset: restart from 0.
+      // Catch-up paging (B36/B37): oldest-first from cursor, identity is
+      // workspace+stream_epoch+id/seq (NEVER text dedup), UTF-8 byte cap
+      // with dynamic limit backoff for legacy oversized responses, and
+      // cursor advances ONLY to the last remote item actually returned.
       let sinceSeq = Math.max(0, lastEdgeSeq);
       let epoch = cursorEpoch;
       let epochReset = false;
-      const edgeAdded = [];
-      for (let page = 0; page < 20 && edgeAdded.length < boundedLimit; page++) {
-        const remainingBudget = boundedLimit - edgeAdded.length;
-        const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${remainingBudget}&since_seq=${sinceSeq}`;
+      let reqLimit = boundedLimit;
+      for (let page = 0; page < 64 && edgeItems.length < boundedLimit; page++) {
+        const remainingBudget = boundedLimit - edgeItems.length;
+        const effectiveLimit = Math.min(reqLimit, remainingBudget);
+        const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${effectiveLimit}&since_seq=${sinceSeq}`;
         const res = await fetchImpl(url, {
           method: 'GET',
           headers: { authorization: `Bearer ${edge.token}` },
@@ -1400,51 +1363,80 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         });
         if (!res?.ok) break;
         const data = await readBoundedJsonBody(res, 262144).catch(() => null);
-        if (!data || Array.isArray(data)) break; // legacy shape: no cursor advance
-        if (data.stream_epoch && epoch && data.stream_epoch !== epoch && sinceSeq > 0) {
-          epoch = data.stream_epoch; sinceSeq = 0; epochReset = true;
+        if (!data) {
+          if (effectiveLimit > 1) {
+            reqLimit = Math.max(1, Math.floor(effectiveLimit / 2));
+            continue;
+          }
+          break;
+        }
+        if (Array.isArray(data)) break; // legacy shape: no cursor advance
+        if (data.stream_epoch && epoch && data.stream_epoch !== epoch && (sinceSeq > 0 || edgeItems.length > 0)) {
+          epoch = data.stream_epoch;
+          sinceSeq = 0;
+          epochReset = true;
+          seenEdgeKeys.clear();
+          edgeItems.length = 0;
+          reqLimit = boundedLimit;
           continue;
         }
         if (data.stream_epoch) epoch = data.stream_epoch;
         const remoteList = Array.isArray(data.messages) ? data.messages : [];
         let pageLastSeq = sinceSeq;
         for (const item of remoteList) {
-          if (edgeAdded.length >= boundedLimit) break;
+          if (edgeItems.length >= boundedLimit) break;
+          const seqNum = typeof item?.seq === 'number' && Number.isFinite(item.seq) ? item.seq : null;
+          if (seqNum !== null && seqNum > pageLastSeq) pageLastSeq = seqNum;
+          const itemId = item?.id != null ? String(item.id).trim() : '';
           const formatted = formatRemoteChatItem(item);
-          if (typeof item?.seq === 'number' && item.seq > pageLastSeq) pageLastSeq = item.seq;
-          if (formatted && !seen.has(formatted)) {
-            seen.add(formatted);
-            merged.push(formatted);
-            edgeAdded.push({ seq: typeof item?.seq === 'number' ? item.seq : null, text: formatted });
-          } else if (formatted && typeof item?.seq === 'number') {
-            edgeAdded.push({ seq: item.seq, text: formatted });
-          }
+          if (!formatted) continue;
+          const hasIdentity = Boolean(itemId || seqNum !== null);
+          if (!hasIdentity && localTextSet.has(formatted)) continue;
+          const edgeKey = hasIdentity ? `${workspaceScope}\0${epoch || 'default'}\0${itemId}\0${seqNum ?? ''}` : null;
+          if (edgeKey && seenEdgeKeys.has(edgeKey)) continue;
+          if (edgeKey) seenEdgeKeys.add(edgeKey);
+          edgeItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey });
         }
         edgeSynced = true;
-        if (edgeAdded.length >= boundedLimit) break;
+        if (edgeItems.length >= boundedLimit) break;
         const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
         if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
         sinceSeq = next;
+        reqLimit = Math.max(1, boundedLimit - edgeItems.length);
       }
-      const returnedMessages = merged.slice(-boundedLimit);
-      const returnedSet = new Set(returnedMessages);
-      let advancedSeq = epochReset ? 0 : lastEdgeSeq;
-      for (const entry of edgeAdded) {
-        if (entry.seq !== null && returnedSet.has(entry.text) && entry.seq > advancedSeq) {
+      const allItems = [...localItems, ...edgeItems];
+      const returnedItems = allItems.slice(-boundedLimit);
+      let advancedSeq = epochReset ? 0 : Math.max(0, lastEdgeSeq);
+      for (const entry of returnedItems) {
+        if (entry.isRemote && entry.seq !== null && entry.seq > advancedSeq) {
           advancedSeq = entry.seq;
         }
       }
-      if (resolvedHarness && edgeSynced && (advancedSeq > lastEdgeSeq || epoch !== cursorEpoch || epochReset)) {
-        await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(),
-          { last_edge_seq: Math.max(0, advancedSeq), ...(epoch ? { stream_epoch: epoch } : {}) });
+      const hasNewSeen = seenEdgeKeys.size !== seenCountBefore;
+      if (resolvedHarness && edgeSynced && (advancedSeq > lastEdgeSeq || epoch !== cursorEpoch || epochReset || hasNewSeen)) {
+        await writeSyncCursorFast(path.join(repoRoot, '.agents'), resolvedHarness, '', new Date(), {
+          last_edge_seq: Math.max(0, advancedSeq),
+          workspace_scope: workspaceScope,
+          seen_edge_ids: [...seenEdgeKeys].slice(-200),
+          ...(epoch ? { stream_epoch: epoch } : {}),
+        });
       }
+      return {
+        path: '.agents/LIVE_CHAT.md',
+        total_messages: allItems.length,
+        messages: returnedItems.map(entry => entry.text),
+        raw_tail: raw.slice(-4000),
+        edge_synced: edgeSynced,
+      };
     } catch {}
   }
 
+  const allItems = [...localItems, ...edgeItems];
+  const returnedItems = allItems.slice(-boundedLimit);
   return {
     path: '.agents/LIVE_CHAT.md',
-    total_messages: merged.length,
-    messages: merged.slice(-boundedLimit),
+    total_messages: allItems.length,
+    messages: returnedItems.map(entry => entry.text),
     raw_tail: raw.slice(-4000),
     ...(edge ? { edge_synced: edgeSynced } : {}),
   };
@@ -1581,7 +1573,9 @@ async function main() {
     return;
   }
   if (process.env.BRIDGE_SKIP_SYNC_HOOK === '1' && ['session-start', 'stop', 'brief'].includes(args.mode)) {
-    process.stdout.write(`[LIVE-SYNC ${args.harness}] skipped (BRIDGE_SKIP_SYNC_HOOK=1)\n`);
+    const event = args.harness === 'codex' ? codexHookEvent(args.harness, args.mode, await readInputNonBlocking(250)) : null;
+    const message = `[LIVE-SYNC ${args.harness}] skipped (BRIDGE_SKIP_SYNC_HOOK=1)`;
+    process.stdout.write(event ? `${JSON.stringify(codexHookOutput(event, { summary: message }))}\n` : `${message}\n`);
     return;
   }
   if (args.mode === 'chat-post') {
@@ -1607,7 +1601,8 @@ async function main() {
     process.stdout.write(`${posted.posted}\n`);
     return;
   }
-  const input = await readInputNonBlocking();
+  const input = await readInputNonBlocking(args.harness === 'codex' ? 250 : STDIN_TIMEOUT_MS);
+  const hookEvent = codexHookEvent(args.harness, args.mode, input);
   const result = await runLiveSync({
     repo: args.repo,
     mode: args.mode,
@@ -1632,6 +1627,10 @@ async function main() {
       process.exitCode = args.harness === 'codex' ? 2 : 1;
       return;
     }
+    if (hookEvent) {
+      process.stdout.write(`${JSON.stringify(codexHookOutput(hookEvent, result, args))}\n`);
+      return;
+    }
     if (!args.quiet && Array.isArray(result.chat_delta) && result.chat_delta.length > 0) {
       const lines = result.chat_delta.map(line => `- ${line}`).join('\n');
       process.stdout.write(`[LIVE-CHAT-DELTA] ${result.chat_delta.length} new message(s):\n${lines}\n`);
@@ -1639,6 +1638,10 @@ async function main() {
     return;
   }
 
+  if (hookEvent) {
+    process.stdout.write(`${JSON.stringify(codexHookOutput(hookEvent, result, args))}\n`);
+    return;
+  }
   if (args.mode === 'session-start' && !args.quiet && result.session_context) {
     process.stdout.write(`${result.summary}\n${result.session_context}\n`);
     return;

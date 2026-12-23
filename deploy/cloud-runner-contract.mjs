@@ -1,6 +1,99 @@
 // Validate credentials before installers or fetch construct HTTP headers. Never echo values.
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
+
+const SAFE_TRACE_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+export function computeOutputFingerprint(output) {
+  return createHash('sha256').update(String(output ?? ''), 'utf8').digest('hex');
+}
+
+export function resolveRunnerEndpoint(endpoint, env = process.env) {
+  const raw = String(endpoint ?? env?.BRIDGE_WORKER_URL ?? env?.BRIDGE_URL ?? '').trim();
+  if (!raw) {
+    throw new Error('BRIDGE_WORKER_URL is required; refusing to fall back to a default host');
+  }
+  const base = new URL(raw);
+  if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
+    throw new Error('BRIDGE_WORKER_URL must be an HTTPS origin');
+  }
+  return base;
+}
+
+export async function parseAllowlistedConflictError(response, status, label) {
+  let data = null;
+  if (status === 409) {
+    try {
+      data = await readBoundedJsonBody(response, 16_384);
+    } catch {
+      data = null;
+    }
+  }
+  let reason = 'conflict';
+  if (data && typeof data === 'object') {
+    const rawReason = String(data.reason ?? '').trim().toLowerCase();
+    if (data.stale_lease === true || data.fenced === true || rawReason === 'stale_lease' || rawReason === 'stale_lease_generation' || rawReason === 'stale_lease_token') {
+      reason = 'stale_lease';
+    } else if (data.invalid_success === true || rawReason === 'invalid_success') {
+      reason = 'invalid_success';
+    } else if (data.substitution === true || rawReason === 'substitution' || rawReason === 'agent_substitution') {
+      reason = 'substitution';
+    }
+  }
+  const headerTrace = response?.headers?.get?.('x-trace-id') ?? response?.headers?.get?.('cf-ray') ?? '';
+  const bodyTrace = typeof data?.trace_id === 'string' ? data.trace_id.trim() : '';
+  const traceCandidate = bodyTrace || String(headerTrace).trim();
+  const trace_id = traceCandidate && SAFE_TRACE_ID_RE.test(traceCandidate) ? traceCandidate : null;
+  const suffix = status === 409 ? ` (${reason}${trace_id ? `, trace=${trace_id}` : ''})` : '';
+  const err = new Error(`Bridge ${label} HTTP ${status}${suffix}`);
+  err.status = status;
+  if (status === 409) {
+    err.reason = reason;
+    err.stale_lease = reason === 'stale_lease';
+    err.invalid_success = reason === 'invalid_success';
+    err.substitution = reason === 'substitution';
+    if (trace_id) err.trace_id = trace_id;
+  }
+  return err;
+}
+
+export function verifyIdempotentCompletionAck(result, requestBody = {}, { authOk = true } = {}) {
+  if (!result || typeof result !== 'object') {
+    return { accepted: false, reason: 'missing_ack' };
+  }
+  if (result.updated === true) {
+    return { accepted: true, idempotent: false };
+  }
+  if (result.error || result.stale_lease === true || result.invalid_success === true || result.fenced === true) {
+    return { accepted: false, reason: 'conflict_or_error' };
+  }
+  if (result.already_succeeded === true && result.status === 'succeeded') {
+    if (!authOk) return { accepted: false, reason: 'auth_mismatch' };
+    if (requestBody?.ok !== true) return { accepted: false, reason: 'status_mismatch' };
+    const reqKey = String(requestBody?.idempotency_key ?? '').trim();
+    if (!reqKey) return { accepted: false, reason: 'missing_job_key' };
+    const ackKey = result.idempotency_key ?? result.job_key ?? null;
+    if (ackKey !== null && String(ackKey).trim() !== reqKey) {
+      return { accepted: false, reason: 'job_key_mismatch' };
+    }
+    const reqAttempt = requestBody?.attempt ?? requestBody?.lease_token ?? null;
+    const ackAttempt = result.attempt ?? result.lease_token ?? null;
+    if (ackAttempt !== null && reqAttempt !== null && Number(ackAttempt) !== Number(reqAttempt)) {
+      return { accepted: false, reason: 'attempt_mismatch' };
+    }
+    const ackFp = result.output_fingerprint ?? result.content_fingerprint ?? null;
+    if (ackFp !== null) {
+      const reqFp = typeof requestBody?.output_fingerprint === 'string' && requestBody.output_fingerprint.trim()
+        ? requestBody.output_fingerprint.trim().toLowerCase()
+        : computeOutputFingerprint(requestBody?.output ?? '');
+      if (String(ackFp).trim().toLowerCase() !== reqFp) {
+        return { accepted: false, reason: 'output_fingerprint_mismatch' };
+      }
+    }
+    return { accepted: true, idempotent: true };
+  }
+  return { accepted: false, reason: 'not_acknowledged' };
+}
 
 function firstNonEmptyEnv(env, keys) {
   for (const key of keys) {
@@ -56,11 +149,8 @@ export function validateRunnerEnvironment(env) {
   return { target, bridgeJob };
 }
 
-async function postBridgeJob(route, body, { secret = '', hmacSecret = '', request = fetch, endpoint = 'https://ai-agent-bridge.khaledwalid164.workers.dev', attempts = 3, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
-  const base = new URL(endpoint);
-  if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash) {
-    throw new Error('BRIDGE_WORKER_URL must be an HTTPS origin');
-  }
+async function postBridgeJob(route, body, { secret = '', hmacSecret = '', request = fetch, endpoint = undefined, env = process.env, attempts = 3, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const base = resolveRunnerEndpoint(endpoint, env);
   if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 5) throw new RangeError('attempts must be a safe integer between 1 and 5');
   const label = route === '/jobs/complete' ? 'completion' : route === '/jobs/cloud-callback' ? 'cloud-callback' : 'heartbeat';
   const rawBody = JSON.stringify(body);
@@ -86,7 +176,7 @@ async function postBridgeJob(route, body, { secret = '', hmacSecret = '', reques
         body: rawBody,
       });
       if (response.ok) return readBoundedJsonBody(response, 262_144);
-      lastError = new Error(`Bridge ${label} HTTP ${response.status}`);
+      lastError = await parseAllowlistedConflictError(response, response.status, label);
       if (response.status < 500) throw lastError;
     } catch (error) {
       if (error === lastError) throw error;
@@ -141,13 +231,19 @@ export function boundRunnerResultBody(body, maxBytes = RUNNER_RESULT_MAX_JSON_BY
 export async function postBridgeResult(body, options) {
   const bounded = boundRunnerResultBody(body);
   const result = await postBridgeJob('/jobs/complete', bounded.body, options);
-  if (result.updated !== true) throw new Error('Bridge rejected job completion; no success acknowledged');
-  return result;
+  const ack = verifyIdempotentCompletionAck(result, bounded.body, { authOk: true });
+  if (!ack.accepted) {
+    throw new Error(`Bridge rejected job completion (${ack.reason}); no success acknowledged`);
+  }
+  return ack.idempotent ? { ...result, idempotent_replay: true } : result;
 }
 
 export async function postBridgeCloudCallback(body, options) {
   const bounded = boundRunnerResultBody(body);
   const result = await postBridgeJob('/jobs/cloud-callback', bounded.body, options);
-  if (result.updated !== true) throw new Error('Bridge rejected cloud callback; no success acknowledged');
-  return result;
+  const ack = verifyIdempotentCompletionAck(result, bounded.body, { authOk: true });
+  if (!ack.accepted) {
+    throw new Error(`Bridge rejected cloud callback (${ack.reason}); no success acknowledged`);
+  }
+  return ack.idempotent ? { ...result, idempotent_replay: true } : result;
 }

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { runChatgptCodex } from './providers/chatgpt-codex-bridge.mjs';
 import { runDshHarness } from './providers/dsh-bridge.mjs';
 import { runClaudeCode } from './providers/claude-bridge.mjs';
@@ -56,7 +58,127 @@ export async function runHttpFallback(task, { provider, env = process.env, fetch
   return { status: 'succeeded', provider, output };
 }
 
-const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
+const ANTIGRAVITY_TEXT_ONLY_WORKSPACE = 'E:\\AI-Workspace\\tools\\idle-sync\\workspace\\antigravity-v2';
+const ANTIGRAVITY_TEXT_ONLY_AGENT = 'bridge-idle-text-v2';
+const ANTIGRAVITY_TEXT_ONLY_AGENT_SHA256 = '4BC5B3CD0CA42E8B94F04C0B54F079CCAFCC8CF43BAE702937D90C88A716D7E4';
+
+function resolveVerifiedAntigravitySandbox(options = {}) {
+  const baseEnv = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32' && typeof options.spawnInLowIlSandbox !== 'function') {
+    return { ok: false };
+  }
+  const localAppData = baseEnv.LOCALAPPDATA ?? process.env.LOCALAPPDATA ?? '';
+  const agyExe = options.agyPath ?? (localAppData ? join(localAppData, 'agy', 'bin', 'agy.exe') : '');
+  if (!agyExe || !existsSync(agyExe)) {
+    return { ok: false };
+  }
+  const workspace = options.antigravityWorkspace ?? ANTIGRAVITY_TEXT_ONLY_WORKSPACE;
+  const agentName = options.agent ?? ANTIGRAVITY_TEXT_ONLY_AGENT;
+  const agentMdPath = join(workspace, '.agents', 'agents', agentName, 'agent.md');
+  if (!existsSync(agentMdPath)) {
+    return { ok: false };
+  }
+  try {
+    const actualHash = createHash('sha256').update(readFileSync(agentMdPath)).digest('hex').toUpperCase();
+    const expectedHash = String(options.expectedAgentHash ?? ANTIGRAVITY_TEXT_ONLY_AGENT_SHA256).toUpperCase();
+    if (!expectedHash || actualHash !== expectedHash) {
+      return { ok: false };
+    }
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, agyExe, workspace, agentName };
+}
+
+export function isWatchHealthEvent(event) {
+  const key = String(event?.idempotency_key ?? event?.prefix ?? event?.name ?? event?.type ?? '').trim().toLowerCase();
+  return key.startsWith('watch');
+}
+
+export function classifyEventPriority(event) {
+  if (isWatchHealthEvent(event)) return 'low';
+  const source = String(event?.source ?? '').trim().toLowerCase();
+  if (['telegram', 'slack', 'interactive', 'user', 'cli'].includes(source) || event?.user_initiated === true) {
+    return 'high';
+  }
+  return 'normal';
+}
+
+export function formatProviderFailureCode(error) {
+  const msg = String(error?.message ?? error ?? '').trim();
+  const http = /\bHTTP\s+(\d{3})\b/i.exec(msg);
+  if (http) return `HTTP_${http[1]}`;
+  if (/timeout|timed out|abort/i.test(msg)) return 'TIMEOUT';
+  if (/quota|insufficient[_ -]?quota/i.test(msg)) return 'QUOTA_EXCEEDED';
+  if (/rate[_ ]?limit|\b429\b/i.test(msg)) return 'RATE_LIMIT';
+  if (/enoent|spawn|unavailable|econnrefused/i.test(msg)) return 'LOCAL_UNAVAILABLE';
+  if (/circuit open/i.test(msg)) return 'CIRCUIT_OPEN';
+  return 'PROVIDER_ERROR';
+}
+
+export function createEventDeduplicator({ ttlMs = 300_000, maxEntries = 2000, now = Date.now } = {}) {
+  const seen = new Map();
+  const PRIORITY_RANK = { high: 0, normal: 1, low: 2 };
+
+  const prune = (ts) => {
+    for (const [k, exp] of seen.entries()) {
+      if (exp <= ts) seen.delete(k);
+    }
+    while (seen.size > maxEntries) {
+      const oldestKey = seen.keys().next().value;
+      if (oldestKey === undefined) break;
+      seen.delete(oldestKey);
+    }
+  };
+
+  const eventKey = (event) => {
+    const resource = String(event?.resource ?? event?.entity ?? '').trim();
+    const revision = event?.revision ?? event?.version ?? event?.updated_at ?? null;
+    if (resource && revision !== null && revision !== undefined && String(revision).trim() !== '') {
+      return `rev:${resource}:${String(revision).trim()}`;
+    }
+    const idKey = String(event?.idempotency_key ?? event?.id ?? '').trim();
+    return idKey ? `id:${idKey}` : '';
+  };
+
+  const evaluate = (event) => {
+    if (!event || typeof event !== 'object') {
+      return { accept: false, reason: 'invalid_event', priority: 'low', key: '' };
+    }
+    const ts = now();
+    prune(ts);
+    const key = eventKey(event);
+    const priority = classifyEventPriority(event);
+    if (!key) {
+      return { accept: false, reason: 'invalid_event', priority, key: '' };
+    }
+    const isAgentLoop = String(event.origin ?? event.source ?? '').trim().toLowerCase() === 'agent-update'
+      || event.self_generated === true;
+    const prevExp = seen.get(key);
+    if (prevExp && prevExp > ts) {
+      return { accept: false, reason: isAgentLoop ? 'update_loop' : 'duplicate_revision', priority, key };
+    }
+    seen.set(key, ts + ttlMs);
+    return { accept: true, reason: 'accepted', priority, key };
+  };
+
+  const batch = (events = []) => {
+    const accepted = [];
+    const dropped = [];
+    for (const event of Array.isArray(events) ? events : []) {
+      const decision = evaluate(event);
+      if (decision.accept) accepted.push({ event, decision });
+      else dropped.push({ event, decision });
+    }
+    accepted.sort((a, b) => PRIORITY_RANK[a.decision.priority] - PRIORITY_RANK[b.decision.priority]);
+    return { accepted, dropped };
+  };
+
+  return { evaluate, batch, size: () => seen.size };
+}
+
+    const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, overallTimeoutMs = 240_000, _deadlineAt, ...options } = {}) {
   if (typeof task !== 'string' || !task.trim()) throw new Error('task is required');
@@ -91,7 +213,7 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
     } finally { clearTimeout(timer); }
   };
   const isReadOnly = READ_ONLY_MODES.has(mode);
-  if (provider === 'auto') {
+  if (!provider || provider === 'auto' || provider === 'default') {
     const failures = [];
     const useTelegramCascade = mode !== 'builder-reviewer' && (options.source === 'telegram' || !isReadOnly);
     const autoCandidates = useTelegramCascade
@@ -149,12 +271,13 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         throw err;
       }
       if (runner || options.runProvider) {
+        const { targetAgent: _ignoredTargetAgent, ...forwardOptions } = options;
         const res = await routeTask(task, {
+          ...forwardOptions,
           targetAgent: 'muse',
           mode,
           readOnly: isReadOnly,
           ...(runner ? { runProvider: runner } : {}),
-          ...options,
           env: { ...(options.env ?? {}) },
         });
         return { status: 'succeeded', provider: res.provider ?? 'muse', output: res.output };
@@ -256,18 +379,34 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
       return result;
     }
+    let antigravitySandbox = null;
     if (isReadOnly && (canonical === 'antigravity' || canonical === 'agy') && process.env.BRIDGE_ALLOW_WRITE !== '1') {
-      return { status: 'blocked', provider: canonical, reason: 'Antigravity CLI has no enforced read-only sandbox for read-only modes' };
+      antigravitySandbox = resolveVerifiedAntigravitySandbox(options);
+      if (!antigravitySandbox.ok) {
+        return { status: 'blocked', provider: canonical, reason: 'Antigravity CLI has no enforced read-only sandbox for read-only modes' };
+      }
+    }
+    let extraProviderEnv = {};
+    if (canonical === 'goose') {
+      const baseEnv = options.env ?? process.env;
+      const platform = options.platform ?? process.platform;
+      const useVault = options.useVault ?? (platform === 'win32');
+      const vaultKeys = useVault && !String(baseEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim()
+        ? readVaultSecrets(['FREELLMAPI_UNIFIED_KEY'], { env: baseEnv, platform })
+        : {};
+      if (String(vaultKeys.FREELLMAPI_UNIFIED_KEY ?? '').trim()) {
+        extraProviderEnv.FREELLMAPI_UNIFIED_KEY = String(vaultKeys.FREELLMAPI_UNIFIED_KEY).trim();
+      }
     }
     const readOnlyEnv = isReadOnly
       ? { GOOSE_MODE: 'chat', GOOSE_ENABLE_CODE_EXECUTION: 'false', GEMINI_CLI_TRUST_WORKSPACE: 'false' }
       : {};
     if (mode === 'parallel-research' && !options.runProvider && !runner) {
-      const pr = await runParallelResearch(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...(options.env ?? {}) } });
+      const pr = await runParallelResearch(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...extraProviderEnv, ...(options.env ?? {}) } });
       return { status: 'succeeded', provider: canonical, output: JSON.stringify(pr) };
     }
     if (mode === 'autonomous-pipeline' && !options.runProvider && !runner) {
-      const ap = await runAutonomousPipeline(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...(options.env ?? {}) } });
+      const ap = await runAutonomousPipeline(task, { readOnly: isReadOnly, ...options, env: { ...readOnlyEnv, ...extraProviderEnv, ...(options.env ?? {}) } });
       return {
         status: ap.ok ? 'succeeded' : 'blocked',
         provider: canonical,
@@ -276,15 +415,36 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       };
     }
     try {
+      const { targetAgent: _ignoredTargetAgent, ...forwardOptions } = options;
+      const agyProviderOverrides = antigravitySandbox?.ok
+        ? {
+          cwd: antigravitySandbox.workspace,
+          providerOptions: {
+            ...(options.providerOptions ?? {}),
+            commandPath: antigravitySandbox.agyExe,
+            cwd: antigravitySandbox.workspace,
+            agent: antigravitySandbox.agentName,
+            // agy.exe 1.6.1 advertises built-in tools in init.tools even for bridge-idle-text-v2;
+            // zero-tool execution is still enforced via stream-json tool_call/step_type=tool aborts + Low-IL.
+            requireZeroTools: false,
+            ...(options.spawnInLowIlSandbox ? { spawnInLowIlSandbox: options.spawnInLowIlSandbox } : {}),
+            ...(options.platform ? { platform: options.platform } : {}),
+          },
+        }
+        : {};
       const result = await routeTask(task, {
+        ...forwardOptions,
+        ...agyProviderOverrides,
         targetAgent: canonical === 'antigravity' ? 'agy' : canonical,
         mode,
         readOnly: isReadOnly,
-        ...(runner ? { runProvider: runner } : {}),
-        ...options,
-        env: { ...readOnlyEnv, ...(options.env ?? {}) },
+        ...(runner && !antigravitySandbox?.ok ? { runProvider: runner } : {}),
+        env: { ...readOnlyEnv, ...extraProviderEnv, ...(options.env ?? {}) },
       });
-      return { status: 'succeeded', provider: result.provider, output: result.output };
+      const attributedProvider = canonical === 'antigravity' && result.provider === 'agy'
+        ? 'antigravity'
+        : result.provider;
+      return { status: 'succeeded', provider: attributedProvider, output: result.output };
     } catch (err) {
       const providerFault = /timeout|timed out|quota|429|rate[_ ]?limit|ENOENT|spawn|circuit|CreateProcessWithLogonW|provisioning service|local execution helper|unavailable|cooldown/i.test(err?.message || '');
       if (typeof err?.exitCode === 'number' && err.exitCode !== 0 && !providerFault) {

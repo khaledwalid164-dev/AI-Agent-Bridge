@@ -82,18 +82,22 @@ test('pre-tool skips state writes and lockfiles unless --write-state is passed',
   assert.equal(existsSync(path.join(repo, '.agents/LIVE_WORKSPACE_STATE.json')), true);
 });
 
-test('withFileMutex evicts stale (>7000ms) and dead-PID lockfiles cleanly', async t => {
+test('withFileMutex preserves live-PID lockfiles regardless of age and reclaims dead-PID lockfiles cleanly', async t => {
   mkdirSync(tempRoot, { recursive: true });
   const dir = mkdtempSync(path.join(tempRoot, 'mutex-evict-'));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 
-  const ageLock = path.join(dir, 'age.lock');
-  writeFileSync(ageLock, JSON.stringify({ pid: process.pid, ts: Date.now() - 8500 }), 'utf8');
+  const liveAgeLock = path.join(dir, 'live-age.lock');
+  const liveOwner = JSON.stringify({ pid: process.pid, ts: Date.now() - 8500 });
+  writeFileSync(liveAgeLock, liveOwner, 'utf8');
   const oldTime = new Date(Date.now() - 8500);
-  utimesSync(ageLock, oldTime, oldTime);
-  const ageRan = await withFileMutex(ageLock, async () => 'age-evicted');
-  assert.equal(ageRan, 'age-evicted');
-  assert.equal(existsSync(ageLock), false);
+  utimesSync(liveAgeLock, oldTime, oldTime);
+  await assert.rejects(
+    withFileMutex(liveAgeLock, async () => 'should-not-evict', { deadlineMs: 100 }),
+    { code: 'LIVE_SYNC_MUTEX_BUSY' },
+  );
+  assert.equal(existsSync(liveAgeLock), true);
+  assert.equal(readFileSync(liveAgeLock, 'utf8'), liveOwner);
 
   const deadPidLock = path.join(dir, 'deadpid.lock');
   writeFileSync(deadPidLock, JSON.stringify({ pid: 999999, ts: Date.now() }), 'utf8');

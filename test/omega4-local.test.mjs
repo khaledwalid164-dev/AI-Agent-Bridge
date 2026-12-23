@@ -116,7 +116,7 @@ test('failed WebSocket ping discards stale socket so reconnect can create a repl
     send() { throw new Error('socket broken'); }
     close() { this.listeners.close?.(); }
   }
-  const client = createDaemonWebSocketClient({ secret: 'fixture', WebSocketImpl: Socket,
+  const client = createDaemonWebSocketClient({ secret: 'fixture', workerUrl: 'https://bridge.example.invalid', WebSocketImpl: Socket,
     setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer: () => {}, random: () => 0,
   });
   sockets[0].listeners.open();

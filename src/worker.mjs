@@ -34,6 +34,7 @@ import { installQuotaMeter } from './metering.mjs';
 import { approvalFingerprintInput, approvalScopeRecord } from './approval-fingerprint.mjs';
 import { checkExpectedOutput, resolveExpectedOutputSchema } from './expected-output.mjs';
 import { resolveDispatchTrace } from './trace-context.mjs';
+import { paginateCatchupByUtf8Bytes } from './sync-catchup.mjs';
 import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass } from './admission.mjs';
 import { computeSloBudget } from './slo-budget.mjs';
 import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubject, isValidSubjectPattern, subjectMatches, DEFAULT_MAX_DELIVER } from './subject-router.mjs';
@@ -502,10 +503,14 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       for (const sql of MIGRATION_SQL) this.ctx.storage.sql.exec(sql);
       this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'migrations_applied', MIGRATION_STAMP);
     }
-    const streamEpoch = crypto.randomUUID();
-    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
-    this.getStreamEpoch = () => this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch;
-    const stamps = Object.fromEntries(this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('ctor_schema_stamp', 'trigger_schema_stamp')").toArray().map(r => [r.key, r.value]));
+    const stamps = Object.fromEntries(this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('ctor_schema_stamp', 'trigger_schema_stamp', 'stream_epoch')").toArray().map(r => [r.key, r.value]));
+    const streamEpoch = stamps.stream_epoch || crypto.randomUUID();
+    if (stamps.stream_epoch) this._streamEpoch = stamps.stream_epoch;
+    this.getStreamEpoch = () => this._streamEpoch || (this._streamEpoch = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'stream_epoch').toArray()[0]?.value || streamEpoch);
+    if (appliedStamp !== MIGRATION_STAMP || stamps.ctor_schema_stamp !== LEGACY_CTOR_SCHEMA_STAMP || stamps.trigger_schema_stamp !== TRIGGER_SCHEMA_STAMP || !stamps.stream_epoch) {
+      this.ctx.storage.sql.exec('INSERT OR IGNORE INTO bridge_meta(key, value) VALUES (?, ?)', 'stream_epoch', streamEpoch);
+      this._streamEpoch = streamEpoch;
+    }
     if (stamps.ctor_schema_stamp !== LEGACY_CTOR_SCHEMA_STAMP || stamps.trigger_schema_stamp !== TRIGGER_SCHEMA_STAMP) {
     const telegramColumns = this.ctx.storage.sql.exec('PRAGMA table_info(telegram_users)').toArray();
     const hasTelegramColumn = name => telegramColumns.some(column => column.name === name);
@@ -1344,9 +1349,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         safeSince, safeLimit + 1,
       ).toArray();
       const hasMore = rows.length > safeLimit;
-      const messages = hasMore ? rows.slice(0, safeLimit) : rows;
-      const nextSinceSeq = messages.length ? messages[messages.length - 1].seq : safeSince;
-      return { messages, next_since_seq: nextSinceSeq, has_more: hasMore, stream_epoch: this.getStreamEpoch() };
+      const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+      return paginateCatchupByUtf8Bytes(pageRows, { safeSince, safeLimit, streamEpoch: this.getStreamEpoch(), hasMoreFromDb: hasMore });
     }
     const rows = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', Math.max(0, Math.trunc(Number(since_seq) || 0)), clampInt(limit, 100, 1, 200)).toArray();
     return rows.reverse();
