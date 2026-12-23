@@ -459,6 +459,103 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
   return cfg.defaultModels[taskClass] || cfg.defaultModels.text || [];
 }
 
+export const MAX_EDGE_SUBREQUESTS = 45;
+
+export function createSubrequestBudget(limit = MAX_EDGE_SUBREQUESTS) {
+  const numeric = Number(limit);
+  const cap = Math.max(0, Math.min(MAX_EDGE_SUBREQUESTS, Number.isFinite(numeric) ? Math.trunc(numeric) : MAX_EDGE_SUBREQUESTS));
+  return { limit: cap, remaining: cap, consumed: 0 };
+}
+
+export function consumeSubrequest(budget, count = 1) {
+  if (!budget || typeof budget !== 'object') return true;
+  const n = Math.max(1, Math.trunc(Number(count) || 1));
+  const hasRemaining = typeof budget.remaining === 'number' && Number.isFinite(budget.remaining);
+  const hasRemSub = typeof budget.remainingSubrequests === 'number' && Number.isFinite(budget.remainingSubrequests);
+  const rawCurrent = hasRemaining ? budget.remaining : (hasRemSub ? budget.remainingSubrequests : MAX_EDGE_SUBREQUESTS);
+  const current = Math.min(MAX_EDGE_SUBREQUESTS, Math.max(0, rawCurrent));
+  if (current < n) return false;
+  const next = current - n;
+  if (hasRemaining || !hasRemSub) budget.remaining = next;
+  if (hasRemSub) budget.remainingSubrequests = next;
+  budget.consumed = (Number.isFinite(budget.consumed) ? budget.consumed : 0) + n;
+  return true;
+}
+
+const BUDGETED_FETCH_MAP = new WeakMap();
+
+export function createBudgetedFetch(fetchImpl = fetch, budget = null) {
+  if (!budget || typeof budget !== 'object') return fetchImpl;
+  const existingBudget = BUDGETED_FETCH_MAP.get(fetchImpl);
+  if (existingBudget === budget) return fetchImpl;
+  const wrapped = async (input, init) => {
+    if (!consumeSubrequest(budget, 1)) {
+      throw createMeshError('Subrequest budget exhausted', { provider: 'edge-budget', isProviderFault: false });
+    }
+    return fetchImpl(input, init);
+  };
+  BUDGETED_FETCH_MAP.set(wrapped, budget);
+  return wrapped;
+}
+
+export function stripHtmlBlockLinear(html, tagNames = ['script', 'style']) {
+  const tags = Array.isArray(tagNames) ? tagNames : [tagNames];
+  let current = String(html ?? '');
+  for (const rawTag of tags) {
+    const tag = String(rawTag ?? '').toLowerCase();
+    if (!tag) continue;
+    const lower = current.toLowerCase();
+    const openToken = `<${tag}`;
+    const closeToken = `</${tag}`;
+    let out = '';
+    let pos = 0;
+    while (pos < current.length) {
+      const start = lower.indexOf(openToken, pos);
+      if (start === -1) {
+        out += current.slice(pos);
+        break;
+      }
+      const nextChar = lower[start + openToken.length] || '';
+      if (nextChar && !/[\s>/]/.test(nextChar)) {
+        out += current.slice(pos, start + openToken.length);
+        pos = start + openToken.length;
+        continue;
+      }
+      out += current.slice(pos, start) + ' ';
+      const openEnd = lower.indexOf('>', start + openToken.length);
+      if (openEnd === -1) break;
+      const closeStart = lower.indexOf(closeToken, openEnd + 1);
+      if (closeStart === -1) break;
+      const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+      pos = closeEnd === -1 ? current.length : closeEnd + 1;
+    }
+    current = out;
+  }
+  return current;
+}
+
+function stripHtmlTagsLinear(html) {
+  const s = String(html ?? '');
+  let out = '';
+  let inTag = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '<') {
+      if (!inTag) out += ' ';
+      inTag = true;
+    } else if (ch === '>') {
+      if (inTag) {
+        inTag = false;
+      } else {
+        out += ch;
+      }
+    } else if (!inTag) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export async function invokeOpenAiMeshProvider(providerId, {
   task,
   mode = 'router',
@@ -477,6 +574,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   messages: suppliedMessages = null,
   signal = null,
   maxModels = null,
+  budget = null,
 } = {}) {
   if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
     throw createMeshError(`Provider ${providerId} is excluded by $0 zero-card policy`, {
@@ -517,7 +615,9 @@ export async function invokeOpenAiMeshProvider(providerId, {
   if (resolvedTimeout <= 0) {
     throw createMeshError(`${providerId} deadline exhausted`, { provider: providerId, isProviderFault: true });
   }
-  const resolvedModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl, timeoutMs: resolvedTimeout });
+  const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
+  const guardedFetch = createBudgetedFetch(fetchImpl, activeBudget);
+  const resolvedModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl: guardedFetch, timeoutMs: resolvedTimeout });
   const candidateModels = Number.isInteger(maxModels) && maxModels > 0
     ? resolvedModels.slice(0, maxModels)
     : resolvedModels;
@@ -542,7 +642,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
       if (attemptTimeout <= 0) break;
       let res;
       try {
-        res = await fetchImpl(effectiveUrl, {
+        res = await guardedFetch(effectiveUrl, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -559,6 +659,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
           }),
         });
       } catch (err) {
+        if (err?.provider === 'edge-budget') throw err;
         const cleanMsg = redactSensitiveText(err?.message ?? String(err), secrets, 300);
         lastError = createMeshError(`${providerId} (${selectedModel}) network error: ${cleanMsg}`, {
           provider: providerId,
@@ -673,7 +774,9 @@ export async function executeLlmMeshCascade({
   onProviderAttempt = null,
   allowFallbackProviders = false,
   singleAttempt = false,
+  budget = null,
 } = {}) {
+  const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const route = classifyTaskRoute(task, hasImages ? { type: 'image' } : null);
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
   const allowedOrder = TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume'];
@@ -755,10 +858,15 @@ export async function executeLlmMeshCascade({
         signal,
         sleep,
         random,
+        budget: activeBudget,
       });
       try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch {}
       return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
     } catch (err) {
+      if (err?.provider === 'edge-budget') {
+        failures.push('edge-budget: subrequest budget exhausted');
+        break;
+      }
       // Escalating ejection: consecutive failures double the cooldown
       // (30s base, 15min cap); success resets the streak in
       // recordProviderHealth. No health record = first failure = 30s,
@@ -901,7 +1009,7 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
       let body = new TextDecoder().decode(bytes);
       if (/html/i.test(contentType) || /<html|<body/i.test(body)) {
         const title = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/<[^>]*>/g, '').trim() || '';
-        body = body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+        body = stripHtmlTagsLinear(stripHtmlBlockLinear(body, ['script', 'style'])).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
         return { ok: true, url: current, title, text: `[UNTRUSTED WEB CONTENT]\n${body}` };
       }
       return { ok: true, url: current, title: '', text: `[UNTRUSTED WEB CONTENT]\n${body}` };

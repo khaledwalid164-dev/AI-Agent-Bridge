@@ -22,9 +22,11 @@ export const PUBLIC_API_ALLOWED_HOSTS = Object.freeze([
 export const APOD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const APOD_CACHE_MAX_ENTRIES = 16;
 const apodCache = new Map();
+const apodInFlight = new Map();
 
 export function clearNasaApodCache() {
   apodCache.clear();
+  apodInFlight.clear();
 }
 
 function hashCacheTag(raw) {
@@ -49,10 +51,32 @@ function normalizeLangCode(raw) {
   return base || null;
 }
 
+function normalizeDigits(raw) {
+  return String(raw ?? '')
+    .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0))
+    .replace(/\u066B/g, '.');
+}
+
+function isValidCalendarDateYmd(raw) {
+  if (typeof raw !== 'string') return false;
+  const s = raw.trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 function parseErApiDate(raw) {
   if (!raw) return null;
   const parsed = Date.parse(String(raw));
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : String(raw);
+  if (!Number.isFinite(parsed)) return null;
+  const ymd = new Date(parsed).toISOString().slice(0, 10);
+  return isValidCalendarDateYmd(ymd) ? ymd : null;
 }
 
 const API_LABELS = Object.freeze({
@@ -523,7 +547,7 @@ export function buildWorldClock({ now = Date.now(), zones = WORLD_CLOCK_ZONES } 
 }
 
 function parseFxArgs(arg) {
-  const cleaned = String(arg ?? '').trim();
+  const cleaned = normalizeDigits(arg).trim();
   if (!cleaned) return null;
   const m = cleaned.match(/^(?:(\d+(?:\.\d+)?)\s*)?([A-Za-z$€£\u0600-\u06FF]+)\s+(?:to|in|->|=>|إلى|الى|لـ|ل)\s+([A-Za-z$€£\u0600-\u06FF]+)$/i);
   if (!m) return null;
@@ -568,6 +592,7 @@ export function parsePublicApiCommand(text, expectedBotUsername) {
       if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
         return { kind: 'weather', command: 'weather', arg, lat, lon, city: null };
       }
+      return { kind: 'weather', command: 'weather', arg, invalid: true, lat: null, lon: null, city: null };
     }
     return { kind: 'weather', command: 'weather', arg, city: arg, lat: null, lon: null };
   }
@@ -631,6 +656,13 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     || typeof cur.temperature_2m !== 'number' || !Number.isFinite(cur.temperature_2m)) {
     return { kind: 'weather', ok: false, error: 'invalid_upstream_payload' };
   }
+  const hasHumidity = cur.relative_humidity_2m !== undefined && cur.relative_humidity_2m !== null;
+  const humidityValid = !hasHumidity || (typeof cur.relative_humidity_2m === 'number' && Number.isFinite(cur.relative_humidity_2m) && cur.relative_humidity_2m >= 0 && cur.relative_humidity_2m <= 100);
+  const hasWind = cur.wind_speed_10m !== undefined && cur.wind_speed_10m !== null;
+  const windValid = !hasWind || (typeof cur.wind_speed_10m === 'number' && Number.isFinite(cur.wind_speed_10m) && cur.wind_speed_10m >= 0);
+  if (!humidityValid || !windValid) {
+    return { kind: 'weather', ok: false, error: 'invalid_upstream_payload' };
+  }
   const daily = res.data?.daily ?? {};
   return {
     kind: 'weather',
@@ -640,8 +672,8 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     latitude: targetLat,
     longitude: targetLon,
     temperatureC: cur.temperature_2m,
-    humidityPct: typeof cur.relative_humidity_2m === 'number' && Number.isFinite(cur.relative_humidity_2m) ? cur.relative_humidity_2m : null,
-    windKmh: typeof cur.wind_speed_10m === 'number' && Number.isFinite(cur.wind_speed_10m) ? cur.wind_speed_10m : null,
+    humidityPct: hasHumidity ? cur.relative_humidity_2m : null,
+    windKmh: hasWind ? cur.wind_speed_10m : null,
     tempMaxC: daily.temperature_2m_max?.[0] ?? null,
     tempMinC: daily.temperature_2m_min?.[0] ?? null,
   };
@@ -682,20 +714,28 @@ export async function fetchFxRate({ amount = 1, from, to } = {}, opts = {}) {
     } else {
       const unitRate = primary.data.rates?.[t];
       if (typeof unitRate === 'number' && Number.isFinite(unitRate) && unitRate > 0) {
-        return {
-          kind: 'fx',
-          ok: true,
-          source: 'open.er-api.com',
-          amount,
-          from: f,
-          to: t,
-          rate: unitRate,
-          unitRate,
-          converted: amount * unitRate,
-          date: parseErApiDate(primary.data?.time_last_update_utc),
-        };
+        const rawPrimaryDate = primary.data?.time_last_update_utc;
+        const hasPrimaryDate = rawPrimaryDate !== undefined && rawPrimaryDate !== null;
+        const primaryDate = hasPrimaryDate ? parseErApiDate(rawPrimaryDate) : null;
+        if (hasPrimaryDate && !primaryDate) {
+          validationError = 'invalid_upstream_date';
+        } else {
+          return {
+            kind: 'fx',
+            ok: true,
+            source: 'open.er-api.com',
+            amount,
+            from: f,
+            to: t,
+            rate: unitRate,
+            unitRate,
+            converted: amount * unitRate,
+            date: primaryDate,
+          };
+        }
+      } else {
+        validationError = 'invalid_upstream_payload';
       }
-      validationError = 'invalid_upstream_payload';
     }
   }
 
@@ -709,25 +749,35 @@ export async function fetchFxRate({ amount = 1, from, to } = {}, opts = {}) {
     } else {
       const rawConverted = fallback.data.rates?.[t];
       if (typeof rawConverted === 'number' && Number.isFinite(rawConverted) && rawConverted > 0) {
-        const reportedAmount = typeof fallback.data.amount === 'number' && Number.isFinite(fallback.data.amount) && fallback.data.amount > 0
-          ? fallback.data.amount
-          : amount;
-        const unitRate = rawConverted / reportedAmount;
-        const converted = unitRate * amount;
-        return {
-          kind: 'fx',
-          ok: true,
-          source: 'api.frankfurter.dev',
-          amount,
-          from: f,
-          to: t,
-          rate: unitRate,
-          unitRate,
-          converted,
-          date: typeof fallback.data?.date === 'string' && fallback.data.date.trim() ? fallback.data.date.trim() : null,
-        };
+        const rawFallbackDate = fallback.data?.date;
+        const hasFallbackDate = rawFallbackDate !== undefined && rawFallbackDate !== null;
+        const fallbackDate = hasFallbackDate && typeof rawFallbackDate === 'string' && isValidCalendarDateYmd(rawFallbackDate.trim())
+          ? rawFallbackDate.trim()
+          : null;
+        if (hasFallbackDate && !fallbackDate) {
+          validationError = validationError ?? 'invalid_upstream_date';
+        } else {
+          const reportedAmount = typeof fallback.data.amount === 'number' && Number.isFinite(fallback.data.amount) && fallback.data.amount > 0
+            ? fallback.data.amount
+            : amount;
+          const unitRate = rawConverted / reportedAmount;
+          const converted = unitRate * amount;
+          return {
+            kind: 'fx',
+            ok: true,
+            source: 'api.frankfurter.dev',
+            amount,
+            from: f,
+            to: t,
+            rate: unitRate,
+            unitRate,
+            converted,
+            date: fallbackDate,
+          };
+        }
+      } else {
+        validationError = validationError ?? 'invalid_upstream_payload';
       }
-      validationError = validationError ?? 'invalid_upstream_payload';
     }
   }
 
@@ -749,56 +799,74 @@ export async function fetchNasaApod(opts = {}) {
       return { ...cached.value, cached: true };
     }
     if (cached) apodCache.delete(cacheKey);
+    const pending = apodInFlight.get(cacheKey);
+    if (pending) {
+      const shared = await pending;
+      return shared.ok ? { ...shared, cached: true } : { ...shared };
+    }
   }
 
   const url = `https://api.nasa.gov/planetary/apod?api_key=${encodeURIComponent(apiKey)}`;
   const secrets = rawKey ? [rawKey, ...(opts.secrets ?? [])] : (opts.secrets ?? []);
-  const res = await safePublicApiFetch(url, { ...opts, secrets });
-  if (!res.ok) {
-    if (res.status === 429) {
-      return {
-        kind: 'nasa',
-        ok: false,
-        status: 429,
-        error: 'rate_limited',
-        message: 'NASA APOD rate limit reached (HTTP 429). Please retry later or configure NASA_API_KEY for higher quota.',
-      };
-    }
-    return { kind: 'nasa', ok: false, status: res.status, error: res.error };
-  }
-
-  if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)
-    || typeof res.data.title !== 'string' || !res.data.title.trim()
-    || typeof res.data.explanation !== 'string' || !res.data.explanation.trim()) {
-    return { kind: 'nasa', ok: false, error: 'invalid_upstream_payload' };
-  }
-
-  const value = {
-    kind: 'nasa',
-    ok: true,
-    source: 'api.nasa.gov',
-    title: res.data.title.trim(),
-    date: res.data.date ?? null,
-    explanation: truncateCodePoints(res.data.explanation.trim(), 420),
-    mediaUrl: res.data.url ?? null,
-    mediaType: res.data.media_type ?? 'image',
-  };
-
-  if (ttlMs > 0) {
-    if (apodCache.size >= APOD_CACHE_MAX_ENTRIES) {
-      for (const [k, entry] of apodCache) {
-        if (now >= entry.expiresAt) apodCache.delete(k);
+  const task = (async () => {
+    const res = await safePublicApiFetch(url, { ...opts, secrets });
+    if (!res.ok) {
+      if (res.status === 429) {
+        return {
+          kind: 'nasa',
+          ok: false,
+          status: 429,
+          error: 'rate_limited',
+          message: 'NASA APOD rate limit reached (HTTP 429). Please retry later or configure NASA_API_KEY for higher quota.',
+        };
       }
-      while (apodCache.size >= APOD_CACHE_MAX_ENTRIES) {
-        const oldestKey = apodCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        apodCache.delete(oldestKey);
-      }
+      return { kind: 'nasa', ok: false, status: res.status, error: res.error };
     }
-    apodCache.set(cacheKey, { value, expiresAt: now + ttlMs });
-  }
 
-  return { ...value, cached: false };
+    if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)
+      || typeof res.data.title !== 'string' || !res.data.title.trim()
+      || typeof res.data.explanation !== 'string' || !res.data.explanation.trim()) {
+      return { kind: 'nasa', ok: false, error: 'invalid_upstream_payload' };
+    }
+
+    const value = {
+      kind: 'nasa',
+      ok: true,
+      source: 'api.nasa.gov',
+      title: res.data.title.trim(),
+      date: res.data.date ?? null,
+      explanation: truncateCodePoints(res.data.explanation.trim(), 420),
+      mediaUrl: res.data.url ?? null,
+      mediaType: res.data.media_type ?? 'image',
+    };
+
+    if (ttlMs > 0) {
+      if (apodCache.size >= APOD_CACHE_MAX_ENTRIES) {
+        for (const [k, entry] of apodCache) {
+          if (now >= entry.expiresAt) apodCache.delete(k);
+        }
+        while (apodCache.size >= APOD_CACHE_MAX_ENTRIES) {
+          const oldestKey = apodCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          apodCache.delete(oldestKey);
+        }
+      }
+      apodCache.set(cacheKey, { value, expiresAt: now + ttlMs });
+    }
+
+    return { ...value, cached: false };
+  })();
+
+  if (opts.bypassCache !== true) {
+    apodInFlight.set(cacheKey, task);
+  }
+  try {
+    return { ...(await task) };
+  } finally {
+    if (apodInFlight.get(cacheKey) === task) {
+      apodInFlight.delete(cacheKey);
+    }
+  }
 }
 
 export async function fetchPapers({ query, limit = 3 } = {}, opts = {}) {
@@ -834,6 +902,9 @@ export async function fetchDefinition({ word } = {}, opts = {}) {
     definition: m.definitions?.[0]?.definition ?? '',
     example: m.definitions?.[0]?.example ?? null,
   })).filter(m => m.definition);
+  if (meanings.length === 0) {
+    return { kind: 'define', ok: false, error: `No definition found for "${w}"` };
+  }
   return {
     kind: 'define',
     ok: true,
@@ -857,8 +928,12 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
   if (!Array.isArray(res.data) || !res.data.every(h => h && typeof h === 'object' && !Array.isArray(h) && typeof h.date === 'string' && h.date.length > 0 && (typeof h.name === 'string' || typeof h.localName === 'string'))) {
     return { kind: 'holiday', ok: false, error: 'invalid_upstream_payload' };
   }
-  const totalCount = res.data.length;
-  const items = res.data.slice(0, 8).map(h => ({
+  const matching = res.data.filter(h => isValidCalendarDateYmd(h.date) && h.date.startsWith(`${parsedYear}-`));
+  if (res.data.length > 0 && matching.length === 0) {
+    return { kind: 'holiday', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const totalCount = matching.length;
+  const items = matching.slice(0, 8).map(h => ({
     date: h.date,
     name: h.name ?? h.localName ?? '',
     localName: h.localName ?? '',

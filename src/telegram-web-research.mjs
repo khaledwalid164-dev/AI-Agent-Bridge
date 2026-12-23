@@ -247,13 +247,13 @@ async function runGeminiGroundedSearch(query, env, { fetchImpl = fetch, timeoutM
   const apiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   if (!apiKey) return null;
   const model = (typeof env?.GEMINI_SEARCH_MODEL === 'string' && env.GEMINI_SEARCH_MODEL.trim()) || 'gemini-2.5-flash';
-  const endpoint = assertPublicUrl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`);
+  const endpoint = assertPublicUrl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`);
   const cappedTimeout = clampTimeout(timeoutMs);
   const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(cappedTimeout) : undefined;
   const res = await fetchImpl(endpoint, {
     method: 'POST',
     redirect: 'manual',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: String(query || '').slice(0, 1500) }] }],
       tools: [{ google_search: {} }],

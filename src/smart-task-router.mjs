@@ -255,7 +255,7 @@ export function isCloudRouteConfigured(provider, env = {}) {
   if (!provider) return false;
   if (provider === 'workers-ai' || provider === 'cloudflare-ai') return Boolean(env?.AI);
   if (provider === 'gemini') return hasNonEmptyKey(env, 'GEMINI_API_KEY');
-  if (provider === 'github-runner') return hasNonEmptyKey(env, 'GITHUB_TOKEN') || hasNonEmptyKey(env, 'GH_TOKEN');
+  if (provider === 'github-runner') return hasNonEmptyKey(env, 'GITHUB_DISPATCH_TOKEN') && hasNonEmptyKey(env, 'GITHUB_REPO');
   const meshCfg = MESH_PROVIDER_CONFIGS[provider];
   if (meshCfg) {
     if (!isMeshProviderCostAllowed(provider, env)) return false;
@@ -396,7 +396,7 @@ export function planSmartTaskRoute({
 
   const configured = entry.cloudChain.filter(route => isCloudRouteConfigured(route.provider, env));
   const preferredModel = typeof userContext?.preferred_model === 'string' ? userContext.preferred_model.trim() : '';
-  const orderedIds = orderProvidersWithHalfOpen(configured.map(r => r.provider), health, now).healthy;
+  const orderedIds = orderProvidersWithHalfOpen(configured.map(r => r.provider), health, now).order;
 
   const healthyChain = [];
   for (const pid of orderedIds) {
