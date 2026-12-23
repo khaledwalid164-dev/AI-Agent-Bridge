@@ -8,6 +8,7 @@ import { commandSuffixAllowed } from './telegram-agents.mjs';
 
 export const MAX_REMINDER_TEXT_LEN = 300;
 export const MAX_REMINDER_LEAD_MS = 366 * 24 * 60 * 60 * 1000;
+export const MAX_ACTIVE_REMINDERS_PER_USER = 20;
 export const DEFAULT_REMINDER_TIMEZONE = 'Africa/Cairo';
 
 export const REMINDERS_SCHEMA_SQL = `
@@ -236,6 +237,7 @@ export function createReminder(sql, {
   dueAt,
   isGuest = false,
   explicitCommand = false,
+  maxPerUser = MAX_ACTIVE_REMINDERS_PER_USER,
 } = {}) {
   // B25 privacy: guest reminders require explicit command invocation.
   if (isGuest && !explicitCommand) {
@@ -251,6 +253,18 @@ export function createReminder(sql, {
   }
 
   ensureRemindersSchema(sql);
+  const rawMax = maxPerUser === undefined || maxPerUser === null ? MAX_ACTIVE_REMINDERS_PER_USER : Number(maxPerUser);
+  const cap = Number.isFinite(rawMax) ? Math.max(1, Math.min(50, Math.trunc(rawMax))) : MAX_ACTIVE_REMINDERS_PER_USER;
+  const activeRows = sqlExec(
+    sql,
+    `SELECT COUNT(*) AS n FROM telegram_reminders WHERE user_id = ? AND status = 'pending'`,
+    [uid],
+  );
+  const activeCount = Number(activeRows?.[0]?.n ?? 0) || 0;
+  if (activeCount >= cap) {
+    return { ok: false, error: 'reminder_limit_exceeded', reason: 'reminder_limit_exceeded', limit: cap, active: activeCount };
+  }
+
   sqlExec(
     sql,
     `INSERT INTO telegram_reminders (id, user_id, chat_id, text, due_at, created_at, is_guest, explicit_command, status, fired_at)

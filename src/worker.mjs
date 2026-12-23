@@ -16,6 +16,8 @@ import telegramAlbumBuffer from '../migrations/0014-telegram-album-buffer.sql';
 import telegramInbox from '../migrations/0015-telegram-inbox.sql';
 import telegramChatContext from '../migrations/0016-telegram-chat-context.sql';
 import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
+import { flushDueTelegramReminders } from './telegram-life-handlers.mjs';
+import { createReminder, deleteReminder, ensureRemindersSchema, listReminders } from './telegram-reminders.mjs';
 import { TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, withTelegramAlbumBuffer } from './telegram-album-buffer.mjs';
 import { TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, withTelegramInbox } from './telegram-inbox.mjs';
 import { withConsensusSweep } from './consensus-sweep.mjs';
@@ -1395,6 +1397,35 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   setMemoryOptIn(userId, chatId, enabled, opts) { return setClientMemoryOptIn(this.ctx.storage.sql, userId, chatId, enabled, opts); }
   exportClientData(userId, chatId) { return exportClientPrivacyData(this.ctx.storage.sql, userId, chatId); }
   deleteClientData(userId, chatId) { return this.tx(() => deleteClientPrivacyData(this.ctx.storage.sql, userId, chatId)); }
+  createReminder(payload = {}) {
+    try {
+      ensureRemindersSchema(this.ctx.storage.sql);
+      this._hasRemindersTable = true;
+      const res = createReminder(this.ctx.storage.sql, payload ?? {});
+      if (res?.ok && res.reminder?.due_at != null) {
+        this.ctx.waitUntil?.(this.reconcileAlarm(Date.now(), res.reminder.due_at).catch(() => {}));
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: 'reminder_create_failed', reason: 'reminder_create_failed', message: String(err?.message ?? err).slice(0, 160) };
+    }
+  }
+  listReminders(payload = {}) {
+    try {
+      ensureRemindersSchema(this.ctx.storage.sql);
+      this._hasRemindersTable = true;
+      return listReminders(this.ctx.storage.sql, payload ?? {});
+    } catch { return []; }
+  }
+  deleteReminder(payload = {}) {
+    try {
+      ensureRemindersSchema(this.ctx.storage.sql);
+      this._hasRemindersTable = true;
+      return deleteReminder(this.ctx.storage.sql, payload ?? {});
+    } catch (err) {
+      return { ok: false, deleted: false, error: 'reminder_delete_failed', reason: 'reminder_delete_failed', message: String(err?.message ?? err).slice(0, 160) };
+    }
+  }
   recordTelegramUser(activity = {}) { return this.recordTelegramUserActivity(activity); }
 
   upsertClientProfile(profile = {}) {
@@ -1650,6 +1681,15 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const earliestAlbum = this.ctx.storage.sql.exec(
       "SELECT MIN(flush_at) AS next_album FROM telegram_album_buffer WHERE status IN ('buffered','flushing') AND flush_at IS NOT NULL",
     ).toArray()[0]?.next_album ?? null;
+    let earliestReminder = null;
+    try {
+      if (!this._hasRemindersTable) {
+        this._hasRemindersTable = this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='telegram_reminders' LIMIT 1").toArray().length > 0;
+      }
+      if (this._hasRemindersTable) {
+        earliestReminder = this.ctx.storage.sql.exec("SELECT MIN(due_at) AS next_due FROM telegram_reminders WHERE status = 'pending'").toArray()[0]?.next_due ?? null;
+      }
+    } catch { earliestReminder = null; }
     // Durable Telegram inbox + silent consensus: indexed MIN
     // candidates, cleared by the alarm drain/sweep themselves.
     const earliestInbox = this.ctx.storage.sql.exec(
@@ -1724,6 +1764,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (earliestLease != null) immediate.push(Math.max(now + 1000, earliestLease + 1000));
     if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
     if (earliestAlbum != null) immediate.push(Math.max(now + 250, Number(earliestAlbum)));
+    if (earliestReminder != null && (Number(earliestReminder) > now || this.env?.TELEGRAM_BOT_TOKEN)) immediate.push(Math.max(now + 250, Number(earliestReminder)));
     if (earliestInbox != null) immediate.push(Math.max(now + 250, Number(earliestInbox)));
     if (earliestConsensus != null) immediate.push(Math.max(now + 60_000, Number(earliestConsensus)));
     const backoffCandidates = [];
@@ -3490,6 +3531,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         if (r !== null) this.markThrottled('last_client_alarms_at', now, { didWork: Boolean(r && (r.plans > 0 || r.plans_missed > 0 || r.digests > 0)) });
       }
       await runIsolated('flushDueTelegramAlbums', () => flushDueTelegramAlbums(this.env, this, now));
+      if (this.env?.TELEGRAM_BOT_TOKEN && typeof fetch === 'function') {
+        await runIsolated('flushDueTelegramReminders', () => flushDueTelegramReminders({
+          env: this.env, doState: this, now,
+          sendReply: (env, chatId, text) => sendTelegramText(env, { chatId, text }).then(r => r?.ok === true).catch(() => false),
+        }));
+      }
       await runIsolated('scheduledTimers', async () => {
         const dueTimers = this.listDueScheduledTimers(now, 50);
         for (const timer of dueTimers) {

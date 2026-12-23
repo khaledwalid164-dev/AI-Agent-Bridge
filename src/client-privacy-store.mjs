@@ -187,14 +187,16 @@ export function exportClientPrivacyData(target, userId, chatId) {
   const memoryRows = queryRows(sql, 'SELECT * FROM client_memory_notes WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 100', uid, cid);
   const turnRows = queryRows(sql, 'SELECT * FROM conversation_turns WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT 100', uid, cid);
   const contextRows = queryRows(sql, 'SELECT * FROM telegram_chat_context WHERE user_id=? AND chat_id=? LIMIT 1', uid, cid);
+  const reminderRows = queryRows(sql, 'SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at FROM telegram_reminders WHERE user_id=? AND chat_id=? ORDER BY due_at ASC LIMIT 100', uid, cid);
 
   const profile = profileRows?.[0] ?? null;
   const telegramUser = userRows?.[0] ?? null;
   const memoryNotes = memoryRows ?? [];
   const conversationTurns = turnRows ?? [];
   const chatContext = contextRows?.[0] ?? null;
+  const reminders = reminderRows ?? [];
 
-  if (!profile && !telegramUser && memoryNotes.length === 0 && conversationTurns.length === 0 && !chatContext) {
+  if (!profile && !telegramUser && memoryNotes.length === 0 && conversationTurns.length === 0 && !chatContext && reminders.length === 0) {
     return {};
   }
 
@@ -215,6 +217,7 @@ export function exportClientPrivacyData(target, userId, chatId) {
   if (memoryNotes.length) out.memory_notes = memoryNotes;
   if (conversationTurns.length) out.conversation_turns = conversationTurns;
   if (chatContext) out.chat_context = chatContext;
+  if (reminders.length) out.reminders = reminders;
   return out;
 }
 
