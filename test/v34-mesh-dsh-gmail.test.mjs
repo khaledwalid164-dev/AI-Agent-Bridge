@@ -558,6 +558,7 @@ test('Batch B hardening: gateway propagates upstream isError, chemeng catalog ma
   await assert.rejects(
     executeGatewayTool('bridge_dispatch', { idempotency_key: 'k1', task: 'x' }, {
       secret: 's',
+      endpoint: 'https://localhost',
       fetch: async () => Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify({ error: 'QUEUE_FULL' }) }], isError: true } }),
     }),
     /QUEUE_FULL/,

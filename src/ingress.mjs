@@ -34,6 +34,7 @@ import { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION, maskTe
 export { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION };
 const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its ingress callers
 import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
+import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -1566,7 +1567,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 export async function handleIngress(request, env, ctx = null) {
   const url = new URL(request.url);
   const path = url.pathname;
-  const state = () => env.BRIDGE_STATE.getByName('project');
+  const state = () => env.BRIDGE_STATE.getByName(resolveWorkspaceDoName(env, request));
   const oauthState = () => (env.OAUTH_STATE ? env.OAUTH_STATE.getByName('oauth') : state());
   // Scoped per-purpose tokens: BRIDGE_DAEMON_TOKEN / BRIDGE_JOB_CALLBACK_TOKEN
   // when configured replace the legacy shared secret for that purpose only.
@@ -1721,10 +1722,9 @@ export async function handleIngress(request, env, ctx = null) {
       return Response.json(await doState.postLiveChat(parsedPost.data));
     }
     if (typeof doState.getLiveChat === 'function') {
-      const sinceSeq = Number(url.searchParams.get('since_seq') ?? url.searchParams.get('sinceSeq') ?? 0);
-      const limit = Number(url.searchParams.get('limit') ?? 50);
-      const topic = url.searchParams.get('topic') || null;
-      return Response.json(await doState.getLiveChat({ sinceSeq, limit, topic }));
+      const q = parseCatchupQuery(url.searchParams);
+      const raw = await doState.getLiveChat({ mode: q.mode, since_seq: q.since_seq, limit: q.limit, topic: q.topic });
+      return Response.json(normalizeCatchupResponse(raw, q));
     }
     return Response.json({ messages: [] });
   }

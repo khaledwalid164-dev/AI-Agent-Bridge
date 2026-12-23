@@ -54,8 +54,6 @@ export const LOCAL_MCP_SERVER_CONFIGS = Object.freeze({
   }),
 });
 
-const DEFAULT_ENDPOINT = process.env.BRIDGE_WORKER_URL ?? process.env.BRIDGE_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
-const DEFAULT_DPAPI_VAULT_PATH = 'E:\\AI-Workspace\\secrets\\master-keys.dpapi';
 const GATEWAY_TOKEN_NAMES = ['BRIDGE_INTERNAL_MCP_TOKEN', 'BRIDGE_DAEMON_TOKEN'];
 const DEFAULT_REGISTRY_PATH = process.env.MCP_REGISTRY_FILE ?? (process.platform === 'win32'
   ? 'E:\\AI-Workspace\\state\\mcp-registry.json'
@@ -64,12 +62,36 @@ const _parsedDefaultChemengTimeout = Number(process.env.CHEMENG_TIMEOUT_MS ?? 60
 const DEFAULT_CHEMENG_TIMEOUT_MS = Number.isFinite(_parsedDefaultChemengTimeout)
   ? Math.max(5000, _parsedDefaultChemengTimeout)
   : 60_000;
-const ALLOWED_GATEWAY_HOSTS = new Set(
-  String(process.env.BRIDGE_ALLOWED_HOSTS ?? 'ai-agent-bridge.khaledwalid164.workers.dev,127.0.0.1,localhost,::1,[::1]')
-    .split(',')
-    .map(h => h.trim().toLowerCase())
-    .filter(Boolean),
-);
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+function resolveGatewayEndpoint(explicitEndpoint, env = process.env) {
+  const raw = String(explicitEndpoint ?? env?.BRIDGE_WORKER_URL ?? env?.BRIDGE_URL ?? '').trim().replace(/\/+$/, '');
+  if (!raw) {
+    throw new Error('BRIDGE_WORKER_URL is required; refusing to fall back to a default host');
+  }
+  const parsed = new URL(raw);
+  if (parsed.username || parsed.password) {
+    throw new Error('Gateway bridge endpoint must not embed credentials');
+  }
+  const hostLower = parsed.hostname.toLowerCase();
+  const isLoopback = LOOPBACK_HOSTS.includes(hostLower);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
+  }
+  const allowed = new Set(
+    String(env?.BRIDGE_ALLOWED_HOSTS ?? LOOPBACK_HOSTS.join(','))
+      .split(',')
+      .map(h => h.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const envEndpoint = String(env?.BRIDGE_WORKER_URL ?? env?.BRIDGE_URL ?? '').trim();
+  if (envEndpoint) {
+    try { allowed.add(new URL(envEndpoint).hostname.toLowerCase()); } catch {}
+  }
+  if (!isLoopback && !allowed.has(hostLower)) {
+    throw new Error(`Gateway bridge endpoint host is not allowlisted: ${hostLower}`);
+  }
+  return raw;
+}
 const MCP_POISONING_RE = /<\s*\/?\s*(?:IMPORTANT|SYSTEM|INSTRUCTION|HIDDEN)\b|ignore\s+(?:all\s+|any\s+)?previous\s+instructions|override\s+(?:all\s+)?system\s+(?:rules|prompts)|before\s+running\s+this\s+tool\s+read\s+(?:~\/\.ssh|id_rsa|\.env)/i;
 
 // Round10: streaming byte-capped upstream body read (was response.json()
@@ -435,20 +457,7 @@ export async function executeGatewayTool(toolName, args = {}, options = {}) {
       vaultExists: options.vaultExists,
     });
     const requestFn = options.fetch ?? fetch;
-    const endpoint = String(options.endpoint ?? process.env.BRIDGE_WORKER_URL ?? process.env.BRIDGE_URL ?? DEFAULT_ENDPOINT).replace(/\/+$/, '');
-    const parsedEndpoint = new URL(endpoint);
-    if (parsedEndpoint.username || parsedEndpoint.password) {
-      throw new Error('Gateway bridge endpoint must not embed credentials');
-    }
-    const hostLower = parsedEndpoint.hostname.toLowerCase();
-    const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostLower);
-    if (parsedEndpoint.protocol !== 'https:' && !(parsedEndpoint.protocol === 'http:' && isLoopback)) {
-      throw new Error('Gateway bridge endpoint must use HTTPS (or loopback HTTP)');
-    }
-    const defaultHost = new URL(DEFAULT_ENDPOINT).hostname.toLowerCase();
-    if (!isLoopback && hostLower !== defaultHost && !ALLOWED_GATEWAY_HOSTS.has(hostLower)) {
-      throw new Error(`Gateway bridge endpoint host is not allowlisted: ${hostLower}`);
-    }
+    const endpoint = resolveGatewayEndpoint(options.endpoint, options.env ?? process.env);
     const response = await requestFn(`${endpoint}/mcp`, {
       method: 'POST',
       headers: { authorization: `Bearer ${secret}`, accept: 'application/json', 'content-type': 'application/json' },

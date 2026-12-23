@@ -5,7 +5,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { createJobSandbox, collectSandboxArtifacts } from './lib/job-sandbox.mjs';
+import { createJobSandbox, collectSandboxArtifactsDetailed, resolveWorkspaceRoot, MAX_SANDBOX_ARTIFACTS, MAX_SANDBOX_ARTIFACT_BYTES } from './lib/job-sandbox.mjs';
+import { verifyIdempotentCompletionAck } from '../deploy/cloud-runner-contract.mjs';
 import { readDaemonSecret, resolveDaemonCredentials } from '../scripts/lib/vault-secret.mjs';
 import { routeLocalTask } from './bridge-router.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
@@ -13,18 +14,39 @@ import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
 import { consumeQueuedMediaEntry, extractMediaQueueEntries, formatQueuedMediaProof, mediaQueueEntryConfigured } from './daemon-media-queue.mjs';
 
-const windowsWorkspaceRoot = 'E:\\AI-Workspace';
-function resolveWorkspace(configured, platform = process.platform) {
-  const paths = platform === 'win32' ? path.win32 : path;
-  const fallback = platform === 'win32' ? windowsWorkspaceRoot : path.join(process.env.HOME ?? '/tmp', 'ai-workspace');
-  if (!configured) return fallback;
-  const resolved = paths.resolve(configured);
-  if (platform !== 'win32') return resolved;
-  const relative = paths.relative(windowsWorkspaceRoot, resolved);
-  return relative === '' || (!relative.startsWith(`..${paths.sep}`) && relative !== '..' && !paths.isAbsolute(relative)) ? resolved : fallback;
+function resolveWorkspace(configured, platform = process.platform, env = process.env) {
+  try {
+    return resolveWorkspaceRoot(configured, { platform, env });
+  } catch {
+    return platform === 'win32' ? 'E:\\AI-Workspace' : path.join(env?.HOME ?? '/tmp', 'ai-workspace');
+  }
 }
 const workspace = resolveWorkspace(process.env.AI_BRIDGE_WORKSPACE);
-const endpoint = process.env.BRIDGE_WORKER_URL ?? 'https://ai-agent-bridge.khaledwalid164.workers.dev';
+export function resolveBridgeEndpoint(env = process.env) {
+  const raw = String(env?.BRIDGE_WORKER_URL ?? env?.BRIDGE_URL ?? '').trim().replace(/\/+$/, '');
+  if (!raw) {
+    throw new Error('BRIDGE_WORKER_URL is required; refusing to fall back to a default host');
+  }
+  const parsed = new URL(raw);
+  const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
+  if (parsed.username || parsed.password || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback))) {
+    throw new Error('BRIDGE_WORKER_URL must be an HTTPS origin (or loopback HTTP)');
+  }
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+}
+export function extractExpectedFileName(job) {
+  const explicit = job?.decision?.expected_filename ?? job?.decision?.output_contract?.filename ?? job?.payload?.expected_filename ?? null;
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return path.basename(explicit.trim().normalize('NFC'));
+  }
+  const taskText = String(job?.payload?.task ?? job?.decision?.task ?? '').trim();
+  const cmdMatch = /^\/file\s+("([^"]+)"|'([^']+)'|([^\s]+))/i.exec(taskText);
+  if (cmdMatch) {
+    const candidate = (cmdMatch[2] ?? cmdMatch[3] ?? cmdMatch[4] ?? '').trim().normalize('NFC');
+    if (candidate) return path.basename(candidate);
+  }
+  return null;
+}
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const fullJitterBackoff = (attempt, baseMs = 1000, capMs = 60000, rand = Math.random) => Math.max(250, Math.floor(rand() * Math.min(capMs, baseMs * (2 ** Math.min(attempt, 10)))));
 
@@ -97,11 +119,12 @@ function providerEnvelopeFailure(envelope) {
   return null;
 }
 
-export function createDaemonWebSocketClient({ workerUrl = endpoint, secret, WebSocketImpl = globalThis.WebSocket, onWake = () => {}, onState = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, random = Math.random, pingIntervalMs = 25_000, watchdogMs = 60_000 } = {}) {
+export function createDaemonWebSocketClient({ workerUrl = undefined, env = process.env, secret, WebSocketImpl = globalThis.WebSocket, onWake = () => {}, onState = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, random = Math.random, pingIntervalMs = 25_000, watchdogMs = 60_000 } = {}) {
   if (!secret) throw new Error('Bridge secret is required');
+  const resolvedUrl = workerUrl ? String(workerUrl).trim().replace(/\/+$/, '') : resolveBridgeEndpoint(env);
   let socket = null, stopped = false, connected = false, attempt = 0, lastPong = now(), reconnectTimer = null;
   let pingTimer = null;
-  const wsUrl = workerUrl.replace(/^http/i, 'ws') + '/ws/daemon';
+  const wsUrl = resolvedUrl.replace(/^http/i, 'ws') + '/ws/daemon';
   const scheduleReconnect = () => {
     if (stopped || reconnectTimer) return;
     connected = false; onState({ connected: false });
@@ -182,8 +205,9 @@ export function readBridgeCredentials({ env = process.env, platform = process.pl
   return resolveDaemonCredentials({ env, platform });
 }
 
-export async function bridgeRequest(route, secret, body = {}, request = fetch) {
-  const response = await request(endpoint + route, {
+export async function bridgeRequest(route, secret, body = {}, request = fetch, { endpoint = undefined, env = process.env } = {}) {
+  const baseUrl = endpoint ? String(endpoint).trim().replace(/\/+$/, '') : resolveBridgeEndpoint(env);
+  const response = await request(baseUrl + route, {
     method: 'POST',
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -480,7 +504,53 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     }
   }
   if (result.status === 'succeeded' && sandbox && (sandbox.isWriteMode || mode === 'video' || job.payload?.media_gen_kind === 'video')) {
-    artifacts = await collectSandboxArtifacts(sandbox.jobDir, { beforeFiles: sandbox.beforeFiles }).catch(() => []);
+    const collected = await collectSandboxArtifactsDetailed(sandbox.jobDir, { beforeFiles: sandbox.beforeFiles }).catch(() => ({
+      artifacts: [],
+      tooLargeFiles: [],
+      emptyFiles: [],
+      extraFiles: 0,
+      totalValidFiles: 0,
+    }));
+    artifacts = collected.artifacts;
+    if (mode === 'file') {
+      const expectedFilename = extractExpectedFileName(job);
+      let contractError = null;
+      let contractCode = null;
+      if (collected.tooLargeFiles.length > 0) {
+        const first = collected.tooLargeFiles[0];
+        contractCode = 'too_large';
+        contractError = `too_large: Artifact ${first.filename} (${first.size} bytes) exceeds max ${MAX_SANDBOX_ARTIFACT_BYTES} bytes; split the output or compress it`;
+      } else if (collected.extraFiles > 0) {
+        contractCode = 'too_many_artifacts';
+        contractError = `too_many_artifacts: File job produced ${collected.totalValidFiles} files (max ${MAX_SANDBOX_ARTIFACTS})`;
+      } else if (artifacts.length === 0) {
+        contractCode = 'missing_artifact';
+        contractError = collected.emptyFiles.length > 0
+          ? `missing_artifact: Artifact ${collected.emptyFiles[0].filename} is empty (0 bytes)`
+          : 'missing_artifact: File mode completed without creating a non-empty artifact';
+      } else if (expectedFilename) {
+        const targetLower = expectedFilename.toLowerCase();
+        const matched = artifacts.some(a => path.basename(String(a.filename ?? '').normalize('NFC')).toLowerCase() === targetLower);
+        if (!matched) {
+          contractCode = 'missing_artifact';
+          contractError = `missing_artifact: Expected artifact "${expectedFilename}" not found (got: ${artifacts.map(a => a.filename).join(', ')})`;
+        }
+      }
+      if (contractError) {
+        if (pendingFile) { await rm(pendingFile, { force: true }).catch(() => {}); pendingFile = null; }
+        artifacts = [];
+        const selectedProvider = result.provider ?? provider;
+        result = {
+          status: 'failed',
+          provider: selectedProvider,
+          error: sanitizeProviderError(contractError, secrets),
+          error_details: {
+            ...buildDiagnosticErrorDetails({ provider: selectedProvider, stage: 'artifact-contract', mode, rootCause: contractError, secrets }),
+            code: contractCode,
+          },
+        };
+      }
+    }
   }
   const succeeded = result.status === 'succeeded';
   let completed;
@@ -518,7 +588,10 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       return { idempotency_key: key, status: 'stale_lease' };
     }
     const expectedStatuses = succeeded ? ['succeeded'] : result.status === 'blocked' ? ['blocked'] : ['retry_wait', 'dead_letter'];
-    if (completed?.updated !== true || !expectedStatuses.includes(completed.status)) {
+    const ackCheck = succeeded
+      ? verifyIdempotentCompletionAck(completed, { idempotency_key: key, lease_token: lease, ok: true, output: result.output }, { authOk: true })
+      : { accepted: completed?.updated === true, idempotent: false };
+    if (!ackCheck.accepted || !expectedStatuses.includes(completed?.status)) {
       throw new Error('Bridge did not acknowledge the expected job completion');
     }
   } catch (error) {

@@ -55,17 +55,51 @@ export function sanitizeJobId(jobId) {
   return `${clean}-${digest}`;
 }
 
-export function assertSafeSandboxRoot(rootPath, platform = process.platform) {
+export function resolveWorkspaceRoot(configured, { platform = process.platform, env = process.env } = {}) {
   const paths = platform === 'win32' ? path.win32 : path;
-  const resolved = paths.resolve(String(rootPath || (platform === 'win32' ? WINDOWS_JOBS_SANDBOX_ROOT : '/tmp/ai-workspace-jobs')));
+  const fallback = platform === 'win32'
+    ? 'E:\\AI-Workspace'
+    : path.join(env?.HOME ?? '/tmp', 'ai-workspace');
+  const raw = String(configured ?? env?.AI_BRIDGE_WORKSPACE ?? '').trim().normalize('NFC');
+  if (!raw) return fallback;
+  const resolved = paths.resolve(raw);
+  if (platform === 'win32') {
+    const lower = resolved.toLowerCase();
+    if (lower.startsWith('c:\\') || lower.includes('ai-agent-bridge')) {
+      throw new Error(`Unsafe workspace root rejected: ${resolved}`);
+    }
+  }
+  return resolved;
+}
+
+export function assertSafeSandboxRoot(rootPath, platform = process.platform, opts = {}) {
+  const paths = platform === 'win32' ? path.win32 : path;
+  const env = opts?.env ?? process.env;
+  const rawInput = String(rootPath ?? '').trim().normalize('NFC');
+  const defaultJobsRoot = platform === 'win32' ? WINDOWS_JOBS_SANDBOX_ROOT : '/tmp/ai-workspace-jobs';
+  const configuredWs = String(opts?.workspaceRoot ?? env?.AI_BRIDGE_WORKSPACE ?? '').trim().normalize('NFC');
+  const resolved = paths.resolve(rawInput || (configuredWs ? paths.join(configuredWs, 'jobs') : defaultJobsRoot));
   if (platform === 'win32') {
     const normalized = resolved.toLowerCase();
     if (normalized.startsWith('c:\\') || normalized.includes('ai-agent-bridge')) {
       throw new Error(`Unsafe sandbox root rejected: ${resolved}`);
     }
-    const rel = paths.relative(WINDOWS_JOBS_SANDBOX_ROOT, resolved);
-    if (rel !== '' && (rel.startsWith(`..${paths.sep}`) || rel === '..' || paths.isAbsolute(rel))) {
-      throw new Error(`Sandbox root must live under ${WINDOWS_JOBS_SANDBOX_ROOT}`);
+    const allowedRoots = [WINDOWS_JOBS_SANDBOX_ROOT];
+    if (opts?.allowedRoot) allowedRoots.push(paths.resolve(String(opts.allowedRoot).normalize('NFC')));
+    if (configuredWs) {
+      const wsResolved = paths.resolve(configuredWs);
+      const wsLower = wsResolved.toLowerCase();
+      if (!wsLower.startsWith('c:\\') && !wsLower.includes('ai-agent-bridge')) {
+        allowedRoots.push(wsResolved);
+        allowedRoots.push(paths.join(wsResolved, 'jobs'));
+      }
+    }
+    const permitted = allowedRoots.some(base => {
+      const rel = paths.relative(base, resolved);
+      return rel === '' || (!rel.startsWith(`..${paths.sep}`) && rel !== '..' && !paths.isAbsolute(rel));
+    });
+    if (!permitted) {
+      throw new Error(`Sandbox root must live under ${WINDOWS_JOBS_SANDBOX_ROOT} or configured AI_BRIDGE_WORKSPACE`);
     }
   }
   return resolved;
@@ -123,9 +157,11 @@ export async function createJobSandbox(jobId, { sandboxRoot = null, platform = p
   };
 }
 
-export async function collectSandboxArtifacts(jobDir, { beforeFiles = new Map(), maxFiles = MAX_SANDBOX_ARTIFACTS, maxBytes = MAX_SANDBOX_ARTIFACT_BYTES } = {}) {
+export async function collectSandboxArtifactsDetailed(jobDir, { beforeFiles = new Map(), maxFiles = MAX_SANDBOX_ARTIFACTS, maxBytes = MAX_SANDBOX_ARTIFACT_BYTES } = {}) {
   const current = await listFilesRecursive(jobDir);
   const candidates = [];
+  const tooLargeFiles = [];
+  const emptyFiles = [];
   for (const [relPath, mtimeMs] of current.entries()) {
     const prevMtime = beforeFiles.get(relPath);
     if (prevMtime !== undefined && mtimeMs <= prevMtime) continue;
@@ -133,30 +169,54 @@ export async function collectSandboxArtifacts(jobDir, { beforeFiles = new Map(),
     const full = path.join(jobDir, relPath);
     try {
       const info = await stat(full);
-      if (info.size > 0 && info.size <= maxBytes) {
-        candidates.push({ relPath, full, size: info.size, mtimeMs });
+      const filename = path.basename(relPath).normalize('NFC');
+      if (info.size === 0) {
+        emptyFiles.push({ filename, relPath, size: 0 });
+      } else if (info.size > maxBytes) {
+        tooLargeFiles.push({ filename, relPath, size: info.size, maxBytes });
+      } else {
+        candidates.push({ relPath, full, filename, size: info.size, mtimeMs });
       }
     } catch {
       // Ignore unreadable file.
     }
   }
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const extraFiles = Math.max(0, candidates.length - maxFiles);
   const artifacts = [];
   for (const item of candidates.slice(0, maxFiles)) {
     try {
       const buf = await readFile(item.full);
-      if (buf.byteLength === 0 || buf.byteLength > maxBytes) continue;
-      const filename = path.basename(item.relPath);
-      const ext = filename.toLowerCase().split('.').pop() || '';
+      if (buf.byteLength === 0) {
+        emptyFiles.push({ filename: item.filename, relPath: item.relPath, size: 0 });
+        continue;
+      }
+      if (buf.byteLength > maxBytes) {
+        tooLargeFiles.push({ filename: item.filename, relPath: item.relPath, size: buf.byteLength, maxBytes });
+        continue;
+      }
+      const ext = item.filename.toLowerCase().split('.').pop() || '';
       const mimeType = EXT_MIME[ext] || 'application/octet-stream';
       artifacts.push({
-        filename,
+        filename: item.filename,
         mimeType,
+        size: buf.byteLength,
         base64: buf.toString('base64'),
       });
     } catch {
       // Ignore read failure.
     }
   }
-  return artifacts;
+  return {
+    artifacts,
+    tooLargeFiles,
+    emptyFiles,
+    extraFiles,
+    totalValidFiles: candidates.length,
+  };
+}
+
+export async function collectSandboxArtifacts(jobDir, options = {}) {
+  const detailed = await collectSandboxArtifactsDetailed(jobDir, options);
+  return detailed.artifacts;
 }

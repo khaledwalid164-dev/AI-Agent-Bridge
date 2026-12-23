@@ -34,6 +34,7 @@ import { installQuotaMeter } from './metering.mjs';
 import { approvalFingerprintInput, approvalScopeRecord } from './approval-fingerprint.mjs';
 import { checkExpectedOutput, resolveExpectedOutputSchema } from './expected-output.mjs';
 import { resolveDispatchTrace } from './trace-context.mjs';
+import { paginateCatchupByUtf8Bytes } from './sync-catchup.mjs';
 import { createAdmissionController, isAdmissionEnabled, normalizePriorityClass } from './admission.mjs';
 import { computeSloBudget } from './slo-budget.mjs';
 import { clampPullBatch, deliveryDecision, isSubjectRouterEnabled, isValidSubject, isValidSubjectPattern, subjectMatches, DEFAULT_MAX_DELIVER } from './subject-router.mjs';
@@ -1348,9 +1349,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         safeSince, safeLimit + 1,
       ).toArray();
       const hasMore = rows.length > safeLimit;
-      const messages = hasMore ? rows.slice(0, safeLimit) : rows;
-      const nextSinceSeq = messages.length ? messages[messages.length - 1].seq : safeSince;
-      return { messages, next_since_seq: nextSinceSeq, has_more: hasMore, stream_epoch: this.getStreamEpoch() };
+      const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+      return paginateCatchupByUtf8Bytes(pageRows, { safeSince, safeLimit, streamEpoch: this.getStreamEpoch(), hasMoreFromDb: hasMore });
     }
     const rows = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', Math.max(0, Math.trunc(Number(since_seq) || 0)), clampInt(limit, 100, 1, 200)).toArray();
     return rows.reverse();

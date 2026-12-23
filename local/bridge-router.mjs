@@ -91,6 +91,93 @@ function resolveVerifiedAntigravitySandbox(options = {}) {
   return { ok: true, agyExe, workspace, agentName };
 }
 
+export function isWatchHealthEvent(event) {
+  const key = String(event?.idempotency_key ?? event?.prefix ?? event?.name ?? event?.type ?? '').trim().toLowerCase();
+  return key.startsWith('watch');
+}
+
+export function classifyEventPriority(event) {
+  if (isWatchHealthEvent(event)) return 'low';
+  const source = String(event?.source ?? '').trim().toLowerCase();
+  if (['telegram', 'slack', 'interactive', 'user', 'cli'].includes(source) || event?.user_initiated === true) {
+    return 'high';
+  }
+  return 'normal';
+}
+
+export function formatProviderFailureCode(error) {
+  const msg = String(error?.message ?? error ?? '').trim();
+  const http = /\bHTTP\s+(\d{3})\b/i.exec(msg);
+  if (http) return `HTTP_${http[1]}`;
+  if (/timeout|timed out|abort/i.test(msg)) return 'TIMEOUT';
+  if (/quota|insufficient[_ -]?quota/i.test(msg)) return 'QUOTA_EXCEEDED';
+  if (/rate[_ ]?limit|\b429\b/i.test(msg)) return 'RATE_LIMIT';
+  if (/enoent|spawn|unavailable|econnrefused/i.test(msg)) return 'LOCAL_UNAVAILABLE';
+  if (/circuit open/i.test(msg)) return 'CIRCUIT_OPEN';
+  return 'PROVIDER_ERROR';
+}
+
+export function createEventDeduplicator({ ttlMs = 300_000, maxEntries = 2000, now = Date.now } = {}) {
+  const seen = new Map();
+  const PRIORITY_RANK = { high: 0, normal: 1, low: 2 };
+
+  const prune = (ts) => {
+    for (const [k, exp] of seen.entries()) {
+      if (exp <= ts) seen.delete(k);
+    }
+    while (seen.size > maxEntries) {
+      const oldestKey = seen.keys().next().value;
+      if (oldestKey === undefined) break;
+      seen.delete(oldestKey);
+    }
+  };
+
+  const eventKey = (event) => {
+    const resource = String(event?.resource ?? event?.entity ?? '').trim();
+    const revision = event?.revision ?? event?.version ?? event?.updated_at ?? null;
+    if (resource && revision !== null && revision !== undefined && String(revision).trim() !== '') {
+      return `rev:${resource}:${String(revision).trim()}`;
+    }
+    const idKey = String(event?.idempotency_key ?? event?.id ?? '').trim();
+    return idKey ? `id:${idKey}` : '';
+  };
+
+  const evaluate = (event) => {
+    if (!event || typeof event !== 'object') {
+      return { accept: false, reason: 'invalid_event', priority: 'low', key: '' };
+    }
+    const ts = now();
+    prune(ts);
+    const key = eventKey(event);
+    const priority = classifyEventPriority(event);
+    if (!key) {
+      return { accept: false, reason: 'invalid_event', priority, key: '' };
+    }
+    const isAgentLoop = String(event.origin ?? event.source ?? '').trim().toLowerCase() === 'agent-update'
+      || event.self_generated === true;
+    const prevExp = seen.get(key);
+    if (prevExp && prevExp > ts) {
+      return { accept: false, reason: isAgentLoop ? 'update_loop' : 'duplicate_revision', priority, key };
+    }
+    seen.set(key, ts + ttlMs);
+    return { accept: true, reason: 'accepted', priority, key };
+  };
+
+  const batch = (events = []) => {
+    const accepted = [];
+    const dropped = [];
+    for (const event of Array.isArray(events) ? events : []) {
+      const decision = evaluate(event);
+      if (decision.accept) accepted.push({ event, decision });
+      else dropped.push({ event, decision });
+    }
+    accepted.sort((a, b) => PRIORITY_RANK[a.decision.priority] - PRIORITY_RANK[b.decision.priority]);
+    return { accepted, dropped };
+  };
+
+  return { evaluate, batch, size: () => seen.size };
+}
+
     const aliases = { agy: 'antigravity', chatgpt: 'codex', 'gemini-api': 'gemini', 'antigravity-cloud': 'antigravity', 'deepseek-harness': 'dsh', claude: 'claude-code' };
 const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'router', 'parallel-research', 'autonomous-pipeline']);
 export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', runner, executeProvider, overallTimeoutMs = 240_000, _deadlineAt, ...options } = {}) {

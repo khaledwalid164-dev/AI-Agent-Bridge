@@ -21,24 +21,39 @@ function transient(error) {
 
 /** Serialize reclamation; a live or unreadable owner is never reclaimed by age. */
 async function reapDeadOwner(file) {
-  if (!ownerIsDead((await readOwner(file))?.pid)) return;
+  const owner = await readOwner(file);
+  if (!ownerIsDead(owner?.pid)) return;
   const guard = file + '.reap';
   let handle;
-  try { handle = await open(guard, 'wx'); }
-  catch (error) {
-    if (error?.code === 'EEXIST' || transient(error)) return;
+  try {
+    handle = await open(guard, 'wx');
+    await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
+  } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => {});
+      await unlink(guard).catch(() => {});
+    }
+    if (error?.code === 'EEXIST') {
+      const guardOwner = await readOwner(guard);
+      if (ownerIsDead(guardOwner?.pid)) {
+        await unlink(guard).catch(() => {});
+      }
+      return;
+    }
+    if (transient(error)) return;
     throw error;
   }
   try {
     // Another reaper might have completed before we acquired its guard.
     // Only a positively dead owner may be removed. New acquisitions cannot
     // succeed while that owner's lock exists. Never remove an unknown owner.
-    if (ownerIsDead((await readOwner(file))?.pid)) {
+    const recheck = await readOwner(file);
+    if (ownerIsDead(recheck?.pid) && (!owner?.token || recheck?.token === owner.token)) {
       try { await unlink(file); }
       catch (error) { if (error?.code !== 'ENOENT' && !transient(error)) throw error; }
     }
   } finally {
-    await handle.close();
+    await handle.close().catch(() => {});
     await unlink(guard).catch(() => {});
   }
 }
@@ -61,18 +76,29 @@ export async function withFileMutex(file, fn, { harness = 'cli', deadlineMs = 20
   }
   try {
     await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now(), harness, token }), 'utf8');
+    await handle.close();
+    handle = null;
   } catch (error) {
     // Exclusive acquisition succeeded, but writing ownership failed. Do not
     // enter the protected callback with an unpublished owner.
-    await handle.close().catch(() => {});
+    await handle?.close().catch(() => {});
     await unlink(file).catch(() => {});
     throw error;
   }
   try {
     return await fn();
   } finally {
-    await handle.close().catch(() => {});
+    await handle?.close().catch(() => {});
     // Do not delete a replacement created by a different owner.
-    if ((await readOwner(file))?.token === token) await unlink(file).catch(() => {});
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const current = await readOwner(file);
+      if (current?.token === token) {
+        try { await unlink(file); break; }
+        catch (err) { if (err?.code === 'ENOENT' || !transient(err)) break; }
+      } else if (current !== null) {
+        break;
+      }
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)));
+    }
   }
 }

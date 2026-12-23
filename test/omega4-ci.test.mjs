@@ -89,13 +89,13 @@ test('cloud runner rejects non-ASCII credentials without exposing their contents
 });
 test('cloud runner refuses HTTP-200 completion rejection and preserves lease fencing', async () => {
   const body = { idempotency_key: 'job-1', lease_token: 5, ok: false, error: 'fixture failure' };
-  await assert.rejects(postBridgeResult(body, { secret: 'fixture', request: async (_url, opts) => {
+  await assert.rejects(postBridgeResult(body, { secret: 'fixture', endpoint: 'https://bridge.example.invalid', request: async (_url, opts) => {
     assert.equal(JSON.parse(opts.body).lease_token, 5);
     assert.equal(opts.redirect, 'manual');
     assert.ok(opts.signal);
     return Response.json({ updated: false });
   } }), /rejected job completion/);
-  const result = await postBridgeResult(body, { secret: 'fixture', request: async () => Response.json({ updated: true, status: 'retry_wait' }) });
+  const result = await postBridgeResult(body, { secret: 'fixture', endpoint: 'https://bridge.example.invalid', request: async () => Response.json({ updated: true, status: 'retry_wait' }) });
   assert.equal(result.status, 'retry_wait');
 });
 
@@ -122,7 +122,7 @@ test('bridge completion posts the bounded payload instead of silently dropping t
   const fullOutput = 'نتيجة\n'.repeat(50_000);
   let transmitted;
   await postBridgeResult({ idempotency_key: 'fixture', lease_token: 1, ok: true, output: fullOutput }, {
-    secret: 'fixture', request: async (_url, options) => {
+    secret: 'fixture', endpoint: 'https://bridge.example.invalid', request: async (_url, options) => {
       transmitted = JSON.parse(options.body);
       return Response.json({ updated: true });
     },
@@ -167,7 +167,7 @@ test('F3: bridge result POST retries transient 5xx and network errors, bounded',
   let calls = 0;
   const bodies = [];
   const result = await postBridgeResult(body, {
-    secret: 'fixture', sleep: noSleep,
+    secret: 'fixture', endpoint: 'https://bridge.example.invalid', sleep: noSleep,
     request: async (_url, opts) => {
       calls++;
       bodies.push(JSON.parse(opts.body));
@@ -181,7 +181,7 @@ test('F3: bridge result POST retries transient 5xx and network errors, bounded',
   // Network error then success (heartbeat path shares the retry).
   let hbCalls = 0;
   const hb = await postBridgeHeartbeat({ job_id: 'job-retry', lease_token: 7 }, {
-    secret: 'fixture', sleep: noSleep,
+    secret: 'fixture', endpoint: 'https://bridge.example.invalid', sleep: noSleep,
     request: async () => {
       hbCalls++;
       if (hbCalls === 1) throw new TypeError('fetch failed');
@@ -194,7 +194,7 @@ test('F3: bridge result POST retries transient 5xx and network errors, bounded',
   // Persistent 5xx exhausts exactly the bounded attempts, then throws.
   let failCalls = 0;
   await assert.rejects(postBridgeResult(body, {
-    secret: 'fixture', sleep: noSleep,
+    secret: 'fixture', endpoint: 'https://bridge.example.invalid', sleep: noSleep,
     request: async () => { failCalls++; return new Response(null, { status: 500 }); },
   }), /completion HTTP 500/);
   assert.equal(failCalls, 3);
@@ -205,7 +205,7 @@ test('F3: bridge POST keeps 4xx fail-fast (no retry on fencing/auth errors)', as
   await assert.rejects(postBridgeResult(
     { idempotency_key: 'job-4xx', lease_token: 1, ok: true, output: 'x' },
     {
-      secret: 'fixture', sleep: async () => { throw new Error('sleep must not run on 4xx'); },
+      secret: 'fixture', endpoint: 'https://bridge.example.invalid', sleep: async () => { throw new Error('sleep must not run on 4xx'); },
       request: async () => { calls++; return new Response(null, { status: 409 }); },
     },
   ), /completion HTTP 409/);
