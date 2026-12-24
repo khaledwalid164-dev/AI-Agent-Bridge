@@ -37,7 +37,7 @@ import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBy
 import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
 import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './telegram-privacy-commands.mjs';
 import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-life-handlers.mjs';
-import { handleEmailWebhookDispatch, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
+import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -1220,7 +1220,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
     if (dualCommand) {
       const { participants, note: rosterNote } = resolveConsensusCommandRoster(dualCommand, env);
-      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
+      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => isBlockedTarget({ target: a, env, consensus: true, isOwner, source: 'telegram' }).blocked || !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
         await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }), message.message_thread_id);
         return;
       }
@@ -1247,7 +1247,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     const agent = agentCommand.agent;
     const entry = TELEGRAM_AGENTS[agent];
     const agentTask = agentCommand.task;
-    if (!isTelegramAgentEnabled(agent, env) || !validateTelegramRoutingTarget({ target: agent, env, fallback: false, source: 'telegram' }).ok) {
+    const blockedAgent = isBlockedTarget({ target: agent, env, isOwner, source: 'telegram' });
+    if (!isTelegramAgentEnabled(agent, env) || blockedAgent.blocked || !validateTelegramRoutingTarget({ target: agent, env, fallback: false, source: 'telegram' }).ok) {
       await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ target: agent, env, arabic: arabicUser }), message.message_thread_id);
       return;
     }
@@ -1294,7 +1295,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     await recAct({ media_type: media.type, text });
     if (isTelegramLifeCommand(cmdPlane)) {
       const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, update, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
-      if (!lr?.delivered) await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
+      if (!lr?.delivered) {
+        await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
+        if (!update?.__inbox && env?.TELEGRAM_BOT_TOKEN) throw new Error('telegram_life_reply_failed');
+      }
       return;
     }
     await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
@@ -1445,9 +1449,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
   const isMultimodal = media.type !== 'text';
   const isExplicitBase = isExplicitTelegramLocalTask(effectiveText, modeResolution, prefix, { isMultimodal, isOwner });
-  const { fileReq, isExplicitLocalTask, referenceQueuedForDaemon, executionPlane, targetAgent, mode: dispatchMode, fallback: dispatchFallback } = resolveTelegramDispatchRoute({
+  const { fileReq, isExplicitLocalTask, referenceQueuedForDaemon, executionPlane, targetAgent, mode: dispatchMode, fallback: dispatchFallback, smartRoute, policyAllowed, policyReason } = resolveTelegramDispatchRoute({
     effectiveText, env, mediaType: media.type, isOwner, genResult, understood, modeResolution, isExplicitLocal: isExplicitBase,
   });
+  if (policyAllowed === false || smartRoute?.task_taxonomy?.policy_allowed === false) {
+    typingHeartbeat?.stop();
+    await sendTelegramReply(env, chatId, formatTelegramErrorReply({ blocker: `Routing blocked (${policyReason || smartRoute?.reason || 'policy_denied'})`, nextStep: 'Use /agents all or /enable status.', arabic: arabicUser }), message.message_thread_id);
+    return;
+  }
 
   const mediaPayload = {
     ...understood,
@@ -1505,10 +1514,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     ...(modeResolution.downgraded ? { privilege_downgraded: true } : {}),
     reply_target: replyTarget,
   };
+  const routeBlock = isBlockedTarget({ target: targetAgent, env, isOwner, source: 'telegram' });
   const routeCheck = validateTelegramRoutingTarget({ target: targetAgent, env, fallback: decision.fallback, source: 'telegram' });
-  if (!routeCheck.ok) {
+  if (routeBlock.blocked || !routeCheck.ok) {
     typingHeartbeat?.stop();
-    await sendTelegramReply(env, chatId, formatTelegramErrorReply({ blocker: `Routing blocked (${routeCheck.reason})`, nextStep: 'Use /agents all or /enable status.', arabic: arabicUser }), message.message_thread_id);
+    await sendTelegramReply(env, chatId, formatTelegramErrorReply({ blocker: `Routing blocked (${routeBlock.blocked ? routeBlock.reason : routeCheck.reason})`, nextStep: 'Use /agents all or /enable status.', arabic: arabicUser }), message.message_thread_id);
     return;
   }
   const dispatched = await doState.dispatchEvent(
@@ -2764,7 +2774,7 @@ export async function handleIngress(request, env, ctx = null) {
       const task = notionSummary;
       const modeRes = resolveUntrustedMode(extractCommandPrefix(task));
       const replyEntityId = ['page', 'database', 'comment'].includes(payload.entity?.type) && payload.type !== 'page.deleted' ? notionEntityId : null;
-      const routeMuse = hasMuseBacking(env) && /^comment/i.test(String(payload.type || ''));
+      const routeMuse = hasMuseBacking(env) && !isBlockedTarget({ target: 'muse', env, source: 'notion-webhook', isOwner: false }).blocked && /^comment/i.test(String(payload.type || ''));
       const decision = {
         mode: modeRes.mode,
         source: 'notion-webhook',
@@ -2846,12 +2856,9 @@ export async function handleIngress(request, env, ctx = null) {
       payload.pull_request?.title,
       payload.task,
     ].find(value => typeof value === 'string' && value.trim()) ?? `GitHub ${eventType || 'webhook'} event`;
-    const repo = payload.repository?.full_name;
-    const issueNum = payload.issue?.number ?? payload.pull_request?.number;
     // N143: github: reply delivery unimplemented — never set it (would
     // fall through); job completes with no reply delivery instead.
     const replyTarget = null;
-    void repo; void issueNum;
     const prefix = extractCommandPrefix(task);
     const modeRes = resolveUntrustedMode(prefix);
     const decision = {

@@ -23,7 +23,7 @@ export const inboxModeMap = Object.freeze({
   council: 'council',
   'autonomous-pipeline': 'autonomous-pipeline',
 });
-export const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
+export const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline', 'system_control', 'external_review_consensus']);
 
 export function getWebhookHmacSecret(env) {
   const hmac = typeof env.CF_HMAC_SECRET === 'string' ? env.CF_HMAC_SECRET.trim() : '';
