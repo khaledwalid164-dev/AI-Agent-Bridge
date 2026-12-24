@@ -6,6 +6,11 @@
 
 import { formatPublicApiResult, runPublicApiCommand } from './public-apis-toolkit.mjs';
 import {
+  getTelegramUpdateReceipt,
+  markTelegramReceiptReply,
+  recordTelegramEffectReceipt,
+} from './telegram-receipts.mjs';
+import {
   MAX_REMINDER_RETRIES,
   REMINDER_RETRY_BASE_MS,
   REMINDER_STUCK_SENDING_MS,
@@ -13,11 +18,14 @@ import {
   countReminders,
   createReminder,
   deleteReminder,
+  fairPickRemindersByChat,
+  listAmbiguousReminders,
   listDuePendingReminders,
   listReminders,
   markReminderFired,
   markReminderSendFailed,
   parseTelegramReminderCommand,
+  resolveAmbiguousReminder,
   sweepStuckSendingReminders,
 } from './telegram-reminders.mjs';
 import { detectUserLanguage, getLocalizedCopy } from './telegram-language.mjs';
@@ -361,6 +369,17 @@ export async function executeTelegramLifeCommand({
 
       const r = res.reminder;
       const hasInboxPhase = Boolean(inboxMeta && typeof doState?.setTelegramInboxPhase === 'function');
+      const receiptSql = sql;
+      const existingReceipt = stableUpdateId != null
+        ? (typeof doState?.getTelegramUpdateReceipt === 'function'
+          ? await Promise.resolve(doState.getTelegramUpdateReceipt(stableUpdateId))
+          : (receiptSql ? getTelegramUpdateReceipt(receiptSql, stableUpdateId) : null))
+        : null;
+      if (stableUpdateId != null && !existingReceipt) {
+        const recMeta = { updateId: stableUpdateId, scope: `${userId}:${chatId}`, action: 'remind_create', outcome: res.deduplicated ? 'deduplicated' : 'created', targetId: r.id, replyState: 'pending', now: effectiveNow };
+        if (typeof doState?.recordTelegramEffectReceipt === 'function') await Promise.resolve(doState.recordTelegramEffectReceipt(recMeta));
+        else if (receiptSql) recordTelegramEffectReceipt(receiptSql, recMeta);
+      }
 
       // A09: Reconcile DO alarm explicitly; never claim "saved" silently if setAlarm throws.
       let alarmScheduled = true;
@@ -378,9 +397,9 @@ export async function executeTelegramLifeCommand({
         alarmWarning = res?.warning || 'alarm_schedule_failed';
       }
 
-      // FND-11: Only skip resending confirmation when 'replied' was durably recorded after delivery;
-      // if crash occurred in 'replying' before delivery completed, deliver confirmation now.
-      if (inboxMeta && inboxMeta.phase === 'replied') {
+      // FIX-07: Only skip resending when 'replied' or receipt reply_state='delivered';
+      // never blindly resend when receipt reply_state='ambiguous'.
+      if ((inboxMeta && inboxMeta.phase === 'replied') || existingReceipt?.reply_state === 'delivered') {
         return {
           handled: true,
           kind: 'reminder',
@@ -391,6 +410,19 @@ export async function executeTelegramLifeCommand({
           recovered: true,
           reminder: r,
           ...(alarmWarning ? { alarm_scheduled: false, warning: alarmWarning } : {}),
+        };
+      }
+      if (existingReceipt?.reply_state === 'ambiguous') {
+        return {
+          handled: true,
+          kind: 'reminder',
+          command: 'remind',
+          action: 'create',
+          ok: alarmScheduled,
+          delivered: false,
+          ambiguous: true,
+          reminder: r,
+          warning: 'confirmation_delivery_ambiguous',
         };
       }
 
@@ -412,7 +444,17 @@ export async function executeTelegramLifeCommand({
       if (hasInboxPhase) {
         try { await doState.setTelegramInboxPhase(inboxMeta.update_id, 'replying', { reminder_id: r.id }, inboxMeta.lease_until ?? null); } catch { /* non-fatal: lease prevents duplicate delivery */ }
       }
+      if (stableUpdateId != null) {
+        const markMeta = { updateId: stableUpdateId, replyState: 'sending' };
+        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
+        else if (receiptSql) markTelegramReceiptReply(receiptSql, markMeta);
+      }
       const delivered = await reply(msg);
+      if (stableUpdateId != null) {
+        const markMeta = { updateId: stableUpdateId, replyState: delivered ? 'delivered' : 'failed' };
+        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
+        else if (receiptSql) markTelegramReceiptReply(receiptSql, markMeta);
+      }
       if (hasInboxPhase) {
         try {
           await doState.setTelegramInboxPhase(
@@ -476,13 +518,31 @@ export async function executeTelegramLifeCommand({
       const list = Array.isArray(rows) ? rows : [];
       const total = totalCount != null ? Math.max(totalCount, offset + list.length) : list.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      let ambiguousRows = [];
+      try {
+        if (typeof doState?.listAmbiguousReminders === 'function') {
+          const amb = await Promise.resolve(doState.listAmbiguousReminders({ userId, chatId, limit: 10 }));
+          if (Array.isArray(amb)) ambiguousRows = amb;
+        } else if (sql) {
+          ambiguousRows = listAmbiguousReminders(sql, { userId, chatId, limit: 10 });
+        }
+      } catch {
+        ambiguousRows = [];
+      }
+      const reviewSection = ambiguousRows.length
+        ? '\n\n' + [
+          isArabic ? 'بحاجة لمراجعتك (حالة إرسال غير محسومة):' : 'Needs your review (ambiguous delivery state):',
+          ...ambiguousRows.map((r, i) => `${i + 1}. [${r.id}] ${r.text}`),
+          isArabic ? 'أرسل /remind retry <id> لإعادة المحاولة أو /remind cancel <id> للإلغاء.' : 'Send /remind retry <id> to retry or /remind cancel <id> to cancel.',
+        ].join('\n')
+        : '';
       let msg;
       if (total === 0) {
-        msg = getLocalizedCopy(langCode, 'reminder_empty');
+        msg = `${getLocalizedCopy(langCode, 'reminder_empty')}${reviewSection}`;
       } else if (list.length === 0 && offset > 0) {
-        msg = isArabic
+        msg = `${isArabic
           ? `الصفحة ${page} خارج النطاق (إجمالي ${total} تذكير، الصفحات 1–${totalPages}). استخدم /reminders page 1.`
-          : `Page ${page} is out of range (${total} active reminders, pages 1–${totalPages}). Use /reminders page 1.`;
+          : `Page ${page} is out of range (${total} active reminders, pages 1–${totalPages}). Use /reminders page 1.`}${reviewSection}`;
       } else if (total > pageSize || page > 1) {
         const startIdx = offset + 1;
         const endIdx = offset + list.length;
@@ -493,18 +553,65 @@ export async function executeTelegramLifeCommand({
         msg = [
           header,
           ...list.map((r, i) => `${offset + i + 1}. [${r.id}] ${r.text} — ${new Date(Number(r.due_at)).toISOString()}`),
-        ].join('\n');
+        ].join('\n') + reviewSection;
       } else {
         msg = [
           getLocalizedCopy(langCode, 'reminder_list_header', { count: list.length }),
           ...list.map((r, i) => `${i + 1}. [${r.id}] ${r.text} — ${new Date(Number(r.due_at)).toISOString()}`),
-        ].join('\n');
+        ].join('\n') + reviewSection;
       }
       const delivered = await reply(msg);
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, total, page, totalPages, reminders: list, text: msg }, delivered);
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, total, page, totalPages, reminders: list, ambiguous: ambiguousRows, text: msg }, delivered);
+    }
+
+    if (parsed.action === 'resolve' || parsed.action === 'retry' || parsed.action === 'cancel') {
+      const resolution = parsed.action === 'resolve' ? parsed.resolution : parsed.action;
+      let res = null;
+      try {
+        if (typeof doState?.resolveAmbiguousReminder === 'function') {
+          res = await Promise.resolve(doState.resolveAmbiguousReminder({ userId, chatId, id: parsed.id, resolution, now }));
+        } else if (sql) {
+          res = resolveAmbiguousReminder(sql, { userId, chatId, id: parsed.id, resolution, now });
+        } else {
+          const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+          const delivered = await reply(msg);
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: false, text: msg, delivered };
+        }
+      } catch {
+        const msg = isArabic ? `تعذّر تحديث التذكير ${parsed.id} حالياً.` : `Unable to update reminder ${parsed.id} right now.`;
+        const delivered = await reply(msg);
+        return { handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: false, error: 'reminder_resolve_failed', text: msg, delivered };
+      }
+      const msg = res?.ok
+        ? (resolution === 'retry'
+          ? (isArabic ? `تمت إعادة جدولة التذكير (${parsed.id}) للإرسال.` : `Reminder (${parsed.id}) rescheduled for delivery.`)
+          : (isArabic ? `تم إلغاء التذكير (${parsed.id}).` : `Reminder (${parsed.id}) cancelled.`))
+        : (isArabic ? `لا يوجد تذكير غير محسوم بالمعرّف ${parsed.id}.` : `No ambiguous reminder found with id ${parsed.id}.`);
+      const delivered = await reply(msg);
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: Boolean(res?.ok), result: res, text: msg }, delivered);
     }
 
     if (parsed.action === 'delete') {
+      const inboxMeta = update?.__inbox ?? null;
+      const stableUpdateId = inboxMeta?.update_id ?? update?.update_id ?? null;
+      const priorReceipt = stableUpdateId != null
+        ? (typeof doState?.getTelegramUpdateReceipt === 'function'
+          ? await Promise.resolve(doState.getTelegramUpdateReceipt(stableUpdateId))
+          : (sql ? getTelegramUpdateReceipt(sql, stableUpdateId) : null))
+        : null;
+      // NEW-03: if prior delete succeeded before reply delivered, confirm deletion without re-deleting.
+      if (priorReceipt?.action === 'remind_delete' && priorReceipt?.outcome === 'deleted') {
+        if (priorReceipt.reply_state === 'delivered') {
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, delivered: true };
+        }
+        const msg = getLocalizedCopy(langCode, 'reminder_deleted', { id: priorReceipt.target_id || parsed.id });
+        const delivered = await reply(msg);
+        const markMeta = { updateId: stableUpdateId, replyState: delivered ? 'delivered' : 'failed' };
+        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
+        else if (sql) markTelegramReceiptReply(sql, markMeta);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, text: msg }, delivered);
+      }
+
       let res = null;
       try {
         if (typeof doState?.deleteReminder === 'function') {
@@ -532,6 +639,20 @@ export async function executeTelegramLifeCommand({
         return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: res?.error || 'reminder_delete_failed', text: msg, delivered };
       }
 
+      if (stableUpdateId != null) {
+        const recMeta = {
+          updateId: stableUpdateId,
+          scope: `${userId}:${chatId}`,
+          action: 'remind_delete',
+          outcome: res?.deleted ? 'deleted' : (res?.reason === 'sending_in_progress' ? 'sending_in_progress' : 'not_found'),
+          targetId: parsed.id,
+          replyState: 'sending',
+          now,
+        };
+        if (typeof doState?.recordTelegramEffectReceipt === 'function') await Promise.resolve(doState.recordTelegramEffectReceipt(recMeta));
+        else if (sql) recordTelegramEffectReceipt(sql, recMeta);
+      }
+
       const msg = res?.deleted
         ? getLocalizedCopy(langCode, 'reminder_deleted', { id: parsed.id })
         : res?.reason === 'sending_in_progress'
@@ -540,6 +661,11 @@ export async function executeTelegramLifeCommand({
             : `Reminder ${parsed.id} is currently being sent and cannot be deleted right now.`)
           : getLocalizedCopy(langCode, 'reminder_not_found', { id: parsed.id });
       const delivered = await reply(msg);
+      if (stableUpdateId != null) {
+        const markMeta = { updateId: stableUpdateId, replyState: delivered ? 'delivered' : 'failed' };
+        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
+        else if (sql) markTelegramReceiptReply(sql, markMeta);
+      }
       return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, delivered);
     }
   }
@@ -597,7 +723,9 @@ export async function flushDueTelegramReminders({
   // Zero idle rowsWritten: never touch schema or write when no reminders table exists.
   if (!sqlHasRemindersTable(sql)) return { fired: 0, skipped: 'no_table' };
   const recovered = sweepStuckSendingReminders(sql, { now, staleMs });
-  const due = listDuePendingReminders(sql, { now, limit });
+  // Pull a wider window and fair-pick round-robin across chats so one heavy user never starves others (FIX-10).
+  const candidateDue = listDuePendingReminders(sql, { now, limit: Math.min(200, Math.max(limit * 4, 50)) });
+  const due = fairPickRemindersByChat(candidateDue, limit);
   if (!due.length) return { fired: 0, delivered: 0, ...(recovered.ambiguous ? { ambiguous: recovered.ambiguous } : {}) };
   let firedCount = 0;
   let sentCount = 0;
@@ -613,17 +741,29 @@ export async function flushDueTelegramReminders({
     }
     const resolvedLang = langCode || r.lang_code || detectUserLanguage(r.text, { fallbackCode: 'en' }).code;
     const prefix = getReminderPrefix(resolvedLang);
-    let ok = false;
+    let sendRes = { ok: false, retryAfterSec: null, permanent: false, error: null };
     const rowThreadId = r.thread_id != null && Number.isInteger(Number(r.thread_id)) && Number(r.thread_id) > 0
       ? Number(r.thread_id)
       : null;
     try {
-      ok = Boolean(await sendReply(env, r.chat_id, `${prefix}: ${r.text}`, rowThreadId));
-    } catch {
-      ok = false;
+      const rawRes = await sendReply(env, r.chat_id, `${prefix}: ${r.text}`, rowThreadId);
+      if (rawRes && typeof rawRes === 'object') {
+        const retrySec = Number(rawRes.retryAfterSec ?? rawRes.retry_after);
+        sendRes = {
+          ok: rawRes.ok === true,
+          status: rawRes.status ?? null,
+          retryAfterSec: Number.isFinite(retrySec) && retrySec > 0 ? Math.ceil(retrySec) : null,
+          permanent: rawRes.permanent === true,
+          error: rawRes.error ?? null,
+        };
+      } else {
+        sendRes = { ok: Boolean(rawRes), status: null, retryAfterSec: null, permanent: false, error: null };
+      }
+    } catch (err) {
+      sendRes = { ok: false, status: null, retryAfterSec: null, permanent: false, error: String(err?.message || err || 'send_error').slice(0, 120) };
     }
-    // X02 + FND-05: mark fired/failed fenced by leaseGeneration.
-    if (ok) {
+    // X02 + FND-05 + FIX-10: mark fired/failed fenced by leaseGeneration, honoring retry_after.
+    if (sendRes.ok) {
       if (markReminderFired(sql, { id: r.id, now, leaseGeneration: claim.leaseGeneration })) {
         firedCount += 1;
         sentCount += 1;
@@ -631,7 +771,15 @@ export async function flushDueTelegramReminders({
         skippedCount += 1;
       }
     } else {
-      const failure = markReminderSendFailed(sql, { id: r.id, now, leaseGeneration: claim.leaseGeneration, maxRetries, baseBackoffMs });
+      const failure = markReminderSendFailed(sql, {
+        id: r.id,
+        now,
+        leaseGeneration: claim.leaseGeneration,
+        maxRetries,
+        baseBackoffMs,
+        retryAfterSec: sendRes.retryAfterSec,
+        permanent: sendRes.permanent,
+      });
       if (failure.fenced) skippedCount += 1;
       else if (failure.status === 'failed') failedCount += 1;
       else retriedCount += 1;

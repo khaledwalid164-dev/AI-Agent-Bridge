@@ -311,6 +311,56 @@ export function allRequiredPartsSent(artifactStates = [], textSent = false) {
   return true;
 }
 
+export const MAX_PERSIST_BYTES = MAX_PERSISTED_ARTIFACT_BYTES;
+
+// FIX-11: Explicit artifact persistence contract without raising the 512 KiB cap.
+export function describeOutboxArtifactContract(entry = {}) {
+  const byteLength = Number.isFinite(Number(entry?.byteLength)) ? Number(entry.byteLength) : null;
+  const persisted = Boolean(entry?.persisted);
+  const oversized = !persisted && byteLength !== null && byteLength > MAX_PERSISTED_ARTIFACT_BYTES;
+  return {
+    max_persist_bytes: MAX_PERSISTED_ARTIFACT_BYTES,
+    persisted,
+    status: oversized ? 'oversized_requires_resubmit' : (persisted ? 'persisted' : (entry?.status || 'oversized_requires_resubmit')),
+    sha256: entry?.sha256 ?? null,
+    byteLength,
+    part: entry?.part ?? null,
+    part_index: entry?.part_index ?? null,
+    filename: entry?.filename ?? null,
+    delivered: entry?.status === 'sent',
+  };
+}
+
+export function filterUndeliveredArtifactParts(entries = [], deliveredParts = []) {
+  const deliveredSet = new Set(
+    (Array.isArray(deliveredParts) ? deliveredParts : [])
+      .map((p) => (typeof p === 'object' && p !== null ? (p.sha256 || p.fingerprint || p.part) : p))
+      .filter((v) => v !== null && v !== undefined && v !== ''),
+  );
+  const list = Array.isArray(entries) ? entries : [];
+  const remaining = [];
+  const skipped = [];
+  const oversized = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const isSent = entry.status === 'sent'
+      || (entry.sha256 && deliveredSet.has(entry.sha256))
+      || (entry.fingerprint && deliveredSet.has(entry.fingerprint))
+      || (entry.part != null && deliveredSet.has(entry.part));
+    if (isSent) {
+      skipped.push(entry);
+      continue;
+    }
+    const contract = describeOutboxArtifactContract(entry);
+    if (contract.status === 'oversized_requires_resubmit') {
+      oversized.push({ ...entry, contract });
+      continue;
+    }
+    remaining.push(entry);
+  }
+  return { remaining, skipped, oversized, max_persist_bytes: MAX_PERSISTED_ARTIFACT_BYTES };
+}
+
 export function ensureWave4bSchema(sql) {
   const addCol = (table, col, def) => {
     try {

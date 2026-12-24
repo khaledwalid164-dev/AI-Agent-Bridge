@@ -278,7 +278,23 @@ export function parseTelegramReminderCommand(text, { expectedBotUsername, now = 
     return { command: 'remind', action: 'usage', explicitCommand: true };
   }
 
-  const delMatch = arg.match(/^(?:delete|del|remove|cancel|حذف)\s+([A-Za-z0-9_-]{1,64})$/i);
+  // FIX-08: explicit resolution for ambiguous reminders.
+  const resolveMatch = arg.match(/^(retry|cancel|إعادة|اعد|إلغاء|الغاء)\s+([A-Za-z0-9_-]{1,64})$/i);
+  if (resolveMatch) {
+    const rawResolution = resolveMatch[1].toLowerCase();
+    const resolution = (rawResolution === 'cancel' || rawResolution === 'إلغاء' || rawResolution === 'الغاء')
+      ? 'cancel'
+      : 'retry';
+    return {
+      command: 'remind',
+      action: 'resolve',
+      resolution,
+      id: resolveMatch[2],
+      explicitCommand: true,
+    };
+  }
+
+  const delMatch = arg.match(/^(?:delete|del|remove|حذف)\s+([A-Za-z0-9_-]{1,64})$/i);
   if (delMatch) {
     return { command: 'remind', action: 'delete', id: delMatch[1], explicitCommand: true };
   }
@@ -352,9 +368,9 @@ export function ensureRemindersSchema(sql) {
 }
 
 export function generateReminderId(now = Date.now()) {
-  const bytes = new Uint8Array(4);
+  const bytes = new Uint8Array(6);
   globalThis.crypto.getRandomValues(bytes);
-  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 5);
+  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `rem-${now.toString(36)}-${rand}`;
 }
 
@@ -364,9 +380,31 @@ function normalizeThreadId(value) {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+function normalizeReminderText(value) {
+  return String(value ?? '').trim().replace(/\s+/g, ' ');
+}
+
+function isPrimaryKeyCollision(err) {
+  const msg = String(err?.message ?? err ?? '');
+  const code = String(err?.code ?? err?.errcode ?? '');
+  return /UNIQUE constraint failed:\s*telegram_reminders\.id/i.test(msg)
+    || /PRIMARY KEY/i.test(msg)
+    || code === 'SQLITE_CONSTRAINT_PRIMARYKEY'
+    || code === 'SQLITE_CONSTRAINT_UNIQUE';
+}
+
+function formatReminderRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    is_guest: Boolean(row.is_guest),
+    thread_id: normalizeThreadId(row.thread_id),
+  };
+}
+
 export function createReminder(sql, {
   now = Date.now(),
-  id = generateReminderId(now),
+  id = undefined,
   userId,
   chatId,
   threadId = null,
@@ -385,7 +423,7 @@ export function createReminder(sql, {
   const uid = String(userId ?? '').trim();
   const cid = String(chatId ?? '').trim();
   const tid = normalizeThreadId(threadId ?? thread_id ?? message_thread_id);
-  const rid = String(id ?? '').trim() || generateReminderId(now);
+  const hasExplicitId = id !== undefined && id !== null && String(id).trim() !== '';
   const body = sliceCodePointsSafe(String(text ?? '').trim(), MAX_REMINDER_TEXT_LEN);
   if (!uid || !cid) return { ok: false, reason: 'user_and_chat_required' };
   if (!body) return { ok: false, reason: 'text_required' };
@@ -394,27 +432,45 @@ export function createReminder(sql, {
   }
 
   ensureRemindersSchema(sql);
-  // Idempotent lookup by explicit id (prevents duplicates on durable-inbox crash recovery).
-  const existing = sqlExec(
-    sql,
-    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, thread_id
-     FROM telegram_reminders WHERE id = ? LIMIT 1`,
-    [rid],
-  );
-  if (existing.length) {
-    const row = existing[0];
-    if (row.user_id === uid && row.chat_id === cid) {
-      return {
-        ok: true,
-        deduplicated: true,
-        reminder: {
-          ...row,
-          is_guest: Boolean(row.is_guest),
-          thread_id: normalizeThreadId(row.thread_id),
-        },
-      };
+  const floorDueAt = Math.floor(dueAt);
+  const floorNow = Math.floor(now);
+  const normalizedBody = normalizeReminderText(body);
+
+  const evaluateExisting = (row) => {
+    if (!row) return null;
+    if (row.user_id !== uid || row.chat_id !== cid) {
+      return { ok: false, reason: 'id_conflict' };
     }
-    return { ok: false, reason: 'id_conflict' };
+    const sameText = normalizeReminderText(row.text) === normalizedBody;
+    const sameDue = Math.abs(Number(row.due_at) - floorDueAt) <= 60_000;
+    if (sameText && sameDue) {
+      return { ok: true, deduplicated: true, reminder: formatReminderRow(row) };
+    }
+    // FIX-14: same explicit id with changed text/schedule must be a conflict,
+    // never silently deduplicated or overwritten.
+    return {
+      ok: false,
+      conflict: true,
+      reason: 'reminder_id_conflict',
+      existing_id: row.id,
+      existing: formatReminderRow(row),
+    };
+  };
+
+  const lookupRow = (rid) => {
+    const rows = sqlExec(
+      sql,
+      `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, thread_id
+       FROM telegram_reminders WHERE id = ? LIMIT 1`,
+      [rid],
+    );
+    return Array.isArray(rows) && rows.length ? rows[0] : null;
+  };
+
+  if (hasExplicitId) {
+    const rid = String(id).trim();
+    const existing = lookupRow(rid);
+    if (existing) return evaluateExisting(existing);
   }
 
   const rawMax = maxPerUser === undefined || maxPerUser === null ? MAX_ACTIVE_REMINDERS_PER_USER : Number(maxPerUser);
@@ -429,25 +485,51 @@ export function createReminder(sql, {
     return { ok: false, error: 'reminder_limit_exceeded', reason: 'reminder_limit_exceeded', limit: cap, active: activeCount };
   }
 
-  sqlExec(
-    sql,
-    `INSERT INTO telegram_reminders (id, user_id, chat_id, text, due_at, created_at, is_guest, explicit_command, status, fired_at, thread_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
-    [rid, uid, cid, body, Math.floor(dueAt), Math.floor(now), isGuest ? 1 : 0, explicitCommand ? 1 : 0, tid],
-  );
+  const maxAttempts = hasExplicitId ? 1 : 5;
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const rid = hasExplicitId ? String(id).trim() : generateReminderId(now);
+    try {
+      sqlExec(
+        sql,
+        `INSERT INTO telegram_reminders (id, user_id, chat_id, text, due_at, created_at, is_guest, explicit_command, status, fired_at, thread_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+        [rid, uid, cid, body, floorDueAt, floorNow, isGuest ? 1 : 0, explicitCommand ? 1 : 0, tid],
+      );
+      return {
+        ok: true,
+        reminder: {
+          id: rid,
+          user_id: uid,
+          chat_id: cid,
+          text: body,
+          due_at: floorDueAt,
+          created_at: floorNow,
+          is_guest: Boolean(isGuest),
+          status: 'pending',
+          thread_id: tid,
+        },
+      };
+    } catch (err) {
+      lastError = err;
+      if (isPrimaryKeyCollision(err)) {
+        if (hasExplicitId) {
+          const row = lookupRow(rid);
+          if (row) return evaluateExisting(row);
+          return { ok: false, conflict: true, reason: 'reminder_id_conflict', existing_id: rid };
+        }
+        // Auto-generated collision: retry with a fresh random ID; never
+        // falsely deduplicate a brand-new user intent.
+        continue;
+      }
+      throw err;
+    }
+  }
   return {
-    ok: true,
-    reminder: {
-      id: rid,
-      user_id: uid,
-      chat_id: cid,
-      text: body,
-      due_at: Math.floor(dueAt),
-      created_at: Math.floor(now),
-      is_guest: Boolean(isGuest),
-      status: 'pending',
-      thread_id: tid,
-    },
+    ok: false,
+    reason: 'reminder_id_generation_failed',
+    error: 'reminder_id_generation_failed',
+    ...(lastError ? { detail: String(lastError?.message ?? lastError).slice(0, 160) } : {}),
   };
 }
 
@@ -518,6 +600,104 @@ export function deleteReminder(sql, { userId, chatId, id } = {}) {
   return { ok: true, deleted: true, id: rid };
 }
 
+export function listAmbiguousReminders(sql, { userId, chatId = null, limit = 20 } = {}) {
+  const uid = String(userId ?? '').trim();
+  if (!uid) return [];
+  ensureRemindersSchema(sql);
+  const cap = Math.max(1, Math.min(100, Number(limit) || 20));
+  const cid = chatId === null || chatId === undefined || String(chatId).trim() === ''
+    ? null
+    : String(chatId).trim();
+  if (cid) {
+    return sqlExec(
+      sql,
+      `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, updated_at, retry_count, next_retry_at, thread_id, lease_generation
+       FROM telegram_reminders
+       WHERE user_id = ? AND chat_id = ? AND status = 'ambiguous'
+       ORDER BY due_at ASC, id ASC
+       LIMIT ?`,
+      [uid, cid, cap],
+    );
+  }
+  return sqlExec(
+    sql,
+    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, updated_at, retry_count, next_retry_at, thread_id, lease_generation
+     FROM telegram_reminders
+     WHERE user_id = ? AND status = 'ambiguous'
+     ORDER BY due_at ASC, id ASC
+     LIMIT ?`,
+    [uid, cap],
+  );
+}
+
+export function resolveAmbiguousReminder(sql, {
+  userId,
+  chatId = null,
+  id,
+  resolution,
+  now = Date.now(),
+} = {}) {
+  const uid = String(userId ?? '').trim();
+  const rid = String(id ?? '').trim();
+  const mode = String(resolution ?? '').trim().toLowerCase();
+  if (!uid || !rid) return { ok: false, reason: 'missing_params' };
+  if (mode !== 'retry' && mode !== 'cancel') return { ok: false, reason: 'invalid_resolution' };
+  ensureRemindersSchema(sql);
+  const nowMs = Math.floor(now);
+  const cid = chatId === null || chatId === undefined || String(chatId).trim() === ''
+    ? null
+    : String(chatId).trim();
+  const ownerFilter = cid ? ' AND chat_id = ?' : '';
+  const ownerParams = cid ? [rid, uid, cid] : [rid, uid];
+  const nextStatus = mode === 'retry' ? 'pending' : 'cancelled';
+  const res = mode === 'retry'
+    ? sqlExec(
+        sql,
+        `UPDATE telegram_reminders
+         SET status = 'pending', due_at = ?, next_retry_at = NULL, retry_count = 0,
+             lease_generation = COALESCE(lease_generation, 0) + 1, updated_at = ?
+         WHERE id = ? AND user_id = ?${ownerFilter} AND status = 'ambiguous'`,
+        [nowMs, nowMs, ...ownerParams],
+      )
+    : sqlExec(
+        sql,
+        `UPDATE telegram_reminders
+         SET status = 'cancelled', next_retry_at = NULL, updated_at = ?
+         WHERE id = ? AND user_id = ?${ownerFilter} AND status = 'ambiguous'`,
+        [nowMs, ...ownerParams],
+      );
+  if (changedRowCount(res) === 1) {
+    const rows = sqlExec(
+      sql,
+      `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, updated_at, retry_count, next_retry_at, thread_id, lease_generation
+       FROM telegram_reminders WHERE id = ? AND user_id = ?${ownerFilter} LIMIT 1`,
+      ownerParams,
+    );
+    return {
+      ok: true,
+      resolved: true,
+      id: rid,
+      resolution: mode,
+      status: nextStatus,
+      reminder: rows?.[0] ?? null,
+    };
+  }
+  const existing = sqlExec(
+    sql,
+    `SELECT id, status FROM telegram_reminders WHERE id = ? AND user_id = ?${ownerFilter} LIMIT 1`,
+    ownerParams,
+  );
+  if (!existing?.length) return { ok: false, resolved: false, id: rid, resolution: mode, reason: 'not_found' };
+  return {
+    ok: false,
+    resolved: false,
+    id: rid,
+    resolution: mode,
+    status: existing[0].status,
+    reason: existing[0].status === 'ambiguous' ? 'update_failed' : 'not_ambiguous',
+  };
+}
+
 export function listDuePendingReminders(sql, { now = Date.now(), limit = 25 } = {}) {
   ensureRemindersSchema(sql);
   const cap = Math.max(1, Math.min(100, Number(limit) || 25));
@@ -531,6 +711,57 @@ export function listDuePendingReminders(sql, { now = Date.now(), limit = 25 } = 
      LIMIT ?`,
     [nowMs, nowMs, cap],
   );
+}
+
+// FIX-09: earliest wake must include both pending retry-ready times and
+// in-flight 'sending' lease expiries (so a crashed send is recovered on time).
+// Terminal/review states (ambiguous/fired/cancelled/failed) are ignored.
+export function earliestReminderWakeMs(sql) {
+  ensureRemindersSchema(sql);
+  const rows = sqlExec(
+    sql,
+    `SELECT MIN(wake_ms) AS wake_ms FROM (
+       SELECT CASE
+         WHEN COALESCE(next_retry_at, due_at) > due_at THEN COALESCE(next_retry_at, due_at)
+         ELSE due_at
+       END AS wake_ms
+       FROM telegram_reminders
+       WHERE status = 'pending'
+       UNION ALL
+       SELECT COALESCE(updated_at, created_at) + ? AS wake_ms
+       FROM telegram_reminders
+       WHERE status = 'sending'
+     )`,
+    [REMINDER_STUCK_SENDING_MS],
+  );
+  const wake = rows?.[0]?.wake_ms;
+  if (wake === null || wake === undefined) return null;
+  const n = Number(wake);
+  return Number.isFinite(n) ? n : null;
+}
+
+// FIX-10: round-robin 1 row per distinct chat_id per pass so one heavy chat
+// cannot starve 124 other users sharing the same due window.
+export function fairPickRemindersByChat(rows, limit = 25) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const cap = Math.max(1, Math.trunc(Number(limit) || 25));
+  const queues = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const key = row.chat_id === null || row.chat_id === undefined ? '' : String(row.chat_id);
+    if (!queues.has(key)) queues.set(key, []);
+    queues.get(key).push(row);
+  }
+  const picked = [];
+  while (picked.length < cap && queues.size > 0) {
+    for (const [key, queue] of [...queues.entries()]) {
+      if (picked.length >= cap) break;
+      const next = queue.shift();
+      if (next) picked.push(next);
+      if (queue.length === 0) queues.delete(key);
+    }
+  }
+  return picked;
 }
 
 export function claimReminderWithLease(sql, { id, now = Date.now(), expectedDueAt = null } = {}) {
@@ -591,6 +822,8 @@ export function markReminderSendFailed(sql, {
   leaseGeneration = null,
   maxRetries = MAX_REMINDER_RETRIES,
   baseBackoffMs = REMINDER_RETRY_BASE_MS,
+  retryAfterSec = 0,
+  permanent = false,
 } = {}) {
   const rid = String(id ?? '').trim();
   if (!rid) return { ok: false, status: 'missing', retryCount: 0, nextRetryAt: null };
@@ -611,7 +844,7 @@ export function markReminderSendFailed(sql, {
   if (!rows.length) return { ok: false, status: hasGen ? 'fenced' : 'not_sending', fenced: hasGen, retryCount: 0, nextRetryAt: null };
   const nextRetryCount = (Number(rows[0]?.retry_count) || 0) + 1;
   const maxAttempts = Math.max(1, Number(maxRetries) || MAX_REMINDER_RETRIES);
-  if (nextRetryCount >= maxAttempts) {
+  if (permanent || nextRetryCount >= maxAttempts) {
     const res = hasGen
       ? sqlExec(
           sql,
@@ -630,7 +863,14 @@ export function markReminderSendFailed(sql, {
     return { ok: changedRowCount(res) === 1, status: 'failed', retryCount: nextRetryCount, nextRetryAt: null };
   }
   const base = Math.max(1_000, Number(baseBackoffMs) || REMINDER_RETRY_BASE_MS);
-  const nextRetryAt = nowMs + base * (2 ** (nextRetryCount - 1));
+  const backoffMs = base * (2 ** (nextRetryCount - 1));
+  const retryAfterMsRaw = Number(retryAfterSec);
+  const retryAfterMs = Number.isFinite(retryAfterMsRaw) && retryAfterMsRaw > 0
+    ? Math.ceil(retryAfterMsRaw * 1000)
+    : 0;
+  // FIX-10: honor Telegram retry_after (e.g. 429 asked for 90s) instead of
+  // retrying too early on the default 30s backoff.
+  const nextRetryAt = nowMs + Math.max(backoffMs, retryAfterMs);
   const res = hasGen
     ? sqlExec(
         sql,
@@ -714,6 +954,8 @@ export function formatReminderUsage({ arabic = false } = {}) {
       '/remind بكرة 09:00 <نص>',
       '/reminders — عرض تذكيراتك النشطة',
       '/remind delete <id> — حذف تذكير',
+      '/remind retry <id> — إعادة محاولة تذكير ملتبس',
+      '/remind cancel <id> — إلغاء تذكير ملتبس',
     ].join('\n');
   }
   return [
@@ -724,6 +966,8 @@ export function formatReminderUsage({ arabic = false } = {}) {
     '/remind بعد ساعتين <نص>',
     '/reminders — list active reminders',
     '/remind delete <id> — delete a reminder anytime',
+    '/remind retry <id> — retry an ambiguous reminder',
+    '/remind cancel <id> — cancel an ambiguous reminder',
   ].join('\n');
 }
 
@@ -770,6 +1014,21 @@ export function resolveTelegramReminderCommandSync(text, { arabic = false, expec
       text: arabic
         ? `تم تحليل طلب حذف التذكير "${parsed.id}". الحذف الفعلي يتم عبر deleteReminder.`
         : `Parsed delete request for reminder "${parsed.id}". Persistence runs via deleteReminder.`,
+    };
+  }
+  if (parsed.action === 'resolve') {
+    return {
+      handled: true,
+      command: 'remind',
+      pendingAsync: true,
+      parsed,
+      text: parsed.resolution === 'retry'
+        ? (arabic
+          ? `تم تحليل طلب إعادة محاولة التذكير "${parsed.id}".`
+          : `Parsed retry request for ambiguous reminder "${parsed.id}".`)
+        : (arabic
+          ? `تم تحليل طلب إلغاء التذكير "${parsed.id}".`
+          : `Parsed cancel request for ambiguous reminder "${parsed.id}".`),
     };
   }
 
