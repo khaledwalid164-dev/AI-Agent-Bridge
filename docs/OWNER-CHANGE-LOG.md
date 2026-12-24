@@ -1,6 +1,6 @@
 # Owner Change Log (Khaled) — PRs #121..#212
 
-**Compiled:** 2026-12-24 (UTC) | **Repo base:** `origin/main` `fb24916c89533df6340a36e32b3ce6df5fbb84e3` (`PR #239`, Wave 11, `v3.9.0`) | **Live Worker:** `1e5ec174-0986-4d9e-a3f6-4259e44d2bf2` (rollback: `44679ecc-e604-4d76-8ad0-3b3c84270e4a` -> `d5a73180-238b-4392-91ca-4bbd69629a5b` -> `e60d6a18` -> `a752ee5b` -> `c22a15a8`)
+**Compiled:** 2026-12-24 (UTC) | **Repo base:** `origin/main` `ae450e95c0731ea05731cfc9f7c0c5ccdcdf46f2` (`PR #241` + `PR #243`, Wave 12, `v3.10.0`) | **Live Worker:** `eae96950-1d80-4f6e-936b-7562e92a0f95` (rollback: `1541940a-018b-4ea2-9005-3182ce184f2d` -> `1e5ec174-0986-4d9e-a3f6-4259e44d2bf2` -> `44679ecc-e604-4d76-8ad0-3b3c84270e4a` -> `d5a73180-238b-4392-91ca-4bbd69629a5b` -> `e60d6a18` -> `a752ee5b` -> `c22a15a8`)
 
 > **Policy & Secrecy Note:** Maintained under `C:\Users\khale\.gemini\config\rules\document-everything-on-github.md` (set 2026-12-18). Every secret appears by **NAME only** — never by value. See [ECOSYSTEM-INTERLINKS.md](ECOSYSTEM-INTERLINKS.md) for the live component/agent topology.
 
@@ -10,7 +10,7 @@
 
 Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164.workers.dev`):
 
-`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`) -> `a752ee5b` -> `e60d6a18` -> `d5a73180` -> `44679ecc` -> `1e5ec174`
+`49095077` -> `b19f3ac4` -> `d7b876d6` (`v498`) -> `7a76967e` (`v499`) -> `b81a80be` -> `0f326bc7` -> `33eb767d` -> `5203060d` -> `c22a15a8` (`v515`) -> `a752ee5b` -> `e60d6a18` -> `d5a73180` -> `44679ecc` -> `1e5ec174` -> `1541940a` -> `eae96950`
 
 | Version ID | Timestamp (UTC) | Deployment ID | Code SHA | Trigger / Notes |
 |---|---|---|---|---|
@@ -29,6 +29,8 @@ Sequence of deployed Cloudflare Worker versions (`ai-agent-bridge.khaledwalid164
 | `d5a73180-238b-4392-91ca-4bbd69629a5b` | 2026-12-23 (UTC) | — | `9065207` (`v3.7.0`, Wave 9 `#228`–`#231`) | Pre-Wave-10 production rollback target. |
 | `44679ecc-e604-4d76-8ad0-3b3c84270e4a` | 2026-12-23T18:16:38.689402Z | — | `8bd3384b60cd9906dcbf1716211b4a6821e6226a` (`v3.8.0`, Wave 10 `#232`–`#237`) | Wave 10 integration deploy (`#232` `a9dc6c2`, `#237` `8bd3384b` integrating `#233` `950ef5a`, `#234` `a9d4777`, `#235` `54e612a`, `#236` `f70b318` + A17/M07 wiring). Pre-merge CI `5/5`: `51403108706`, `51403108759`, `51403108671`. Post-merge CI `5/5`: `51403685199`, `51403685146`, `51403685214`. Upload `1908.17 KiB / gzip: 453.56 KiB`, startup `76 ms`. Live probes green (`daemons_connected: 1`, `pending_update_count: 0`). Rollback: `d5a73180-238b-4392-91ca-4bbd69629a5b`. |
 | `1e5ec174-0986-4d9e-a3f6-4259e44d2bf2` | 2026-12-24T06:33:03.706441Z | — | `fb24916c89533df6340a36e32b3ce6df5fbb84e3` (`v3.9.0`, Wave 11 `#239`) | Wave 11 integration deploy (`PR #239` integrating all 6 slices `DO-01..14`, `TR-01..17`, `CORE-01..11`, `MED-01..10`, `INFRA-01..16`, `OPS-01..23`, `FND-01..23`, `ws@8.23.4`, `npm audit` `0` vulns). Pre-merge CI `5/5`: `51526463465`, `51526463462`, `51526463506`. Post-merge CI `5/5`: `51526929784`, `51526929772`, `51526929755`. Upload `1943.84 KiB / gzip: 462.52 KiB`, startup `41 ms`. Live probes green (`daemons_connected: 1`, `8/8` scoped tokens `strict: true`, `pending_update_count: 0`). Rollback: `44679ecc-e604-4d76-8ad0-3b3c84270e4a`. |
+| `1541940a-018b-4ea2-9005-3182ce184f2d` | 2026-12-24T07:58:41.558013Z | — | `33d42f0e02ec431fcb5597e0744e2e7d0f6facd1` (`v3.10.0`, Wave 12 `#241`) | Wave 12 integration deploy (`PR #241`: 2026 10-layer CI, EGM Blocker #2 governance, `FND-12`, `recheck` exponential = `0`, `empty_catches` = `0`, `gitleaks` = `0`, `bandit` = `0/0/0`). Pre-merge CI `9/9`: `51539803822`, `51539803836`, `51539803779`, `51539803870`, `51539803931`, `CodeQL`. Post-merge CI `9/9`: `51540265570`, `51540265805`, `51540265786`, `51540265572`, `51540265625`, `51540265510`, `51540269618`, `51540272142`, `51540272638`. Upload `1957.07 KiB / gzip: 465.63 KiB`, startup `43 ms`. All 7/7 live probes green. Rollback: `1e5ec174-0986-4d9e-a3f6-4259e44d2bf2`. |
+| `eae96950-1d80-4f6e-936b-7562e92a0f95` | 2026-12-24T08:10:01.569463Z | — | `ae450e95c0731ea05731cfc9f7c0c5ccdcdf46f2` (`v3.10.0`, Wave 12 `#243`) | CodeQL `src/` HIGH closure (`#15`, `#16`, `#18` -> **`0` open in `src/`**) & Scorecard `SecurityPolicyID` closure (`SECURITY.md`). Pre-merge CI `9/9`: `51541504579`, `51541504555`, `51541504728`, `51541504730`, `51541504528`, `CodeQL`. Post-merge CI `6/6`: `51542010997`, `51542011016`, `51542011037`, `51542011018`, `51542011252`, `51542010980`. Upload `1957.89 KiB / gzip: 465.91 KiB`, startup `77 ms`. All 7/7 live probes green (`daemons_connected: 1`, `pending_update_count: 0`, `/health` `200`, `/.well-known/agent.json` `200`, `/chat/sync` & `/mcp` unauth `401`). Rollback: `1541940a-018b-4ea2-9005-3182ce184f2d`. |
 
 ---
 
