@@ -512,7 +512,20 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
     mediaType,
     env,
     daemonsConnected,
+    userContext: {
+      is_owner: isOwner,
+      is_guest: !isOwner,
+      requested_target: localHarness ? localHarness.targetAgent : targetAgent,
+    },
   });
+  const policyAllowed = Boolean(
+    smartRoute
+    && smartRoute.task_taxonomy?.policy_allowed !== false
+    && (smartRoute.ok || smartRoute.reason === 'no_healthy_zero_cost_cloud_provider' || isExplicitLocalTask || referenceQueuedForDaemon),
+  );
+  const policyReason = policyAllowed
+    ? null
+    : (smartRoute?.task_taxonomy?.policy_reason || smartRoute?.reason || 'policy_denied');
   return {
     localHarness,
     fileReq,
@@ -524,6 +537,8 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
     mode: localHarness ? 'code' : fileReq ? 'file' : isLocalVideo ? 'video' : modeResolution.mode,
     fallback: !(referenceQueuedForDaemon || localHarness),
     smartRoute,
+    policyAllowed,
+    policyReason,
   };
 }
 

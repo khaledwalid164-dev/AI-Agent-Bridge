@@ -423,7 +423,7 @@ function scanPairs(normalized, depth = 0) { // trackr4 depth: stringified envelo
 // `=`-separated object literals, bare scalars. Recursive verdict check.
 function tolerantParse(text) {
   const t = text.trim();
-  try { return { ok: true, value: JSON.parse(t) }; } catch {}
+  try { return { ok: true, value: JSON.parse(t) }; } catch { /* non-fatal: fall through to tolerant object parsing */ }
   if (/^(?:true|false|null)$/i.test(t)) return { ok: true, value: JSON.parse(t.toLowerCase()) };
   if (/^-?\d+(?:\.\d+)?$/.test(t)) return { ok: true, value: Number(t) };
   if (/^[[{]/.test(t)) {
@@ -432,7 +432,7 @@ function tolerantParse(text) {
       .replace(/:\s*'([^'\n]*)'/g, ': "$1"')
       .replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*[:=]/g, '$1"$2":')
       .replace(/,\s*([}\]])/g, '$1');
-    try { return { ok: true, value: JSON.parse(jsonish) }; } catch {}
+    try { return { ok: true, value: JSON.parse(jsonish) }; } catch { /* non-fatal: unparseable object literal */ }
   }
   return { ok: false };
 }

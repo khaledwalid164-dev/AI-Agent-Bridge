@@ -423,7 +423,7 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
           break;
         }
       }
-    } catch {}
+    } catch { /* non-fatal: skip malformed JWK and continue verifying remaining keys */ }
   }
   if (!verifiedSig) {
     return { ok: false, reason: 'Unable to verify client_assertion signature' };
@@ -534,7 +534,7 @@ function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, c
   let redirectOrigin = redirectUri;
   try {
     redirectOrigin = new URL(redirectUri).origin;
-  } catch {}
+  } catch { /* non-fatal: fall back to raw redirectUri when not parseable as URL */ }
   const trustLabel = isCimd
     ? `Verified CIMD origin (${cimdOrigin || clientId})`
     : 'Unverified dynamic client registration (self-declared client name)';

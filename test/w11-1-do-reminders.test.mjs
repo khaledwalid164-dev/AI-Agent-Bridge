@@ -132,24 +132,30 @@ function createDoHarness(extraEnv = {}, { sockets = [] } = {}) {
   };
 }
 
-test('DO-01: rolled-back tx never poisons _auditChainHead/_auditRowCount/_auditTotalEver', async () => {
+test('DO-01: rolled-back tx never poisons _auditChainHead/_auditRowCount/_auditTotalEver or _jobsStatusCounts', async () => {
   const rig = createDoHarness();
   try {
     rig.state.recordHopTelemetry('j0', 'seed_event', { status: 'ok' }, 1000);
+    rig.state.status();
     const beforeHead = rig.state._auditChainHead;
     const beforeCount = rig.state._auditRowCount;
     const beforeTotal = rig.state._auditTotalEver;
+    const beforeJobCounts = { ...(rig.state._jobsStatusCounts?.data ?? {}) };
     assert.ok(beforeHead && beforeHead !== AUDIT_CHAIN_GENESIS);
+    assert.ok(rig.state._jobsStatusCounts && typeof rig.state._jobsStatusCounts.data === 'object');
 
     assert.throws(() => rig.state.tx(() => {
       rig.state.recordHopTelemetry('j-fail', 'phantom_event', { status: 'ok' }, 1001);
+      rig.state.trackJobStatusTransition(null, 'queued');
       assert.equal(rig.state._auditChainHead, beforeHead, 'head must not mutate before commit');
+      assert.equal(rig.state._jobsStatusCounts.data.queued, (beforeJobCounts.queued ?? 0) + 1);
       throw new Error('forced_rollback');
     }), /forced_rollback/);
 
     assert.equal(rig.state._auditChainHead, null);
     assert.equal(rig.state._auditRowCount, null);
     assert.equal(rig.state._auditTotalEver, null);
+    assert.deepEqual(rig.state._jobsStatusCounts?.data, beforeJobCounts);
 
     rig.state.recordHopTelemetry('j1', 'after_rollback', { status: 'ok' }, 1002);
     assert.equal(rig.state._auditRowCount, beforeCount + 1);

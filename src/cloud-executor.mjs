@@ -147,11 +147,24 @@ export function classifyDeterministicFailure({ error = '', error_details = null,
   return { deterministic: false, code: null };
 }
 
+function stripObjsBlocksLinear(text) {
+  const lower = text.toLowerCase();
+  let out = '';
+  let pos = 0;
+  while (pos < text.length) {
+    const start = lower.indexOf('<objs', pos);
+    if (start === -1) { out += text.slice(pos); break; }
+    const end = lower.indexOf('</objs>', start + 5);
+    if (end === -1) { out += text.slice(pos); break; }
+    out += text.slice(pos, start);
+    pos = end + 7;
+  }
+  return out;
+}
+
 export function sanitizeText(value, secrets = [], maxLength = MAX_ERROR_CHARS) {
   let text = String(value ?? '');
-  text = text
-    .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
-    .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+  text = stripObjsBlocksLinear(text.replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, ''))
     .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '');
   text = redactSensitiveText(text, secrets, Number.POSITIVE_INFINITY).trim();
   if (text.length <= maxLength) return text;
@@ -292,7 +305,7 @@ function cleanContextValue(value, maxLength = 2400) {
   if (typeof value === 'string') {
     return value
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
-      .replace(/<(\s*\/?\s*untrusted_user_context\b)/gi, '&lt;$1')
+      .replace(/<(\s*(?:\/\s*)?untrusted_user_context\b)/gi, '&lt;$1')
       .trim()
       .slice(0, maxLength);
   }

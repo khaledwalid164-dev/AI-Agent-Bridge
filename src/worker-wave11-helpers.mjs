@@ -157,14 +157,14 @@ export function evictOldestDaemonSockets(activeSockets, maxSockets) {
       const att = ws?.deserializeAttachment?.();
       const raw = Number(att?.connected_at);
       if (Number.isFinite(raw) && raw > 0) ts = raw;
-    } catch {}
+    } catch { /* non-fatal: treat unreadable socket attachment timestamp as 0 */ }
     return { ws, ts, idx };
   });
   withTime.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
   let remaining = activeSockets.length;
   for (const item of withTime) {
     if (remaining < maxSockets) break;
-    try { item.ws?.close(1008, 'connection_limit'); } catch {}
+    try { item.ws?.close(1008, 'connection_limit'); } catch { /* non-fatal: socket already closed or closing */ }
     remaining -= 1;
   }
 }

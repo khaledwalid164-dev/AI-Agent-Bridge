@@ -106,7 +106,7 @@ const OAUTH_REG_BUCKET_LIMIT = 20;
 const OAUTH_REG_GLOBAL_LIMIT = 60;
 const WS_STALE_MS = 120_000;
 const MAX_DAEMON_WS = 16;
-const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline']);
+const PRIVILEGED_MODES = new Set(['builder-reviewer', 'autonomous-pipeline', 'system_control', 'external_review_consensus']);
 
 
 export class OAuthState extends DurableObject {
@@ -457,9 +457,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     super(ctx, env);
     this._admission = createAdmissionController();
     this._lastTrace = null;
-    this.sensitiveValues = Object.entries(this.env)
-      .filter(([name, value]) => /SECRET|TOKEN|API_KEY|DISPATCH_KEY|PIN|PRIVATE_JWK/i.test(name) && typeof value === 'string')
-      .map(([, value]) => value);
+    this.sensitiveValues = envSecrets(this.env);
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
       this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     }
@@ -1193,7 +1191,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       // socket across DO eviction; ping/pong auto-response is set in
       // the constructor. Attachment survives hibernation so a woken
       // instance can tell daemon sockets from any future role.
-      try { server.serializeAttachment?.({ role: 'daemon', connected_at: Date.now() }); } catch {}
+      try { server.serializeAttachment?.({ role: 'daemon', connected_at: Date.now() }); } catch { /* non-fatal: WebSocket attachment unavailable in mock sockets */ }
       this.ctx.acceptWebSocket(server, ['daemon']);
       const offered = String(request.headers.get('sec-websocket-protocol') || '').split(',').map(s => s.trim());
       return new Response(null, { status: 101, webSocket: client, ...(offered.includes('bridge-daemon-v1') ? { headers: { 'sec-websocket-protocol': 'bridge-daemon-v1' } } : {}) });
@@ -1475,7 +1473,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   webSocketMessage(ws, message) {
     if (message === 'ping') {
-      try { ws.send('pong'); } catch {}
+      try { ws.send('pong'); } catch { /* non-fatal: ignore send failure on closing socket */ }
     }
   }
 
@@ -1496,7 +1494,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           agent: 'bridge', status: 'error', source: 'webSocketClose',
           extra: { message: String(err?.message ?? err).slice(0, 200) },
         }, Date.now());
-      } catch {}
+      } catch { /* non-fatal: telemetry write failed during socket close */ }
     });
     this.ctx.waitUntil?.(rearm);
   }
@@ -1508,7 +1506,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (typeof this.ctx.getWebSocketAutoResponseTimestamp === 'function') {
         const lastAuto = this.ctx.getWebSocketAutoResponseTimestamp(ws);
         if (lastAuto instanceof Date && (now - lastAuto.getTime()) > WS_STALE_MS) {
-          try { ws.close(1001, 'stale'); } catch {}
+          try { ws.close(1001, 'stale'); } catch { /* non-fatal: stale socket already closed */ }
           continue;
         }
       }
@@ -1527,7 +1525,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         ws.send(message);
         delivered += 1;
       } catch {
-        try { ws.close(1011, 'send_failed'); } catch {}
+        try { ws.close(1011, 'send_failed'); } catch { /* non-fatal: failed socket already closed */ }
       }
     }
     return delivered;
@@ -3435,7 +3433,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
               source: 'alarm',
               extra: { handler: label, message: String(err?.message ?? err).slice(0, 200) },
             }, Date.now());
-          } catch {}
+          } catch { /* non-fatal: telemetry write failed inside alarm isolator */ }
         }
         return null;
       }
@@ -3494,7 +3492,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
               timer.kind, timer.timer_key, timer.revision,
             );
           } catch (timerErr) {
-            try { this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_MAX_MS, timer.kind, timer.timer_key, timer.revision); } catch {}
+            try { this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_MAX_MS, timer.kind, timer.timer_key, timer.revision); } catch { /* non-fatal: timer row may already be deleted */ }
             try {
               this.recordHopTelemetry(null, 'scheduled_timer_error', {
                 agent: 'bridge',
@@ -3502,7 +3500,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
                 source: 'alarm',
                 extra: { kind: timer.kind, timer_key: timer.timer_key, message: String(timerErr?.message ?? timerErr).slice(0, 200) },
               }, Date.now());
-            } catch {}
+            } catch { /* non-fatal: telemetry write failed for timer error */ }
           }
         }
       });
@@ -3518,11 +3516,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           source: 'alarm',
           extra: { message: String(err?.message ?? err).slice(0, 200) },
         }, Date.now());
-      } catch {}
+      } catch { /* non-fatal: telemetry write failed for alarm error */ }
     } finally {
       const qBackoff = this._quotaGuard?.snapshot?.(Date.now())?.backoff_until;
       await this.reconcileAlarm(Date.now(), qBackoff && qBackoff > Date.now() ? qBackoff : null, { force: true }).catch(err => {
-        try { this.recordHopTelemetry(null, 'alarm_rearm_error', { agent: 'bridge', status: 'error', source: 'alarm', extra: { message: String(err?.message ?? err).slice(0, 200) } }, Date.now()); } catch {}
+        try { this.recordHopTelemetry(null, 'alarm_rearm_error', { agent: 'bridge', status: 'error', source: 'alarm', extra: { message: String(err?.message ?? err).slice(0, 200) } }, Date.now()); } catch { /* non-fatal: telemetry write failed for alarm rearm error */ }
       });
     }
   }

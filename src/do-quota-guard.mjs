@@ -136,6 +136,27 @@ export function applyJobStatusTransition(cache, oldStatus, newStatus) {
   return cache;
 }
 
+const ALLOWED_COUNTER_METRICS = Object.freeze(new Set([
+  'audit_row_count',
+  'oauth_audit_row_count',
+  'mesh_envelope_count',
+]));
+
+const ALLOWED_COUNTER_TABLES = Object.freeze(new Set([
+  'audit_events',
+  'oauth_audit_events',
+  'mesh_envelopes',
+]));
+
+const ALLOWED_PRUNE_TABLE_COLS = Object.freeze({
+  telegram_user_events: 'created_at',
+  sent_digests: 'sent_at',
+  proactive_recommendations: 'created_at',
+  conversation_turns: 'created_at',
+});
+const ALLOWED_PRUNE_TABLES = Object.freeze(new Set(Object.keys(ALLOWED_PRUNE_TABLE_COLS)));
+const ALLOWED_PRUNE_COLS = Object.freeze(new Set(Object.values(ALLOWED_PRUNE_TABLE_COLS)));
+
 export function ensureDurableCounterMetrics(sql) {
   const defs = [
     ['audit_row_count', 'audit_events'],
@@ -143,11 +164,18 @@ export function ensureDurableCounterMetrics(sql) {
     ['mesh_envelope_count', 'mesh_envelopes'],
   ];
   for (const [metric, table] of defs) {
+    if (!ALLOWED_COUNTER_METRICS.has(metric) || !ALLOWED_COUNTER_TABLES.has(table)) {
+      throw new Error(`Disallowed counter metric or table: ${String(metric)} / ${String(table)}`);
+    }
     try {
       const exists = sql.exec('SELECT 1 AS x FROM bridge_metrics WHERE name=?', metric).toArray().length > 0;
       if (!exists) {
+        if (!ALLOWED_COUNTER_TABLES.has(table)) throw new Error(`Disallowed counter table: ${String(table)}`);
         const count = sql.exec(`SELECT COUNT(*) AS c FROM ${table}`).toArray()[0]?.c ?? 0;
         sql.exec('INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES (?, ?)', metric, Number(count) || 0);
+      }
+      if (!ALLOWED_COUNTER_METRICS.has(metric) || !ALLOWED_COUNTER_TABLES.has(table)) {
+        throw new Error(`Disallowed counter metric or table: ${String(metric)} / ${String(table)}`);
       }
       sql.exec(`
         CREATE TRIGGER IF NOT EXISTS trg_${metric}_ai AFTER INSERT ON ${table}
@@ -160,7 +188,7 @@ export function ensureDurableCounterMetrics(sql) {
           UPDATE bridge_metrics SET value = MAX(0, value - 1) WHERE name = '${metric}';
         END;
       `);
-    } catch {}
+    } catch { /* non-fatal: optional counter table or trigger absent in partial test schemas */ }
   }
 }
 
@@ -193,7 +221,7 @@ function recordMetricDegradation(stage, metric, table, error, now, onDegraded) {
   metricTelemetry.lastError = { stage, metric, table, message };
   metricTelemetry.lastErrorAt = now;
   if (typeof onDegraded === 'function') {
-    try { onDegraded({ stage, metric, table, error: message, at: now }); } catch {}
+    try { onDegraded({ stage, metric, table, error: message, at: now }); } catch { /* non-fatal: degradation callback failure must not break metric reads */ }
   } else if (typeof console?.warn === 'function') {
     console.warn(JSON.stringify({ event: 'bridge_metric_degraded', stage, metric, table, error: message }));
   }
@@ -214,6 +242,9 @@ export function resetMetricFallbackCache(sql) {
 }
 
 export function readDurableMetricCount(sql, metric, table, { now = Date.now(), ttlMs = METRIC_FALLBACK_TTL_MS, onDegraded = null } = {}) {
+  if (!ALLOWED_COUNTER_TABLES.has(table)) {
+    throw new Error(`Disallowed metric table: ${String(table)}`);
+  }
   const cache = getMetricFallbackCache(sql);
   try {
     const row = sql.exec('SELECT value FROM bridge_metrics WHERE name=?', metric).toArray()[0];
@@ -235,6 +266,9 @@ export function readDurableMetricCount(sql, metric, table, { now = Date.now(), t
     return cached.value;
   }
   try {
+    if (!ALLOWED_COUNTER_TABLES.has(table)) {
+      throw new Error(`Disallowed metric table: ${String(table)}`);
+    }
     const count = Number(sql.exec(`SELECT COUNT(*) AS c FROM ${table}`).toArray()[0]?.c ?? 0) || 0;
     try {
       sql.exec('INSERT INTO bridge_metrics(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value', metric, count);
@@ -681,7 +715,9 @@ export async function offloadTelemetryBatch({
   const tursoUrl = safeOffloadUrl(env.TURSO_DATABASE_URL);
   if (tursoUrl && env.TURSO_AUTH_TOKEN && typeof fetchImpl === 'function') {
     try {
-      const endpoint = tursoUrl.replace(/^libsql:/i, 'https:').replace(/\/+$/, '') + '/v2/pipeline';
+      let tursoHttps = tursoUrl.replace(/^libsql:/i, 'https:');
+      while (tursoHttps.endsWith('/')) tursoHttps = tursoHttps.slice(0, -1);
+      const endpoint = tursoHttps + '/v2/pipeline';
       const res = await fetchImpl(endpoint, {
         method: 'POST',
         redirect: 'manual',
@@ -771,7 +807,7 @@ export function executePruneExpired(sql, {
   try {
     outboxSent = sql.exec("DELETE FROM delivery_outbox WHERE rowid IN (SELECT rowid FROM delivery_outbox WHERE status='sent' AND COALESCE(sent_at, updated_at) < ? LIMIT ?)", outboxSentCutoff, limit).rowsWritten;
     outboxFailed = sql.exec("DELETE FROM delivery_outbox WHERE rowid IN (SELECT rowid FROM delivery_outbox WHERE status='failed' AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key=delivery_outbox.job_key AND j.status IN ('queued','running','retry_wait')) LIMIT ?)", outboxFailedCutoff, limit).rowsWritten;
-  } catch {}
+  } catch { /* non-fatal: delivery_outbox table absent in minimal schemas */ }
   let liveChat = 0;
   try {
     const floor = sql.exec('SELECT MAX(seq) AS max_seq FROM (SELECT seq FROM live_chat_messages WHERE created_at < ? ORDER BY seq ASC LIMIT ?)', liveChatCutoff, limit).toArray()[0]?.max_seq;
@@ -779,7 +815,7 @@ export function executePruneExpired(sql, {
     if (liveChat > 0 && floor != null) {
       sql.exec("INSERT INTO bridge_meta(key, value) VALUES ('pruned_sync_floor_seq', ?) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN CAST(excluded.value AS INTEGER) > CAST(bridge_meta.value AS INTEGER) THEN excluded.value ELSE bridge_meta.value END", String(floor));
     }
-  } catch {}
+  } catch { /* non-fatal: live_chat_messages table absent in minimal schemas */ }
   sql.exec('DELETE FROM hitl_approvals WHERE rowid IN (SELECT rowid FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?) LIMIT ?)', now - retentionMs, cutoff, limit);
   const auditFloor = sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', maxAuditRows - 1).toArray()[0]?.seq;
   if (auditFloor != null) checkpointAuditPrune(sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC LIMIT ?', auditFloor, limit).toArray(), now);
@@ -787,11 +823,14 @@ export function executePruneExpired(sql, {
     ? sql.exec('DELETE FROM audit_events WHERE seq IN (SELECT seq FROM audit_events WHERE seq < ? ORDER BY seq ASC LIMIT ?)', auditFloor, limit).rowsWritten
     : 0;
   for (const [table, col] of [['telegram_user_events', 'created_at'], ['sent_digests', 'sent_at'], ['proactive_recommendations', 'created_at'], ['conversation_turns', 'created_at']]) {
-    try { sql.exec(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff, limit); } catch {}
+    if (!ALLOWED_PRUNE_TABLES.has(table) || !ALLOWED_PRUNE_COLS.has(col) || ALLOWED_PRUNE_TABLE_COLS[table] !== col) {
+      throw new Error(`Disallowed prune target: ${String(table)}.${String(col)}`);
+    }
+    try { sql.exec(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff, limit); } catch { /* non-fatal: optional table absent */ }
   }
-  try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch {}
-  try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch {}
-  try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch {}
+  try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch { /* non-fatal: optional table absent */ }
+  try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch { /* non-fatal: optional table absent */ }
+  try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch { /* non-fatal: optional table absent */ }
   const reminders = pruneExpiredReminders(sql, { now, retentionMs: Math.max(retentionMs, RETENTION_POLICY.reminders_terminal_ms), limit });
   const chatContexts = pruneDurableChatContext(sql, now);
   const { oauthCodes, oauthTokens } = pruneOAuthStorage(sql, now, nowIso);

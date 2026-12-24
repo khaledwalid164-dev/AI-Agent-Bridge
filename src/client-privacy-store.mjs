@@ -38,7 +38,34 @@ function execSafe(sql, query, ...params) {
   }
 }
 
+const PRIVACY_DELETE_TABLES = Object.freeze([
+  'telegram_reminders',
+  'telegram_user_events',
+  'telegram_user_interests',
+  'client_memory_notes',
+  'client_plans',
+  'sent_digests',
+  'conversation_turns',
+  'telegram_chat_context',
+  'telegram_users',
+  'client_profiles',
+]);
+
+const ALLOWED_PRIVACY_TABLES = Object.freeze(new Set(PRIVACY_DELETE_TABLES));
+
+const ALLOWED_REMINDER_TS_EXPRS = Object.freeze(new Set([
+  'COALESCE(fired_at, updated_at, due_at, created_at)',
+  'COALESCE(fired_at, due_at, created_at)',
+]));
+
+function assertAllowedPrivacyTable(table) {
+  if (!ALLOWED_PRIVACY_TABLES.has(table)) {
+    throw new Error(`Disallowed privacy SQL table: ${String(table)}`);
+  }
+}
+
 function countRows(sql, table, userId, chatId) {
+  assertAllowedPrivacyTable(table);
   const rows = queryRows(sql, `SELECT COUNT(*) AS n FROM ${table} WHERE user_id=? AND chat_id=?`, userId, chatId);
   if (!rows || !rows.length) return 0;
   return Number(rows[0]?.n ?? 0) || 0;
@@ -327,6 +354,9 @@ export function pruneExpiredReminders(target, {
   const tsExpr = colNames.has('updated_at')
     ? 'COALESCE(fired_at, updated_at, due_at, created_at)'
     : 'COALESCE(fired_at, due_at, created_at)';
+  if (!ALLOWED_REMINDER_TS_EXPRS.has(tsExpr)) {
+    throw new Error(`Disallowed reminder timestamp expression: ${String(tsExpr)}`);
+  }
   const res = execSafe(
     sql,
     `DELETE FROM telegram_reminders WHERE rowid IN (SELECT rowid FROM telegram_reminders WHERE status IN ('fired','cancelled','failed') AND ${tsExpr} < ? LIMIT ?)`,
@@ -335,19 +365,6 @@ export function pruneExpiredReminders(target, {
   );
   return Number(res?.rowsWritten ?? res?.changes ?? 0) || 0;
 }
-
-const PRIVACY_DELETE_TABLES = [
-  'telegram_reminders',
-  'telegram_user_events',
-  'telegram_user_interests',
-  'client_memory_notes',
-  'client_plans',
-  'sent_digests',
-  'conversation_turns',
-  'telegram_chat_context',
-  'telegram_users',
-  'client_profiles',
-];
 
 export function deleteClientPrivacyData(target, userId, chatId) {
   const uid = normalizeId(userId);
@@ -364,6 +381,7 @@ export function deleteClientPrivacyData(target, userId, chatId) {
   let remaining = 0;
   const isMissingTableOnly = err => /no such table/i.test(String(err?.message ?? err ?? ''));
   const countTableRows = table => {
+    assertAllowedPrivacyTable(table);
     const res = sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
     const rows = res && typeof res.toArray === 'function' ? res.toArray() : (Array.isArray(res) ? res : []);
     return Number(rows[0]?.n ?? 0) || 0;
@@ -373,6 +391,7 @@ export function deleteClientPrivacyData(target, userId, chatId) {
     try {
       before = countTableRows(table);
       if (before > 0) {
+        assertAllowedPrivacyTable(table);
         sql.exec(`DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
       }
       counts[table] = before;
