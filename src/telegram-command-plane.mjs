@@ -97,6 +97,7 @@ const EXTERNAL_DISPLAY_NAMES = Object.freeze({
 const SYSTEM_COMMANDS = Object.freeze({
   start: 'system:onboarding',
   help: 'system:help',
+  demo: 'system:demo',
   'مساعدة': 'system:help',
   agents: 'system:agents',
   agent: 'system:agent_card',
@@ -550,6 +551,27 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
 
   const cmd = match[1].toLowerCase();
   const arg = String(match[3] ?? '').trim();
+
+  if (cmd === 'demo') {
+    const demoText = arabic
+      ? [
+        'جولة سريعة مجانية بدون حساب (AI-Agent-Bridge /demo):',
+        '1) تشغيل محلي خلال 60 ثانية بدون مفاتيح API: node examples/demo.mjs',
+        '2) تذكيرات موثوقة مع مراجعة الحالات غير المحسومة: /remind in 30m <نص> · /reminders · /remind retry <id> · /remind cancel <id>',
+        '3) أدوات حياة عامة ($0): /fx · /weather · /define · /paper · /holiday · /nasa · /country · /sticker',
+        '4) خصوصية افتراضية للضيف (B25): لا حفظ تلقائي؛ تحكم كامل عبر /memory و/mydata export و/mydata delete',
+        '5) تسليم المهام بين الوكلاء: ابدأ على أداة، انقطع عن الإنترنت، واستكمل بالترتيب بدون فقد أو تكرار.',
+      ].join('\n')
+      : [
+        'Zero-account interactive walkthrough (AI-Agent-Bridge /demo):',
+        '1) 60-second local demo (no API keys): node examples/demo.mjs',
+        '2) Reliable reminders with ambiguous-state review: /remind in 30m <text> · /reminders · /remind retry <id> · /remind cancel <id>',
+        '3) Free public-API life tools ($0): /fx · /weather · /define · /paper · /holiday · /nasa · /country · /sticker',
+        '4) Guest-first B25 privacy: zero auto-save by default; full control via /memory, /mydata export, and /mydata delete',
+        '5) Multi-agent handoff: Hand off a task between AI tools. Go offline. Catch up in order.',
+      ].join('\n');
+    return { handled: true, command: 'demo', ok: true, text: demoText };
+  }
 
   if (cmd === 'agents') {
     if (!isOwner) {
