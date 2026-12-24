@@ -6,9 +6,9 @@ import test from 'node:test';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const read = rel => readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('W14-A: requirements.txt bumps fastmcp>=3.2.0 to clear all 8 OSV advisories', () => {
+test('W14-A/W17-C: requirements.txt bumps fastmcp>=3.4.10 to clear OSV advisories (incl. GHSA-7xgj-8392-5q4r)', () => {
   const req = read('plugins/chemeng-core-mcp/requirements.txt');
-  assert.match(req, /^fastmcp>=3\.2\.0/m);
+  assert.match(req, /^fastmcp>=3\.4\.10/m);
   assert.doesNotMatch(req, /^fastmcp>=2\./m);
 });
 
