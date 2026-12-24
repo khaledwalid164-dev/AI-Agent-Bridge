@@ -371,7 +371,7 @@ export async function executeTelegramLifeCommand({
         } catch {
           alarmScheduled = false;
           alarmWarning = 'alarm_schedule_failed';
-          try { doState.markReminderAlarmNeedsReconcile?.(); } catch {}
+          try { doState.markReminderAlarmNeedsReconcile?.(); } catch { /* non-fatal: alarm reconciled on next wake */ }
         }
       } else if (res?.alarm_scheduled === false || res?.warning === 'alarm_schedule_failed') {
         alarmScheduled = false;
@@ -410,7 +410,7 @@ export async function executeTelegramLifeCommand({
       const msg = `${baseMsg}${dstNote}`;
 
       if (hasInboxPhase) {
-        try { await doState.setTelegramInboxPhase(inboxMeta.update_id, 'replying', { reminder_id: r.id }, inboxMeta.lease_until ?? null); } catch {}
+        try { await doState.setTelegramInboxPhase(inboxMeta.update_id, 'replying', { reminder_id: r.id }, inboxMeta.lease_until ?? null); } catch { /* non-fatal: lease prevents duplicate delivery */ }
       }
       const delivered = await reply(msg);
       if (hasInboxPhase) {
@@ -421,7 +421,7 @@ export async function executeTelegramLifeCommand({
             { reminder_id: r.id },
             inboxMeta.lease_until ?? null,
           );
-        } catch {}
+        } catch { /* non-fatal: phase recovery handled by inbox lease */ }
       }
       const payload = {
         handled: true,

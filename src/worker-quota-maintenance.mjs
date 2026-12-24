@@ -411,7 +411,7 @@ function readPreflightCursor(sql) {
     if (parsed && Number.isFinite(Number(parsed.sort_ts)) && typeof parsed.idempotency_key === 'string') {
       return { sort_ts: Number(parsed.sort_ts), idempotency_key: parsed.idempotency_key };
     }
-  } catch {}
+  } catch { /* non-fatal: invalid/missing preflight cursor falls back to null */ }
   return null;
 }
 
@@ -426,7 +426,7 @@ function writePreflightCursor(sql, cursor) {
         JSON.stringify(cursor),
       );
     }
-  } catch {}
+  } catch { /* non-fatal: cursor persistence failure will rescan next sweep */ }
 }
 
 export function sweepExpiredPreflightJobs(state, now = Date.now(), { maxQueueTtlMs = DEFAULT_MAX_QUEUE_TTL_MS, limit = 50 } = {}) {
@@ -833,7 +833,7 @@ export function exportClientPrivacyData(sql, userId, chatId) {
   };
 }
 
-const PRIVACY_DELETE_TABLES_MAINT = [
+const PRIVACY_DELETE_TABLES_MAINT = Object.freeze([
   'telegram_reminders',
   'telegram_user_events',
   'telegram_user_interests',
@@ -844,7 +844,9 @@ const PRIVACY_DELETE_TABLES_MAINT = [
   'telegram_chat_context',
   'telegram_users',
   'client_profiles',
-];
+]);
+
+const ALLOWED_PRIVACY_DELETE_TABLES_MAINT = Object.freeze(new Set(PRIVACY_DELETE_TABLES_MAINT));
 
 export function deleteClientPrivacyData(sql, userId, chatId) {
   const u = String(userId ?? '').trim().slice(0, 128);
@@ -859,6 +861,9 @@ export function deleteClientPrivacyData(sql, userId, chatId) {
   let remaining = 0;
   for (const table of PRIVACY_DELETE_TABLES_MAINT) {
     try {
+      if (!ALLOWED_PRIVACY_DELETE_TABLES_MAINT.has(table)) {
+        throw new Error(`Disallowed privacy SQL table: ${String(table)}`);
+      }
       const deletedRows = Number(sql.exec(`DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, u, c).rowsWritten) || 0;
       counts[table] = deletedRows;
       totalDeleted += deletedRows;
@@ -872,6 +877,9 @@ export function deleteClientPrivacyData(sql, userId, chatId) {
       lastError = String(err?.message ?? err).slice(0, 200);
     }
     try {
+      if (!ALLOWED_PRIVACY_DELETE_TABLES_MAINT.has(table)) {
+        throw new Error(`Disallowed privacy SQL table: ${String(table)}`);
+      }
       const left = Number(sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=? AND chat_id=?`, u, c).toArray()[0]?.n ?? 0) || 0;
       if (left > 0) {
         remainingByTable[table] = left;

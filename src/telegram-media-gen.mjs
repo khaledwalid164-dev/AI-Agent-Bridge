@@ -19,7 +19,7 @@ async function readCappedBytes(res, maxBytes) {
   if (lenHeader != null) {
     const contentLength = Number(lenHeader);
     if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      try { await res.body?.cancel?.(); } catch {}
+      try { await res.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
       return null;
     }
   }
@@ -108,7 +108,7 @@ export async function generatePollinationsImage({ prompt, fetchImpl = fetch } = 
     const res = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
     const type = res.headers?.get?.('content-type') || '';
     if (!res.ok || res.status >= 300 || !/^image\//i.test(type)) {
-      try { await res?.body?.cancel?.(); } catch {}
+      try { await res?.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
       return { ok: false, provider: 'pollinations' };
     }
     const bytes = await readCappedBytes(res, MAX_IMAGE_BYTES);
@@ -164,7 +164,7 @@ export async function generateMediaImage({ prompt, env = {}, fetchImpl = fetch }
           return { ok: true, bytes, contentType: type.split(';')[0], provider: 'free-endpoint' };
         }
       } else {
-        try { await res?.body?.cancel?.(); } catch {}
+        try { await res?.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
       }
     } catch { /* fall through */ }
   }
@@ -186,7 +186,7 @@ export async function generateMediaVideo({ prompt, env = {}, fetchImpl = fetch }
     });
     const type = res.headers?.get?.('content-type') || '';
     if (!res.ok || res.status >= 300 || !/^video\//i.test(type)) {
-      try { await res?.body?.cancel?.(); } catch {}
+      try { await res?.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
       return { ok: false, unavailable: true, reason: 'video_backend_failed', provider: 'free-video-endpoint' };
     }
     const bytes = await readCappedBytes(res, MAX_VIDEO_BYTES);

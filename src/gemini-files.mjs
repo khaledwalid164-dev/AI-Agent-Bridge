@@ -106,11 +106,11 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       body: JSON.stringify({ file: { display_name: 'bridge-telegram-media' } }),
     }).catch(() => null);
     if (!start?.ok || start.status >= 300) {
-      try { await start?.body?.cancel?.(); } catch {}
+      try { await start?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
       return fail('failed', start ? `files_upload_start_http_${start.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_upload_start_network'));
     }
     const uploadUrl = validUploadUrl(start.headers?.get?.('x-goog-upload-url'));
-    try { await start.body?.cancel?.(); } catch {}
+    try { await start.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
     if (!uploadUrl) return fail('failed', 'files_upload_url_invalid');
 
     // 2) Upload + finalize the bytes (no API key on this request).
@@ -126,7 +126,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       body: bytes,
     }).catch(() => null);
     if (!uploaded?.ok || uploaded.status >= 300) {
-      try { await uploaded?.body?.cancel?.(); } catch {}
+      try { await uploaded?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
       return fail('failed', uploaded ? `files_upload_http_${uploaded.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_upload_network'));
     }
     let file = (await readBoundedJsonBody(uploaded, 262_144).catch(() => null))?.file ?? null;
@@ -151,7 +151,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
         method: 'GET', redirect: 'manual', signal: pollSig, headers,
       }).catch(() => null);
       if (!polled?.ok || polled.status >= 300) {
-        try { await polled?.body?.cancel?.(); } catch {}
+        try { await polled?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
         return fail('failed', polled ? `files_poll_http_${polled.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_poll_network'));
       }
       file = await readBoundedJsonBody(polled, 262_144).catch(() => null);
@@ -184,7 +184,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       }).catch(() => null);
       if (!res?.ok || res.status >= 300) {
         lastReason = res ? `http_${res.status}` : (remainingMs() <= 0 ? 'timeout' : 'network_error');
-        try { await res?.body?.cancel?.(); } catch {}
+        try { await res?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
         if (!res && remainingMs() <= 0) return fail('failed', 'timeout', { model });
         if (res && [400, 404].includes(res.status)) continue;
         return fail('failed', lastReason, { model });
@@ -208,8 +208,8 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
           method: 'DELETE', redirect: 'manual', headers,
           signal: AbortSignal.timeout(Math.max(1000, deleteReserveMs)),
         });
-        try { await res?.body?.cancel?.(); } catch {}
-      } catch {}
+        try { await res?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
+      } catch { /* non-fatal: best-effort temporary Gemini file deletion */ }
     }
   }
 }

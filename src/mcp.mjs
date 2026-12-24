@@ -537,7 +537,7 @@ export async function handleMcpRequest({
   if (body.method === 'initialize') {
     const supported = ['2026-07-28', '2025-03-26'];
     const protocolVersion = supported.includes(body.params?.protocolVersion) ? body.params.protocolVersion : '2025-03-26';
-    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.9.0' } };
+    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.10.0' } };
   } else if (body.method === 'tools/list') {
     result = {
       tools: [

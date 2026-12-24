@@ -86,8 +86,14 @@ export function isPublicReachEnabled(env) {
   return env?.[PUBLIC_REACH_GATE_ENV] === '1';
 }
 
+function trimTrailingDots(value) {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 46) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
+
 function normalizeHost(host) {
-  return String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  return trimTrailingDots(String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, ''));
 }
 
 function isValidAllowlistHost(host) {
@@ -141,7 +147,9 @@ function isBlockedIpv4([a, b, c = 0]) {
 }
 
 function parseIpv6(host) {
-  const input = host.toLowerCase().replace(/%.*$/, '');
+  const lower = host.toLowerCase();
+  const pct = lower.indexOf('%');
+  const input = pct === -1 ? lower : lower.slice(0, pct);
   const dotted = input.match(/^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
   let normalized = input;
   if (dotted) {
@@ -420,9 +428,23 @@ async function fetchBounded({ url, policy, accept, fetchImpl, limits, deadlineMs
 
 // --- Bounded parsers (fetched content is untrusted data) ---
 
+function unwrapCdataLinear(text) {
+  const s = String(text ?? '');
+  let out = '';
+  let pos = 0;
+  while (pos < s.length) {
+    const start = s.indexOf('<![CDATA[', pos);
+    if (start === -1) { out += s.slice(pos); break; }
+    const end = s.indexOf(']]>', start + 9);
+    if (end === -1) { out += s.slice(pos); break; }
+    out += s.slice(pos, start) + s.slice(start + 9, end);
+    pos = end + 3;
+  }
+  return out;
+}
+
 function decodeEntities(text) {
-  return String(text)
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  return unwrapCdataLinear(text)
     .replace(/&#x([0-9a-f]+);/gi, (_, hex) => safeCodePoint(Number.parseInt(hex, 16)))
     .replace(/&#(\d+);/g, (_, dec) => safeCodePoint(Number.parseInt(dec, 10)))
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
@@ -434,12 +456,64 @@ function safeCodePoint(value) {
   return Number.isInteger(value) && value > 0 && value <= 0x10ffff ? String.fromCodePoint(value) : '';
 }
 
+function stripDelimitedLinear(text, openToken, closeToken, { caseInsensitive = false, replacement = ' ' } = {}) {
+  const s = String(text ?? '');
+  const hay = caseInsensitive ? s.toLowerCase() : s;
+  const open = caseInsensitive ? openToken.toLowerCase() : openToken;
+  const close = caseInsensitive ? closeToken.toLowerCase() : closeToken;
+  let out = '';
+  let pos = 0;
+  while (pos < s.length) {
+    const start = hay.indexOf(open, pos);
+    if (start === -1) { out += s.slice(pos); break; }
+    const end = hay.indexOf(close, start + open.length);
+    if (end === -1) { out += s.slice(pos); break; }
+    out += s.slice(pos, start) + replacement;
+    pos = end + close.length;
+  }
+  return out;
+}
+
+function stripAngleTagsLinear(html) {
+  const s = String(html ?? '');
+  let out = '';
+  let pos = 0;
+  while (pos < s.length) {
+    const open = s.indexOf('<', pos);
+    if (open === -1) { out += s.slice(pos); break; }
+    const close = s.indexOf('>', open + 1);
+    if (close === -1) { out += s.slice(pos); break; }
+    out += s.slice(pos, open);
+    if (close > open + 1) {
+      const innerOpen = s.lastIndexOf('<', close - 1);
+      if (innerOpen > open) out += s.slice(open, innerOpen);
+      out += ' ';
+    } else {
+      out += '<>';
+    }
+    pos = close + 1;
+  }
+  return out;
+}
+
+function extractTitleLinear(html) {
+  const s = String(html ?? '');
+  const lower = s.toLowerCase();
+  const start = lower.indexOf('<title');
+  if (start === -1) return null;
+  const openEnd = lower.indexOf('>', start + 6);
+  if (openEnd === -1) return null;
+  const closeStart = lower.indexOf('</title>', openEnd + 1);
+  if (closeStart === -1) return null;
+  return s.slice(openEnd + 1, closeStart);
+}
+
 function stripHtml(html) {
-  return decodeEntities(String(html)
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<[^>]+>/g, ' '))
+  let s = stripDelimitedLinear(String(html), '<script', '</script>', { caseInsensitive: true });
+  s = stripDelimitedLinear(s, '<style', '</style>', { caseInsensitive: true });
+  s = stripDelimitedLinear(s, '<!--', '-->');
+  s = stripAngleTagsLinear(s);
+  return decodeEntities(s)
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -450,10 +524,10 @@ function capText(text, maxChars) {
 }
 
 function parseWeb(bodyText, limits) {
-  const titleMatch = bodyText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const titleRaw = extractTitleLinear(bodyText);
   const text = stripHtml(bodyText);
   return {
-    title: titleMatch ? capText(stripHtml(titleMatch[1]), 512) : null,
+    title: titleRaw !== null ? capText(stripHtml(titleRaw), 512) : null,
     excerpt: capText(text, limits.maxExcerptChars),
     excerpt_truncated: text.length > limits.maxExcerptChars,
   };

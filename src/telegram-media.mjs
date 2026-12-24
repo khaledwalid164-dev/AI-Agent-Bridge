@@ -488,7 +488,7 @@ export function createTelegramAlbumAggregator({
     try {
       const out = flush(key);
       Promise.resolve(out?.result).catch(() => {});
-    } catch {}
+    } catch { /* non-fatal: flush errors are surfaced through onFlush handler */ }
   }
   return {
     push(message, { windowMs: pushWindowMs = null } = {}) {

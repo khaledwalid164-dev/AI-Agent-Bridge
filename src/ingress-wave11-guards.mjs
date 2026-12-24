@@ -1,6 +1,34 @@
 import { extractCommandPrefix, readRawBodySafely, resolveUntrustedMode, validateTaskSize } from './ingress-helpers.mjs';
 import { scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { verifySlackEvent } from './slack-ingress.mjs';
+import { evaluateTaskPolicy } from './task-taxonomy.mjs';
+
+// Split-brain governance guard: consults TASK_TAXONOMY / evaluateTaskPolicy so
+// blocked targets (muse, hex) stay hard-blocked even if legacy env vars
+// (e.g. MUSE_WEBHOOK_URL, HEX_ENABLED) are set. On owner Telegram commands,
+// explicit exact-'1' MUSE_ENABLED opt-in is honored when not policy-locked.
+export function isBlockedTarget({
+  target = null,
+  env = {},
+  taskClass = 'fast_chat',
+  isOwner = true,
+  consensus = false,
+  source = null,
+} = {}) {
+  const normTarget = String(target ?? '').trim().toLowerCase();
+  if (!normTarget) return { blocked: false, reason: null };
+  const policyEval = evaluateTaskPolicy(consensus ? 'external_review_consensus' : taskClass, {
+    target: normTarget,
+    isOwner,
+    optedIn: true,
+    humanApproved: true,
+  });
+  if (policyEval.allowed) return { blocked: false, reason: null };
+  if (normTarget === 'muse' && source === 'telegram' && isOwner && env?.MUSE_ENABLED === '1' && env?.MUSE_POLICY_LOCKED !== '1') {
+    return { blocked: false, reason: null };
+  }
+  return { blocked: true, reason: policyEval.reason || 'target_blocked_by_policy' };
+}
 
 // DO-03: Surface DO load-shedding as HTTP 503 + Retry-After on /a2a and webhooks
 // so upstream callers retry safely instead of treating dropped events as 200 OK.

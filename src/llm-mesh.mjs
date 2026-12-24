@@ -339,12 +339,12 @@ function pickPreferredSambaNovaModel(modelIds = [], taskClass = 'high-volume') {
   const preference = taskClass === 'reasoning'
     ? [/deepseek-r1/i, /deepseek/i, /qwen3/i, /llama-3\.3-70b/i, /llama/i, /gpt-oss/i, /glm-5\.3/i]
     : taskClass === 'coding'
-      ? [/qwen.*coder|qwen3/i, /deepseek-v3|deepseek/i, /glm-5\.3/i, /gpt-oss/i, /llama-3\.3-70b/i, /llama/i]
+      ? [id => { const l = id.toLowerCase(); const qi = l.indexOf('qwen'); return (qi !== -1 && l.indexOf('coder', qi + 4) !== -1) || l.includes('qwen3'); }, /deepseek-v3|deepseek/i, /glm-5\.3/i, /gpt-oss/i, /llama-3\.3-70b/i, /llama/i]
       : [/minimax/i, /glm-5\.3/i, /gemma-4/i, /llama-3\.3-70b|llama-4/i, /qwen/i, /deepseek/i, /llama/i, /gpt-oss/i];
   const ranked = [];
   for (const rx of preference) {
     for (const id of filtered) {
-      if (rx.test(id) && !ranked.includes(id)) ranked.push(id);
+      if ((typeof rx === 'function' ? rx(id) : rx.test(id)) && !ranked.includes(id)) ranked.push(id);
     }
   }
   for (const id of filtered) {
@@ -534,14 +534,14 @@ export function stripHtmlBlockLinear(html, tagNames = ['script', 'style']) {
   return current;
 }
 
-function stripHtmlTagsLinear(html) {
+function stripHtmlTagsLinear(html, tagReplacement = ' ') {
   const s = String(html ?? '');
   let out = '';
   let inTag = false;
   for (let i = 0; i < s.length; i += 1) {
     const ch = s[i];
     if (ch === '<') {
-      if (!inTag) out += ' ';
+      if (!inTag && tagReplacement) out += tagReplacement;
       inTag = true;
     } else if (ch === '>') {
       if (inTag) {
@@ -554,6 +554,18 @@ function stripHtmlTagsLinear(html) {
     }
   }
   return out;
+}
+
+function extractTitleTagLinear(html) {
+  const s = String(html ?? '');
+  const lower = s.toLowerCase();
+  const start = lower.indexOf('<title');
+  if (start === -1) return '';
+  const openEnd = lower.indexOf('>', start + 6);
+  if (openEnd === -1) return '';
+  const closeStart = lower.indexOf('</title>', openEnd + 1);
+  if (closeStart === -1) return '';
+  return s.slice(openEnd + 1, closeStart);
 }
 
 export async function invokeOpenAiMeshProvider(providerId, {
@@ -678,7 +690,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
 
       const rawText = await readBoundedText(res).catch(() => ''); // N139 capped
       let data = null;
-      try { data = rawText ? JSON.parse(rawText) : null; } catch {}
+      try { data = rawText ? JSON.parse(rawText) : null; } catch { /* non-fatal: keep null data when provider returns non-JSON body */ }
 
       if (res.ok) {
         // Root fix: HTTP 200 is not success. Reject error/truncation/
@@ -860,7 +872,7 @@ export async function executeLlmMeshCascade({
         random,
         budget: activeBudget,
       });
-      try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch {}
+      try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
       return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
     } catch (err) {
       if (err?.provider === 'edge-budget') {
@@ -872,7 +884,7 @@ export async function executeLlmMeshCascade({
       // recordProviderHealth. No health record = first failure = 30s,
       // exactly the previous flat behavior.
       const consecutiveFailures = (Math.trunc(Number(healthFor(providerId)?.consecutive_failures) || 0)) + 1;
-      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + providerCooldownMs(consecutiveFailures), last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch {}
+      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + providerCooldownMs(consecutiveFailures), last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
       failures.push(redactSensitiveText(err?.message ?? String(err), secrets, 240));
       if (singleAttempt) break;
     }
@@ -939,7 +951,7 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
       const result = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt ?? '') });
       const bytes = result instanceof Uint8Array ? result : result?.image ? Uint8Array.from(atob(result.image), c => c.charCodeAt(0)) : null;
       if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
-    } catch {}
+    } catch { /* non-fatal: fall through to AI Horde image provider */ }
   }
   if (env.ENABLE_AI_HORDE !== '1') return { ok: false, error: 'image_provider_unavailable', bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   const url = assertMeshProviderUrl('https://aihorde.net/api/v2/generate/async', 'aihorde.net');
@@ -953,7 +965,7 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
       try {
         const bytes = Uint8Array.from(atob(image), char => char.charCodeAt(0));
         if (bytes.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
-      } catch {}
+      } catch { /* non-fatal: malformed base64 image payload from async provider */ }
     }
     return { ok: false, error: 'async_image_pending', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   }
@@ -968,7 +980,7 @@ export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImp
         const result = await env.AI.run(model, { text: String(text ?? ''), lang });
         const bytes = result instanceof Uint8Array ? result : result?.audio ? Uint8Array.from(atob(result.audio), c => c.charCodeAt(0)) : null;
         if (bytes?.byteLength) return { ok: true, bytes, contentType: 'audio/mpeg', provider: `workers-ai:${model}` };
-      } catch {}
+      } catch { /* non-fatal: try next Workers AI TTS model or Groq */ }
     }
   }
   if (env.GROQ_API_KEY) {
@@ -1008,7 +1020,7 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
       const bytes = await safeResponseBytes(response);
       let body = new TextDecoder().decode(bytes);
       if (/html/i.test(contentType) || /<html|<body/i.test(body)) {
-        const title = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/<[^>]*>/g, '').trim() || '';
+        const title = stripHtmlTagsLinear(extractTitleTagLinear(body), '').trim();
         body = stripHtmlTagsLinear(stripHtmlBlockLinear(body, ['script', 'style'])).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
         return { ok: true, url: current, title, text: `[UNTRUSTED WEB CONTENT]\n${body}` };
       }

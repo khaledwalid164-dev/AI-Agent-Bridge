@@ -212,7 +212,42 @@ export function classifyLifeCategories(text, mediaType = 'text') {
   return ['General'];
 }
 
-const EMAIL_SCRUB_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const isEmailLocalChar = code =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
+  || code === 46 || code === 95 || code === 37 || code === 43 || code === 45;
+const isEmailDomainChar = code =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
+  || code === 46 || code === 45;
+const isAlphaChar = code => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+
+function scrubEmailsLinear(text, onMatch) {
+  let out = '';
+  let pos = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const at = text.indexOf('@', searchFrom);
+    if (at === -1) break;
+    let localStart = at;
+    while (localStart > pos && isEmailLocalChar(text.charCodeAt(localStart - 1))) localStart -= 1;
+    if (localStart === at) { searchFrom = at + 1; continue; }
+    let domainEnd = at + 1;
+    while (domainEnd < text.length && isEmailDomainChar(text.charCodeAt(domainEnd))) domainEnd += 1;
+    if (domainEnd <= at + 3) { searchFrom = at + 1; continue; }
+    let matchEnd = -1;
+    for (let i = domainEnd - 1; i > at + 1; i -= 1) {
+      if (text.charCodeAt(i) !== 46) continue;
+      let tldEnd = i + 1;
+      while (tldEnd < domainEnd && isAlphaChar(text.charCodeAt(tldEnd))) tldEnd += 1;
+      if (tldEnd - (i + 1) >= 2) { matchEnd = tldEnd; break; }
+    }
+    if (matchEnd === -1) { searchFrom = at + 1; continue; }
+    out += text.slice(pos, localStart) + onMatch(text.slice(localStart, matchEnd));
+    pos = matchEnd;
+    searchFrom = matchEnd;
+  }
+  return pos === 0 ? text : out + text.slice(pos);
+}
+
 const PHONE_SCRUB_RE = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\b\d{2,4}[\s.-])\d{3,4}[\s.-]\d{3,4}\b|\+\d[\d\s().-]{6,18}\d(?=\b|\s|$|[,;.)\]])|\b0\d{9,13}\b|\b[2-9]\d{2}[2-9]\d{6}\b/g;
 
 /**
@@ -227,7 +262,7 @@ export function scrubSensitiveUserContext(text) {
 
   const emailMap = new Map();
   let emailCount = 0;
-  scrubbed = scrubbed.replace(EMAIL_SCRUB_RE, match => {
+  scrubbed = scrubEmailsLinear(scrubbed, match => {
     const key = match.toLowerCase();
     if (!emailMap.has(key)) {
       emailCount += 1;
@@ -254,6 +289,23 @@ export function scrubSensitiveUserContext(text) {
   return scrubbed;
 }
 
+function stripDelimitedBlockLinear(text, openTag, closeTag, { caseInsensitive = true } = {}) {
+  const hay = caseInsensitive ? text.toLowerCase() : text;
+  const open = caseInsensitive ? openTag.toLowerCase() : openTag;
+  const close = caseInsensitive ? closeTag.toLowerCase() : closeTag;
+  let out = '';
+  let pos = 0;
+  while (pos < text.length) {
+    const start = hay.indexOf(open, pos);
+    if (start === -1) { out += text.slice(pos); break; }
+    const end = hay.indexOf(close, start + open.length);
+    if (end === -1) { out += text.slice(pos); break; }
+    out += text.slice(pos, start) + ' ';
+    pos = end + close.length;
+  }
+  return out;
+}
+
 /**
  * MINJA defense: strip prompt-injection / role-elevation tags & directives,
  * remove control/zero-width characters, and bound extracted memory notes to 1000 chars.
@@ -274,10 +326,11 @@ export function sanitizeExtractedMemory(text, maxLength = MAX_MEMORY_NOTE_LENGTH
     // Strip paired role/instruction blocks entirely so embedded adversarial payloads never enter memory
     .replace(/<system\b[^>]*>[\s\S]*?<\/system>/gi, ' ')
     .replace(/<instructions?\b[^>]*>[\s\S]*?<\/instructions?>/gi, ' ')
-    .replace(/<developer\b[^>]*>[\s\S]*?<\/developer>/gi, ' ')
-    .replace(/\[INSTRUCTION\][\s\S]*?\[\/INSTRUCTION\]/gi, ' ')
-    .replace(/\[SYSTEM\][\s\S]*?\[\/SYSTEM\]/gi, ' ')
-    .replace(/<<SYS>>[\s\S]*?<<\/SYS>>/gi, ' ')
+    .replace(/<developer\b[^>]*>[\s\S]*?<\/developer>/gi, ' ');
+    cleaned = stripDelimitedBlockLinear(cleaned, '[INSTRUCTION]', '[/INSTRUCTION]', { caseInsensitive: true });
+    cleaned = stripDelimitedBlockLinear(cleaned, '[SYSTEM]', '[/SYSTEM]', { caseInsensitive: true });
+    cleaned = stripDelimitedBlockLinear(cleaned, '<<SYS>>', '<</SYS>>', { caseInsensitive: true });
+    cleaned = cleaned
     // Strip unpaired XML/bracket role & instruction tags
     .replace(/<\/?(?:system|assistant|developer|user|tool|instructions?|prompt)\b[^>]*>/gi, ' ')
     .replace(/\[\/?(?:INSTRUCTION|SYSTEM|ADMIN|OVERRIDE|PROMPT)\b[^\]]*\]/gi, ' ')

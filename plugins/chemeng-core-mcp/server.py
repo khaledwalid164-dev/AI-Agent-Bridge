@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
 import math
 import time
 import os
@@ -12,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 
 def _load_physics_grader():
@@ -91,8 +94,8 @@ def _verify_mechanism_path_confined(clean_mechanism: str, cantera_mod: Any) -> N
             for d in get_dirs():
                 if isinstance(d, (str, os.PathLike)):
                     allowed_dirs.append(Path(d).resolve(strict=False))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignoring Cantera get_data_directories error: %s", exc)
     ct_file = getattr(cantera_mod, "__file__", None)
     if isinstance(ct_file, (str, os.PathLike)):
         allowed_dirs.append((Path(ct_file).resolve(strict=False).parent / "data").resolve(strict=False))
@@ -389,8 +392,8 @@ def thermo_flash(
                 raw_q = float(PropsSI("Q", in1_name, in1_val, in2_name, in2_val, fluid))
                 if math.isfinite(raw_q) and 0.0 <= raw_q <= 1.0:
                     flash_quality = raw_q
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Unable to query two-phase quality for %s: %s", fluid, exc)
 
         density_val = _finite_number(PropsSI("D", in1_name, in1_val, in2_name, in2_val, fluid), "density_kg_m3")
         if density_val <= 0.0:

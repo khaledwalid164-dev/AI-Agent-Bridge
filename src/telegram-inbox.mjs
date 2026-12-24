@@ -405,7 +405,7 @@ export async function drainTelegramInboxRows(doState, now = Date.now(), processU
         }
         drained += 1;
       } catch (err) {
-        try { await doState.failTelegramInboxUpdate(row.update_id, err, claimNow, row.lease_until ?? null); } catch {}
+        try { await doState.failTelegramInboxUpdate(row.update_id, err, claimNow, row.lease_until ?? null); } catch { /* non-fatal: lease expiry recovers inbox row if fail update errors */ }
       }
     }
     if (!progressed || batch.length > 1) break;

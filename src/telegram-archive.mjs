@@ -114,7 +114,7 @@ export async function decompressDeflateRawWithMeta(compressedBytes, limit = 6553
       }
       return { text: new TextDecoder().decode(out), truncated };
     }
-  } catch {}
+  } catch { /* non-fatal: return null on corrupt or truncated deflate stream */ }
   return null;
 }
 export async function decompressDeflateRaw(compressedBytes, limit = 65536, format = 'deflate-raw') {
@@ -366,7 +366,7 @@ async function extractOfficeDocumentTextInner(bytes, fileName, mimeType, env, pr
         if (texts.length) return `[EPUB: ${fileName || 'book.epub'}]\n${texts.join('\n\n')}`;
       }
     }
-  } catch {}
+  } catch { /* non-fatal: return empty string when office XML extraction fails */ }
   return ''; // extraction failed: caller marks media_unreadable, no fabricated excerpt
 }
 
@@ -397,7 +397,7 @@ export async function extractArchiveSummary(bytes, fileName = '') {
       const capNote = list.length >= 40 ? '\n[truncated: listing capped at 40 entries; more may exist]' : '';
       return `[Archive: ${fileName || 'archive'} (${list.length} files listed; contents not extracted)]:\n${fileList}${capNote}`;
     }
-  } catch {}
+  } catch { /* non-fatal: return empty string when archive header listing fails */ }
   return ''; // unreadable archive: caller marks media_unreadable, never a fake summary
 }
 
