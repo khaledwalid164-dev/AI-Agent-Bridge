@@ -1782,8 +1782,9 @@ export async function replayLiveSyncOutbox(repoRoot, {
       edgeSynced = replayed > 0;
 
       // Never silently drop the oldest queued instructions; report overflow explicitly.
+      const totalRemaining = nextLines.length;
       const boundedRemaining = nextLines.slice(0, 200);
-      dropped = Math.max(0, nextLines.length - boundedRemaining.length);
+      dropped = Math.max(0, totalRemaining - boundedRemaining.length);
 
       if (boundedRemaining.length === 0) {
         if (existsSync(outboxPath)) await unlink(outboxPath).catch(() => {});

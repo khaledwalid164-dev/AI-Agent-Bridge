@@ -91,11 +91,13 @@ test('agent-live-sync outbox queues failed Edge posts, skips offline mode, and r
     return { ok: true, json: async () => ({ ok: true, id: parsed.id, seq: replayedMsgs.length }) };
   };
 
-  const firstReplay = await replayLiveSyncOutbox(repo, { env: edgeEnv, fetchImpl: recoveryFetch, maxReplay: 2 });
+  // FIX-05 persists HTTP 503 backoff to .backoff.json during postLiveChatMessage; advance clock past the 1s backoff window.
+  const recoveryNow = Date.now() + 10_000;
+  const firstReplay = await replayLiveSyncOutbox(repo, { env: edgeEnv, fetchImpl: recoveryFetch, maxReplay: 2, nowMs: recoveryNow });
   assert.deepEqual(firstReplay, { replayed: 2, remaining: 1, edge_synced: true });
   assert.deepEqual(replayedMsgs, ['queued msg 1', 'queued msg 2']);
 
-  const secondReplay = await replayLiveSyncOutbox(repo, { env: edgeEnv, fetchImpl: recoveryFetch, maxReplay: 5 });
+  const secondReplay = await replayLiveSyncOutbox(repo, { env: edgeEnv, fetchImpl: recoveryFetch, maxReplay: 5, nowMs: recoveryNow + 1_000 });
   assert.deepEqual(secondReplay, { replayed: 1, remaining: 0, edge_synced: true });
   assert.deepEqual(replayedMsgs, ['queued msg 1', 'queued msg 2', 'queued msg 3']);
   assert.equal(existsSync(outboxPath), false);
