@@ -5,14 +5,16 @@
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
 [![Offline Demo: Zero Keys](https://img.shields.io/badge/demo-zero%20API%20keys-brightgreen.svg)](examples/demo.mjs)
 [![English README](https://img.shields.io/badge/lang-English-1d4ed8.svg)](README.md)
+[![Live Showcase](https://img.shields.io/badge/%D8%A7%D9%84%D8%B9%D8%B1%D8%B6%20%D8%A7%D9%84%D8%AA%D9%81%D8%A7%D8%B9%D9%84%D9%8A-EN%2FAR-7c3aed.svg)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
+[![Discussions](https://img.shields.io/badge/%D8%A7%D9%84%D9%85%D9%86%D8%A7%D9%82%D8%B4%D8%A7%D8%AA-Discussions-2563eb.svg)](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions)
 
 > **Hand off a task between AI tools. Go offline. Catch up in order.**
 >
 > **سلّم المهمة من أداة ذكاء اصطناعي إلى أخرى. اعمل دون اتصال. ثم استكمل بالترتيب.**
 
-**الدليل الإنجليزي الكامل:** [README.md](README.md) · **دليل التشخيص والحصص:** [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) · **الاستضافة الذاتية:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · **سياسة الأمان:** [SECURITY.md](SECURITY.md)
+**الدليل الإنجليزي الكامل:** [README.md](README.md) · **العرض التفاعلي الحي:** [Showcase (EN/AR)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/) · **المناقشات:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · **حزمة الإطلاق العام:** [docs/LAUNCH-KIT.md](docs/LAUNCH-KIT.md) · **دليل التشخيص والحصص:** [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) · **الاستضافة الذاتية:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · **سياسة الأمان:** [SECURITY.md](SECURITY.md)
 
-> **الإصدار:** `v3.11.0` على فرع `main` مع الحفاظ على الادّعاءات الموثّقة فقط؛ راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
+> **الإصدار:** `v3.12.0` (سابقاً `v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع إعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
 
 يمنح **AI-Agent-Bridge** الأفراد والفرق الصغيرة مستوى تحكّم واحدًا موثوقًا ومتكرّرًا بأمان (Idempotent) يربط بين أدوات البرمجة المحلية (`Antigravity`، `Codex`، `Claude Code`، `DeepSeek Harness` المعروف بـ `dsh`، `Goose`، `OpenCode`، `OpenBot`، و`Freefall` للقراءة فقط)، وبين حوسبة الحافة على **Cloudflare Workers** مع **SQLite Durable Objects** (`BridgeState` و`OAuthState`)، وبين قنوات المحادثة والتتبّع (`Telegram`، `Slack`، `Notion`، `Linear`، `GitHub`، والبريد الموقّع). يمنع النظام تنفيذ المهام مرتين، ويحجب المحاولات القديمة برموز تأجير تصاعدية، ويفرض سياسات المهام الآلية عبر `src/task-taxonomy.mjs`، ويحفظ نوايا التسليم لتنجو من الأعطال، ويعيد المزامنة بالترتيب بعد الانقطاع، مع استهداف التشغيل المجاني **`$0`** على الطبقات المجانية المؤهّلة.
 
@@ -43,6 +45,15 @@ PASS   Node.js + in-memory SQLite. Simulated execution. Zero API keys, zero netw
 ```sh
 npm test
 npm run doctor
+```
+
+### استضافة ذاتية في 60 ثانية (`npm run init`)
+
+أنشئ ملف `wrangler.local.jsonc` نظيفاً (متجاهَل في Git وبدون أي معرّفات شخصية أو أسرار) وانشر نسختك الخاصة على حساب Cloudflare المجاني لتعمل **24/7 حتى مع إغلاق اللابتوب**:
+
+```sh
+npm run init -- --name my-ai-agent-bridge
+npx wrangler deploy -c wrangler.local.jsonc
 ```
 
 ---
