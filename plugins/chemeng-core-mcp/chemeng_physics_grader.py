@@ -56,10 +56,10 @@ def _side_duty(
     """Return (delta_h_out_minus_in_w, datum_scale_w, method)."""
     m_in = inlet["m"]
     m_out = outlet["m"]
-    assert m_in is not None and m_out is not None
     t_in = inlet["t"]
     t_out = outlet["t"]
-    assert t_in is not None and t_out is not None
+    if m_in is None or m_out is None or t_in is None or t_out is None:
+        raise ValueError(f"{side_label} requires finite mass flow and temperature")
 
     if inlet["h"] is not None and outlet["h"] is not None:
         h_in = inlet["h"]
@@ -78,7 +78,8 @@ def _side_duty(
             cp = 0.5 * (inlet["cp"] + outlet["cp"])
         else:
             cp = inlet["cp"] if inlet["cp"] is not None else outlet["cp"]
-        assert cp is not None
+        if cp is None:
+            raise ValueError(f"{side_label} requires finite cp_j_kg_k")
         delta = m_out * cp * (t_out - t_in)
         scale = abs(delta)
         if not (math.isfinite(delta) and math.isfinite(scale)):
@@ -96,10 +97,10 @@ def _side_entropy_rate(
     side_label: str,
 ) -> tuple[float, str]:
     m = outlet["m"]
-    assert m is not None
     t_in = inlet["t"]
     t_out = outlet["t"]
-    assert t_in is not None and t_out is not None
+    if m is None or t_in is None or t_out is None:
+        raise ValueError(f"{side_label} requires finite mass flow and temperature")
 
     if inlet["s"] is not None and outlet["s"] is not None:
         rate = m * (outlet["s"] - inlet["s"])
@@ -112,7 +113,8 @@ def _side_entropy_rate(
             cp = 0.5 * (inlet["cp"] + outlet["cp"])
         else:
             cp = inlet["cp"] if inlet["cp"] is not None else outlet["cp"]
-        assert cp is not None
+        if cp is None:
+            raise ValueError(f"{side_label} requires finite cp_j_kg_k")
         rate = m * cp * math.log(t_out / t_in)
         if not math.isfinite(rate):
             raise ValueError(f"{side_label} ideal entropy rate overflowed finite range")
