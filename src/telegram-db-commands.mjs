@@ -3,6 +3,7 @@
 
 import { commandSuffixAllowed } from './telegram-agents.mjs';
 import { sanitizeExtractedMemory, scrubSensitiveUserContext } from './client-intelligence.mjs';
+import { formatTimezoneLabel } from './telegram-companion-planner.mjs';
 
 const BIDI_ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
@@ -213,13 +214,39 @@ function countActiveReminders(remindersRes) {
   }).length;
 }
 
+function extractStudyGoals(clientProfile, cloudCtx, memoryNotes) {
+  const candidates = [
+    ...(Array.isArray(clientProfile?.study_goals) ? clientProfile.study_goals : []),
+    ...(Array.isArray(cloudCtx?.memory_notes) ? cloudCtx.memory_notes : []),
+    ...(Array.isArray(memoryNotes) ? memoryNotes : []),
+  ];
+  const seen = new Set();
+  const goals = [];
+  for (const item of candidates) {
+    const raw = typeof item === 'string' ? item : item?.content ?? '';
+    const m = String(raw).match(/^\s*study_goal\s*:\s*(.+)$/i);
+    const body = m ? m[1] : (Array.isArray(clientProfile?.study_goals) && clientProfile.study_goals.includes(item) ? String(raw) : '');
+    const clean = sanitizeDisplaySnippet(body, 80);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    goals.push(clean);
+    if (goals.length >= 3) break;
+  }
+  return goals;
+}
+
 function formatProfileCard({
   preferredName,
   preferredModel,
   language,
+  preferredFormat,
+  timezone,
   memoryOn,
   retentionDays,
   interests,
+  studyGoals,
   memoryNotes,
   activePlansCount,
   activeRemindersCount,
@@ -227,6 +254,8 @@ function formatProfileCard({
   const notesPreview = memoryNotes.slice(-MAX_PROFILE_NOTES_PREVIEW);
   const interestsText = interests.length ? interests.join('، ') : '—';
   const interestsTextEn = interests.length ? interests.join(', ') : '—';
+  const goalsTextAr = studyGoals.length ? studyGoals.join('، ') : '—';
+  const goalsTextEn = studyGoals.length ? studyGoals.join(', ') : '—';
 
   if (arabic) {
     const notesBlock = notesPreview.length
@@ -236,8 +265,10 @@ function formatProfileCard({
       '🗂️ ملفك السحابي (Cloud SQLite 24/7)',
       `• الاسم المفضل: ${preferredName || '—'}`,
       `• النموذج المفضل: ${preferredModel || '—'} · اللغة: ${language || '—'}`,
+      `• الأسلوب المفضل: ${preferredFormat || '—'} · المنطقة الزمنية: ${timezone || 'UTC'}`,
       `• الذاكرة السحابية: ${memoryOn ? 'ON (مفعّلة)' : 'OFF (متوقفة)'} · الاحتفاظ: ${retentionDays} يوماً`,
       `• الاهتمامات: ${interestsText}`,
+      `• أهداف الدراسة: ${goalsTextAr}`,
       `• ملاحظات الذاكرة (${notesPreview.length}):\n${notesBlock}`,
       `• الخطط النشطة: ${activePlansCount} · التذكيرات النشطة: ${activeRemindersCount}`,
       '• الاستمرارية: تعمل حتى لو اللابتوب مغلق (حفظ 24/7 في Cloud SQLite).',
@@ -252,8 +283,10 @@ function formatProfileCard({
     '🗂️ Cloud Profile (24/7 Cloud SQLite)',
     `• Preferred name: ${preferredName || '—'}`,
     `• Preferred model: ${preferredModel || '—'} · Language: ${language || '—'}`,
+    `• Preferred format: ${preferredFormat || '—'} · Timezone: ${timezone || 'UTC'}`,
     `• Cloud DB memory: ${memoryOn ? 'ON' : 'OFF'} · Retention: ${retentionDays} days`,
     `• Interests: ${interestsTextEn}`,
+    `• Study goals: ${goalsTextEn}`,
     `• Saved memory notes (${notesPreview.length}):\n${notesBlock}`,
     `• Active plans: ${activePlansCount} · Active reminders: ${activeRemindersCount}`,
     '• Persistence: 24/7 Cloud SQLite — works even when laptop is closed.',
@@ -262,7 +295,7 @@ function formatProfileCard({
 }
 
 async function handleProfileCommand({ env, doState, userId, chatId, threadId, arabic, sendReply }) {
-  const [clientProfile, tgProfile, plansRes, remindersRes, optInRes] = await Promise.all([
+  const [clientProfile, tgProfile, plansRes, remindersRes, optInRes, cloudCtx] = await Promise.all([
     safeDoCall(() => doState?.getClientProfile?.(userId, chatId)),
     safeDoCall(() => doState?.getTelegramUserProfile?.(userId)),
     safeDoCall(() => doState?.listClientPlans?.({ user_id: userId, chat_id: chatId, status: 'active', limit: 10 })),
@@ -270,6 +303,7 @@ async function handleProfileCommand({ env, doState, userId, chatId, threadId, ar
     safeDoCall(() => (typeof doState?.getClientMemoryOptIn === 'function'
       ? doState.getClientMemoryOptIn(userId, chatId)
       : doState?.getMemoryOptIn?.(userId, chatId))),
+    safeDoCall(() => doState?.getCloudExecutionContext?.({ user_id: userId, chat_id: chatId, task: '' })),
   ]);
 
   const { memoryOn, retentionDays } = resolveMemoryState(optInRes, clientProfile);
@@ -284,25 +318,40 @@ async function handleProfileCommand({ env, doState, userId, chatId, threadId, ar
   const language = sanitizeDisplaySnippet(
     clientProfile?.preferred_lang
       || clientProfile?.language
+      || cloudCtx?.profile?.language
       || tgProfile?.preferred_lang
       || tgProfile?.language
       || (arabic ? 'العربية (ar)' : 'English (en)'),
     40,
   ) || '—';
+  const preferredFormat = sanitizeDisplaySnippet(
+    clientProfile?.preferred_format || cloudCtx?.profile?.preferred_format || tgProfile?.preferred_format || '',
+    24,
+  ) || '—';
+  const timezone = formatTimezoneLabel(
+    clientProfile?.timezone_offset_min ?? cloudCtx?.profile?.timezone_offset_min ?? 0,
+  );
   const interests = extractInterests(clientProfile, tgProfile);
   const memoryNotes = extractMemoryNoteLines(clientProfile?.memory_notes ?? tgProfile?.memory_notes)
     .map(note => sanitizeDisplaySnippet(note, 140))
     .filter(Boolean);
+  const studyGoals = extractStudyGoals(clientProfile, cloudCtx, memoryNotes);
+  const activePlansCount = plansRes != null
+    ? countActivePlans(plansRes)
+    : Math.max(0, Number(cloudCtx?.active_plans_count ?? 0) || 0);
 
   const replyText = formatProfileCard({
     preferredName,
     preferredModel,
     language,
+    preferredFormat,
+    timezone,
     memoryOn,
     retentionDays,
     interests,
+    studyGoals,
     memoryNotes,
-    activePlansCount: countActivePlans(plansRes),
+    activePlansCount,
     activeRemindersCount: countActiveReminders(remindersRes),
   }, { arabic });
 

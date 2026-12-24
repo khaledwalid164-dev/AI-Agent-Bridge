@@ -85,9 +85,9 @@ test('generateGeminiImage: no-key, success, 429/503 model fallback, oversize rej
       });
     },
   });
-  assert.deepEqual(triedModels, ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']);
+  assert.deepEqual(triedModels, ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image']);
   assert.equal(fallbackRes.ok, true);
-  assert.equal(fallbackRes.model, 'gemini-2.5-flash-image');
+  assert.equal(fallbackRes.model, 'gemini-3-pro-image');
   assert.equal(fallbackRes.contentType, 'image/webp');
 
   // Oversize rejection before atob
@@ -177,7 +177,7 @@ test('parseMediaGenRequest (/draw, /img, /image, /video) and parseVoiceGenReques
   assert.equal(parseVoiceGenRequest('plain text'), null);
 });
 
-test('handleGatedMediaGen: offline video (daemonsConnected: 0) replies honestly immediately', async () => {
+test('handleGatedMediaGen: offline video (daemonsConnected: 0) sends cloud GIF preview', async () => {
   const rec = makeRecorderDeps();
   const offlineEn = await handleGatedMediaGen({
     text: '/video ocean waves',
@@ -188,9 +188,11 @@ test('handleGatedMediaGen: offline video (daemonsConnected: 0) replies honestly 
   });
   assert.equal(offlineEn.handled, true);
   assert.equal(offlineEn.kind, 'video');
-  assert.equal(offlineEn.unavailable, true);
+  assert.equal(offlineEn.provider, 'cloud-gif-preview');
+  assert.equal(offlineEn.preview, true);
+  assert.equal(offlineEn.unavailable, undefined);
   assert.equal(offlineEn.routeToLocalVideo, undefined);
-  assert.match(rec.replies[0].text, /not available at \$0/i);
+  assert.equal(rec.replies.length, 0); // No text reply - sends GIF animation instead
 
   const offlineAr = await handleGatedMediaGen({
     text: 'أنشئ فيديو موج',
@@ -201,8 +203,11 @@ test('handleGatedMediaGen: offline video (daemonsConnected: 0) replies honestly 
     deps: rec.deps,
   });
   assert.equal(offlineAr.handled, true);
-  assert.equal(offlineAr.unavailable, true);
-  assert.match(rec.replies[1].text, /غير متاح مجاناً/);
+  assert.equal(offlineAr.kind, 'video');
+  assert.equal(offlineAr.provider, 'cloud-gif-preview');
+  assert.equal(offlineAr.preview, true);
+  assert.equal(offlineAr.unavailable, undefined);
+  assert.equal(rec.replies.length, 0); // No text reply - sends GIF animation instead
 
   const onlinePassthrough = await handleGatedMediaGen({
     text: '/video ocean waves',

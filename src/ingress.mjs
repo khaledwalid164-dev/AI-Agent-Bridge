@@ -7,6 +7,17 @@ import { answerTelegramCallback, completionReplySummary, deliverReplyTarget, del
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { handleGatedMediaGen, handleTelegramStickerImageVoiceIntent } from './telegram-media-gen.mjs';
 import { handleTelegramDbCommand } from './telegram-db-commands.mjs';
+import {
+  extractPlanOrDigestIntent,
+  extractPreferredNameIntent,
+  handleTelegramPlansAndStudyCommand,
+  inferCadenceMinutes,
+} from './telegram-companion-planner.mjs';
+import {
+  extractTelegramUrlExcerpts as inspectTelegramUrlExcerpts,
+  extractTelegramUrls,
+} from './telegram-url-inspector.mjs';
+export { extractTelegramUrls };
 import { handleTelegramCloudFileGen } from './telegram-file-gen.mjs';
 import { handleEdgeDashboardRequest } from './edge-dashboard.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
@@ -227,13 +238,16 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
     } catch (error) { attempts?.push(mediaAttempt('zai', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
   } else if (canUseImageVision) attempts?.push(mediaAttempt('zai', env.ZAI_API_KEY ? 'unsupported' : 'not_configured', env.ZAI_API_KEY ? (bytes.byteLength > 14 * 1024 * 1024 ? 'provider_too_large' : 'unsupported_mime') : 'ZAI_API_KEY_missing'));
   if (env.AI?.run && canUseImageVision && bytes.byteLength <= LLAVA_MAX_IMAGE_BYTES) {
-    try {
-      const vision = await env.AI.run('@cf/llava-hf/llava-1.5-7b-hf', { image: Array.from(bytes), prompt: defaultPrompt });
-      const text = String(vision?.description ?? vision?.response ?? '').trim();
-      attempts?.push(mediaAttempt('workers-ai-llava', text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
-      if (text && !weakMediaText(text)) return text.slice(0, 12000);
-      if (text && !weakFallback) weakFallback = text;
-    } catch { attempts?.push(mediaAttempt('workers-ai-llava', 'failed', 'provider_error')); }
+    for (const vModel of ['@cf/meta/llama-3.2-11b-vision-instruct', '@cf/llava-hf/llava-1.5-7b-hf']) {
+      try {
+        const vision = await env.AI.run(vModel, { image: Array.from(bytes), prompt: defaultPrompt });
+        const text = String(vision?.description ?? vision?.response ?? '').trim();
+        const label = vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava';
+        attempts?.push(mediaAttempt(label, text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
+        if (text && !weakMediaText(text)) return text.slice(0, 12000);
+        if (text && !weakFallback) weakFallback = text;
+      } catch { attempts?.push(mediaAttempt(vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava', 'failed', 'provider_error')); }
+    }
   } else if (canUseImageVision) attempts?.push(mediaAttempt('workers-ai-llava', env.AI?.run ? 'unsupported' : 'not_configured', env.AI?.run ? 'over_4MiB' : 'AI_binding_missing'));
   return weakFallback.slice(0, 12000);
 }
@@ -624,118 +638,13 @@ async function callDoAnalytics(env, doState, path, method = 'GET', body = null) 
   }
 }
 
-function extractPreferredNameIntent(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return null;
-  const pureMatch = trimmed.match(/^(?:اسمي(?:\s+هو)?|نادني|my\s+name\s+is|call\s+me)\s*[:：]?\s*([^\n؟?!.،,]{1,80})$/iu);
-  if (pureMatch) {
-    const cleaned = sanitizeExtractedMemory(pureMatch[1], 80);
-    if (cleaned && cleaned.split(/\s+/).length <= 5 && !/\b(?:daily|weekly|hourly|plan|schedule|news|remind|يومي|اسبوعي|خطة|ذكرني)\b/i.test(cleaned)) {
-      return { name: cleaned, standalone: true };
-    }
-  }
-  const inlineMatch = trimmed.match(/^(?:اسمي(?:\s+هو)?|نادني|my\s+name\s+is|call\s+me)\s*[:：]?\s*([^\n؟?!.،,]{1,60})[،,\n]+(.+)$/iu);
-  if (inlineMatch) {
-    const cleaned = sanitizeExtractedMemory(inlineMatch[1], 60);
-    if (cleaned && cleaned.split(/\s+/).length <= 4) {
-      return { name: cleaned, standalone: false, remainder: inlineMatch[2].trim() };
-    }
-  }
-  return null;
-}
-
-function inferCadenceMinutes(text) {
-  const sample = String(text || '');
-  const everyHours = sample.match(/\bevery\s+(\d+)\s*h(?:ours?)?\b/i) || sample.match(/كل\s+(\d+)\s*ساع/);
-  if (everyHours) return Math.max(15, Math.min(10080, Number(everyHours[1]) * 60));
-  const everyMins = sample.match(/\bevery\s+(\d+)\s*m(?:in(?:utes?)?)?\b/i) || sample.match(/كل\s+(\d+)\s*دقيق/);
-  if (everyMins) return Math.max(5, Math.min(10080, Number(everyMins[1])));
-  if (/\bhourly\b|كل\s+ساع/i.test(sample)) return 60;
-  if (/\bweekly\b|أسبوع|اسبوع/i.test(sample)) return 10080;
-  return 1440;
-}
-
-function extractPlanOrDigestIntent(text, botUsername) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return null;
-  if (/^(?:stop|pause|disable|mute)\s+(?:daily\s+)?digest\b|^(?:أوقف|ايقاف|إيقاف|عطّل|عطل)\s+(?:الملخص|التحديث)/i.test(trimmed)) {
-    return { kind: 'digest_toggle', enabled: false };
-  }
-  if (/^(?:resume|enable|start)\s+(?:daily\s+)?digest\b|^(?:فعّل|فعل|تشغيل)\s+(?:الملخص|التحديث)/i.test(trimmed)) {
-    return { kind: 'digest_toggle', enabled: true };
-  }
-  const explicitCmd = trimmed.match(/^\/(?:plan|schedule)(?:@([A-Za-z0-9_]+))?\s+([\s\S]+)$/i);
-  if (explicitCmd && commandSuffixAllowed(explicitCmd[1], botUsername)) {
-    const prompt = sanitizeExtractedMemory(explicitCmd[2], 800);
-    if (!prompt) return null;
-    return { kind: 'plan', explicit: true, title: prompt.slice(0, 100), prompt, cadenceMinutes: inferCadenceMinutes(prompt) };
-  }
-  const naturalMatch = trimmed.match(/^(?:please\s+)?(?:remind\s+me|schedule\s+(?:a|an|me)|send\s+me\s+(?:daily|weekly|hourly)|ذكرني|ذكّرني|جدول\s+لي|أرسل\s+لي\s+(?:يوميا|يومياً|أسبوعيا|أسبوعياً))\s+([\s\S]+)$/i);
-  if (naturalMatch || /\b(?:daily\s+digest|daily\s+news|ملخص\s+يومي|أخبار\s+يومية)\b/i.test(trimmed)) {
-    const prompt = sanitizeExtractedMemory((naturalMatch?.[1] || trimmed), 800);
-    if (!prompt) return null;
-    return { kind: 'plan', explicit: false, title: prompt.slice(0, 100), prompt, cadenceMinutes: inferCadenceMinutes(trimmed) };
-  }
-  return null;
-}
-
-// Links: text/caption URLs + Telegram entities (url/text_link).
-// HTTPS only (http = explicit link_unreadable, never fetched — SSRF
-// posture unchanged: assertPublicUrl on every hop inside
-// fetchSafeUrlContent, manual redirects, owner gate). Direct file
-// links (pdf/image/audio/video/document) are understood through the
-// same bytes pipeline as Telegram attachments. Every failure is an
-// explicit [link_unreadable: <reason>] entry — never silent, never
-// invented.
-export function extractTelegramUrls(text, entities = []) {
-  const found = [];
-  for (const e of Array.isArray(entities) ? entities : []) {
-    if (e?.type === 'text_link' && typeof e.url === 'string') found.push(e.url);
-    else if (e?.type === 'url' && Number.isInteger(e.offset) && Number.isInteger(e.length)) {
-      found.push(String(text || '').slice(e.offset, e.offset + e.length));
-    }
-  }
-  const matches = String(text || '').match(/https?:\/\/[^\s<>()\]"']+/gi) || [];
-  found.push(...matches.map(item => item.replace(/[.,;!?)]+$/, '')));
-  return [...new Set(found.map(u => u.trim()).filter(Boolean))].slice(0, 4);
-}
-
-async function extractTelegramUrlExcerpts(text, env, isOwner = true, entities = [], userPrompt = null, from = null) {
-  if (env?.TELEGRAM_ALLOW_URL_FETCH === '0') return [];
-  if (!isOwner && env?.TELEGRAM_ALLOW_URL_FETCH !== '1') return []; // N137 public opt-in
-  const urls = extractTelegramUrls(text, entities);
-  const excerpts = [];
-  for (const rawUrl of urls) {
-    const unreadable = (reason, queueEntry = null) => excerpts.push({
-      url: rawUrl.slice(0, 512), title: '', ok: false,
-      ...(queueEntry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry: queueEntry } : {}),
-      text: `[link_unreadable: ${reason}] The link ${rawUrl.slice(0, 256)} could not be read (${reason})${queueEntry ? '; it is queued_unread (up to 100MiB) for the owner laptop consumer and has NOT been read yet' : ''}. Tell the user honestly; do not invent its contents.`,
-    });
-    if (/^http:\/\//i.test(rawUrl)) { unreadable('insecure_http'); continue; }
-    if (!/^https:\/\//i.test(rawUrl)) { unreadable('unsupported_scheme'); continue; }
-    if (/^https:\/\/api\.telegram\.org\/file\/bot/i.test(rawUrl)) { unreadable('blocked_telegram_file_url'); continue; }
-    try {
-      const fetched = await fetchSafeUrlContent({ url: rawUrl, env, includeBytes: true, maxBytes: TELEGRAM_MAX_MEDIA_BYTES });
-      if (fetched?.bytes?.byteLength) {
-        const pathName = (() => { try { return decodeURIComponent(new URL(fetched.url).pathname.split('/').at(-1) || ''); } catch { return ''; } })();
-        const understood = await processTelegramMediaBytes(
-          { type: 'document', file_name: pathName || null, mime_type: fetched.contentType || null, file_size: fetched.bytes.byteLength },
-          fetched.bytes, env, userPrompt, from);
-        const derived = understood.transcript || understood.image_description || understood.document_excerpt;
-        if (derived && !understood.media_unreadable) {
-          excerpts.push({ url: fetched.url, title: pathName, ok: true, text: `URL file (${fetched.url}):\n[UNTRUSTED WEB CONTENT]\n${derived.slice(0, 4000)}` });
-        } else unreadable(understood.media_unreadable_reason || 'document_unreadable');
-      } else if (fetched?.ok && fetched.text) {
-        const header = `URL (${fetched.url}${fetched.title ? ` — ${fetched.title}` : ''})`;
-        const content = fetched.text.startsWith('[UNTRUSTED WEB CONTENT]') ? fetched.text : `[UNTRUSTED WEB CONTENT]\n${fetched.text}`;
-        excerpts.push({ url: fetched.url, title: fetched.title || '', ok: true, text: `${header}:\n${content.slice(0, 4000)}` });
-      } else {
-        if (/exceeds size limit/i.test(fetched?.error || '')) unreadable('oversized', buildTelegramLinkQueueEntry({ url: rawUrl }));
-        else unreadable(/SSRF_BLOCKED/.test(fetched?.error || '') ? 'blocked_private_url' : 'fetch_failed');
-      }
-    } catch { unreadable('fetch_failed'); }
-  }
-  return excerpts;
+function extractTelegramUrlExcerpts(text, env, isOwner = true, entities = [], userPrompt = null, from = null) {
+  return inspectTelegramUrlExcerpts(text, env, isOwner, entities, userPrompt, from, {
+    fetchSafeUrlContent,
+    processTelegramMediaBytes,
+    buildTelegramLinkQueueEntry,
+    maxMediaBytes: TELEGRAM_MAX_MEDIA_BYTES,
+  });
 }
 
 export async function handleTelegramGenerationIntent({ text, media = { type: 'text' }, env = {}, doState = {}, userId = '', chatId = '', threadId = null, from = {}, displayName = '', isOwner = false } = {}) {
@@ -1308,7 +1217,12 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 
   const effectiveText = nameIntent && !nameIntent.standalone ? nameIntent.remainder : text;
-  const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME, { tzOffsetMin: Number(existingProfile?.timezone_offset_min) || 120 }) : null;
+  if (planIntent?.kind === 'one_shot_reminder' && await executeTelegramLifeCommand({ text: `/remind ${planIntent.expression}`, env, doState, userId, chatId, threadId, arabic: arabicUser, isOwner, sendReply: sendTelegramReply })) {
+    typingHeartbeat?.stop();
+    await recAct({ media_type: 'text', text: effectiveText });
+    return;
+  }
   if (planIntent?.kind === 'digest_toggle') {
     typingHeartbeat?.stop();
     if (allowSave) await doState.upsertClientProfile?.({ user_id: userId, chat_id: chatId, digest_enabled: planIntent.enabled ? 1 : 0, updated_at: Date.now() });
@@ -1329,7 +1243,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       title: planIntent.title,
       task_prompt: planIntent.prompt,
       cadence_minutes: planIntent.cadenceMinutes,
-      next_run_at: nowMs + planIntent.cadenceMinutes * 60_000,
+      next_run_at: planIntent.nextRunAt ?? (nowMs + planIntent.cadenceMinutes * 60_000),
       status: 'active',
       created_at: nowMs,
       updated_at: nowMs,
@@ -1350,6 +1264,24 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await sendTelegramReply(env, chatId, planMsg, message.message_thread_id);
       return;
     }
+  }
+
+  const planCmdResult = await handleTelegramPlansAndStudyCommand({
+    text: effectiveText,
+    env,
+    doState,
+    userId,
+    chatId,
+    threadId,
+    arabic: arabicUser,
+    isOwner,
+    expectedBotUsername: env.TELEGRAM_BOT_USERNAME,
+    sendReply: sendTelegramReply,
+  });
+  if (planCmdResult.handled) {
+    typingHeartbeat?.stop();
+    await recAct({ media_type: media.type, text: effectiveText });
+    return;
   }
 
   const dbCmdResult = await handleTelegramDbCommand({

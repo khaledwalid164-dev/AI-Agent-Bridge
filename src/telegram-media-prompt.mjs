@@ -44,17 +44,24 @@ export function telegramStructuredText(message) {
 }
 
 export const GEMINI_INLINE_MIME_TYPES = Object.freeze(new Set([
-  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
-  'video/mp4', 'video/webm', 'video/quicktime',
-  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/webm',
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff',
+  'video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska',
+  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/webm', 'audio/flac', 'audio/amr',
   'application/pdf',
 ]));
 
+const GEMINI_MIME_ALIASES = Object.freeze({
+  'image/jpg': 'image/jpeg',
+  'image/x-ms-bmp': 'image/bmp',
+  'audio/x-flac': 'audio/flac',
+  'audio/mp3': 'audio/mpeg',
+});
+
 export function normalizeGeminiMimeType(mimeType, mediaType = 'photo') {
   const clean = String(mimeType || '').split(';')[0].trim().toLowerCase();
-  if (GEMINI_INLINE_MIME_TYPES.has(clean)) return clean;
-  if (clean === 'image/jpg') return 'image/jpeg';
-  // Present but unsupported MIME (image/heic, video/avi, audio/amr, ...):
+  const mapped = GEMINI_MIME_ALIASES[clean] || clean;
+  if (GEMINI_INLINE_MIME_TYPES.has(mapped)) return mapped;
+  // Present but unsupported MIME (image/heic, ...):
   // return null so the caller skips the provider instead of mislabeling
   // the bytes as jpeg/mp4/pdf — wrong MIME passthrough corrupts analysis.
   if (clean) return null;

@@ -1,6 +1,7 @@
 // Authorized cloud artifact validation, full UTF-8 redaction, and oversized splitting/rejection.
 // Extracted from src/mcp.mjs to keep mcp.mjs under its line-count ratchet.
 import { redactSensitiveText } from './security.mjs';
+import { shouldAutoDeliverDocument } from './telegram-report-builder.mjs';
 import {
   MAX_ARTIFACTS,
   MAX_ARTIFACT_JSON_BYTES,
@@ -223,6 +224,10 @@ export function prepareCloudArtifacts({
   secrets = [],
   maxBytes = MAX_ARTIFACT_JSON_BYTES,
   maxArtifacts = MAX_ARTIFACTS,
+  depthMode = 'balanced',
+  sources = [],
+  images = [],
+  arabic = false,
 } = {}) {
   const explicit = Array.isArray(execResult?.artifacts) && execResult.artifacts.length > 0
     ? execResult.artifacts
@@ -265,7 +270,9 @@ export function prepareCloudArtifacts({
     return { artifacts: [], artifact_status: 'none', artifact_manifest: [] };
   }
   const p = String(task ?? '').trim();
-  const wantsReport = /^\/(?:deep|research)\b/i.test(p) || /\b(?:report|file|markdown|doc)\b|تقرير|ملف/i.test(p);
+  const wantsReport = /^\/(?:deep|research)\b/i.test(p)
+    || /\b(?:report|file|markdown|doc)\b|تقرير|ملف/i.test(p)
+    || shouldAutoDeliverDocument({ prompt: p, replyText: fullOutput, depthMode });
   // O(1) length pre-check before allocating a Uint8Array via TextEncoder.
   if (wantsReport && fullOutput.length > maxBytes * maxArtifacts) {
     return {
@@ -302,9 +309,15 @@ export function prepareCloudArtifacts({
   const fullRedacted = redactLargeText(fullOutput, secrets);
   const fullBytes = utf8ByteLength(fullRedacted);
 
-  const single = maybeBuildResearchReportArtifact(fullRedacted, { prompt: task });
+  const single = maybeBuildResearchReportArtifact(fullRedacted, {
+    prompt: task,
+    depthMode,
+    sources,
+    images,
+    arabic,
+  });
   if (single) {
-    single.bytes = fullBytes;
+    single.bytes = decodeArtifactBase64(single.base64, maxBytes)?.byteLength ?? fullBytes;
     return {
       artifacts: [single],
       artifact_status: 'ready',

@@ -84,9 +84,9 @@ test('W17-D README.md & README.ar.md: contain v3.15.0, live /dashboard, Pages UR
   }
 });
 
-test('W17-D docs/index.html: updated to v3.15.0 with /profile, /remember, /dashboard, and fastmcp>=3.4.10', () => {
+test('W17-D docs/index.html: updated to v3.16.0 with /profile, /remember, /dashboard, and fastmcp>=3.4.10', () => {
   const html = readFileSync(path.join(ROOT, 'docs', 'index.html'), 'utf8');
-  assert.match(html, /v3\.15\.0/);
+  assert.match(html, /v3\.16\.0/);
   assert.ok(html.includes('/profile'), 'docs/index.html missing /profile');
   assert.ok(html.includes('/remember'), 'docs/index.html missing /remember');
   assert.ok(html.includes('/dashboard'), 'docs/index.html missing /dashboard');

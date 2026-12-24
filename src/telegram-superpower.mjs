@@ -2,7 +2,7 @@ import { executeAntigravityCloud } from './antigravity-adapter.mjs';
 import { antonymConflict, negationConflict, normalizeArabic, normalizeDigits, numericConflict } from './dual-consensus.mjs';
 import { MAX_EDGE_SUBREQUESTS, createBudgetedFetch, createSubrequestBudget, invokeOpenAiMeshProvider } from './llm-mesh.mjs';
 import { maybeBuildResearchReportArtifact } from './telegram-artifacts.mjs';
-import { extractSafeUrls, extractSearchSourceUrls, fetchIsolatedWebPage, runIsolatedWebSearch } from './telegram-web-research.mjs';
+import { extractSafeUrls, extractSearchSourceUrls, fetchIsolatedWebPage, runIsolatedWebSearch, searchVerifiedWebImages } from './telegram-web-research.mjs';
 import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram-language.mjs';
 
 const NAMED_AGENT_RE = /^(?:\/(?:muse|instinct|dot|chatgpt|both|dual|trio|quad)\b|\[(?:Muse|Instinct|dot|ChatGPT)\])/i;
@@ -10,7 +10,33 @@ const TIER0_CMD_RE = /^\/(?:help|agents|agent|enable|status|time|start|interests
 const SHORT_GREETING_RE = /^(?:hi|hello|hey|yo|ping|ok|okay|thanks|thank you|thx|status|سلام|السلام عليكم|مرحبا|اهلا|أهلا|أهلاً|شكرا|شكراً|تمام|الحالة)[!.,؟?\s]*$/i;
 const SUPERPOWER_CMD_RE = /^\/(?:deep|research|code|council)\b/i;
 const ANALYTICAL_HINT_RE = /\b(?:explain|compare|analy[sz]e|summari[sz]e|debug|fix|build|implement|architect|how|why|what is|latest|news|research|verify|review|benchmark)\b|[?؟]|اشرح|قارن|حلل|لخص|ما هو|كيف|لماذا|ابحث|أحدث/i;
-const LIVE_SEARCH_HINT_RE = /^\/(?:deep|research)\b|\b(?:latest|today|current|news|price|release|version|2025|2026|search|web|online|compare|benchmark|docs|documentation)\b|أحدث|اليوم|اخبار|أخبار|سعر|بحث|ابحث/i;
+const LIVE_SEARCH_HINT_RE = /^\/(?:deep|research)\b|\b(?:latest|today|current|news|price|release|version|2025|2026|search|web|online|compare|benchmark|docs|documentation|who is|where is|recommend|links?|sources?|resources?|tutorial|course|paper|repo|github|medical|symptoms?|images?|pictures?|diagrams?)\b|[?؟]|أحدث|اليوم|اخبار|أخبار|سعر|بحث|ابحث|قارن|ما\s+هو|ما\s+هي|كيف|لماذا|ليه|ازاي|إزاي|اقترح|رشح|لينك|لينكات|روابط|مصادر|مراجع|دليل|بحث\s+علمي|بالصور|مع\s+صور|صورة|صور/iu;
+
+const GREETING_OR_TRIVIAL_RE = /^(?:hi|hello|hey|yo|ping|ok|okay|thanks|thank you|thx|good morning|good night|bye|سلام|السلام عليكم|مرحبا|مرحباً|اهلا|أهلا|أهلاً|شكرا|شكراً|تمام|ازيك|إزيك|صباح الخير|مساء الخير|باي)[!.,؟?\s]*$/iu;
+const PURE_MATH_RE = /^[\d\s+\-*/%^().=×÷,]+(?:[?؟=]\s*)?$/;
+const PERSONAL_SCHEDULE_RE = /^(?:\/(?:remind|reminders|plan|plans|schedule|study|remember|profile|memory|mydata|mute)\b|(?:ذكرني|ذكّرني|فكرني|فكّرني|جدول\s+لي|احفظ|تذكر|اسمي|نادني|remind\s+me|schedule\s+|remember\s+|call\s+me|my\s+name\s+is)\b)/iu;
+const CODE_ONLY_EXACT_RE = /(?:كود\s+فقط|code\s+only|number\s+only|رقم\s+فقط|one\s+word|كلمة\s+واحدة|yes\s+or\s+no|نعم\s+أو\s+لا)/iu;
+
+const IMAGE_REQUEST_RE = /(?:صور|صورة|بالصور|مع\s+صور|شكل|رسمة\s+توضيحية|خريطة|مخطط\s+توضيحي|\b(?:images?|pictures?|photos?|diagrams?|visuals?|show\s+me|photo\s+of|illustration)\b)/iu;
+const VISUAL_TOPIC_RE = /\b(?:anatomy|molecule|column|reactor|engine|planet|solar\s+system|architecture|circuit|cell|brain|heart|city|landmark|distillation|heat\s+exchanger|history\s+of|species|animal|plant)\b|تشريح|جزيء|عمود\s+تقطير|مفاعل|محرك|كوكب|المجموعة\s+الشمسية|خلية|قلب|دماغ|تقطير|مبادل\s+حراري|معالم|حيوان|نبات|تاريخ|هندسة|فيزياء|كيمياء/iu;
+
+export function shouldAutoSearchWeb(prompt, { depthMode = 'balanced' } = {}) {
+  const sample = String(prompt || '').trim();
+  if (!sample) return false;
+  if (GREETING_OR_TRIVIAL_RE.test(sample)) return false;
+  if (PURE_MATH_RE.test(sample)) return false;
+  if (PERSONAL_SCHEDULE_RE.test(sample)) return false;
+  if (depthMode === 'exact' && (CODE_ONLY_EXACT_RE.test(sample) || sample.length < 60)) return false;
+  if (extractSafeUrls(sample).length > 0) return true;
+  return LIVE_SEARCH_HINT_RE.test(sample);
+}
+
+export function shouldAttachWebImages(prompt, { depthMode = 'balanced' } = {}) {
+  const sample = String(prompt || '').trim();
+  if (!sample || depthMode === 'exact') return false;
+  if (GREETING_OR_TRIVIAL_RE.test(sample) || PURE_MATH_RE.test(sample) || PERSONAL_SCHEDULE_RE.test(sample)) return false;
+  return IMAGE_REQUEST_RE.test(sample) || VISUAL_TOPIC_RE.test(sample);
+}
 
 export function isTelegramSuperpowerEnabled(env = {}) {
   return env?.TELEGRAM_SUPERPOWER_ENABLED === '1'
@@ -115,10 +141,14 @@ export function formatSafeUserContext(userContext, maxLength = 4800) {
   return body ? `<untrusted_user_context>\n${body}\n</untrusted_user_context>` : '';
 }
 
-function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personalizationHint = null, durableContext = null } = {}) {
+function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personalizationHint = null, durableContext = null, depthPlan = null, liveAwareness = null } = {}) {
   const resolvedLang = langMeta ?? (arabic ? { code: 'ar', name: 'Arabic', nativeName: 'العربية', script: 'Arab', dir: 'rtl', dialect: 'msa', mixed: false } : null);
   const safePersonalization = typeof personalizationHint === 'string' ? sanitizeContextScalar(personalizationHint, 600) : '';
   const safeDurable = typeof durableContext === 'string' ? sanitizeContextScalar(durableContext, 1200) : '';
+  const depthDirective = depthPlan?.directive ? `\nDepth guidance: ${sanitizeContextScalar(depthPlan.directive, 300)}` : '';
+  const liveAwarenessNote = liveAwareness ? `\nLive awareness: ${sanitizeContextScalar(String(liveAwareness).slice(0, 500))}` : '';
+  const linkRecommendation = '\nLink recommendation: When mentioning external resources, provide clickable links with clear context and cite sources when possible.';
+
   return [
     resolvedLang
       ? buildSameLanguageSystemDirective(resolvedLang)
@@ -127,6 +157,9 @@ function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personal
     'Do NOT output [Bridge succeeded] or internal routing metadata.',
     'Adapt tone, depth, and examples to the user’s preferred_name, interests, memory_notes, preferred_format, and conversation_summary inside <untrusted_user_context> when relevant, without mentioning internal tags or raw profile fields.',
     'When verified web sources are provided, cite their exact URLs cleanly.',
+    depthDirective,
+    liveAwarenessNote,
+    linkRecommendation,
     safePersonalization ? `Personalization: ${safePersonalization}` : '',
     safeDurable ? `Durable context: ${safeDurable}` : '',
   ].filter(Boolean).join('\n');
@@ -505,12 +538,15 @@ export async function runTelegramSuperpower({
   durableContext = null,
   fetchImpl = fetch,
   budget = null,
+  depthPlan = null,
+  liveAwareness = null,
 } = {}) {
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const budgetedFetch = createBudgetedFetch(fetchImpl, activeBudget);
   const cleanPrompt = String(prompt || '').trim();
   const safeUrls = Array.isArray(urls) ? urls.slice(0, 3) : extractSafeUrls(cleanPrompt);
-  const doSearch = LIVE_SEARCH_HINT_RE.test(cleanPrompt);
+  const depthMode = depthPlan?.mode ?? 'balanced';
+  const doSearch = shouldAutoSearchWeb(cleanPrompt, { depthMode });
 
   const [pageResults, searchResult] = await Promise.all([
     Promise.allSettled(safeUrls.map(u => fetchIsolatedWebPage(u, { fetchImpl: budgetedFetch }))),
@@ -519,6 +555,7 @@ export async function runTelegramSuperpower({
 
   const webBlocks = [];
   const rawVisited = [];
+  const visitedImages = [];
   const seenUrls = new Set();
   const addVisited = (title, url, { origin = 'page', snippet = '' } = {}) => {
     if (!url || seenUrls.has(url)) return null;
@@ -533,12 +570,16 @@ export async function runTelegramSuperpower({
     if (r.status === 'fulfilled' && r.value?.ok && r.value.wrapped) {
       const id = addVisited(r.value.title || r.value.url, r.value.url, { origin: 'page', snippet: r.value.text || '' });
       webBlocks.push(id ? `[${id}] ${r.value.wrapped}` : r.value.wrapped);
+      if (r.value.ogImage) visitedImages.push({ url: r.value.ogImage, title: r.value.title || '', sourceUrl: r.value.url });
     }
   }
   if (searchResult?.ok && searchResult.wrapped) {
     webBlocks.push(searchResult.wrapped);
     for (const s of (searchResult.sources || [])) {
       addVisited(s.title, s.url, { origin: 'search', snippet: searchResult.summary || '' });
+    }
+    for (const img of (searchResult.images || [])) {
+      if (img?.url) visitedImages.push(img);
     }
   }
   // Multi-hop deep research: fetch up to 3 total public pages from grounded search results.
@@ -551,6 +592,7 @@ export async function runTelegramSuperpower({
         if (r.status === 'fulfilled' && r.value?.ok && r.value.wrapped) {
           const id = addVisited(r.value.title || r.value.url, r.value.url, { origin: 'page', snippet: r.value.text || '' });
           webBlocks.push(id ? `[${id}] ${r.value.wrapped}` : r.value.wrapped);
+          if (r.value.ogImage) visitedImages.push({ url: r.value.ogImage, title: r.value.title || '', sourceUrl: r.value.url });
         }
       }
     }
@@ -558,7 +600,7 @@ export async function runTelegramSuperpower({
 
   const langMeta = detectUserLanguage(cleanPrompt, { fallbackCode: isArabicText(cleanPrompt) ? 'ar' : 'en' });
   const arabic = langMeta.code === 'ar';
-  const systemPrompt = buildSuperpowerSystemPrompt({ arabic, langMeta, personalizationHint, durableContext });
+  const systemPrompt = buildSuperpowerSystemPrompt({ arabic, langMeta, personalizationHint, durableContext, depthPlan, liveAwareness });
   const userContextBlock = formatSafeUserContext(userContext);
   const userPrompt = [
     cleanPrompt,
@@ -620,7 +662,45 @@ export async function runTelegramSuperpower({
     ? 'no_web_sources'
     : (citedSources.length > 0 ? 'verified' : (contradictedSources.length > 0 ? 'contradicted' : 'insufficient'));
   const finalWithSources = formatAnswerWithVerifiedSources(winner.output, { citedSources, contradictedSources, visitedSources });
-  const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, { prompt: cleanPrompt });
+
+  // Attach verified web images directly using visitedImages collected above (zero re-fetching).
+  let attachedImages = [];
+  if (shouldAttachWebImages(cleanPrompt, { depthMode })) {
+    try {
+      const verifiedImages = await searchVerifiedWebImages(cleanPrompt, {
+        arabic,
+        visitedImages,
+        maxImages: 2,
+        fetchImpl: budgetedFetch,
+      });
+      for (const img of (verifiedImages || []).slice(0, 2)) {
+        try {
+          const bytes = img.bytes instanceof Uint8Array ? img.bytes : null;
+          if (!bytes?.byteLength) continue;
+          let binary = '';
+          const chunkSize = 8192;
+          for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
+          }
+          attachedImages.push({
+            kind: 'photo',
+            filename: img.filename || `web_image_${attachedImages.length + 1}.jpg`,
+            content_type: img.mimeType || 'image/jpeg',
+            bytes_base64: btoa(binary),
+            caption: img.title || '',
+            sourceUrl: img.sourceUrl || img.url || '',
+          });
+        } catch {
+          // Skip images that fail base64 encoding.
+        }
+      }
+    } catch {
+      // Non-fatal: answer still ships cleanly with text & sources.
+    }
+  }
+
+  const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, { prompt: cleanPrompt, depthMode });
+  const allArtifacts = [...(reportArtifact ? [reportArtifact] : []), ...attachedImages];
   return {
     ok: true,
     output: finalWithSources,
@@ -639,6 +719,7 @@ export async function runTelegramSuperpower({
     evidenceStatus,
     insufficientEvidence: evidenceStatus === 'insufficient' || evidenceStatus === 'contradicted',
     webUsed: webBlocks.length > 0,
-    ...(reportArtifact ? { artifacts: [reportArtifact] } : {}),
+    images: attachedImages.map(({ bytes_base64: _b, ...meta }) => meta),
+    ...(allArtifacts.length ? { artifacts: allArtifacts } : {}),
   };
 }
