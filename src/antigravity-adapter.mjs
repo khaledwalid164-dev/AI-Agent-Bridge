@@ -172,6 +172,7 @@ export function createStandaloneMcpA2aHandler(env = {}) {
         supportedInterfaces: [{ url: `${url.origin}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
         capabilities: { streaming: false, pushNotifications: false, extensions: [] },
         securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', description: 'Bearer token via ANTIGRAVITY_STANDALONE_TOKEN' } },
+        securityRequirements: [{ bearerAuth: [] }],
         security: [{ bearerAuth: [] }],
         authentication: { schemes: ['bearer'] },
         defaultInputModes: ['application/json', 'text/plain'],
