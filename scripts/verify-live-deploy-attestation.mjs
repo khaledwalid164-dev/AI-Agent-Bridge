@@ -234,6 +234,7 @@ function extractLiveVersionId(body, headers) {
   const candidates = [
     body?.version_id,
     body?.worker_version_id,
+    body?.worker_version?.id,
     body?.deployment?.version_id,
     body?.version?.id,
     headers?.get?.('cf-worker-version-id'),
