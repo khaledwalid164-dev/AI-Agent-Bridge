@@ -579,3 +579,33 @@ test('REL-11: generateReleaseManifest enriches manifest with source_tree_sha256 
   assert.match(manifest.source_tree_sha256, /^[0-9a-f]{64}$/);
   assert.equal(manifest.source_tree_sha256, computeSourceTreeHash(ROOT));
 });
+
+test('REL-11: buildReleaseAttestation extracts nested worker_version.id from live Cloudflare /status shape', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w15d-nested-'));
+  const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w15d-nested-b-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'index.mjs'), 'export default {};\n');
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"t","version":"3.13.0"}\n');
+    fs.writeFileSync(path.join(bundleDir, 'worker.js'), 'export default {};\n');
+    const att = await buildReleaseAttestation({
+      version: 'v3.13.0',
+      repo: dir,
+      bundleDir,
+      skipBuild: true,
+      statusUrl: 'https://example.invalid/status',
+      healthUrl: 'https://example.invalid/health',
+      expectedVersionId: '025f48f2-58c4-47d2-8750-e46d0ddb1a98',
+      fetchImpl: async (url) => String(url).endsWith('/status')
+        ? new Response(JSON.stringify({ ok: true, worker_version: { id: '025f48f2-58c4-47d2-8750-e46d0ddb1a98' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    assert.equal(att.live_version_id, '025f48f2-58c4-47d2-8750-e46d0ddb1a98');
+    assert.equal(att.version_id_match, true);
+    assert.equal(att.health_ok, true);
+    assert.equal(att.verified, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
