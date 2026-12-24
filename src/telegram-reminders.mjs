@@ -255,6 +255,50 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
     }
   }
 
+  // EN/AR natural clock-time helper: supports 12h (am/pm, الصبح/مساء) & 24h, optional "tomorrow"/"بكرة", strips leading "to "/"أن ".
+  const resolveClock = (hhRaw, mmRaw, meridiem, forceTomorrow) => {
+    let hh = Number(hhRaw);
+    const mm = mmRaw === undefined || mmRaw === '' ? 0 : Number(mmRaw);
+    if (!Number.isInteger(hh) || !Number.isInteger(mm) || mm < 0 || mm > 59) return null;
+    const mer = String(meridiem || '').toLowerCase();
+    if (/^(?:pm|p\.m\.|مساء|مساءً|بالليل|العصر|المغرب|الضهر|الظهر)$/.test(mer)) {
+      if (hh < 1 || hh > 12) return null;
+      if (hh !== 12) hh += 12;
+    } else if (/^(?:am|a\.m\.|صباحا|صباحاً|الصبح|فجرا|فجراً)$/.test(mer)) {
+      if (hh < 1 || hh > 12) return null;
+      if (hh === 12) hh = 0;
+    } else if (hh < 0 || hh > 23) {
+      return null;
+    }
+    if (forceTomorrow) return { ...tomorrowAtLocalTimeMs(hh, mm, now, timeZone), hh, mm };
+    const today = getTzParts(timeZone, now);
+    const todayResolved = resolveLocalWallTimeMs(today.year, today.month, today.day, hh, mm, timeZone);
+    if (!todayResolved?.error && todayResolved.dueAt > now + 5_000) return { ...todayResolved, hh, mm };
+    return { ...tomorrowAtLocalTimeMs(hh, mm, now, timeZone), hh, mm };
+  };
+
+  // EN: "tomorrow at 5pm to call Ali", "at 9pm review thermo", "at 21:30 standup"
+  const enClock = raw.match(/^(?:(tomorrow)\s+)?at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s+(?:to\s+)?([\s\S]+)$/i);
+  if (enClock) {
+    const resolved = resolveClock(enClock[2], enClock[3], enClock[4], Boolean(enClock[1]));
+    const reminderText = sliceCodePointsSafe(enClock[5].trim(), MAX_REMINDER_TEXT_LEN);
+    if (resolved && !resolved.error && reminderText) {
+      const label = `${enClock[1] ? 'tomorrow ' : ''}${String(resolved.hh).padStart(2, '0')}:${String(resolved.mm).padStart(2, '0')} (${timeZone})`;
+      return { dueAt: resolved.dueAt, text: reminderText, scheduleLabel: label, timeZone, ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}), lang: 'en' };
+    }
+  }
+
+  // AR: "بكرة الساعة 9 أراجع", "بكرة الساعة 8 الصبح أذاكر", "الساعة 7 مساء اتصل بعلي"
+  const arClock = raw.match(/^(?:(بكرة|بكره|غدا|غداً)\s+)?الساع[ةه]\s+(\d{1,2})(?::(\d{2}))?(?:\s+(الصبح|صباحا|صباحاً|مساء|مساءً|بالليل|الظهر|الضهر|العصر|المغرب|فجرا|فجراً))?\s+(?:(?:أن|ان)\s+)?([\s\S]+)$/u);
+  if (arClock) {
+    const resolved = resolveClock(arClock[2], arClock[3], arClock[4], Boolean(arClock[1]));
+    const reminderText = sliceCodePointsSafe(arClock[5].trim(), MAX_REMINDER_TEXT_LEN);
+    if (resolved && !resolved.error && reminderText) {
+      const label = `${arClock[1] ? 'بكرة ' : ''}${String(resolved.hh).padStart(2, '0')}:${String(resolved.mm).padStart(2, '0')} (${timeZone})`;
+      return { dueAt: resolved.dueAt, text: reminderText, scheduleLabel: label, timeZone, ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}), lang: 'ar' };
+    }
+  }
+
   return null;
 }
 

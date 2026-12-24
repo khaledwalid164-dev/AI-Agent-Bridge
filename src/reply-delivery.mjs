@@ -693,7 +693,9 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
             });
             continue;
           }
-          const artCaption = partIndex === 0 && !String(resultSummary ?? '').trim() ? art.filename : '';
+          const artCaption = (typeof art.caption === 'string' && art.caption.trim())
+            ? art.caption.trim().slice(0, 200)
+            : (partIndex === 0 && !String(resultSummary ?? '').trim() ? art.filename : '');
           const artRes = await sendTelegramMedia(env, chatId, {
             kind: art.kind,
             bytes: art.bytes,

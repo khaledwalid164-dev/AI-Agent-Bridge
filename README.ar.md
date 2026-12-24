@@ -1,6 +1,6 @@
 # AI-Agent-Bridge — جسر الوكلاء الأذكياء
 
-[![Version: v3.16.0](https://img.shields.io/badge/version-v3.16.0-00d4aa.svg)](CHANGELOG.md)
+[![Version: v3.17.0](https://img.shields.io/badge/version-v3.17.0-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)

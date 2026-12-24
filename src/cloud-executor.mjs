@@ -473,7 +473,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   const guardedFetch = createBudgetedFetch(fetchImpl, activeBudget);
   const target = job.target_agent || 'auto';
   const isTelegramScoped = job?.source === 'telegram' || /^telegram:/i.test(String(job?.reply_target || ''));
-  if (isTelegramScoped && target !== 'chatgpt-cloud') {
+  if (isTelegramScoped) {
     const routeCheck = validateTelegramRoutingTarget({
       target,
       env,
@@ -489,7 +489,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   if (res && typeof res === 'object' && !res.depth_plan && job?.task) {
     res.depth_plan = job?.depthPlan ?? classifyResponseDepth(job.task, { preferredFormat: job?.userContext?.preferred_format ?? null });
   }
-  if (res && res.provider && !res.asyncDispatched && target !== 'chatgpt-cloud' && (job?.fallback === false || isTelegramScoped)) {
+  if (res && res.provider && !res.asyncDispatched && (job?.fallback === false || isTelegramScoped)) {
     const subCheck = enforceNoSubstitution({
       target,
       provider: res.provider,

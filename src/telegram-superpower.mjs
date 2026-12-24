@@ -682,13 +682,18 @@ export async function runTelegramSuperpower({
           for (let i = 0; i < bytes.byteLength; i += chunkSize) {
             binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
           }
+          const b64 = btoa(binary);
+          const mime = img.mimeType || 'image/jpeg';
           attachedImages.push({
             kind: 'photo',
             filename: img.filename || `web_image_${attachedImages.length + 1}.jpg`,
-            content_type: img.mimeType || 'image/jpeg',
-            bytes_base64: btoa(binary),
+            mimeType: mime,
+            content_type: mime,
+            base64: b64,
+            bytes_base64: b64,
             caption: img.title || '',
             sourceUrl: img.sourceUrl || img.url || '',
+            required: false,
           });
         } catch {
           // Skip images that fail base64 encoding.
@@ -699,7 +704,13 @@ export async function runTelegramSuperpower({
     }
   }
 
-  const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, { prompt: cleanPrompt, depthMode });
+  const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, {
+    prompt: cleanPrompt,
+    depthMode,
+    sources: citedSources,
+    images: attachedImages.map(({ bytes_base64: _b, base64: _b2, ...meta }) => meta),
+    arabic,
+  });
   const allArtifacts = [...(reportArtifact ? [reportArtifact] : []), ...attachedImages];
   return {
     ok: true,

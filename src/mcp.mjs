@@ -344,7 +344,16 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           const rawTask = completeResult.task ?? decision?.task ?? key;
           const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
           // B04: Build full redacted UTF-8-byte-safe attachments BEFORE completionReplySummary truncates to 16k.
-          preparedAttachments = deliveryPayload.ok ? prepareCloudArtifacts({ execResult, deliveryPayload, task: rawTask, secrets }) : null;
+          preparedAttachments = deliveryPayload.ok ? prepareCloudArtifacts({
+            execResult,
+            deliveryPayload,
+            task: rawTask,
+            secrets,
+            depthMode: execResult?.depth_plan?.mode || 'balanced',
+            sources: execResult?.citedSources || execResult?.sources || [],
+            images: execResult?.images || [],
+            arabic: /[\u0600-\u06ff]/u.test(rawTask),
+          }) : null;
           const deliveryBody = attachPreparedArtifacts(deliveryPayload, preparedAttachments);
           const resultSummary = completionReplySummary(deliveryPayload, replyTarget, secrets);
           const replyStatus = await deliverViaOutbox({
@@ -548,7 +557,7 @@ export async function handleMcpRequest({
   if (body.method === 'initialize') {
     const supported = ['2026-07-28', '2025-03-26'];
     const protocolVersion = supported.includes(body.params?.protocolVersion) ? body.params.protocolVersion : '2025-03-26';
-    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.16.0' } };
+    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.17.0' } };
   } else if (body.method === 'tools/list') {
     result = {
       tools: [

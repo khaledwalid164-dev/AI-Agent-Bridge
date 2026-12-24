@@ -626,7 +626,15 @@ test('Instinct review 1: full parity between 42 VALID_TARGET_AGENTS + external l
     assert.equal(rule.can_vote_independently, false);
   }
 
-  const expectedKeys = [...new Set([...VALID_TARGET_AGENTS, ...externalLanes])].sort();
+  const virtualTargets = ['chatgpt-cloud'];
+  for (const vt of virtualTargets) {
+    assert.ok(TELEGRAM_ROUTING_TABLE[vt], `TELEGRAM_ROUTING_TABLE missing virtual target ${vt}`);
+    assert.equal(TELEGRAM_ROUTING_TABLE[vt].dispatch_target, true);
+    assert.equal(TELEGRAM_ROUTING_TABLE[vt].allow_substitution, true);
+    assert.equal(TELEGRAM_ROUTING_TABLE[vt].can_vote_independently, false);
+  }
+
+  const expectedKeys = [...new Set([...VALID_TARGET_AGENTS, ...externalLanes, ...virtualTargets])].sort();
   assert.deepEqual(Object.keys(TELEGRAM_ROUTING_TABLE).sort(), expectedKeys);
 });
 
