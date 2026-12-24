@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
-let fc;
+let fc = null;
 try {
   const mod = await import('fast-check');
   fc = mod.default ?? mod;
 } catch {
-  try {
-    const mod = await import('file:///E:/AI-Workspace/surgical-audit/tools/node_modules/fast-check/lib/fast-check.js');
-    fc = mod.default ?? mod;
-  } catch {
-    fc = null;
+  const fallbackPath = process.env.BRIDGE_FAST_CHECK_PATH;
+  if (fallbackPath) {
+    try {
+      const mod = await import(pathToFileURL(fallbackPath).href);
+      fc = mod.default ?? mod;
+    } catch (fallbackError) {
+      if (process.env.BRIDGE_REQUIRE_PROPERTY_TESTS === '1') {
+        throw new Error(`fast-check is required when BRIDGE_REQUIRE_PROPERTY_TESTS=1 (failed to load BRIDGE_FAST_CHECK_PATH=${fallbackPath}: ${fallbackError?.message ?? fallbackError})`);
+      }
+    }
+  } else if (process.env.BRIDGE_REQUIRE_PROPERTY_TESTS === '1') {
+    throw new Error('fast-check is required when BRIDGE_REQUIRE_PROPERTY_TESTS=1');
   }
 }
 

@@ -32,13 +32,13 @@ test('CodeQL #16: extractReadableHtml decodes HTML entities in a single pass (no
   assert.equal(text, `A & B &lt;script&gt; &lt;script&gt; "hi" 'x' 'y' end`);
 });
 
-test('CodeQL #15: generateReminderId uses crypto.getRandomValues and emits rem-<base36>-<5hex>', () => {
+test('CodeQL #15: generateReminderId uses crypto.getRandomValues and emits rem-<base36>-<12hex>', () => {
   const fixedNow = 1766560000000;
   const id1 = generateReminderId(fixedNow);
   const id2 = generateReminderId(fixedNow);
   const expectedPrefix = `rem-${fixedNow.toString(36)}-`;
-  assert.match(id1, new RegExp(`^${expectedPrefix}[0-9a-f]{5}$`));
-  assert.match(id2, new RegExp(`^${expectedPrefix}[0-9a-f]{5}$`));
+  assert.match(id1, new RegExp(`^${expectedPrefix}[0-9a-f]{12}$`));
+  assert.match(id2, new RegExp(`^${expectedPrefix}[0-9a-f]{12}$`));
   assert.notEqual(id1, id2);
 
   const src = readFileSync(path.join(ROOT, 'src', 'telegram-reminders.mjs'), 'utf8');

@@ -19,6 +19,11 @@
 // path in ingress so onboarding keeps working without persisting
 // the number.
 import { sanitizeTelegramAlbumMessage } from './telegram-album-buffer.mjs';
+import {
+  getTelegramUpdateReceipt,
+  markTelegramReceiptReply,
+  recordTelegramEffectReceipt,
+} from './telegram-receipts.mjs';
 import { clampInt, safeJsonParse } from './worker-helpers.mjs';
 
 export const TELEGRAM_INBOX_PAYLOAD_MAX_BYTES = 64 * 1024;
@@ -218,6 +223,11 @@ export function withTelegramInbox(Base) {
     storeTelegramInboxUpdate(update, now = Date.now()) {
       const sanitized = sanitizeTelegramInboxUpdate(update);
       if (!sanitized || sanitized.update_id == null) return { status: 'invalid' };
+      // NEW-01: A receipt survives queue-row deletion, so a late replay of an
+      // already-completed update_id must never re-enter the durable inbox.
+      if (getTelegramUpdateReceipt(this.ctx.storage.sql, sanitized.update_id)) {
+        return { status: 'duplicate', update_id: sanitized.update_id };
+      }
       const payload = JSON.stringify(sanitized);
       if (new TextEncoder().encode(payload).length > TELEGRAM_INBOX_PAYLOAD_MAX_BYTES) {
         return { status: 'overflow' };
@@ -316,14 +326,44 @@ export function withTelegramInbox(Base) {
       }
     }
 
-    completeTelegramInboxUpdate(updateId, leaseUntil = null) {
+    completeTelegramInboxUpdate(updateId, leaseUntil = null, receiptMeta = null) {
+      const sql = this.ctx.storage.sql;
       const result = leaseUntil == null
-        ? this.ctx.storage.sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', updateId)
-        : this.ctx.storage.sql.exec(
+        ? sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', updateId)
+        : sql.exec(
           "DELETE FROM telegram_inbox WHERE update_id=? AND status='processing' AND next_attempt_at=?",
           updateId, leaseUntil,
         );
-      return { deleted: result.rowsWritten ?? 0, fenced: leaseUntil != null && !result.rowsWritten };
+      const deleted = Number(result?.rowsWritten ?? result?.changes ?? 0) || 0;
+      const fenced = leaseUntil != null && deleted === 0;
+      if (deleted === 0) return { deleted: 0, fenced };
+      // NEW-01/NEW-03: leave a compact privacy-safe effect receipt so late
+      // replays of this update_id can never re-run local mutations (e.g. a
+      // deleted reminder is never re-created, newer data is never re-deleted).
+      const meta = receiptMeta && typeof receiptMeta === 'object' ? receiptMeta : {};
+      const recorded = recordTelegramEffectReceipt(sql, {
+        updateId: meta.updateId ?? meta.update_id ?? updateId,
+        scope: meta.scope ?? 'inbox',
+        action: meta.action ?? 'inbox_complete',
+        outcome: meta.outcome ?? 'completed',
+        resultCode: meta.resultCode ?? meta.result_code ?? null,
+        targetId: meta.targetId ?? meta.target_id ?? null,
+        replyState: meta.replyState ?? meta.reply_state ?? 'delivered',
+        now: meta.now ?? Date.now(),
+      });
+      return { deleted, fenced: false, receipt: recorded?.receipt ?? null };
+    }
+
+    getTelegramUpdateReceipt(updateId) {
+      return getTelegramUpdateReceipt(this.ctx.storage.sql, updateId);
+    }
+
+    recordTelegramEffectReceipt(meta = {}) {
+      return recordTelegramEffectReceipt(this.ctx.storage.sql, meta);
+    }
+
+    markTelegramReceiptReply(meta = {}) {
+      return markTelegramReceiptReply(this.ctx.storage.sql, meta);
     }
 
     failTelegramInboxUpdate(updateId, error, now = Date.now(), leaseUntil = null) {

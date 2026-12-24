@@ -17,7 +17,8 @@ import telegramInbox from '../migrations/0015-telegram-inbox.sql';
 import telegramChatContext from '../migrations/0016-telegram-chat-context.sql';
 import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
 import { flushDueTelegramReminders } from './telegram-life-handlers.mjs';
-import { countReminders, createReminder, deleteReminder, ensureRemindersSchema, listReminders } from './telegram-reminders.mjs';
+import { countReminders, createReminder, deleteReminder, earliestReminderWakeMs, ensureRemindersSchema, listAmbiguousReminders, listReminders, resolveAmbiguousReminder } from './telegram-reminders.mjs';
+import { formatPostLiveChatResult, queryLiveChatCatchup } from './worker-wave13-sync.mjs';
 import { TELEGRAM_ALBUM_DEAD_LETTER_RETENTION_MS, withTelegramAlbumBuffer } from './telegram-album-buffer.mjs';
 import { TELEGRAM_INBOX_DEAD_LETTER_RETENTION_MS, purgeUserTelegramInbox, withTelegramInbox } from './telegram-inbox.mjs';
 import { withConsensusSweep } from './consensus-sweep.mjs';
@@ -989,7 +990,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       const readJsonBody = async () => { try { return JSON.parse(await readBoundedTextBody(request, 32768) || '{}'); } catch { return {}; } }; // round5/6 defense-in-depth cap
       if (url.pathname === '/chat/sync') {
         if (this._quotaGuard?.currentQuotaState?.(Date.now()) === 'exhausted') return buildQuotaExhaustedResponse(this._quotaGuard);
-        if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode') }));
+        if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode'), topic: url.searchParams.get('topic') }));
         if (request.method === 'POST') { const r = this.postLiveChat(await readJsonBody()); return Response.json(r, { status: r?.conflict ? 409 : 200 }); }
       }
       if (url.pathname.startsWith('/mesh/')) {
@@ -1313,25 +1314,19 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const n = ins?.rowsWritten ?? ins?.changes;
     if (row && (n === 0 || row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2])) {
       if (row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2]) return { ok: false, conflict: true, error: 'live_chat_seq_conflict', existing_entry: row.message, seq: row.seq, id: row.id };
-      return { ...row, ok: true, deduped: true };
+      return formatPostLiveChatResult(row, { deduped: true });
     }
-    return row;
+    return formatPostLiveChatResult(row);
   }
 
-  getLiveChat({ since_seq = 0, limit = 100, mode = null } = {}) {
+  getLiveChat({ since_seq = 0, limit = 100, mode = null, topic = null } = {}) {
     // A cursor (since_seq>0) means catch-up semantics even without an
     // explicit mode: oldest-first paging, never newest-first skipping
     // (external review: 5 msgs, limit 3, cursor advanced past 1-2).
     if (mode === 'catchup' || Math.trunc(Number(since_seq) || 0) > 0) {
-      const safeSince = Math.max(0, Math.trunc(Number(since_seq) || 0));
-      const safeLimit = clampInt(limit, 100, 1, 500);
-      const rows = this.ctx.storage.sql.exec(
-        'SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq ASC LIMIT ?',
-        safeSince, safeLimit + 1,
-      ).toArray();
-      const hasMore = rows.length > safeLimit;
-      const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
-      return paginateCatchupByUtf8Bytes(pageRows, { safeSince, safeLimit, streamEpoch: this.getStreamEpoch(), hasMoreFromDb: hasMore });
+      return queryLiveChatCatchup(this.ctx.storage.sql, {
+        since_seq, limit, mode, topic, streamEpoch: this.getStreamEpoch(),
+      });
     }
     const rows = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', Math.max(0, Math.trunc(Number(since_seq) || 0)), clampInt(limit, 100, 1, 200)).toArray();
     return rows.reverse();
@@ -1406,6 +1401,29 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       return deleteReminder(this.ctx.storage.sql, payload ?? {});
     } catch (err) {
       return { ok: false, deleted: false, error: 'reminder_delete_failed', reason: 'reminder_delete_failed', message: String(err?.message ?? err).slice(0, 160) };
+    }
+  }
+  listAmbiguousReminders(payload = {}) {
+    try {
+      ensureRemindersSchema(this.ctx.storage.sql);
+      this._hasRemindersTable = true;
+      return listAmbiguousReminders(this.ctx.storage.sql, payload ?? {});
+    } catch (err) {
+      if (payload?.strict) return { ok: false, error: 'reminder_ambiguous_list_failed', message: String(err?.message ?? err).slice(0, 160) };
+      return [];
+    }
+  }
+  resolveAmbiguousReminder(payload = {}) {
+    try {
+      ensureRemindersSchema(this.ctx.storage.sql);
+      this._hasRemindersTable = true;
+      const res = resolveAmbiguousReminder(this.ctx.storage.sql, payload ?? {});
+      if (res?.ok && res.reminder?.due_at != null && res.reminder.status === 'pending') {
+        this.ctx.waitUntil?.(this.reconcileAlarm(Date.now(), res.reminder.due_at).catch(() => { this._remAlarmDirty = true; }));
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: 'reminder_resolve_failed', reason: 'reminder_resolve_failed', message: String(err?.message ?? err).slice(0, 160) };
     }
   }
   recordTelegramUser(activity = {}) { return this.recordTelegramUserActivity(activity); }
@@ -1615,11 +1633,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         this._hasRemindersTable = this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='telegram_reminders' LIMIT 1").toArray().length > 0;
       }
       if (this._hasRemindersTable) {
-        try {
-          earliestReminder = this.ctx.storage.sql.exec("SELECT MIN(MAX(due_at, COALESCE(next_retry_at, due_at))) AS next_due FROM telegram_reminders WHERE status = 'pending'").toArray()[0]?.next_due ?? null;
-        } catch {
-          earliestReminder = this.ctx.storage.sql.exec("SELECT MIN(due_at) AS next_due FROM telegram_reminders WHERE status = 'pending'").toArray()[0]?.next_due ?? null;
-        }
+        earliestReminder = earliestReminderWakeMs(this.ctx.storage.sql);
       }
     } catch { earliestReminder = null; }
     // Durable Telegram inbox + silent consensus: indexed MIN
@@ -3464,7 +3478,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (this.env?.TELEGRAM_BOT_TOKEN && typeof fetch === 'function') {
         await runIsolated('flushDueTelegramReminders', () => flushDueTelegramReminders({
           env: this.env, doState: this, now,
-          sendReply: (env, chatId, text, threadId) => sendTelegramText(env, { chatId, text, threadId }).then(r => r?.ok === true).catch(() => false),
+          sendReply: (env, chatId, text, threadId) => sendTelegramText(env, { chatId, text, threadId }).catch(() => ({ ok: false, error: 'send_exception' })),
         }));
       }
       await runIsolated('scheduledTimers', async () => {

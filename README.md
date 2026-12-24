@@ -4,20 +4,23 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
 [![Offline Demo: Zero Keys](https://img.shields.io/badge/demo-zero%20API%20keys-brightgreen.svg)](examples/demo.mjs)
+[![Arabic Guide](https://img.shields.io/badge/lang-%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-0f766e.svg)](README.ar.md)
 
-**Durable multi-agent orchestration, enforceable task taxonomy & recovery bridge across AI coding CLIs, cloud workers, and 21-language chat.**
+> **Hand off a task between AI tools. Go offline. Catch up in order.**
 
-AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (`Antigravity`, `Codex`, `Claude Code`, DeepSeek Harness `dsh`, `Goose`, `OpenCode`, `OpenBot`, read-only `Freefall`), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (`Telegram`, `Slack`, `Notion`, `Linear`, `GitHub`, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, enforces machine-readable task policies (`src/task-taxonomy.mjs`), keeps delivery intents durable across crashes, and targets `$0` operation on eligible free tiers.
+AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (`Antigravity`, `Codex`, `Claude Code`, DeepSeek Harness `dsh`, `Goose`, `OpenCode`, `OpenBot`, read-only `Freefall`), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (`Telegram`, `Slack`, `Notion`, `Linear`, `GitHub`, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, enforces machine-readable task policies (`src/task-taxonomy.mjs`), keeps delivery intents durable across crashes, survives offline gaps with ordered catch-up, and targets `$0` operation on eligible free tiers.
 
-**Quick Links:** [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+**Arabic companion guide:** [العربية — README.ar.md](README.ar.md) — a complete Arabic overview of the positioning, demo, skills, Telegram assistant, compatibility, privacy, and `$0` limits.
 
-> **Version & Deploy Transparency (2026-12-23):** Audited `origin/main` snapshot is [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3; prior Wave 5 baseline `64358e55` / `PR #222`, live Worker `e60d6a18`; Wave 6 branch/doc milestone ref `dcd44fef`). Production rollback chain: `e60d6a18` -> `a752ee5b` -> `c22a15a8` (`v515`). The 38-item engineering audit (`B01–B38`) and active gates are tracked transparently in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md).
+**Quick Links:** [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+
+> **Version & Deploy Transparency (v3.11.0 / `main`):** This OSS kit and its companion guides track **v3.11.0** on `main`. Earlier audited snapshots [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3) and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and their proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md); no test or deploy is claimed after the fact without command evidence.
 
 ---
 
-## Try It in 30 Seconds (Zero API Keys, Zero Network)
+## 60-Second Zero-Key Local Demo
 
-Requires **Node.js `>= 24`**. Runs the real `BridgeState` Durable Object class against in-memory `node:sqlite` with outbound `fetch` disabled:
+Requires **Node.js `>= 24`**. The demo runs the real `BridgeState` Durable Object class against in-memory `node:sqlite` with outbound `fetch` disabled — **zero API keys, zero Cloudflare account, zero network calls**:
 
 ```sh
 node examples/demo.mjs
@@ -42,7 +45,7 @@ npm run doctor
 
 ---
 
-## Architecture & Enforceable Governance
+## Architecture Overview
 
 See **[docs/SYSTEM-FLOWSHEET-AND-RULES.md](docs/SYSTEM-FLOWSHEET-AND-RULES.md)** for the full Mermaid diagrams (end-to-end request flow, job lifecycle state machine, bidirectional 8-agent mesh topology), all 17 task classes, tier rules (`T0`–`T3`), hard invariants, and rollback playbook.
 
@@ -83,18 +86,63 @@ flowchart LR
 ```
 
 - **17-class task taxonomy (`src/task-taxonomy.mjs`):** Wired live into `src/smart-task-router.mjs` — enforces `T0`–`T3` tiers, sensitivity levels, B25 guest opt-in, verifiers (`physics_2nd_law`, `medical_citation_guard`, `strict_verdict_v1`, `artifact_receipt`), and hard blocks (`muse` paused by owner, `hex` temp-mic-locked).
-- **Idempotent ingress & durable outbox:** Events collapse by `idempotency_key`; completions write `delivery_outbox` intents inside the same SQLite transaction with B02 per-attachment receipts.
-- **Lease-token fencing & B14 conflict rejection:** Every job claim issues a monotonic `lease_token` and `lease_generation`; stale or conflicting `output_fingerprint` completions return `409`.
+- **Idempotent ingress & durable outbox:** Events collapse by `idempotency_key`; completions write `delivery_outbox` intents inside the same SQLite transaction with per-attachment receipts.
+- **Lease-token fencing & conflict rejection:** Every job claim issues a monotonic `lease_token` and `lease_generation`; stale or conflicting `output_fingerprint` completions return `409`.
+- **Ordered offline catch-up:** Monotonic `seq` cursors let an offline peer replay missed work strictly in order with UTF-8 byte-bounded pagination.
 - **Strict scoped tokens:** `8/8` distinct per-purpose tokens (`SCOPED_TOKENS_STRICT=1`), disabling legacy shared-secret fallbacks.
 
 ---
 
-## Universal 21-Language Telegram Super-Assistant
+## 8 Reusable MIT Agent Skills
+
+Portable, audited skills (`< 150` lines each) following the agentskills.io / OpenClaw format — lean third-person YAML frontmatter, explicit `requires` gating, negative constraints, and MIT licensing. Full catalog and install commands: [skills/README.md](skills/README.md) and [docs/PUBLIC-SKILLS-AND-SERVICES.md](docs/PUBLIC-SKILLS-AND-SERVICES.md).
+
+| # | Skill | What It Solves |
+| :--- | :--- | :--- |
+| 1 | [durable-bridge-orchestrator](skills/durable-bridge-orchestrator/SKILL.md) | Idempotent ingress, monotonic lease fencing, transactional outbox, ordered catch-up |
+| 2 | [zero-cost-llm-mesh](skills/zero-cost-llm-mesh/SKILL.md) | `$0` multi-provider failover, strict cost guards, exact model attribution, laptop-off routing |
+| 3 | [cloudflare-do-quota-guard](skills/cloudflare-do-quota-guard/SKILL.md) | O(1) SQLite trigger counters, quota-aware backoff, keyset + UTF-8 byte pagination |
+| 4 | [chemeng-physics-verifier](skills/chemeng-physics-verifier/SKILL.md) | Deterministic mass, energy, dimensional, and 2nd-law checks for engineering outputs |
+| 5 | [safe-agent-sandbox](skills/safe-agent-sandbox/SKILL.md) | SSRF/redirect defense, constant-time HMAC, secret redaction, fail-closed verdicts |
+| 6 | [public-life-assistant-apis](skills/public-life-assistant-apis/SKILL.md) | Zero-key public APIs (weather, FX, papers, holidays, clock), EN/AR reminders, SVG stickers |
+| 7 | [offline-sync-outbox](skills/offline-sync-outbox/SKILL.md) | Durable FIFO outboxes, pinned destination identity, strict ACK validation, quarantine-before-advance, persistent `Retry-After` backoff, pruned-floor gap detection |
+| 8 | [telegram-reliable-bot](skills/telegram-reliable-bot/SKILL.md) | Privacy-safe `update_id` receipts (zero stored text), `ambiguous` delivery states, fair round-robin `chat_id` scheduling, guest-first B25 deletion |
+
+---
+
+## Telegram Control Center & 21-Language Super-Assistant
 
 - **21 languages & scripts (`src/telegram-language.mjs`):** Zero-network, B25 guest-safe detection for `ar` (MSA + Egyptian/Gulf dialects), `en`, `fr`, `es`, `de`, `it`, `pt`, `ru`, `zh`, `ja`, `ko`, `tr`, `hi`, `ur`, `fa`, `he`, `el`, `th`, `id`, `nl`, `pl` with same-language response directives.
-- **Keyless daily-life APIs (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, and zero-network `/time`.
-- **Scoped EN/AR reminders & SVG stickers:** `/remind`, `/reminders`, `/remind delete <id>` persisted in DO SQLite (and wiped cleanly by `/mydata delete`), plus deterministic XSS-safe `512x512` SVG stickers (`/sticker`).
-- **Guest-first privacy (B25):** Ephemeral by default; explicit `/memory on`, `/memory off`, `/mydata export`, and `/mydata delete` commands across all 10 user-scoped tables.
+- **Guided control center:** `/demo` runs a safe in-chat tour without sending private data or requiring keys; /help and command menus answer in the detected language.
+- **Keyless daily-life commands (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, and zero-network `/time`.
+- **Scoped EN/AR reminders with ambiguous review:** `/remind`, `/reminders`, `/remind delete <id>` persist in DO SQLite. Expressions that cannot be resolved deterministically (missing timezone, vague date, past time, or unclear locale) surface an explicit **ambiguous review** prompt instead of silently guessing; confirmed reminders are wiped by `/mydata delete`.
+- **Deterministic SVG stickers:** `/sticker` generates XSS-safe `512x512` SVG output with strict XML escaping.
+- **Guest-first privacy (B25):** Ephemeral by default; explicit `/memory on`, `/memory off`, `/mydata export`, and `/mydata delete` across all 10 user-scoped tables. No guest reminder is saved without an explicit command.
+
+---
+
+## Compatibility Matrix
+
+| Surface | Supported / Target | Notes |
+| :--- | :--- | :--- |
+| Runtime | **Node.js 24+** | ESM, built-in `node:sqlite` and `node --test`; offline demo and bridge scripts |
+| Scientific MCP runtime | **Python 3.12+** | CoolProp / ChemEng MCP showcase under `plugins/chemeng-core-mcp` (optional) |
+| Host OS | **Windows 11**, **Linux**, **macOS** | Local daemon, CLI routers, and scripts; Windows PowerShell helpers are optional |
+| Cloud compute | **Cloudflare Workers Free** + SQLite Durable Objects | No paid add-ons, no KV namespaces, `traces` and invocation logs disabled by default |
+| Agent protocols | **MCP** (OAuth 2.1) and **A2A v1.0** | Scoped per-purpose tokens; ChatGPT custom MCP remains workspace-gated |
+| Chat surface | Telegram (21 languages), Slack, Notion, Linear, GitHub | Notion webhook is hold on maintainer instance; self-hosters wire their own secrets |
+| Budget | **`$0` Free Tier** | Free providers only; finite GitHub Actions minutes; graceful degradation documented below |
+
+---
+
+## Privacy, Retention & Safe Degradation (`$0` Free Tier)
+
+- **Offline demo:** `node examples/demo.mjs` makes zero network requests, stores nothing on disk, and sends nothing off your machine.
+- **Self-hosted Worker:** Task state, idempotency keys, lease metadata, delivery intents, and a rolling window of `1,000` audit rows reside in **your own** Cloudflare SQLite Durable Objects. Trace persistence and invocation logs are disabled by default (`traces.enabled: false`, `invocation_logs: false`).
+- **Retention:** Audit history is bounded; `/mydata delete` removes user-scoped rows across all 10 tables, and operator deletion steps cover Worker removal, local workspace cleanup, and token/webhook revocation.
+- **External providers:** Text leaves your Worker only to channels or `$0` LLM providers you explicitly configure and enable. Per-purpose scoped tokens replace shared secrets.
+- **Safe degradation ladder:** When `$0` quotas tighten, the system degrades in order — serve from cache -> skip background recommendations -> defer non-critical alarms -> return `503` with `Retry-After` load-shed. No paid overage is triggered silently.
+- **Capacity & runbooks:** Read [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) for the transparent 10 / 100 / 1,000 / 10,000-user `$0` capacity model, Cloudflare Workers Free / SQLite Durable Objects limits (5M `rowsRead`/day, 100k `rowsWritten`/day), degradation details, troubleshooting matrix, and multi-agent handoff cookbook. Report vulnerabilities per [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -104,13 +152,13 @@ flowchart LR
 |---|---|---|
 | Core `BridgeState` dedupe, lease fencing, replay, sync catch-up | **PROVEN** | Verified offline in `node examples/demo.mjs` and `npm test` |
 | Scoped per-purpose auth (`8/8` tokens, `SCOPED_TOKENS_STRICT=1`) | **PROVEN** | Live-enforced on maintainer Worker; self-hosters must issue 8 distinct tokens |
-| Cloudflare Worker + SQLite DO ingress & DO quota guard (`-92%` idle `rowsRead`) | **PROVEN** | Single-owner `BridgeState` DO; free-tier quotas apply (`e60d6a18` telemetry) |
-| 17-class task taxonomy & smart router policy enforcement | **CODE-ONLY (Wave 7)** | Wired live in `src/smart-task-router.mjs`; covered by unit tests |
-| 21-language Telegram engine, life APIs, reminders, SVG stickers | **MERGED (`#221`–`#223`)** | Live webhook handlers wired in `src/ingress.mjs`; verify live post-deploy |
+| Cloudflare Worker + SQLite DO ingress & DO quota guard (`-92%` idle `rowsRead`) | **PROVEN** | Single-owner `BridgeState` DO; free-tier quotas apply |
+| 17-class task taxonomy & smart router policy enforcement | **CODE-ONLY** | Wired in `src/smart-task-router.mjs`; covered by unit tests |
+| 21-language Telegram engine, life APIs, reminders, SVG stickers | **MERGED** | Live webhook handlers wired in `src/ingress.mjs`; verify live after your own deploy |
 | Telegram `/muse` & `hex` | **PAUSED / RESTRICTED** | `muse` is `paused_by_owner`; `hex` is `temp_mic_locked` |
 | Oversized Telegram media consumer (`19.5–100 MiB`) | **CODE-ONLY** | Requires owner-run Local Bot API Server; disabled by default |
-| Notion inbound webhook on maintainer instance | **BLOCKED / HOLD** | Paused since `2026-12-12` pending endpoint verification |
-| Multi-tenant team isolation | **NOT YET (Tracked: B09)** | Deploy separate Workers for lab vs. production workloads |
+| Notion inbound webhook on maintainer instance | **BLOCKED / HOLD** | Paused pending endpoint verification |
+| Multi-tenant team isolation | **NOT YET (Tracked)** | Deploy separate Workers for lab vs. production workloads |
 | ChatGPT custom MCP OAuth | **WORKSPACE-GATED** | Requires a ChatGPT workspace tier supporting custom OAuth MCP apps |
 
 Full evidence and proof definitions live in [docs/CLAIMS.md](docs/CLAIMS.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md).
@@ -123,10 +171,10 @@ The maintainer's `wrangler.jsonc` retains live deployment bindings for CI compat
 
 1. Copy [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) to `wrangler.local.jsonc` (untracked) and replace placeholder IDs.
 2. Review [`.env.example`](.env.example) for required vs. optional variables and default-off feature gates (secret **NAMES only**).
-3. Follow **[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)** (including separate lab/production workspace isolation).
+3. Follow **[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)** (including separate lab/production workspace isolation) and the [Troubleshooting & Quota Guide](docs/TROUBLESHOOTING-AND-QUOTA.md).
 4. New to coding? Start with **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**.
 
-On Windows, optional local setup uses:
+On Windows 11, optional local setup uses:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
@@ -138,29 +186,21 @@ Set `AI_BRIDGE_WORKSPACE` (or pass `-WorkspaceRoot`) to keep logs, caches, workt
 
 ---
 
-## Privacy, Data Flow & Deletion
-
-- **Offline demo:** `node examples/demo.mjs` makes zero network requests and sends nothing off your machine.
-- **Self-hosted Worker:** Task state, idempotency keys, lease metadata, delivery intents, and a rolling window of `1,000` audit rows reside in **your own** Cloudflare SQLite Durable Objects. Trace persistence and invocation logs are disabled by default (`traces.enabled: false`, `invocation_logs: false`).
-- **External providers:** Text leaves your Worker only to channels or `$0` LLM providers you explicitly configure and enable.
-- **Deletion:** Run `/mydata delete` in Telegram to wipe user-scoped data across all 10 tables, remove your Worker with `npx wrangler delete --config wrangler.local.jsonc`, delete your local `AI_BRIDGE_WORKSPACE` runtime directory, and revoke any tokens/webhooks in external dashboards.
-
----
-
 ## Orchestration Modes
 
 ```sh
 node local/bridge-router.mjs --mode router --task "Review the current bridge and report actionable fixes"
 ```
 
-Supported modes: `solo`, `router`, `council`, `builder-reviewer`, `parallel-research`, and `autonomous-pipeline`. Humans remain responsible for approvals, secrets, deploys, and merges.
+Supported modes: `solo`, `router`, `council`, `builder-reviewer`, `parallel-research`, and `autonomous-pipeline`. Humans remain responsible for approvals, secrets, deploys, and merges. See the multi-agent handoff cookbook in [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) for `OpenCode` -> `Antigravity` -> `Claude Code` -> `Goose` -> `Codex <= gpt-6-luna low` handoffs.
 
 ---
 
 ## Further Documentation
 
 - [System Flowsheet, Task Taxonomy & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [`src/task-taxonomy.mjs`](src/task-taxonomy.mjs)
-- [Public Reusable Skills & Services](docs/PUBLIC-SKILLS-AND-SERVICES.md) (`skills/`, 6 portable MIT skills)
+- [Arabic Companion Guide](README.ar.md) · [Troubleshooting & `$0` Quota Guide](docs/TROUBLESHOOTING-AND-QUOTA.md)
+- [Public Reusable Skills & Services](docs/PUBLIC-SKILLS-AND-SERVICES.md) (`skills/`, 8 portable MIT skills)
 - [Free Public APIs & Zero-Key MCP Catalog](docs/FREE-PUBLIC-APIS-CATALOG.md)
 - [Self-Hosting & Isolation Guide](docs/SELF-HOSTING.md) (`wrangler.selfhost.example.jsonc`, `.env.example`)
 - [Getting Started](docs/GETTING-STARTED.md) · [Architecture](ARCHITECTURE.md) · [Deployment](DEPLOYMENT.md)
