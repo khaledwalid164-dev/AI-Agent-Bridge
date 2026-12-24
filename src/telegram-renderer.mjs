@@ -96,6 +96,31 @@ export function sanitizeTelegramText(text, { authorDisplay = null, trustedAuthor
   return collapseDegenerateRepetition(out).replace(/\n{3,}/g, '\n\n').trim();
 }
 
+function stripHtmlTagsForRtlCheck(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const openIdx = line.indexOf('<', i);
+    if (openIdx === -1) {
+      out += line.slice(i);
+      break;
+    }
+    out += line.slice(i, openIdx);
+    const closeIdx = line.indexOf('>', openIdx + 1);
+    if (closeIdx === -1) {
+      out += line.slice(openIdx);
+      break;
+    }
+    if (closeIdx > openIdx + 1) {
+      i = closeIdx + 1;
+    } else {
+      out += '<>';
+      i = closeIdx + 1;
+    }
+  }
+  return out;
+}
+
 export function applyRtlDirectionMarks(html) {
   let inPre = false;
   return String(html ?? '')
@@ -105,7 +130,7 @@ export function applyRtlDirectionMarks(html) {
       const wasInPre = inPre;
       if (line.includes('</pre>')) inPre = false;
       if (wasInPre) return line;
-      const plain = line.replace(/<[^>]+>/g, '').trim();
+      const plain = stripHtmlTagsForRtlCheck(line).trim();
       if (!plain) return line;
       // Add \u200F if line starts with Arabic (ignoring bullets/digits/tags)
       // and does not already carry \u200F.

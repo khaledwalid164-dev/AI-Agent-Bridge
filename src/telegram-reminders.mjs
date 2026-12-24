@@ -352,7 +352,9 @@ export function ensureRemindersSchema(sql) {
 }
 
 export function generateReminderId(now = Date.now()) {
-  const rand = Math.random().toString(36).slice(2, 7);
+  const bytes = new Uint8Array(4);
+  globalThis.crypto.getRandomValues(bytes);
+  const rand = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 5);
   return `rem-${now.toString(36)}-${rand}`;
 }
 
