@@ -19,9 +19,11 @@ function toRows(result) {
 }
 
 export function readLiveChatPrunedFloor(sql) {
+  let tableReadable = false;
   for (const key of ['pruned_sync_floor_seq', 'live_chat_pruned_floor_seq']) {
     try {
       const result = sql.exec(`SELECT value FROM bridge_meta WHERE key = '${key}'`);
+      tableReadable = true;
       const value = toRows(result)[0]?.value;
       if (value === null || value === undefined || value === '') continue;
       const parsed = Number(value);
@@ -30,7 +32,7 @@ export function readLiveChatPrunedFloor(sql) {
       // Missing bridge_meta table/key means try the legacy key/fallback to none.
     }
   }
-  return null;
+  return tableReadable ? 0 : null;
 }
 
 export function queryLiveChatCatchup(sql, { since_seq = 0, limit = 100, mode = null, topic = null, streamEpoch = null } = {}) {
