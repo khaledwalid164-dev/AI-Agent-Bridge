@@ -1,6 +1,6 @@
 import { readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './security.mjs';
 
-const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite', 'gemma-4-31b-it', 'gemini-3.6-flash'];
+const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemma-4-31b-it', 'gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview'];
 const ALLOWED_STANDALONE_MODES = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'ask', 'review', 'code', 'ops', 'linear', 'research']);
 const ALLOWED_STANDALONE_TOOLS = new Set(['antigravity_execute']);
 const TOTAL_ADAPTER_BUDGET_MS = 25_000;

@@ -84,7 +84,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
     cloudChain: Object.freeze([
       FREE_ROUTE('groq', 'openai/gpt-oss-20b'),
       FREE_ROUTE('workers-ai', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('ovhcloud', 'Qwen3.8-27B'),
       FREE_ROUTE('llm7', 'default'),
@@ -97,7 +97,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   code: Object.freeze({
     domain: 'code',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('groq', 'qwen/qwen3.8-27b'),
       FREE_ROUTE('cohere', 'command-a-plus-05-2026'),
@@ -115,7 +115,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   'math-physics': Object.freeze({
     domain: 'math-physics',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-pro'),
+      FREE_ROUTE('gemini', 'gemini-3.1-pro-preview'),
       FREE_ROUTE('groq', 'openai/gpt-oss-120b'),
       FREE_ROUTE('cohere', 'command-a-reasoning-08-2025'),
       FREE_ROUTE('ovhcloud', 'DeepSeek-V4.1-Flash-1017'),
@@ -131,7 +131,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   chemeng: Object.freeze({
     domain: 'chemeng',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-pro'),
+      FREE_ROUTE('gemini', 'gemini-3.1-pro-preview'),
       FREE_ROUTE('cohere', 'command-a-reasoning-08-2025'),
       FREE_ROUTE('groq', 'openai/gpt-oss-120b'),
       FREE_ROUTE('ovhcloud', 'DeepSeek-V4.1-Flash-1017'),
@@ -147,7 +147,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   'medical-literature': Object.freeze({
     domain: 'medical-literature',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('cohere', 'command-a-plus-05-2026'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('groq', 'openai/gpt-oss-120b'),
@@ -163,7 +163,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   'deep-research': Object.freeze({
     domain: 'deep-research',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-pro'),
+      FREE_ROUTE('gemini', 'gemini-3.1-pro-preview'),
       FREE_ROUTE('cohere', 'command-a-reasoning-08-2025'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('groq', 'openai/gpt-oss-120b'),
@@ -180,7 +180,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   'url-analysis': Object.freeze({
     domain: 'url-analysis',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('groq', 'openai/gpt-oss-120b'),
       FREE_ROUTE('cohere', 'command-a-plus-05-2026'),
@@ -195,7 +195,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
     domain: 'image-gen',
     cloudChain: Object.freeze([
       FREE_ROUTE('workers-ai', '@cf/black-forest-labs/flux-1-schnell'),
-      FREE_ROUTE('gemini', 'imagen-3.0-fast-generate-001'),
+      FREE_ROUTE('gemini', 'gemini-3.1-flash-image'),
     ]),
     localHarnessBoost: Object.freeze([]),
     laptopOnlyTools: Object.freeze(['local-comfyui']),
@@ -205,7 +205,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   'video-analysis': Object.freeze({
     domain: 'video-analysis',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('zai', 'glm-4.6v-flash'),
       FREE_ROUTE('workers-ai', '@cf/meta/llama-3.2-11b-vision-instruct'),
     ]),
@@ -217,7 +217,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   'file-gen': Object.freeze({
     domain: 'file-gen',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('cohere', 'command-a-plus-05-2026'),
       FREE_ROUTE('groq', 'qwen/qwen3.8-27b'),
@@ -232,7 +232,7 @@ export const SMART_TASK_ROUTING_TABLE = Object.freeze({
   multilingual: Object.freeze({
     domain: 'multilingual',
     cloudChain: Object.freeze([
-      FREE_ROUTE('gemini', 'gemini-2.5-flash'),
+      FREE_ROUTE('gemini', 'gemini-3.5-flash-lite'),
       FREE_ROUTE('cohere', 'command-a-plus-05-2026'),
       FREE_ROUTE('zai', 'glm-4.7-flash'),
       FREE_ROUTE('groq', 'qwen/qwen3.8-27b'),

@@ -3,7 +3,7 @@
 // Video synthesis checks for an explicitly configured $0 endpoint; otherwise
 // responds honestly in AR/EN that real video synthesis requires a dedicated GPU/API.
 
-import { assertPublicUrl } from './security.mjs';
+import { assertPublicUrl, readBoundedJsonBody } from './security.mjs';
 
 const IMG_AR = /(?:ارسم(?:\s+لي|\s*لي)?|أنشئ(?:\s+لي)?\s+صورة|انشئ(?:\s+لي)?\s+صورة|ولّد(?:\s+لي)?\s+صورة|ولد(?:\s+لي)?\s+صورة|صمم(?:\s+لي)?\s+صورة|اعملي\s+صورة|اعمل(?:\s+لي)?\s+صورة|صورة\s+(?:لـ|عن))\s*[:\uFF1A-]?\s*([\s\S]*)/;
 const IMG_EN = /\b(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|drawing)\s*(?:of|about|showing|for|:)?\s*([\s\S]*)/i;
@@ -13,6 +13,8 @@ const MAX_PROMPT = 500;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 18 * 1024 * 1024;
 const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 1024;
+const GEMINI_IMAGE_MODELS = Object.freeze(['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']);
+const GEMINI_IMAGE_RETRY_STATUSES = new Set([400, 404, 429, 500, 502, 503, 504]);
 
 async function readCappedBytes(res, maxBytes) {
   const lenHeader = res.headers?.get?.('content-length');
@@ -64,10 +66,11 @@ export function isMediaGenEnabled(env = {}) {
 export function parseMediaGenRequest(text) {
   const s = String(text ?? '').trim();
   if (!s) return null;
-  const cmd = /^\/(image|video)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(s);
+  const cmd = /^\/(image|draw|img|video)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(s);
   if (cmd) {
+    const rawKind = cmd[1].toLowerCase();
     return {
-      kind: cmd[1].toLowerCase(),
+      kind: rawKind === 'draw' || rawKind === 'img' ? 'image' : rawKind,
       prompt: String(cmd[2] ?? '').trim().slice(0, MAX_PROMPT),
       command: true,
     };
@@ -86,6 +89,108 @@ export function parseMediaGenRequest(text) {
     }
   }
   return null;
+}
+
+export function parseVoiceGenRequest(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return null;
+  const cmd = /^\/(?:voice|tts|say)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(s);
+  if (!cmd) return null;
+  return {
+    text: String(cmd[1] ?? '').trim().slice(0, MAX_PROMPT),
+    command: true,
+  };
+}
+
+function decodeBoundedImageBase64(rawData) {
+  if (typeof rawData !== 'string' || !rawData || rawData.length > MAX_IMAGE_BASE64_CHARS) {
+    return null;
+  }
+  const cleaned = /\s/.test(rawData) ? rawData.replace(/\s+/g, '') : rawData;
+  if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    return null;
+  }
+  try {
+    const bin = atob(cleaned);
+    if (!bin.length || bin.length > MAX_IMAGE_BYTES) return null;
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+export async function generateGeminiImage({ prompt, env = {}, fetchImpl = fetch } = {}) {
+  const apiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+  if (!apiKey) {
+    return { ok: false, provider: 'gemini-image', reason: 'not_configured' };
+  }
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, provider: 'gemini-image', reason: 'no_fetch' };
+  }
+  const safePrompt = String(prompt ?? '').slice(0, MAX_PROMPT);
+  let lastReason = 'failed';
+  for (const model of GEMINI_IMAGE_MODELS) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: safePrompt }] }],
+          generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok || res.status >= 300) {
+        try { await res?.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
+        lastReason = `http_${res.status}`;
+        if (GEMINI_IMAGE_RETRY_STATUSES.has(res.status)) continue;
+        break;
+      }
+      let data;
+      try {
+        data = await readBoundedJsonBody(res, MAX_IMAGE_BASE64_CHARS + 65536);
+      } catch (err) {
+        lastReason = err?.code === 'PAYLOAD_TOO_LARGE' ? 'too_large' : 'invalid_json';
+        continue;
+      }
+      const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+      let foundOversize = false;
+      for (const candidate of candidates) {
+        const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+        for (const part of parts) {
+          const inline = part?.inlineData;
+          const mime = typeof inline?.mimeType === 'string' ? inline.mimeType : '';
+          if (!/^image\//i.test(mime)) continue;
+          const rawData = inline?.data;
+          if (typeof rawData === 'string' && rawData.length > MAX_IMAGE_BASE64_CHARS) {
+            foundOversize = true;
+            continue;
+          }
+          const bytes = decodeBoundedImageBase64(rawData);
+          if (bytes) {
+            return {
+              ok: true,
+              bytes,
+              contentType: mime.split(';')[0].trim().toLowerCase(),
+              provider: 'gemini-image',
+              model,
+            };
+          }
+        }
+      }
+      lastReason = foundOversize ? 'too_large' : 'missing_image_part';
+    } catch {
+      lastReason = 'request_failed';
+    }
+  }
+  return { ok: false, provider: 'gemini-image', reason: lastReason };
 }
 
 function resolveFreeEndpoint(rawUrl, allowLoopback = false) {
@@ -142,6 +247,11 @@ export async function generateMediaImage({ prompt, env = {}, fetchImpl = fetch }
         attempts.push({ provider: 'workers-ai', model, status: 'failed' });
       }
     }
+  }
+  if (String(env?.GEMINI_API_KEY ?? '').trim()) {
+    const gem = await generateGeminiImage({ prompt, env, fetchImpl });
+    if (gem.ok) return gem;
+    attempts.push({ provider: 'gemini-image', status: gem.reason || 'failed' });
   }
   const pol = await generatePollinationsImage({ prompt, fetchImpl });
   if (pol.ok) return pol;
@@ -226,6 +336,7 @@ export async function handleGatedMediaGen({
   chatId,
   threadId = null,
   arabic = false,
+  daemonsConnected = null,
   deps = {},
   fetchImpl = fetch,
 } = {}) {
@@ -243,7 +354,7 @@ export async function handleGatedMediaGen({
   if (req.kind === 'video') {
     const vid = await generateMediaVideo({ prompt: req.prompt, env, fetchImpl });
     if (!vid.ok) {
-      if (env?.LOCAL_AGENT_EXEC_ENABLED === '1') {
+      if (env?.LOCAL_AGENT_EXEC_ENABLED === '1' && (daemonsConnected === null || daemonsConnected > 0)) {
         return { handled: false, routeToLocalVideo: true, prompt: req.prompt };
       }
       return {
@@ -298,4 +409,100 @@ export async function handleGatedMediaGen({
     delivered,
     generated_media: { kind: 'photo', provider: gen.provider, content_type: gen.contentType },
   };
+}
+
+const STICKER_NL_RE = /(?:صمم\s+ستيكر|اصنع\s+ستيكر|ستيكر\s+لـ?|make\s+(?:a\s+)?sticker|generate\s+(?:a\s+)?sticker|create\s+(?:a\s+)?sticker)/i;
+const IMAGE_NL_RE = /(?:ارسم\s+صورة|ارسم\s+لي|أنشئ\s+صورة|انشئ\s+صورة|ولد\s+صورة|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image)/i;
+const VOICE_NL_RE = /(?:بصوت|رسالة\s+صوتية|اقرأ\s+بصوت|حول\s+لصوت|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)/i;
+const VOICE_NL_PREFIX_RE = /^(?:اقرأ\s+بصوت|حول\s+لصوت|بصوت|رسالة\s+صوتية|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)\s*[:：-]?\s*/i;
+
+export async function handleTelegramStickerImageVoiceIntent({
+  text,
+  env = {},
+  chatId,
+  threadId = null,
+  arabic = false,
+  deps = {},
+  generateFreeImage,
+  generateFreeSpeech,
+  fetchImpl = fetch,
+} = {}) {
+  const sample = String(text ?? '').trim();
+  if (!sample) return { handled: false };
+
+  const isSticker = STICKER_NL_RE.test(sample);
+  const isImage = !isSticker && IMAGE_NL_RE.test(sample);
+  if (isSticker || isImage) {
+    const hasFreeImg = Boolean(env.AI?.run || env.ENABLE_AI_HORDE === '1');
+    const hasGemini = Boolean(String(env.GEMINI_API_KEY ?? '').trim());
+    if (!hasFreeImg && !hasGemini) return { handled: false };
+    let gen = null;
+    if (hasFreeImg && typeof generateFreeImage === 'function') {
+      try {
+        gen = await generateFreeImage({ prompt: sample, env, mode: isSticker ? 'sticker' : 'photo', fetchImpl });
+      } catch {
+        gen = null;
+      }
+    }
+    if ((!gen?.ok || !gen.bytes?.byteLength) && hasGemini) {
+      const gem = await generateGeminiImage({ prompt: sample, env, fetchImpl });
+      if (gem?.ok && gem.bytes?.byteLength) {
+        gen = { ...gem, kind: isSticker ? 'sticker' : 'photo' };
+      }
+    }
+    if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
+    const kind = gen.kind || (isSticker ? 'sticker' : 'photo');
+    const method = kind === 'sticker' ? 'sendSticker' : 'sendPhoto';
+    const field = kind === 'sticker' ? 'sticker' : 'photo';
+    const ext = gen.contentType?.includes('webp') ? 'webp' : 'png';
+    try {
+      const delivered = await deps.sendMultipart(env, method, {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+        ...(kind === 'photo' ? { caption: sample.slice(0, 200) } : {}),
+      }, field, gen.bytes, `${field}.${ext}`, gen.contentType || 'image/png');
+      return {
+        handled: true,
+        kind,
+        provider: gen.provider,
+        delivered,
+        generated_media: { kind, provider: gen.provider, content_type: gen.contentType },
+      };
+    } catch {
+      return { handled: false };
+    }
+  }
+
+  const voiceCmd = parseVoiceGenRequest(sample);
+  const isVoice = Boolean(voiceCmd) || VOICE_NL_RE.test(sample);
+  if (isVoice) {
+    if ((!env.AI?.run && !env.GROQ_API_KEY && !env.GEMINI_API_KEY) || typeof generateFreeSpeech !== 'function') {
+      return { handled: false };
+    }
+    const cleanSpeech = voiceCmd
+      ? voiceCmd.text
+      : (sample.replace(VOICE_NL_PREFIX_RE, '').trim() || sample);
+    if (!cleanSpeech) return { handled: false };
+    try {
+      const gen = await generateFreeSpeech({ text: cleanSpeech, lang: arabic ? 'ar' : 'en', env, fetchImpl });
+      if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
+      const contentType = gen.contentType || 'audio/wav';
+      const ext = /ogg/i.test(contentType) ? 'ogg' : /(?:mpeg|mp3)/i.test(contentType) ? 'mp3' : 'wav';
+      const delivered = await deps.sendMultipart(env, 'sendVoice', {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+      }, 'voice', gen.bytes, `voice.${ext}`, contentType);
+      return {
+        handled: true,
+        kind: 'voice',
+        provider: gen.provider,
+        delivered,
+        generated_media: { kind: 'voice', provider: gen.provider, content_type: contentType },
+      };
+    } catch {
+      return { handled: false };
+    }
+  }
+
+  return { handled: false };
 }

@@ -70,19 +70,19 @@ function createState(envExtra = {}) {
   return { db, ctx, env, state: new BridgeState(ctx, env) };
 }
 
-test('callGeminiInlineDetailed tries gemini-3-flash-preview and gemini-3.1-flash-lite-preview', async () => {
+test('callGeminiInlineDetailed tries live Gemini models and falls back on 404', async () => {
   const seenModels = [];
   const out = await withFetch(async (url) => {
     const match = String(url).match(/\/models\/([^:]+):generateContent/);
     if (match) seenModels.push(match[1]);
-    if (match?.[1] === 'gemini-3-flash-preview') {
+    if (match?.[1] === 'gemini-3.5-flash-lite') {
       return new Response('not found', { status: 404 });
     }
     return Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] });
   }, () => callGeminiInlineDetailed({ GEMINI_API_KEY: 'fixture' }, new Uint8Array([0xff, 0xd8, 0xff]), 'image/jpeg', 'describe'));
   assert.equal(out.status, 'succeeded');
-  assert.equal(out.model, 'gemini-2.5-flash');
-  assert.deepEqual(seenModels, ['gemini-3-flash-preview', 'gemini-2.5-flash']);
+  assert.equal(out.model, 'gemini-3.1-flash-lite');
+  assert.deepEqual(seenModels, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
 
   const all404Models = [];
   const failed = await withFetch(async (url) => {
@@ -91,7 +91,7 @@ test('callGeminiInlineDetailed tries gemini-3-flash-preview and gemini-3.1-flash
     return new Response('not found', { status: 404 });
   }, () => callGeminiInlineDetailed({ GEMINI_API_KEY: 'fixture' }, new Uint8Array([0xff, 0xd8, 0xff]), 'image/jpeg', 'describe'));
   assert.equal(failed.status, 'failed');
-  assert.deepEqual(all404Models, ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-3.1-flash-lite-preview', 'gemini-2.0-flash']);
+  assert.deepEqual(all404Models, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview']);
 });
 
 test('video provider_too_large still allows Gemini on thumbnail_file_id, while 429 strips GEMINI_API_KEY', async () => {
@@ -136,7 +136,7 @@ test('video provider_too_large still allows Gemini on thumbnail_file_id, while 4
     'what is in this video?',
     { language_code: 'en' },
   ));
-  assert.equal(geminiCalls, 1);
+  assert.equal(geminiCalls, 6);
   assert.equal(out429.media_unreadable, true);
 });
 

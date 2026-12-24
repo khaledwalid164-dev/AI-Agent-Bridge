@@ -5,9 +5,9 @@ import { stripForeignAuthorTags as stripTags, AUTHOR_TAG_DISPLAYS as AUTHORS } f
 import { splitTelegramHtml, splitTelegramHtmlWithMeta } from './telegram-html-split.mjs';
 export { splitTelegramHtml, splitTelegramHtmlWithMeta };
 export const TELEGRAM_QUALITY_INSTRUCTION = [
-  'Answer quality: reply directly and specifically in the user language; if the user writes Arabic, use clear Egyptian Arabic.',
-  'Lead with the direct answer in the first sentence, then exact evidence (numbers, labels, dates) when present. No generic filler, no invented details, no internal status tags such as [Bridge succeeded], no internal reasoning or chain-of-thought, no repeated sentences, and never mention routing/providers unless asked.',
-  'Use short paragraphs and simple **bold** headings or lists only when they help; formatting is rendered for Telegram.',
+  'Answer quality: reply naturally and directly in the user language; if the user writes Arabic, use clear, natural Egyptian Arabic.',
+  'Lead with the direct answer in the first sentence, then exact evidence (numbers, labels, dates) when present. Zero robotic filler, no invented details, no internal tags like [Bridge succeeded] or [LLM Mesh], no routing or provider jargon unless asked, no internal reasoning, and no repeated sentences.',
+  'Use short paragraphs and crisp Markdown (**bold** headings, concise bullets, `code` when helpful) tailored for Telegram.',
   'Conversation continuity: use the recent turns in this chat as context, resolve follow-ups/pronouns from them, and do not restart or re-ask what was already answered.',
 ].join(' ');
 
@@ -17,7 +17,7 @@ export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [
   'Answer in the user language (Egyptian Arabic if Arabic), direct and specific, no generic filler.',
 ].join(' ');
 
-const TAG_CORE = 'Bridge\\s+(?:succeeded|failed|retry scheduled)|(?:Cloud fallback|media_unreadable|link_unreadable):[^\\]]*';
+const TAG_CORE = 'Bridge\\s+(?:succeeded|failed|retry scheduled)|LLM\\s+Mesh|(?:Cloud fallback|media_unreadable|link_unreadable):[^\\]]*';
 const INTERNAL_TAG = new RegExp(`([ \\t]*)\\[(?:${TAG_CORE})\\]([ \\t]*)`, 'gi');
 const INTERNAL_LINE = new RegExp(`^\\s*\\[(?:${TAG_CORE}|internal(?: reasoning)?|reasoning|chain[- ]of[- ]thought|thinking)\\]\\s*$`, 'i');
 // Internal reasoning must never reach the user: tagged blocks anywhere,
@@ -83,6 +83,7 @@ export function stripInternalTelegramTags(text) {
   out = maskedLines.join('\n');
 
   out = out.replace(REASONING_BLOCK, '\n').replace(REASONING_OPEN, '');
+  out = out.replace(/^\s*\[LLM\s+Mesh\]\s*[:\-]?\s*/i, '');
   out = out.split('\n').filter((line) => !INTERNAL_LINE.test(line)).join('\n');
   out = out.replace(INTERNAL_TAG, (m, a, b, i, s) => (i && s[i - 1] !== '\n' && s[i + m.length] && s[i + m.length] !== '\n' && a && b ? ' ' : ''));
   // Leading reasoning section:

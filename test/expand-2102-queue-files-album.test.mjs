@@ -120,7 +120,7 @@ test('gemini-files: evil upload URL / FAILED state / model fallback', async () =
   const outFallback = await callGeminiFilesDetailed(
     filesEnv, bigBytes(15 * MiB), 'video/mp4', 'p', { fetchImpl: fallback.fetchImpl });
   assert.equal(outFallback.status, 'succeeded');
-  assert.equal(outFallback.model, 'gemini-2.0-flash');
+  assert.equal(outFallback.model, 'gemini-3.1-flash-lite');
 });
 
 test('ingress choke point: >14MiB gate-off unchanged, gate-on uses Files API', async () => {

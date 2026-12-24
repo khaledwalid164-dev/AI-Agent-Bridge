@@ -8,11 +8,11 @@ import { sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { redactSensitiveText } from './security.mjs';
 import { safeJsonParse } from './worker-helpers.mjs';
 
-export const DURABLE_SUMMARY_CAP = 1800;
-export const DURABLE_LINE_CAP = 140;
-export const DURABLE_TURN_TEXT_CAP = 1200;
+export const DURABLE_SUMMARY_CAP = 4000;
+export const DURABLE_LINE_CAP = 200;
+export const DURABLE_TURN_TEXT_CAP = 1800;
 export const DURABLE_MAX_TURNS = 10;
-export const DURABLE_MAX_TASKS = 6;
+export const DURABLE_MAX_TASKS = 10;
 export const DURABLE_MAX_MEDIA = 4;
 export const DURABLE_CONTEXT_TTL_MS = 30 * 24 * 3600 * 1000;
 export const DURABLE_MEDIA_TTL_MS = 10 * 60 * 1000;

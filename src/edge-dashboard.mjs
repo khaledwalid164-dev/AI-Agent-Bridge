@@ -1,0 +1,408 @@
+export const EDGE_DASHBOARD_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+const REPO_URL = 'https://github.com/khaledwalid164-dev/AI-Agent-Bridge';
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getPublicVersion(env) {
+  const rawId = env?.CF_VERSION_METADATA?.id;
+  if (typeof rawId !== 'string') return 'dev';
+  const trimmed = rawId.trim();
+  if (!trimmed) return 'dev';
+  return trimmed.slice(0, 48);
+}
+
+function buildCapabilityFlags(env) {
+  return [
+    { key: 'gemini', labelEn: 'Gemini 3.x Routing', labelAr: 'توجيه Gemini 3.x', active: Boolean(env?.GEMINI_API_KEY || env?.GOOGLE_API_KEY) },
+    { key: 'workers_ai', labelEn: 'Workers AI ($0)', labelAr: 'Workers AI ($0)', active: Boolean(env?.AI) },
+    { key: 'media_gen', labelEn: 'Media & TTS Gen', labelAr: 'توليد الصور والصوت', active: Boolean(env?.GEMINI_API_KEY || env?.POLLINATIONS_API_KEY || env?.HF_TOKEN || env?.AI) },
+    { key: 'superpower', labelEn: 'Telegram Superpower', labelAr: 'مساعد تيليجرام', active: true },
+    { key: 'plugin_sdk', labelEn: 'Plugin SDK v1.0', labelAr: 'حزمة الإضافات v1.0', active: true },
+  ];
+}
+
+function renderDashboardHtml(env) {
+  const version = escapeHtml(getPublicVersion(env));
+  const capabilities = buildCapabilityFlags(env);
+  const museStatus = env?.MUSE_ENABLED === '1'
+    ? { en: 'Enabled', ar: 'مفعّل', ok: true }
+    : { en: 'Paused by owner', ar: 'متوقف من المالك', ok: false };
+
+  const capabilityPillsHtml = capabilities
+    .map(cap => {
+      const stateClass = cap.active ? 'pill-on' : 'pill-standby';
+      const stateText = cap.active ? 'READY' : 'STANDBY';
+      return `<div class="cap-pill ${stateClass}" data-cap="${escapeHtml(cap.key)}">
+        <span class="cap-dot"></span>
+        <span class="cap-name" data-en="${escapeHtml(cap.labelEn)}" data-ar="${escapeHtml(cap.labelAr)}">${escapeHtml(cap.labelEn)}</span>
+        <span class="cap-state">${stateText}</span>
+      </div>`;
+    })
+    .join('\n          ');
+
+  const museClass = museStatus.ok ? 'pill-on' : 'pill-paused';
+
+  return `<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Agent Bridge — $0 Live Edge Dashboard</title>
+  <style>
+    :root {
+      --bg: #08090d;
+      --surface: #11131b;
+      --surface-2: #171a25;
+      --fg: #edf0f7;
+      --muted: #8b92a8;
+      --accent: #00d4aa;
+      --accent-soft: rgba(0, 212, 170, 0.14);
+      --warn: #f5b942;
+      --warn-soft: rgba(245, 185, 66, 0.14);
+      --border: #252a3b;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at 15% 10%, rgba(0, 212, 170, 0.08), transparent 45%), var(--bg);
+      color: var(--fg);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1040px; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      padding-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 1.75rem;
+    }
+    .brand { display: flex; flex-direction: column; gap: 0.25rem; }
+    .brand h1 { margin: 0; font-size: 1.45rem; letter-spacing: -0.02em; }
+    .brand-sub { color: var(--muted); font-size: 0.9rem; }
+    .controls { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.35rem 0.75rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .badge strong { color: var(--accent); font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .lang-switch {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.2rem;
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.8rem;
+    }
+    .lang-btn.active { background: var(--accent); color: #051410; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.15rem;
+    }
+    .card h2 {
+      margin: 0 0 0.65rem;
+      font-size: 1rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .status-line {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      color: var(--accent);
+      margin-bottom: 0.45rem;
+    }
+    .status-meta { color: var(--muted); font-size: 0.82rem; word-break: break-word; }
+    .caps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 0.65rem;
+    }
+    .cap-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.55rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.82rem;
+    }
+    .cap-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .pill-on .cap-dot { background: var(--accent); }
+    .pill-on .cap-state { color: var(--accent); font-weight: 600; font-size: 0.72rem; }
+    .pill-standby .cap-state { color: var(--muted); font-size: 0.72rem; }
+    .pill-paused { border-color: rgba(245, 185, 66, 0.35); background: var(--warn-soft); }
+    .pill-paused .cap-dot { background: var(--warn); }
+    .pill-paused .cap-state { color: var(--warn); font-weight: 600; font-size: 0.72rem; }
+    pre.code {
+      margin: 0.65rem 0 0;
+      padding: 0.85rem;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      overflow-x: auto;
+      color: #d7e4ff;
+    }
+    .links-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.6rem; }
+    .link-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.4rem 0.7rem;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+    }
+    .footer-note {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.8rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1 data-en="AI Agent Bridge — $0 Live Edge Dashboard" data-ar="جسر وكلاء الذكاء الاصطناعي — لوحة التحكم السحابية ($0)">AI Agent Bridge — $0 Live Edge Dashboard</h1>
+        <div class="brand-sub" data-en="Read-only Cloudflare Edge status, capability flags &amp; zero-cost developer quickstart" data-ar="حالة حافة Cloudflare للقراءة فقط، مؤشرات القدرات، وبداية سريعة مجانية للمطورين">Read-only Cloudflare Edge status, capability flags &amp; zero-cost developer quickstart</div>
+      </div>
+      <div class="controls">
+        <span class="badge">Build <strong>${version}</strong></span>
+        <span class="badge">Tier <strong>$0</strong></span>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="ar">AR</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="grid" aria-label="Live Telemetry">
+      <article class="card">
+        <h2>
+          <span data-en="Edge Health (/health)" data-ar="صحة الحافة (/health)">Edge Health (/health)</span>
+        </h2>
+        <div class="status-line" id="healthStatus">Checking /health...</div>
+        <div class="status-meta" id="healthMeta">Same-origin probe</div>
+      </article>
+
+      <article class="card">
+        <h2>
+          <span data-en="Worker Status (/status)" data-ar="حالة العامل (/status)">Worker Status (/status)</span>
+        </h2>
+        <div class="status-line" id="statusState">Checking /status...</div>
+        <div class="status-meta" id="statusMeta">Public liveness metadata</div>
+      </article>
+
+      <article class="card">
+        <h2>
+          <span data-en="A2A Agent Card" data-ar="بطاقة وكيل A2A">A2A Agent Card</span>
+        </h2>
+        <div class="status-line" id="cardStatus">Checking /.well-known/agent-card.json...</div>
+        <div class="status-meta" id="cardMeta">Protocol discovery</div>
+      </article>
+    </section>
+
+    <section class="card" style="margin-bottom: 1.5rem;">
+      <h2 data-en="Public Capability Flags (No Secrets)" data-ar="القدرات العامة المتاحة (بدون أسرار)">Public Capability Flags (No Secrets)</h2>
+      <div class="caps-grid">
+          ${capabilityPillsHtml}
+          <div class="cap-pill ${museClass}" data-cap="muse">
+            <span class="cap-dot"></span>
+            <span class="cap-name" data-en="Muse Target" data-ar="هدف Muse">Muse Target</span>
+            <span class="cap-state" data-en="${escapeHtml(museStatus.en)}" data-ar="${escapeHtml(museStatus.ar)}">${escapeHtml(museStatus.en)}</span>
+          </div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h2 data-en="60-Second Offline Quickstart" data-ar="تجربة محلية في 60 ثانية">60-Second Offline Quickstart</h2>
+        <div class="status-meta" data-en="Run locally with Node.js >= 24 and zero API keys:" data-ar="شغّل محلياً باستخدام Node.js >= 24 بدون أي مفاتيح مدفوعة:">Run locally with Node.js >= 24 and zero API keys:</div>
+        <pre class="code">node examples/demo.mjs
+node examples/custom-plugin-demo.mjs</pre>
+      </article>
+
+      <article class="card">
+        <h2 data-en="MCP, A2A &amp; Documentation" data-ar="روابط MCP و A2A والتوثيق">MCP, A2A &amp; Documentation</h2>
+        <div class="links-row">
+          <a class="link-chip" href="/health">/health</a>
+          <a class="link-chip" href="/status">/status</a>
+          <a class="link-chip" href="/.well-known/agent-card.json">/.well-known/agent-card.json</a>
+          <a class="link-chip" href="/mcp">/mcp</a>
+          <a class="link-chip" href="/a2a">/a2a</a>
+          <a class="link-chip" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+          <a class="link-chip" href="${REPO_URL}/blob/main/docs/PLUGIN-SDK.md" target="_blank" rel="noopener noreferrer">Plugin SDK Docs</a>
+        </div>
+      </article>
+    </section>
+
+    <footer class="footer-note">
+      <span data-en="Strict read-only edge view · CSP locked · Zero PII or secrets" data-ar="عرض للقراءة فقط · سياسة أمان صارمة · بدون بيانات شخصية أو أسرار">Strict read-only edge view · CSP locked · Zero PII or secrets</span>
+      <span>AI-Agent-Bridge v3.14.0</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var currentLang = 'en';
+      var buttons = document.querySelectorAll('.lang-btn');
+
+      function applyLang(lang) {
+        currentLang = lang === 'ar' ? 'ar' : 'en';
+        document.documentElement.lang = currentLang;
+        document.documentElement.dir = currentLang === 'ar' ? 'rtl' : 'ltr';
+        buttons.forEach(function (btn) {
+          btn.classList.toggle('active', btn.getAttribute('data-lang') === currentLang);
+        });
+        document.querySelectorAll('[data-en][data-ar]').forEach(function (el) {
+          el.textContent = el.getAttribute(currentLang === 'ar' ? 'data-ar' : 'data-en');
+        });
+      }
+
+      buttons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          applyLang(btn.getAttribute('data-lang'));
+        });
+      });
+
+      function probeJson(url, onSuccess, onFailure) {
+        if (typeof fetch !== 'function') {
+          onFailure('Offline fallback');
+          return;
+        }
+        fetch(url, { headers: { accept: 'application/json' } })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(onSuccess)
+          .catch(function (err) {
+            onFailure(err && err.message ? err.message : 'Offline fallback');
+          });
+      }
+
+      probeJson(
+        '/health',
+        function (data) {
+          document.getElementById('healthStatus').textContent = data && data.ok ? 'ONLINE (' + (data.budget || '$0') + ')' : 'DEGRADED';
+          var modes = Array.isArray(data && data.modes) ? data.modes.join(', ') : 'router, council';
+          document.getElementById('healthMeta').textContent = 'A2A ' + (data && data.a2a ? data.a2a : 'v1.0') + ' · Modes: ' + modes;
+        },
+        function (reason) {
+          document.getElementById('healthStatus').textContent = 'OFFLINE / FALLBACK';
+          document.getElementById('healthMeta').textContent = 'Probe unavailable (' + reason + ')';
+        }
+      );
+
+      probeJson(
+        '/status',
+        function (data) {
+          document.getElementById('statusState').textContent = data && data.ok ? 'READY (' + (data.budget || '$0') + ')' : 'ACTIVE';
+          var ver = data && data.worker_version && data.worker_version.id ? String(data.worker_version.id).slice(0, 12) : '${version}';
+          document.getElementById('statusMeta').textContent = 'Version: ' + ver;
+        },
+        function (reason) {
+          document.getElementById('statusState').textContent = 'OFFLINE / FALLBACK';
+          document.getElementById('statusMeta').textContent = 'Probe unavailable (' + reason + ')';
+        }
+      );
+
+      probeJson(
+        '/.well-known/agent-card.json',
+        function (data) {
+          document.getElementById('cardStatus').textContent = (data && data.name ? data.name : 'AI-Agent-Bridge') + ' v' + (data && data.version ? data.version : '1.0.0');
+          var count = Array.isArray(data && data.skills) ? data.skills.length : 0;
+          document.getElementById('cardMeta').textContent = 'A2A discovery OK · ' + count + ' advertised skill(s)';
+        },
+        function (reason) {
+          document.getElementById('cardStatus').textContent = 'OFFLINE / FALLBACK';
+          document.getElementById('cardMeta').textContent = 'Card unavailable (' + reason + ')';
+        }
+      );
+    })();
+  </script>
+</body>
+</html>
+`;
+}
+
+export function handleEdgeDashboardRequest(request, env = {}) {
+  const method = String(request?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: {
+        allow: 'GET, HEAD',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
+
+  const headers = {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': EDGE_DASHBOARD_CSP,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'cache-control': 'no-store',
+  };
+
+  if (method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+
+  const html = renderDashboardHtml(env);
+  return new Response(html, { status: 200, headers });
+}

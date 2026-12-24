@@ -973,7 +973,85 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
   return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
 }
 
+export function wrapPcm16ToWav(pcmBytes, sampleRate = 24000, channels = 1) {
+  const pcm = pcmBytes instanceof Uint8Array ? pcmBytes : new Uint8Array(pcmBytes || 0);
+  const rate = Number.isFinite(Number(sampleRate)) && Number(sampleRate) > 0 ? Math.trunc(Number(sampleRate)) : 24000;
+  const ch = Number.isFinite(Number(channels)) && Number(channels) > 0 ? Math.trunc(Number(channels)) : 1;
+  const byteRate = rate * ch * 2;
+  const blockAlign = ch * 2;
+  const out = new Uint8Array(44 + pcm.byteLength);
+  const view = new DataView(out.buffer, out.byteOffset, 44);
+  // RIFF chunk descriptor
+  out[0] = 0x52; out[1] = 0x49; out[2] = 0x46; out[3] = 0x46; // 'RIFF'
+  view.setUint32(4, 36 + pcm.byteLength, true);
+  out[8] = 0x57; out[9] = 0x41; out[10] = 0x56; out[11] = 0x45; // 'WAVE'
+  // fmt sub-chunk
+  out[12] = 0x66; out[13] = 0x6d; out[14] = 0x74; out[15] = 0x20; // 'fmt '
+  view.setUint32(16, 16, true); // PCM subchunk size
+  view.setUint16(20, 1, true); // audioFormat = 1 (PCM)
+  view.setUint16(22, ch, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true); // bitsPerSample = 16
+  // data sub-chunk
+  out[36] = 0x64; out[37] = 0x61; out[38] = 0x74; out[39] = 0x61; // 'data'
+  view.setUint32(40, pcm.byteLength, true);
+  out.set(pcm, 44);
+  return out;
+}
+
 export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch } = {}) {
+  const doFetch = fetchImpl === fetch ? safeFetch : fetchImpl;
+  if (typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
+    const geminiKey = env.GEMINI_API_KEY.trim();
+    const voiceName = lang === 'ar' ? 'Aoede' : 'Kore';
+    for (const model of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']) {
+      try {
+        const url = assertMeshProviderUrl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          'generativelanguage.googleapis.com',
+        );
+        const response = await doFetch(url, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: String(text ?? '') }] }],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+            },
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response?.ok) {
+          try { await response?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
+          if (response && [400, 404, 429, 503].includes(response.status)) continue;
+          break;
+        }
+        const data = await readBoundedJson(response, 16 * 1024 * 1024);
+        const parts = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : [];
+        const audioPart = parts.find(p => {
+          const mime = String(p?.inlineData?.mimeType ?? '').toLowerCase();
+          return mime.startsWith('audio/') && typeof p?.inlineData?.data === 'string' && p.inlineData.data.length > 0;
+        });
+        if (!audioPart) continue;
+        const base64 = audioPart.inlineData.data;
+        if (base64.length > 12 * 1024 * 1024) continue;
+        const rawBytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+        if (!rawBytes.byteLength) continue;
+        const mimeType = String(audioPart.inlineData.mimeType || 'audio/wav');
+        if (/L16|pcm/i.test(mimeType)) {
+          const rateMatch = /rate=(\d+)/i.exec(mimeType);
+          const parsedRate = rateMatch ? Number(rateMatch[1]) : 24000;
+          const sampleRate = Number.isFinite(parsedRate) && parsedRate > 0 ? parsedRate : 24000;
+          return { ok: true, bytes: wrapPcm16ToWav(rawBytes, sampleRate), contentType: 'audio/wav', provider: `gemini:${model}` };
+        }
+        return { ok: true, bytes: rawBytes, contentType: mimeType.split(';')[0].trim() || 'audio/wav', provider: `gemini:${model}` };
+      } catch { /* non-fatal: try next Gemini TTS model or fall back to Workers AI / Groq */ }
+    }
+  }
   if (env.AI?.run) {
     for (const model of ['@cf/myshell-ai/melotts', '@cf/deepgram/aura-1']) {
       try {
@@ -984,8 +1062,25 @@ export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImp
     }
   }
   if (env.GROQ_API_KEY) {
-    const response = await safeFetch('https://api.groq.com/openai/v1/audio/speech', { method: 'POST', headers: { authorization: `Bearer ${env.GROQ_API_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'canopylabs/orpheus-v1-english', input: String(text ?? ''), voice: 'troy', response_format: 'wav' }), signal: AbortSignal.timeout(8000) });
-    if (response.ok) return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType: response.headers.get('content-type') || 'audio/wav', provider: 'groq-orpheus' };
+    try {
+      const url = assertMeshProviderUrl('https://api.groq.com/openai/v1/audio/speech', 'api.groq.com');
+      const response = await doFetch(url, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { authorization: `Bearer ${env.GROQ_API_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: lang === 'ar' ? 'canopylabs/orpheus-arabic-saudi' : 'canopylabs/orpheus-v1-english',
+          input: String(text ?? ''),
+          voice: lang === 'ar' ? 'fahad' : 'autumn',
+          response_format: 'wav',
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (response?.ok) {
+        return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType: response.headers?.get?.('content-type') || 'audio/wav', provider: 'groq-orpheus' };
+      }
+      try { await response?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
+    } catch { /* non-fatal: fall through cleanly without leaking API keys */ }
   }
   return { ok: false, bytes: null, contentType: null, provider: 'workers-ai' };
 }

@@ -498,13 +498,15 @@
 
   <!-- Navigation -->
   <nav>
-    <div class="logo">AI Agent Bridge</div>
+    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.14.0</span></div>
     <div class="nav-links">
+      <a href="#wave16">Wave 16</a>
       <a href="#quickstart">Quickstart</a>
       <a href="#skills">Skills</a>
       <a href="#arch">Arch</a>
       <a href="#telegram">Telegram</a>
       <a href="#security">Security</a>
+      <a href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer">Dashboard</a>
     </div>
   </nav>
 
@@ -515,15 +517,58 @@
 
     <div class="ready-badge">
       <span class="tier">READY</span>
-      <span class="version">93.05 / 100 Tier A+ v3.12.0 → v3.13.0</span>
+      <span class="version">93.05 / 100 Tier A+ · v3.14.0</span>
     </div>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 2rem; width: fit-content;">
-      <button class="btn btn-primary">Quickstart</button>
-      <button class="btn btn-secondary">GitHub Repo</button>
-      <button class="btn btn-secondary">Discussions</button>
+      <a class="btn btn-primary" href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer">Live Edge Dashboard</a>
+      <a class="btn btn-secondary" href="#quickstart">Quickstart</a>
+      <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+      <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/PLUGIN-SDK.md" target="_blank" rel="noopener noreferrer">Plugin SDK</a>
     </div>
   </header>
+
+  <!-- Wave 16 Highlights -->
+  <section class="skills-section" id="wave16">
+    <h2>Wave 16 · v3.14.0 Highlights</h2>
+    <div class="skills-grid">
+      <div class="skill-card">
+        <h3>$0 Live Edge Dashboard</h3>
+        <p>Strict CSP, zero-secret Cloudflare Edge status view with EN / AR RTL toggle and live <code>/health</code>, <code>/status</code>, and A2A agent card telemetry.</p>
+        <div class="skill-path"><a href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer">/dashboard</a></div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Gemini 3.x &amp; Native TTS</h3>
+        <p>Live Gemini 3.x routing with native multi-speaker/expressive TTS audio replies directly inside Telegram and cloud workers.</p>
+        <div class="skill-path">src/providers.mjs · src/telegram-media.mjs</div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Gemini / Flux Image Gen</h3>
+        <p>Zero-cost AI image generation via Gemini and Flux pipelines with bounded payloads and safe media delivery.</p>
+        <div class="skill-path">src/telegram-media-gen.mjs</div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Cloud File &amp; Doc Creation</h3>
+        <p>Generate and deliver structured files and rich documents on the edge via <code>/file</code> and <code>/doc</code> commands.</p>
+        <div class="skill-path">/file · /doc · src/cloud-artifact-attachment.mjs</div>
+      </div>
+
+      <div class="skill-card">
+        <h3>/council &amp; 20-Turn Context</h3>
+        <p>Multi-model <code>/council</code> consensus synthesis backed by deep 20-turn durable Durable Object conversation context.</p>
+        <div class="skill-path">/council · src/telegram-context-durable.mjs</div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Modular Plugin SDK</h3>
+        <p>Zero-dependency ESM SDK (<code>sdk/plugin-sdk.mjs</code>) for custom EN/AR Telegram commands and A2A skills with <code>$0</code> enforcement and bounded timeouts.</p>
+        <div class="skill-path">docs/PLUGIN-SDK.md · node examples/custom-plugin-demo.mjs</div>
+      </div>
+    </div>
+  </section>
 
   <!-- Skills Gallery -->
   <section class="skills-section" id="skills">

@@ -1,0 +1,397 @@
+export const SDK_VERSION = '1.0.0';
+
+export const RESERVED_COMMANDS = Object.freeze([
+  'start',
+  'help',
+  'status',
+  'agents',
+  'agent',
+  'enable',
+  'time',
+  'mydata',
+  'remind',
+  'reminders',
+]);
+
+export const ALLOWED_PERMISSIONS = Object.freeze([
+  'net:public',
+  'ai:read',
+  'storage:chat',
+  'media:generate',
+]);
+
+const RESERVED_SET = new Set(RESERVED_COMMANDS);
+const PERMISSION_SET = new Set(ALLOWED_PERMISSIONS);
+const KEBAB_ID_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const COMMAND_NAME_RE = /^[a-z][a-z0-9_-]{1,23}$/;
+const SKILL_ID_RE = /^[a-z][a-z0-9_.:-]{1,63}$/;
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateCostTier(costTier, allowPaid, label, errors) {
+  const effective = costTier === undefined ? 'free' : costTier;
+  if (effective === 'free') return;
+  if (allowPaid === true && effective === 'paid') return;
+  errors.push(`${label} must be "free" ($0 policy; paid plugins are rejected)`);
+}
+
+export function validatePluginManifest(manifest, { allowPaid = false } = {}) {
+  const errors = [];
+  if (!isPlainObject(manifest)) {
+    return { ok: false, errors: ['manifest must be a non-null plain object'] };
+  }
+
+  if (typeof manifest.id !== 'string' || !KEBAB_ID_RE.test(manifest.id)) {
+    errors.push('id must be a kebab-case string (e.g. "weather-helper")');
+  }
+
+  if (typeof manifest.version !== 'string' || !SEMVER_RE.test(manifest.version)) {
+    errors.push('version must be a valid semver string (e.g. "1.0.0")');
+  }
+
+  if (typeof manifest.name !== 'string' || manifest.name.trim().length === 0) {
+    errors.push('name must be a non-empty string');
+  }
+
+  if (manifest.allowPaid === false && manifest.costTier !== undefined && manifest.costTier !== 'free') {
+    errors.push('costTier must be "free" when allowPaid is false');
+  } else {
+    validateCostTier(manifest.costTier, allowPaid, 'costTier', errors);
+  }
+
+  if (manifest.permissions !== undefined) {
+    if (!Array.isArray(manifest.permissions)) {
+      errors.push('permissions must be an array');
+    } else {
+      for (const perm of manifest.permissions) {
+        if (typeof perm !== 'string' || !PERMISSION_SET.has(perm)) {
+          errors.push(`permission "${String(perm)}" is not in allowlist (${ALLOWED_PERMISSIONS.join(', ')})`);
+        }
+      }
+    }
+  }
+
+  const seenCommands = new Set();
+  if (manifest.commands !== undefined) {
+    if (!Array.isArray(manifest.commands)) {
+      errors.push('commands must be an array');
+    } else {
+      manifest.commands.forEach((cmd, idx) => {
+        if (!isPlainObject(cmd)) {
+          errors.push(`commands[${idx}] must be an object`);
+          return;
+        }
+        if (typeof cmd.name !== 'string' || !COMMAND_NAME_RE.test(cmd.name)) {
+          errors.push(`commands[${idx}].name must match /^[a-z][a-z0-9_-]{1,23}$/`);
+        } else {
+          if (RESERVED_SET.has(cmd.name)) {
+            errors.push(`commands[${idx}].name "${cmd.name}" collides with a reserved command`);
+          }
+          if (seenCommands.has(cmd.name)) {
+            errors.push(`commands[${idx}].name "${cmd.name}" is duplicated in manifest`);
+          }
+          seenCommands.add(cmd.name);
+        }
+        if (typeof cmd.handler !== 'function') {
+          errors.push(`commands[${idx}].handler must be a function`);
+        }
+        validateCostTier(cmd.costTier, allowPaid, `commands[${idx}].costTier`, errors);
+      });
+    }
+  }
+
+  const seenSkills = new Set();
+  if (manifest.skills !== undefined) {
+    if (!Array.isArray(manifest.skills)) {
+      errors.push('skills must be an array');
+    } else {
+      manifest.skills.forEach((skill, idx) => {
+        if (!isPlainObject(skill)) {
+          errors.push(`skills[${idx}] must be an object`);
+          return;
+        }
+        if (typeof skill.id !== 'string' || !SKILL_ID_RE.test(skill.id)) {
+          errors.push(`skills[${idx}].id must match /^[a-z][a-z0-9_.:-]{1,63}$/`);
+        } else {
+          if (seenSkills.has(skill.id)) {
+            errors.push(`skills[${idx}].id "${skill.id}" is duplicated in manifest`);
+          }
+          seenSkills.add(skill.id);
+        }
+        if (typeof skill.handler !== 'function') {
+          errors.push(`skills[${idx}].handler must be a function`);
+        }
+        validateCostTier(skill.costTier, allowPaid, `skills[${idx}].costTier`, errors);
+      });
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+export function defineTelegramCommand({
+  name,
+  description,
+  descriptionAr = '',
+  costTier = 'free',
+  ownerOnly = false,
+  handler,
+} = {}) {
+  const errors = [];
+  if (typeof name !== 'string' || !COMMAND_NAME_RE.test(name)) {
+    errors.push('name must match /^[a-z][a-z0-9_-]{1,23}$/');
+  } else if (RESERVED_SET.has(name)) {
+    errors.push(`command "${name}" is reserved`);
+  }
+  if (typeof description !== 'string' || description.trim().length === 0) {
+    errors.push('description must be a non-empty string');
+  }
+  if (typeof descriptionAr !== 'string') {
+    errors.push('descriptionAr must be a string');
+  }
+  if (costTier !== 'free') {
+    errors.push('costTier must be "free"');
+  }
+  if (typeof ownerOnly !== 'boolean') {
+    errors.push('ownerOnly must be a boolean');
+  }
+  if (typeof handler !== 'function') {
+    errors.push('handler must be a function');
+  }
+  if (errors.length > 0) {
+    throw new Error(`Invalid Telegram command: ${errors.join('; ')}`);
+  }
+
+  return Object.freeze({
+    kind: 'telegram_command',
+    name,
+    description: description.trim(),
+    descriptionAr: descriptionAr.trim(),
+    costTier: 'free',
+    ownerOnly,
+    handler,
+  });
+}
+
+export function defineAgentSkill({
+  id,
+  title,
+  description,
+  tags = [],
+  costTier = 'free',
+  handler,
+} = {}) {
+  const errors = [];
+  if (typeof id !== 'string' || !SKILL_ID_RE.test(id)) {
+    errors.push('id must match /^[a-z][a-z0-9_.:-]{1,63}$/');
+  }
+  if (typeof title !== 'string' || title.trim().length === 0) {
+    errors.push('title must be a non-empty string');
+  }
+  if (typeof description !== 'string' || description.trim().length === 0) {
+    errors.push('description must be a non-empty string');
+  }
+  if (!Array.isArray(tags) || tags.some(t => typeof t !== 'string' || !t.trim())) {
+    errors.push('tags must be an array of non-empty strings');
+  }
+  if (costTier !== 'free') {
+    errors.push('costTier must be "free"');
+  }
+  if (typeof handler !== 'function') {
+    errors.push('handler must be a function');
+  }
+  if (errors.length > 0) {
+    throw new Error(`Invalid agent skill: ${errors.join('; ')}`);
+  }
+
+  return Object.freeze({
+    kind: 'agent_skill',
+    id,
+    title: title.trim(),
+    description: description.trim(),
+    tags: Object.freeze(tags.map(t => t.trim())),
+    costTier: 'free',
+    handler,
+  });
+}
+
+export function defineBridgePlugin(manifest, options = {}) {
+  const check = validatePluginManifest(manifest, options);
+  if (!check.ok) {
+    throw new Error(`Invalid bridge plugin manifest: ${check.errors.join('; ')}`);
+  }
+
+  const normalizedCommands = (manifest.commands ?? []).map(cmd => Object.freeze({
+    kind: 'telegram_command',
+    name: cmd.name,
+    description: typeof cmd.description === 'string' ? cmd.description.trim() : '',
+    descriptionAr: typeof cmd.descriptionAr === 'string' ? cmd.descriptionAr.trim() : '',
+    costTier: cmd.costTier ?? 'free',
+    ownerOnly: Boolean(cmd.ownerOnly),
+    handler: cmd.handler,
+  }));
+
+  const normalizedSkills = (manifest.skills ?? []).map(skill => Object.freeze({
+    kind: 'agent_skill',
+    id: skill.id,
+    title: typeof skill.title === 'string' ? skill.title.trim() : skill.id,
+    description: typeof skill.description === 'string' ? skill.description.trim() : '',
+    tags: Object.freeze(Array.isArray(skill.tags) ? [...skill.tags] : []),
+    costTier: skill.costTier ?? 'free',
+    handler: skill.handler,
+  }));
+
+  return Object.freeze({
+    sdkVersion: SDK_VERSION,
+    id: manifest.id,
+    name: manifest.name.trim(),
+    version: manifest.version,
+    description: typeof manifest.description === 'string' ? manifest.description.trim() : '',
+    costTier: manifest.costTier ?? 'free',
+    permissions: Object.freeze([...(manifest.permissions ?? [])]),
+    commands: Object.freeze(normalizedCommands),
+    skills: Object.freeze(normalizedSkills),
+  });
+}
+
+async function runWithBoundedTimeout(fn, timeoutMs, label) {
+  let timerId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => fn()),
+      timeoutPromise,
+    ]);
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
+export function createPluginRegistry({ maxTimeoutMs = 10_000, allowPaid = false } = {}) {
+  if (!Number.isFinite(maxTimeoutMs) || maxTimeoutMs <= 0) {
+    throw new Error('maxTimeoutMs must be a positive finite number');
+  }
+
+  const plugins = new Map();
+  const commands = new Map();
+  const skills = new Map();
+
+  function register(pluginInput) {
+    const plugin = defineBridgePlugin(pluginInput, { allowPaid });
+
+    if (plugins.has(plugin.id)) {
+      throw new Error(`Plugin "${plugin.id}" is already registered`);
+    }
+    for (const cmd of plugin.commands) {
+      if (commands.has(cmd.name)) {
+        throw new Error(`Command "/${cmd.name}" conflicts with an already registered plugin command`);
+      }
+    }
+    for (const skill of plugin.skills) {
+      if (skills.has(skill.id)) {
+        throw new Error(`Skill "${skill.id}" conflicts with an already registered plugin skill`);
+      }
+    }
+
+    plugins.set(plugin.id, plugin);
+    for (const cmd of plugin.commands) {
+      commands.set(cmd.name, { pluginId: plugin.id, command: cmd });
+    }
+    for (const skill of plugin.skills) {
+      skills.set(skill.id, { pluginId: plugin.id, skill });
+    }
+
+    return Object.freeze({
+      id: plugin.id,
+      commands: plugin.commands.map(c => c.name),
+      skills: plugin.skills.map(s => s.id),
+    });
+  }
+
+  function listPlugins() {
+    return Array.from(plugins.values(), p => Object.freeze({
+      id: p.id,
+      name: p.name,
+      version: p.version,
+      costTier: p.costTier,
+      permissions: p.permissions,
+      commands: p.commands.map(c => c.name),
+      skills: p.skills.map(s => s.id),
+    }));
+  }
+
+  function listCommands() {
+    return Array.from(commands.values(), ({ pluginId, command }) => Object.freeze({
+      name: command.name,
+      description: command.description,
+      descriptionAr: command.descriptionAr,
+      costTier: command.costTier,
+      ownerOnly: command.ownerOnly,
+      pluginId,
+    }));
+  }
+
+  function listSkills() {
+    return Array.from(skills.values(), ({ pluginId, skill }) => Object.freeze({
+      id: skill.id,
+      title: skill.title,
+      description: skill.description,
+      tags: skill.tags,
+      costTier: skill.costTier,
+      pluginId,
+    }));
+  }
+
+  async function runCommand(name, ctx = {}) {
+    const normalized = typeof name === 'string' && name.startsWith('/') ? name.slice(1) : name;
+    const entry = commands.get(normalized);
+    if (!entry) {
+      throw new Error(`Unknown plugin command: ${String(name)}`);
+    }
+    if (entry.command.ownerOnly && ctx?.isOwner !== true) {
+      throw new Error(`Command "/${entry.command.name}" is ownerOnly and requires ctx.isOwner === true`);
+    }
+    const timeoutMs = Number.isFinite(ctx?.timeoutMs) && ctx.timeoutMs > 0
+      ? Math.min(maxTimeoutMs, ctx.timeoutMs)
+      : maxTimeoutMs;
+
+    return runWithBoundedTimeout(
+      () => entry.command.handler(ctx),
+      timeoutMs,
+      `Command "/${entry.command.name}"`,
+    );
+  }
+
+  async function runSkill(id, input, ctx = {}) {
+    const entry = skills.get(id);
+    if (!entry) {
+      throw new Error(`Unknown plugin skill: ${String(id)}`);
+    }
+    const timeoutMs = Number.isFinite(ctx?.timeoutMs) && ctx.timeoutMs > 0
+      ? Math.min(maxTimeoutMs, ctx.timeoutMs)
+      : maxTimeoutMs;
+
+    return runWithBoundedTimeout(
+      () => entry.skill.handler(input, ctx),
+      timeoutMs,
+      `Skill "${entry.skill.id}"`,
+    );
+  }
+
+  return Object.freeze({
+    register,
+    listPlugins,
+    listCommands,
+    listSkills,
+    runCommand,
+    runSkill,
+  });
+}
