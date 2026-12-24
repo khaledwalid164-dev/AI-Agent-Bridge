@@ -321,7 +321,58 @@ function formatSkillsSummary(skillsReport) {
   return [header, ...lines].join('\n');
 }
 
-export async function runBridgeDoctor(argv = process.argv.slice(2)) {
+export function parseJsonc(raw) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+}
+
+export function checkWranglerZeroCostGuardrails(wrangler) {
+  if (!wrangler || typeof wrangler !== 'object') {
+    return { ok: false, tracesDisabled: false, invocationLogsDisabled: false, noKvNamespaces: false };
+  }
+  const scopes = [wrangler, ...Object.values(wrangler.env ?? {}).filter(v => v && typeof v === 'object')];
+  const tracesDisabled = scopes.every(s => !s.observability || (s.observability?.traces?.enabled === false && s.observability?.traces?.persist === false))
+    && wrangler.observability?.traces?.enabled === false
+    && wrangler.observability?.traces?.persist === false;
+  const invocationLogsDisabled = scopes.every(s => !s.observability || s.observability?.logs?.invocation_logs === false)
+    && wrangler.observability?.logs?.invocation_logs === false;
+  const noKvNamespaces = scopes.every(s => !Array.isArray(s.kv_namespaces) || s.kv_namespaces.length === 0);
+  return {
+    ok: tracesDisabled && invocationLogsDisabled && noKvNamespaces,
+    tracesDisabled,
+    invocationLogsDisabled,
+    noKvNamespaces,
+  };
+}
+
+export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}) {
+  const doctorRoot = options.repoRoot ? path.resolve(options.repoRoot) : repoRoot;
   const args = new Set(argv);
   const lintMode = args.has('--lint');
   const skillsMode = args.has('--skills');
@@ -330,12 +381,23 @@ export async function runBridgeDoctor(argv = process.argv.slice(2)) {
   const publicReachMode = args.has('--public-reach');
   const liveMode = args.has('--live') || (!lintMode && !skillsMode && !publicReachMode && !args.has('--offline'));
 
-  const wranglerRaw = await readFile(path.join(repoRoot, 'wrangler.jsonc'), 'utf8').catch(() => '');
-  const manifestRaw = await readFile(path.join(repoRoot, 'local/slack/manifest.json'), 'utf8').catch(() => '');
+  const wranglerRaw = await readFile(path.join(doctorRoot, 'wrangler.jsonc'), 'utf8').catch(() => '');
+  const manifestRaw = await readFile(path.join(doctorRoot, 'local/slack/manifest.json'), 'utf8').catch(() => '');
+  let wranglerGuard = { ok: false, tracesDisabled: false, invocationLogsDisabled: false, noKvNamespaces: false };
+  try {
+    wranglerGuard = checkWranglerZeroCostGuardrails(parseJsonc(wranglerRaw));
+  } catch {}
+  let slackSocketModeDisabled = false;
+  try {
+    slackSocketModeDisabled = JSON.parse(manifestRaw)?.settings?.socket_mode_enabled === false;
+  } catch {}
   const checks = {
     mode: publicReachMode ? 'public-reach' : (skillsMode && !lintMode ? 'skills' : (lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline')))),
-    wranglerTracesDisabled: /"traces"\s*:\s*\{[^}]*"enabled"\s*:\s*false/.test(wranglerRaw),
-    slackSocketModeDisabled: /"socket_mode_enabled"\s*:\s*false/.test(manifestRaw),
+    wranglerTracesDisabled: wranglerGuard.tracesDisabled,
+    wranglerInvocationLogsDisabled: wranglerGuard.invocationLogsDisabled,
+    wranglerNoKvNamespaces: wranglerGuard.noKvNamespaces,
+    wranglerZeroCostGuardrails: wranglerGuard.ok,
+    slackSocketModeDisabled,
     workspaceDirs: {},
   };
 
@@ -393,7 +455,7 @@ export async function runBridgeDoctor(argv = process.argv.slice(2)) {
   }
 
   const enforceLint = !skillsMode || lintMode || liveMode || fixMode;
-  const lintFailed = enforceLint && (!checks.wranglerTracesDisabled || !checks.slackSocketModeDisabled);
+  const lintFailed = enforceLint && (!checks.wranglerZeroCostGuardrails || !checks.slackSocketModeDisabled);
   const liveFailed = liveMode && (!checks.health?.ok || !checks.agentCard?.ok);
   const skillsFailed = skillsMode && !checks.skills?.ok;
   // Disabled is the honest default state, not a doctor failure;

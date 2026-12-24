@@ -9,7 +9,7 @@ import {
   MAX_REMINDER_RETRIES,
   REMINDER_RETRY_BASE_MS,
   REMINDER_STUCK_SENDING_MS,
-  claimReminderForSend,
+  claimReminderWithLease,
   countReminders,
   createReminder,
   deleteReminder,
@@ -18,7 +18,7 @@ import {
   markReminderFired,
   markReminderSendFailed,
   parseTelegramReminderCommand,
-  resetStuckSendingReminders,
+  sweepStuckSendingReminders,
 } from './telegram-reminders.mjs';
 import { detectUserLanguage, getLocalizedCopy } from './telegram-language.mjs';
 import { redactSensitiveText } from './security.mjs';
@@ -333,14 +333,22 @@ export async function executeTelegramLifeCommand({
       };
 
       let res = null;
-      if (typeof doState?.createReminder === 'function') {
-        res = await Promise.resolve(doState.createReminder(createPayload));
-      } else if (sql) {
-        res = createReminder(sql, createPayload);
-      } else {
-        const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+      try {
+        if (typeof doState?.createReminder === 'function') {
+          res = await Promise.resolve(doState.createReminder(createPayload));
+        } else if (sql) {
+          res = createReminder(sql, createPayload);
+        } else {
+          const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
+          const delivered = await reply(msg);
+          return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, text: msg, delivered };
+        }
+      } catch {
+        const msg = isArabic
+          ? 'تعذّر حفظ التذكير حالياً. يرجى المحاولة لاحقاً.'
+          : 'Unable to save your reminder right now. Please try again later.';
         const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, text: msg, delivered };
+        return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, error: 'reminder_create_failed', text: msg, delivered };
       }
 
       if (!res?.ok) {
@@ -370,9 +378,9 @@ export async function executeTelegramLifeCommand({
         alarmWarning = res?.warning || 'alarm_schedule_failed';
       }
 
-      // J05: If a previous attempt already entered 'replying'/'replied' before crashing,
-      // skip resending the confirmation reply to preserve exact-once UX.
-      if (inboxMeta && (inboxMeta.phase === 'replying' || inboxMeta.phase === 'replied')) {
+      // FND-11: Only skip resending confirmation when 'replied' was durably recorded after delivery;
+      // if crash occurred in 'replying' before delivery completed, deliver confirmation now.
+      if (inboxMeta && inboxMeta.phase === 'replied') {
         return {
           handled: true,
           kind: 'reminder',
@@ -526,7 +534,11 @@ export async function executeTelegramLifeCommand({
 
       const msg = res?.deleted
         ? getLocalizedCopy(langCode, 'reminder_deleted', { id: parsed.id })
-        : getLocalizedCopy(langCode, 'reminder_not_found', { id: parsed.id });
+        : res?.reason === 'sending_in_progress'
+          ? (isArabic
+            ? `التذكير ${parsed.id} قيد الإرسال حالياً ولا يمكن حذفه الآن.`
+            : `Reminder ${parsed.id} is currently being sent and cannot be deleted right now.`)
+          : getLocalizedCopy(langCode, 'reminder_not_found', { id: parsed.id });
       const delivered = await reply(msg);
       return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, delivered);
     }
@@ -550,7 +562,11 @@ export async function executeTelegramLifeCommand({
         ...(threadId != null ? { message_thread_id: threadId } : {}),
         ...(messageId != null ? { reply_to_message_id: messageId } : {}),
       };
-      sent = Boolean(await sendMultipart(env, 'sendDocument', fields, 'document', bytes, sticker.filename, sticker.mime || 'image/svg+xml'));
+      try {
+        sent = Boolean(await sendMultipart(env, 'sendDocument', fields, 'document', bytes, sticker.filename, sticker.mime || 'image/svg+xml'));
+      } catch {
+        sent = false;
+      }
     }
     if (sent) {
       return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: true, delivered: true, text: caption };
@@ -580,18 +596,18 @@ export async function flushDueTelegramReminders({
   if (!sql || typeof sendReply !== 'function') return { fired: 0, skipped: 'unavailable' };
   // Zero idle rowsWritten: never touch schema or write when no reminders table exists.
   if (!sqlHasRemindersTable(sql)) return { fired: 0, skipped: 'no_table' };
-  const recovered = resetStuckSendingReminders(sql, { now, staleMs });
+  const recovered = sweepStuckSendingReminders(sql, { now, staleMs });
   const due = listDuePendingReminders(sql, { now, limit });
-  if (!due.length) return { fired: 0, delivered: 0, ...(recovered.reset ? { recovered: recovered.reset } : {}) };
+  if (!due.length) return { fired: 0, delivered: 0, ...(recovered.ambiguous ? { ambiguous: recovered.ambiguous } : {}) };
   let firedCount = 0;
   let sentCount = 0;
   let retriedCount = 0;
   let failedCount = 0;
   let skippedCount = 0;
   for (const r of due) {
-    // X01: atomically claim each reminder immediately before sending so deleted or
-    // concurrently claimed rows are NEVER delivered.
-    if (!claimReminderForSend(sql, { id: r.id, now })) {
+    // X01 + FND-05 + FND-21: atomically claim with lease_generation & due_at match.
+    const claim = claimReminderWithLease(sql, { id: r.id, now, expectedDueAt: r.due_at });
+    if (!claim.claimed) {
       skippedCount += 1;
       continue;
     }
@@ -606,15 +622,18 @@ export async function flushDueTelegramReminders({
     } catch {
       ok = false;
     }
-    // X02: mark fired ONLY after confirmed Telegram ok:true; otherwise revert to
-    // pending with exponential backoff, transitioning to failed after maxRetries.
+    // X02 + FND-05: mark fired/failed fenced by leaseGeneration.
     if (ok) {
-      markReminderFired(sql, { id: r.id, now });
-      firedCount += 1;
-      sentCount += 1;
+      if (markReminderFired(sql, { id: r.id, now, leaseGeneration: claim.leaseGeneration })) {
+        firedCount += 1;
+        sentCount += 1;
+      } else {
+        skippedCount += 1;
+      }
     } else {
-      const failure = markReminderSendFailed(sql, { id: r.id, now, maxRetries, baseBackoffMs });
-      if (failure.status === 'failed') failedCount += 1;
+      const failure = markReminderSendFailed(sql, { id: r.id, now, leaseGeneration: claim.leaseGeneration, maxRetries, baseBackoffMs });
+      if (failure.fenced) skippedCount += 1;
+      else if (failure.status === 'failed') failedCount += 1;
       else retriedCount += 1;
     }
   }
@@ -624,6 +643,6 @@ export async function flushDueTelegramReminders({
     ...(retriedCount ? { retried: retriedCount } : {}),
     ...(failedCount ? { failed: failedCount } : {}),
     ...(skippedCount ? { skipped: skippedCount } : {}),
-    ...(recovered.reset ? { recovered: recovered.reset } : {}),
+    ...(recovered.ambiguous ? { ambiguous: recovered.ambiguous } : {}),
   };
 }

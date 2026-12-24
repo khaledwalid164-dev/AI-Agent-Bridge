@@ -91,13 +91,21 @@ export function paginateCatchupByUtf8Bytes(
     const lastSeq = items.length && Number.isFinite(Number(items[items.length - 1]?.seq))
       ? Number(items[items.length - 1].seq)
       : safeSince;
+    const firstSeq = items.length && Number.isFinite(Number(items[0]?.seq))
+      ? Number(items[0].seq)
+      : null;
+    const historyTruncated = firstSeq !== null && firstSeq > safeSince + 1;
     return {
       messages: items,
       next_since_seq: lastSeq,
       has_more: Boolean(hasMore),
       ...(streamEpoch ? { stream_epoch: streamEpoch } : {}),
+      ...(historyTruncated ? { gap_detected: true, history_truncated: true } : {}),
     };
   };
+
+  const baseEnvelopeBytes = utf8JsonByteLength(buildEnvelope([], true));
+  let runningItemsBytes = 0;
 
   for (let i = 0; i < list.length; i += 1) {
     if (messages.length >= cap) {
@@ -105,12 +113,15 @@ export function paginateCatchupByUtf8Bytes(
       break;
     }
     const item = list[i];
+    const itemBytes = utf8JsonByteLength(item);
+    const commaBytes = messages.length > 0 ? 1 : 0;
     messages.push(item);
     const remainingMore = hasMoreFromDb || i < list.length - 1;
-    if (utf8JsonByteLength(buildEnvelope(messages, true)) > byteCap) {
+    const estEnvelopeBytes = baseEnvelopeBytes + runningItemsBytes + commaBytes + itemBytes + 64;
+    if (estEnvelopeBytes > byteCap && utf8JsonByteLength(buildEnvelope(messages, true)) > byteCap) {
       messages.pop();
       if (messages.length === 0) {
-        const envelopeOverhead = utf8JsonByteLength(buildEnvelope([], true)) + 128;
+        const envelopeOverhead = baseEnvelopeBytes + 128;
         const maxRowBytes = Math.max(256, byteCap - envelopeOverhead);
         messages.push(truncateOversizedRow(item, maxRowBytes));
         if (remainingMore) deferred = true;
@@ -119,6 +130,7 @@ export function paginateCatchupByUtf8Bytes(
       deferred = true;
       break;
     }
+    runningItemsBytes += commaBytes + itemBytes;
   }
 
   return buildEnvelope(messages, deferred || hasMoreFromDb);
@@ -158,7 +170,36 @@ export function validateCatchupPayload(raw) {
   if (raw.has_more !== undefined && typeof raw.has_more !== 'boolean') {
     return { ok: false, error: 'invalid_catchup_payload', reason: 'invalid_has_more' };
   }
+  if (raw.history_truncated !== undefined && typeof raw.history_truncated !== 'boolean') {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'invalid_history_truncated' };
+  }
+  if (raw.gap_detected !== undefined && typeof raw.gap_detected !== 'boolean') {
+    return { ok: false, error: 'invalid_catchup_payload', reason: 'invalid_gap_detected' };
+  }
   return { ok: true, error: null, reason: null };
+}
+
+function sortMessagesBySeqAsc(messages) {
+  let outOfOrder = false;
+  let prevSeq = -Infinity;
+  for (const item of messages) {
+    if (item && typeof item === 'object' && typeof item.seq === 'number' && Number.isFinite(item.seq)) {
+      if (item.seq < prevSeq) {
+        outOfOrder = true;
+        break;
+      }
+      prevSeq = item.seq;
+    }
+  }
+  if (!outOfOrder) return messages;
+  return messages
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const sa = typeof a.item?.seq === 'number' && Number.isFinite(a.item.seq) ? a.item.seq : Number.MAX_SAFE_INTEGER;
+      const sb = typeof b.item?.seq === 'number' && Number.isFinite(b.item.seq) ? b.item.seq : Number.MAX_SAFE_INTEGER;
+      return sa !== sb ? sa - sb : a.idx - b.idx;
+    })
+    .map(x => x.item);
 }
 
 export function normalizeCatchupResponse(raw, query, { streamEpoch = null, maxJsonBytes = CATCHUP_MAX_JSON_BYTES } = {}) {
@@ -188,11 +229,15 @@ export function normalizeCatchupResponse(raw, query, { streamEpoch = null, maxJs
   if (!validation.ok) {
     return { ok: false, error: validation.error };
   }
-  return paginateCatchupByUtf8Bytes(raw.messages, {
+  const orderedMessages = sortMessagesBySeqAsc(raw.messages);
+  const res = paginateCatchupByUtf8Bytes(orderedMessages, {
     safeSince: query.since_seq,
     safeLimit: query.limit,
     maxJsonBytes,
     streamEpoch: raw.stream_epoch ?? streamEpoch,
     hasMoreFromDb: Boolean(raw.has_more),
   });
+  if (raw.history_truncated) res.history_truncated = true;
+  if (raw.gap_detected) res.gap_detected = true;
+  return res;
 }

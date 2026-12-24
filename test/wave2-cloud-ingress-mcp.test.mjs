@@ -762,7 +762,7 @@ test('P0 #2: /inbox and /webhooks/email reject unauthorized senders (403), defau
     env,
   );
   assert.equal(resEmailNoFb.status, 200);
-  assert.equal(dispatches.find(d => d.id === 'auth-email-no-fb').decision.fallback, false);
+  assert.equal(dispatches.find(d => d.id === 'email:auth-email-no-fb').decision.fallback, false);
 
   // Authorized sender explicitly requesting fallback: true sets fallback: true
   const authInboxYesFb = JSON.stringify({
@@ -798,7 +798,7 @@ test('P0 #2: /inbox and /webhooks/email reject unauthorized senders (403), defau
     env,
   );
   assert.equal(resEmailYesFb.status, 200);
-  assert.equal(dispatches.find(d => d.id === 'auth-email-yes-fb').decision.fallback, true);
+  assert.equal(dispatches.find(d => d.id === 'email:auth-email-yes-fb').decision.fallback, true);
 });
 
 // ---------------------------------------------------------------------------

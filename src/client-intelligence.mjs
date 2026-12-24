@@ -267,8 +267,10 @@ export function sanitizeExtractedMemory(text, maxLength = MAX_MEMORY_NOTE_LENGTH
   for (let pass = 0; pass < 5; pass++) {
     const before = cleaned;
     cleaned = cleaned
-    // Remove zero-width / bidi / ASCII control chars except basic whitespace
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\uFEFF]/g, ' ')
+    // Remove zero-width / bidi controls completely (never replace with spaces so split keywords re-join)
+    // and replace ASCII control chars (except basic whitespace) with spaces.
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
     // Strip paired role/instruction blocks entirely so embedded adversarial payloads never enter memory
     .replace(/<system\b[^>]*>[\s\S]*?<\/system>/gi, ' ')
     .replace(/<instructions?\b[^>]*>[\s\S]*?<\/instructions?>/gi, ' ')
@@ -295,7 +297,9 @@ export function sanitizeExtractedMemory(text, maxLength = MAX_MEMORY_NOTE_LENGTH
     if (cleaned === before) break;
   }
   if (cleaned.length > limit) {
-    cleaned = cleaned.slice(0, limit).trim();
+    let cut = limit;
+    if (cut > 0 && /[\uD800-\uDBFF]/.test(cleaned[cut - 1])) cut -= 1;
+    cleaned = cleaned.slice(0, Math.max(0, cut)).trim();
   }
   return cleaned;
 }

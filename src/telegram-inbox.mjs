@@ -242,15 +242,32 @@ export function withTelegramInbox(Base) {
         ).toArray();
         const claimed = [];
         for (const row of due) {
+          const prevAttempts = Number(row.attempts ?? 0);
+          // TR-05: Dead-letter rows whose claim attempts already reached max (e.g. isolate crash loop).
+          if (prevAttempts >= TELEGRAM_INBOX_MAX_ATTEMPTS) {
+            const dl = this.ctx.storage.sql.exec(
+              `UPDATE telegram_inbox SET status='dead_letter', last_error='max_claim_attempts_exceeded', updated_at=?
+               WHERE update_id=? AND status IN ('pending','processing') AND next_attempt_at<=?`,
+              now, row.update_id, now,
+            );
+            if (dl.rowsWritten) {
+              this.recordHopTelemetry?.(`tg-update:${row.update_id}`, 'telegram_inbox_dead_letter', {
+                agent: 'telegram', status: 'dead_letter', source: 'telegram-inbox',
+                extra: { attempts: prevAttempts, reason: 'max_claim_attempts_exceeded' },
+              }, now);
+            }
+            continue;
+          }
+          const nextAttempts = prevAttempts + 1;
           const changed = this.ctx.storage.sql.exec(
-            `UPDATE telegram_inbox SET status='processing', next_attempt_at=?, updated_at=?
+            `UPDATE telegram_inbox SET status='processing', attempts=?, next_attempt_at=?, updated_at=?
              WHERE update_id=? AND status IN ('pending','processing') AND next_attempt_at<=?`,
-            now + TELEGRAM_INBOX_LEASE_MS, now, row.update_id, now,
+            nextAttempts, now + TELEGRAM_INBOX_LEASE_MS, now, row.update_id, now,
           );
           if (changed.rowsWritten) {
             claimed.push({
               update_id: row.update_id,
-              attempts: row.attempts,
+              attempts: nextAttempts,
               phase: row.phase || 'pending',
               result: safeJsonParse(row.result_json, null),
               created_at: row.created_at ?? null,
@@ -318,7 +335,9 @@ export function withTelegramInbox(Base) {
         if (leaseUntil != null && (row.status !== 'processing' || row.next_attempt_at !== leaseUntil)) {
           return { status: 'fenced' };
         }
-        const attempts = (row.attempts ?? 0) + 1;
+        const attempts = row.status === 'processing'
+          ? Math.max(1, Number(row.attempts ?? 1))
+          : (Number(row.attempts ?? 0) + 1);
         const message = String(error?.message ?? error ?? 'inbox_process_failed').slice(0, 200);
         if (attempts >= TELEGRAM_INBOX_MAX_ATTEMPTS) {
           this.ctx.storage.sql.exec(
@@ -345,39 +364,51 @@ export function withTelegramInbox(Base) {
 // Drain due inbox rows via the caller's processUpdate(update)
 // (ingress owns processTelegramUpdate; this module stays
 // cycle-free). Runs regardless of gate state.
-export async function drainTelegramInboxRows(doState, now, processUpdate, limit = 10) {
+export async function drainTelegramInboxRows(doState, now = Date.now(), processUpdate, limit = 10) {
   if (!doState || typeof doState.claimDueTelegramInbox !== 'function') return 0;
-  const claimed = await doState.claimDueTelegramInbox(now, limit);
+  const safeLimit = clampInt(limit, 10, 1, 50);
+  const startedWall = Date.now();
+  const seenIds = new Set();
   let drained = 0;
-  for (const row of claimed ?? []) {
-    try {
-      if (!row.update) throw new Error('inbox_payload_invalid');
-      // I03: Drop queued updates created before the user invoked /mydata delete.
-      if (typeof doState.isTelegramInboxUpdateErased === 'function'
-        && await doState.isTelegramInboxUpdateErased(row.update, row.created_at ?? null)) {
-        await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
-        continue;
+  for (let i = 0; i < safeLimit; i += 1) {
+    const claimNow = (typeof now === 'number' ? now : Date.now()) + Math.max(0, Date.now() - startedWall);
+    const batch = await doState.claimDueTelegramInbox(claimNow, 1);
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    let progressed = false;
+    for (const row of batch) {
+      if (seenIds.has(row?.update_id)) continue;
+      seenIds.add(row?.update_id);
+      progressed = true;
+      try {
+        if (!row.update) throw new Error('inbox_payload_invalid');
+        // I03: Drop queued updates created before the user invoked /mydata delete.
+        if (typeof doState.isTelegramInboxUpdateErased === 'function'
+          && await doState.isTelegramInboxUpdateErased(row.update, row.created_at ?? null)) {
+          await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
+          continue;
+        }
+        const inboxUpdate = {
+          ...row.update,
+          __inbox: {
+            update_id: row.update_id,
+            phase: row.phase || 'pending',
+            result: row.result ?? null,
+            lease_until: row.lease_until ?? null,
+            created_at: row.created_at ?? null,
+          },
+        };
+        await processUpdate(inboxUpdate);
+        const completion = await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
+        // I02: Never report a fenced/already-completed drain row as a newly applied effect.
+        if (completion && typeof completion === 'object' && (completion.fenced || completion.deleted === 0)) {
+          continue;
+        }
+        drained += 1;
+      } catch (err) {
+        try { await doState.failTelegramInboxUpdate(row.update_id, err, claimNow, row.lease_until ?? null); } catch {}
       }
-      const inboxUpdate = {
-        ...row.update,
-        __inbox: {
-          update_id: row.update_id,
-          phase: row.phase || 'pending',
-          result: row.result ?? null,
-          lease_until: row.lease_until ?? null,
-          created_at: row.created_at ?? null,
-        },
-      };
-      await processUpdate(inboxUpdate);
-      const completion = await doState.completeTelegramInboxUpdate(row.update_id, row.lease_until ?? null);
-      // I02: Never report a fenced/already-completed drain row as a newly applied effect.
-      if (completion && typeof completion === 'object' && (completion.fenced || completion.deleted === 0)) {
-        continue;
-      }
-      drained += 1;
-    } catch (err) {
-      try { await doState.failTelegramInboxUpdate(row.update_id, err, Date.now(), row.lease_until ?? null); } catch {}
     }
+    if (!progressed || batch.length > 1) break;
   }
   return drained;
 }

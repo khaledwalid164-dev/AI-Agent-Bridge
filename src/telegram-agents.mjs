@@ -158,10 +158,10 @@ const KNOWN_AUTHOR_TAG_NAMES = new Set(AUTHOR_TAG_DISPLAYS.map(normalizeAuthorTa
 // ':'/'-' separator. Mid-text tags are content and never touched.
 const INVISIBLE = '[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]';
 const LEADING_AUTHOR_TAG = new RegExp(
-  `^[\\s${INVISIBLE.slice(1, -1)}]*(?:\\*\\*|__)?[${INVISIBLE.slice(1, -1)}]*`
+  `^[\\s${INVISIBLE.slice(1, -1)}]*(?:\\*\\*|__|[*_])?[${INVISIBLE.slice(1, -1)}]*`
   + `[\\[\\uFF3B\\u3010]${INVISIBLE}*`
   + `([A-Za-z\\uFF21-\\uFF3A\\uFF41-\\uFF5A](?:${INVISIBLE}|[A-Za-z0-9\\uFF21-\\uFF3A\\uFF41-\\uFF5A\\uFF10-\\uFF19 _\\-\\u2010-\\u2015]){0,30}?)`
-  + `${INVISIBLE}*[\\]\\uFF3D\\u3011](?:\\*\\*|__)?(?![(\\[])[ \\t]*[:\\-\\u2013\\u2014]?[ \\t]*(?:\\r?\\n[ \\t]*)?`,
+  + `${INVISIBLE}*[\\]\\uFF3D\\u3011](?:\\*\\*|__|[*_])?(?![\\(])[ \\t]*[:\\-\\u2013\\u2014]?[ \\t]*(?:\\r?\\n[ \\t]*)?`,
 );
 // Strip repeated leading known-author tags that do not match
 // trustedDisplay (null/unknown trusted strips all of them). A
@@ -180,16 +180,18 @@ export function stripForeignAuthorTags(text, trustedDisplay = null) {
     }
   }
   let kept = '';
-  for (let i = 0; i < 8; i += 1) {
+  const maxIters = rest.length;
+  for (let i = 0; i <= maxIters && rest.length > 0; i += 1) {
     const m = rest.match(LEADING_AUTHOR_TAG);
     if (!m) break;
     const name = normalizeAuthorTagName(m[1]);
     if (!KNOWN_AUTHOR_TAG_NAMES.has(name)) break;
-    rest = rest.slice(m[0].length);
+    const matchedLen = m[0].length;
+    if (matchedLen <= 0) break;
+    rest = rest.slice(matchedLen);
     const canonical = trustedByNorm.get(name) ?? null;
     if (canonical && !kept) {
       kept = `[${canonical}] `;
-      // A second identical tag right after is redundant, not foreign.
       continue;
     }
     if (canonical && kept) continue;

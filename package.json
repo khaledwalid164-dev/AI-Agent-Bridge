@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-bridge",
-  "version": "3.3.0",
+  "version": "3.9.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -34,5 +34,8 @@
   },
   "devDependencies": {
     "wrangler": "^4.169.1"
+  },
+  "overrides": {
+    "ws": ">=8.23.0"
   }
 }

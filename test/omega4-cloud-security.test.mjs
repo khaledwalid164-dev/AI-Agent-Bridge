@@ -572,15 +572,18 @@ test('C1, N1, N2, N3, N7, D1: F1 prose failure block, lease fencing/redaction, a
       lease_token: claim.job.lease_token,
       ok: true,
       output: "Here is your answer: Error: Cannot find module '/missing.js' (code: MODULE_NOT_FOUND)",
-      provider: 'gemini',
+      provider: 'codex',
     }, { authorization: `Bearer ${DAEMON_SECRET}` });
     assert.equal(proseFail.status, 409);
     assert.equal((await proseFail.json()).invalid_success, true);
 
-    // Fail permanently with MODULE_NOT_FOUND -> dead_letter in 1 attempt
+    // Fail permanently with MODULE_NOT_FOUND -> dead_letter in 1 attempt (on a fresh claimed job; DO-04 prevents overwriting dead_letter)
+    const body1b = JSON.stringify({ idempotency_key: 'sec-job-1b', task: 'build feature 1b', target_agent: 'codex' });
+    await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(body1b) }, body: body1b });
+    const claim1b = await (await rig.postJson('/jobs/claim-next', {}, { authorization: `Bearer ${DAEMON_SECRET}` })).json();
     const termFail = await rig.postJson('/jobs/complete', {
-      idempotency_key: 'sec-job-1',
-      lease_token: claim.job.lease_token,
+      idempotency_key: 'sec-job-1b',
+      lease_token: claim1b.job.lease_token,
       ok: false,
       error: "Cannot find module '/app/cli.js' (MODULE_NOT_FOUND)",
       provider: 'codex',
@@ -589,7 +592,7 @@ test('C1, N1, N2, N3, N7, D1: F1 prose failure block, lease fencing/redaction, a
     const termJson = await termFail.json();
     assert.equal(termJson.status, 'dead_letter');
     assert.equal(termJson.is_terminal_failure, true);
-    assert.equal((await rig.doInstance.jobStatus('sec-job-1')).is_terminal_failure, true);
+    assert.equal((await rig.doInstance.jobStatus('sec-job-1b')).is_terminal_failure, true);
 
     // D1/N1: Expired running cloud lease recovers cleanly via alarm() WITHOUT local claimNextJob!
     const cloudBody = JSON.stringify({ idempotency_key: 'cloud-stuck-1', task: 'run long github job', target_agent: 'github-runner' });
@@ -826,7 +829,7 @@ test('issue 29: authenticated privileged dispatch requires a matching, approved,
     const task = 'apply patch';
     const mode = 'builder-reviewer';
     const approvalId = 'approval-once';
-    rig.doInstance.createApproval({ approvalId, jobKey, action: mode, channel: 'C1', messageTs: '1.1', taskHash: await sha256Hex(`${jobKey}\n${mode}\n${task}\n\n\nfalse\n0\n\n\n`) });
+    rig.doInstance.createApproval({ approvalId, jobKey, action: mode, channel: 'C1', messageTs: '1.1', taskHash: await sha256Hex(JSON.stringify([jobKey, mode, task, '', '', 'false', '0', '', '', ''])) });
     rig.doInstance.resolveApproval(approvalId, { status: 'APPROVED', decidedBy: 'reviewer' });
     const approved = JSON.stringify({ idempotency_key: jobKey, mode, task, approval_id: approvalId });
     const accepted = await rig.call('/inbox', { method: 'POST', headers: { 'content-type': 'application/json', ...hmacHeaders(approved) }, body: approved });
@@ -1105,7 +1108,7 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
     const badComplete = await callIsolated('/jobs/complete', {
       method: 'POST',
       headers: { authorization: `Bearer ${DAEMON_SECRET}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ idempotency_key: 'exit-code-1', lease_token: claim.job.lease_token, ok: true, exit_code: 2, output: 'looks fine in prose', provider: 'codex' }),
+      body: JSON.stringify({ idempotency_key: 'exit-code-1', lease_token: claim.job.lease_token, ok: true, exit_code: 2, output: 'looks fine in prose', provider: 'chatgpt' }),
     });
     assert.equal(badComplete.status, 409);
     assert.equal((await badComplete.json()).invalid_success, true);

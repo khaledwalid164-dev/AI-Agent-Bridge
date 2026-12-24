@@ -121,7 +121,8 @@ function hasOverlappingQuantifiedAlternation(pattern) {
       const start = stack.pop();
       if (start === undefined) return true;
       const rest = pattern.slice(i + 1);
-      const quantified = /^[+*]/.test(rest) || /^\{\d+,\d*\}/.test(rest) || /^\{[2-9]\d*\}/.test(rest);
+      const exactMatch = rest.match(/^\{(\d+)\}/);
+      const quantified = /^[+*]/.test(rest) || /^\{\d+,\d*\}/.test(rest) || (exactMatch !== null && Number(exactMatch[1]) >= 2);
       groups.push({ start, end: i, quantified });
     }
   }

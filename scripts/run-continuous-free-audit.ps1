@@ -20,7 +20,9 @@ $repoRoot = Resolve-DshBridgeRepoRoot -ScriptRoot $PSScriptRoot -PreferredPath $
 $logDir = 'E:\AI-Workspace\logs\continuous-audit'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
-$selfHealRaw = & node (Join-Path $repoRoot 'scripts\self-heal.mjs') --mode=check 2>&1 | Out-String
+$selfHealArgs = @((Join-Path $repoRoot 'scripts\self-heal.mjs'), '--mode=check')
+if ($SelfCheckOnly -and (-not ($env:BRIDGE_URL -or $env:BRIDGE_WORKER_URL))) { $selfHealArgs += '--ci' }
+$selfHealRaw = & node @selfHealArgs 2>&1 | Out-String
 $selfHealOk = ($LASTEXITCODE -eq 0)
 $driftRaw = & node (Join-Path $repoRoot 'scripts\drift-guardian.mjs') --mode=brief --harness=cli 2>&1 | Out-String
 $driftOk = ($LASTEXITCODE -eq 0)
@@ -63,26 +65,26 @@ $dshScript = Join-Path $repoRoot 'scripts\run-dsh-dpapi.ps1'
 
 $claudePromptFile = Join-Path $logDir "claude-prompt-$stamp.txt"
 $dshPromptFile = Join-Path $logDir "dsh-prompt-$stamp.txt"
-[System.IO.File]::WriteAllText($claudePromptFile, $claudePrompt, [System.Text.UTF8Encoding]::new($false))
-[System.IO.File]::WriteAllText($dshPromptFile, $dshPrompt, [System.Text.UTF8Encoding]::new($false))
-
-$claudeJob = Start-Job -ScriptBlock {
-  param($s, $promptFile, $r)
-  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-  $promptText = Get-Content -LiteralPath $promptFile -Raw
-  & $s -Prompt $promptText -PermissionMode read-only -Model claude-haiku-4-5 -BridgeRepo $r 2>&1
-  if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
-} -ArgumentList $claudeScript, $claudePromptFile, $repoRoot
-
-$dshJob = Start-Job -ScriptBlock {
-  param($s, $promptFile, $r)
-  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-  $promptText = Get-Content -LiteralPath $promptFile -Raw
-  & $s -Prompt $promptText -PermissionMode read-only -Provider freellmapi -Model auto -BridgeRepo $r 2>&1
-  if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
-} -ArgumentList $dshScript, $dshPromptFile, $repoRoot
-
+$claudeJob = $null
+$dshJob = $null
 try {
+  [System.IO.File]::WriteAllText($claudePromptFile, $claudePrompt, [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($dshPromptFile, $dshPrompt, [System.Text.UTF8Encoding]::new($false))
+
+  $claudeJob = Start-Job -ScriptBlock {
+    param($s, $promptFile, $r)
+    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+    Get-Content -LiteralPath $promptFile -Raw | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -PermissionMode read-only -Model claude-haiku-4-5 -BridgeRepo $r 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
+  } -ArgumentList $claudeScript, $claudePromptFile, $repoRoot
+
+  $dshJob = Start-Job -ScriptBlock {
+    param($s, $promptFile, $r)
+    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+    Get-Content -LiteralPath $promptFile -Raw | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -PermissionMode read-only -Provider freellmapi -Model auto -BridgeRepo $r 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
+  } -ArgumentList $dshScript, $dshPromptFile, $repoRoot
+
   $null = Wait-Job -Job @($claudeJob, $dshJob) -Timeout $AuditTimeoutSeconds
   $claudeTimedOut = ($claudeJob.State -eq 'Running')
   $dshTimedOut = ($dshJob.State -eq 'Running')
@@ -93,7 +95,8 @@ try {
   $pendingAuditJobs = @(@($claudeJob, $dshJob) | Where-Object { $_.State -eq 'Running' })
   if ($pendingAuditJobs.Count -gt 0) { Stop-Job -Job $pendingAuditJobs -ErrorAction SilentlyContinue }
 } finally {
-  Remove-Job -Job @($claudeJob, $dshJob) -Force -ErrorAction SilentlyContinue
+  $jobsToRemove = @($claudeJob, $dshJob) | Where-Object { $null -ne $_ }
+  if ($jobsToRemove.Count -gt 0) { Remove-Job -Job $jobsToRemove -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $claudePromptFile) { Remove-Item -LiteralPath $claudePromptFile -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $dshPromptFile) { Remove-Item -LiteralPath $dshPromptFile -Force -ErrorAction SilentlyContinue }
 }
@@ -115,22 +118,22 @@ $claudeOut
 $dshOut
 "@
   $musePromptFile = Join-Path $logDir "muse-prompt-$stamp.txt"
-  [System.IO.File]::WriteAllText($musePromptFile, $musePrompt, [System.Text.UTF8Encoding]::new($false))
-  $museJob = Start-Job -ScriptBlock {
-    param($s, $promptFile, $sl, $r)
-    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-    $promptText = Get-Content -LiteralPath $promptFile -Raw
-    & $s -Prompt $promptText -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1
-    if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
-  } -ArgumentList $museScript, $musePromptFile, $effectiveSlice, $repoRoot
+  $museJob = $null
   try {
+    [System.IO.File]::WriteAllText($musePromptFile, $musePrompt, [System.Text.UTF8Encoding]::new($false))
+    $museJob = Start-Job -ScriptBlock {
+      param($s, $promptFile, $sl, $r)
+      Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+      Get-Content -LiteralPath $promptFile -Raw | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s -PermissionMode read-only -Slice $sl -BridgeRepo $r 2>&1
+      if ($LASTEXITCODE -ne 0) { Write-Output "[runner exit=$LASTEXITCODE]" }
+    } -ArgumentList $museScript, $musePromptFile, $effectiveSlice, $repoRoot
     $null = Wait-Job -Job $museJob -Timeout ([Math]::Min(120, $AuditTimeoutSeconds))
     $museTimedOut = ($museJob.State -eq 'Running')
     $museOut = (Receive-Job -Job $museJob -ErrorAction SilentlyContinue | Out-String).Trim()
     if ($museTimedOut) { $museOut += "`n[Muse synthesis timed out; partial output retained.]" }
     if ($museJob.State -eq 'Running') { Stop-Job -Job $museJob -ErrorAction SilentlyContinue }
   } finally {
-    Remove-Job -Job $museJob -Force -ErrorAction SilentlyContinue
+    if ($null -ne $museJob) { Remove-Job -Job $museJob -Force -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $musePromptFile) { Remove-Item -LiteralPath $musePromptFile -Force -ErrorAction SilentlyContinue }
   }
 }

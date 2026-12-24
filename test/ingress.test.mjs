@@ -32,7 +32,7 @@ test('acknowledges signed messages only after storage completes', async () => {
 });
 test('rejects oversized input and missing configuration before touching storage', async () => {
   const env = environment(() => assert.fail('unexpected storage call'));
-  assert.equal((await handleIngress(request('x'.repeat(32769)), env)).status, 400);
+  assert.equal((await handleIngress(request('x'.repeat(32769)), env)).status, 413);
   assert.equal((await handleIngress(request(), {})).status, 503);
 });
 

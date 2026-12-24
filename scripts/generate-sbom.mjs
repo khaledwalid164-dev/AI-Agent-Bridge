@@ -14,6 +14,13 @@ export function generateSbom(lock) {
     ...Object.keys(root.devDependencies ?? {}),
   ]);
   const components = [];
+  const formatSbomLicense = (raw) => {
+    const value = typeof raw === 'string' && raw.trim() ? raw.trim() : 'NOASSERTION';
+    if (value !== 'NOASSERTION' && /\b(?:OR|AND)\b|[()]/i.test(value)) {
+      return [{ expression: value }];
+    }
+    return [{ license: { id: value } }];
+  };
   for (const [path, meta] of Object.entries(packages)) {
     if (!path.startsWith('node_modules/')) continue;
     const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
@@ -22,7 +29,7 @@ export function generateSbom(lock) {
       name,
       version: meta.version ?? 'NOASSERTION',
       purl: `pkg:npm/${name}@${meta.version ?? 'NOASSERTION'}`,
-      licenses: [{ license: { id: typeof meta.license === 'string' && meta.license ? meta.license : 'NOASSERTION' } }],
+      licenses: formatSbomLicense(meta.license),
       properties: [{ name: 'ai-agent-bridge:direct', value: String(direct.has(name)) }],
     });
   }

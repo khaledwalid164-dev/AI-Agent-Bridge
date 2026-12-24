@@ -175,9 +175,9 @@ export function formatBridgeJobTask(job, { maxChars = MAX_JOB_CONTEXT_CHARS } = 
       items++;
       const out = [];
       for (const [key, child] of Object.entries(value).slice(0, 24)) {
-        if (/^(?:url|file_url|download_url|path|file_path)$/i.test(key)) {
-          if (['url', 'file_url', 'download_url'].includes(key)) out.push(`${key}: [not fetched]`);
-          else if (/path/i.test(key)) out.push(`${key}: [not opened]`);
+        if (/(?:^|_)(?:url|path)$/i.test(key)) {
+          if (/url$/i.test(key)) out.push(`${key}: [not fetched]`);
+          else out.push(`${key}: [not opened]`);
           continue;
         }
         if (SECRET_OR_SENSITIVE_KEY_RE.test(key)) continue;

@@ -38,9 +38,12 @@ if ($SelfCheckOnly) {
 }
 
 $resolvedApiBase = if ($ApiBase) { $ApiBase.TrimEnd('/') } elseif ($env:MUSE_API_BASE) { $env:MUSE_API_BASE.TrimEnd('/') } else { 'http://127.0.0.1:3131' }
-$uri = [System.Uri]$resolvedApiBase
-if ($uri.Host -notin @('127.0.0.1', 'localhost', '::1')) {
-  throw "Muse runner requires loopback FreeLLMAPI host; got $($uri.Host)"
+[System.Uri]$uri = $null
+if (-not [System.Uri]::TryCreate($resolvedApiBase, [System.UriKind]::Absolute, [ref]$uri)) {
+  throw 'Muse runner requires a valid absolute FreeLLMAPI URI'
+}
+if ($uri.Scheme -notin @('http', 'https') -or -not [string]::IsNullOrEmpty($uri.UserInfo) -or $uri.Host -notin @('127.0.0.1', 'localhost', '::1', '[::1]')) {
+  throw "Muse runner requires loopback HTTP/HTTPS FreeLLMAPI URI without credentials; got $resolvedApiBase"
 }
 
 if ($resolvedApiBase -eq 'http://127.0.0.1:3131' -and (Test-Path -LiteralPath $freeLlmLauncher)) {
@@ -118,7 +121,7 @@ $headers = @{
   'Content-Type' = 'application/json'
 }
 
-$resp = Invoke-RestMethod -Method Post -Uri "$resolvedApiBase/v1/chat/completions" -Headers $headers -Body $bodyJson -TimeoutSec 120
+$resp = Invoke-RestMethod -Method Post -Uri "$resolvedApiBase/v1/chat/completions" -Headers $headers -Body $bodyJson -MaximumRedirection 0 -TimeoutSec 120
 $content = [string]$resp.choices[0].message.content
 if ([string]::IsNullOrWhiteSpace($content)) {
   throw 'Muse received empty completion from FreeLLMAPI'

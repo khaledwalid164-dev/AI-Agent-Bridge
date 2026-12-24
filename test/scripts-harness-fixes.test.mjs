@@ -86,8 +86,9 @@ test('agent-live-sync outbox queues failed Edge posts, skips offline mode, and r
 
   const replayedMsgs = [];
   const recoveryFetch = async (_url, init) => {
-    replayedMsgs.push(JSON.parse(init.body).message);
-    return { ok: true, json: async () => ({ ok: true }) };
+    const parsed = JSON.parse(init.body);
+    replayedMsgs.push(parsed.message);
+    return { ok: true, json: async () => ({ ok: true, id: parsed.id, seq: replayedMsgs.length }) };
   };
 
   const firstReplay = await replayLiveSyncOutbox(repo, { env: edgeEnv, fetchImpl: recoveryFetch, maxReplay: 2 });

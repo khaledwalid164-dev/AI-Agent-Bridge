@@ -72,7 +72,19 @@ export function buildClaudeChildEnv({ baseEnv = process.env, extraEnv = {}, read
     childEnv.CLAUDE_CONFIG_DIR = resolvedHome;
   }
   const token = String(extraEnv.ANTHROPIC_AUTH_TOKEN || extraEnv.FREELLMAPI_UNIFIED_KEY || baseEnv.ANTHROPIC_AUTH_TOKEN || baseEnv.FREELLMAPI_UNIFIED_KEY || '').trim();
-  childEnv.ANTHROPIC_BASE_URL = String(extraEnv.ANTHROPIC_BASE_URL || baseEnv.ANTHROPIC_BASE_URL || DEFAULT_BASE_URL).trim();
+  const rawBaseUrl = String(extraEnv.ANTHROPIC_BASE_URL || baseEnv.ANTHROPIC_BASE_URL || DEFAULT_BASE_URL).trim();
+  const allowRemoteAnthropic = (extraEnv.BRIDGE_ALLOW_REMOTE_ANTHROPIC ?? baseEnv.BRIDGE_ALLOW_REMOTE_ANTHROPIC) === '1';
+  let parsedBaseUrl;
+  try {
+    parsedBaseUrl = new URL(rawBaseUrl);
+  } catch {
+    throw new Error('ANTHROPIC_BASE_URL must be a valid URL');
+  }
+  const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsedBaseUrl.hostname.toLowerCase());
+  if (!['http:', 'https:'].includes(parsedBaseUrl.protocol) || parsedBaseUrl.username || parsedBaseUrl.password || (!isLoopback && !allowRemoteAnthropic)) {
+    throw new Error('ANTHROPIC_BASE_URL must target loopback (127.0.0.1, localhost, or ::1) unless BRIDGE_ALLOW_REMOTE_ANTHROPIC=1');
+  }
+  childEnv.ANTHROPIC_BASE_URL = rawBaseUrl;
   if (token) {
     childEnv.ANTHROPIC_AUTH_TOKEN = token;
     childEnv.ANTHROPIC_API_KEY = token;

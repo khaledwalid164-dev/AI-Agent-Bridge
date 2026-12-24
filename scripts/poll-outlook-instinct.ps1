@@ -77,7 +77,12 @@ try {
         $transportHeaders = [string]$item.PropertyAccessor.GetProperty('http://schemas.microsoft.com/mapi/proptag/0x007D001F')
         $unfolded = $transportHeaders -replace "\r?\n[ \t]+", ' '
         $authMatch = [regex]::Match($unfolded, '(?im)^Authentication-Results:[^\r\n]*')
-        if ($authMatch.Success) { $authResults = $authMatch.Value -replace '^Authentication-Results:\s*', '' }
+        if ($authMatch.Success) {
+          $candidateAuth = $authMatch.Value -replace '^Authentication-Results:\s*', ''
+          if ($candidateAuth -match '(?i)^(?:[a-z0-9-]+\.)*(?:protection\.outlook\.com|prod\.outlook\.com|outlook\.com)(?:\s+\d+)?\s*;') {
+            $authResults = $candidateAuth
+          }
+        }
       } catch {}
     } catch {
       continue

@@ -18,23 +18,37 @@ $vaultPath = 'E:\AI-Workspace\secrets\master-keys.dpapi'
 $freeLlmLauncher = Join-Path $PSScriptRoot 'start-freellmapi-dpapi.ps1'
 $repoRoot = Resolve-DshBridgeRepoRoot -ScriptRoot $PSScriptRoot -PreferredPath $BridgeRepo
 
-# Resolve Copilot CLI executable
-$copilotExe = 'C:\Users\khale\AppData\Local\copilot-sdk\cli\1.0.119-3\copilot.exe'
-if (-not (Test-Path -LiteralPath $copilotExe)) {
-  $discovered = Get-ChildItem -Path "$env:LOCALAPPDATA\copilot-sdk\cli" -Filter 'copilot.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($discovered) {
-    $copilotExe = $discovered.FullName
-  } elseif (Test-Path -LiteralPath 'E:\Programs\Git\GitHub Copilot\github.exe') {
-    $copilotExe = 'E:\Programs\Git\GitHub Copilot\github.exe'
-  }
+# Discover Copilot CLI under E:\AI-Workspace\, PATH, or user-local copilot-sdk
+$workspaceRoot = if ($env:AI_BRIDGE_WORKSPACE) { $env:AI_BRIDGE_WORKSPACE } else { 'E:\AI-Workspace' }
+$copilotCandidates = @(
+  $env:COPILOT_BIN,
+  (Join-Path $workspaceRoot 'bin\copilot.exe'),
+  (Join-Path $workspaceRoot 'tools\copilot\copilot.exe'),
+  (Join-Path $workspaceRoot 'npm-global\copilot.cmd')
+)
+$copilotFromPath = (Get-Command copilot -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+if ($copilotFromPath) { $copilotCandidates += $copilotFromPath }
+if ($env:LOCALAPPDATA) {
+  $discovered = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'copilot-sdk\cli') -Filter 'copilot.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($discovered) { $copilotCandidates += $discovered.FullName }
 }
+$copilotCandidates += 'E:\Programs\Git\GitHub Copilot\github.exe'
+$copilotExe = ($copilotCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1)
+if (-not $copilotExe) { $copilotExe = (Join-Path $workspaceRoot 'bin\copilot.exe') }
 
 if ($SelfCheckOnly) {
   $cliExists = Test-Path -LiteralPath $copilotExe
   $vaultExists = Test-Path -LiteralPath $vaultPath
-  $mcpConfigPath = Join-Path $env:USERPROFILE '.copilot\mcp-config.json'
+  $copilotHomeCandidates = @(
+    $env:COPILOT_HOME,
+    (Join-Path $workspaceRoot 'copilot-home'),
+    $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.copilot' } else { $null })
+  ) | Where-Object { $_ }
+  $copilotHome = ($copilotHomeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+  if (-not $copilotHome) { $copilotHome = Join-Path $workspaceRoot 'copilot-home' }
+  $mcpConfigPath = Join-Path $copilotHome 'mcp-config.json'
   $mcpExists = Test-Path -LiteralPath $mcpConfigPath
-  $providersPath = Join-Path $env:USERPROFILE '.copilot\providers.json'
+  $providersPath = Join-Path $copilotHome 'providers.json'
   $provExists = Test-Path -LiteralPath $providersPath
   $syncRes = & node (Join-Path $repoRoot 'scripts\agent-live-sync.mjs') --harness=copilot --mode=brief --repo $repoRoot 2>&1 | Out-String
   $syncOk = ($LASTEXITCODE -eq 0)
@@ -100,7 +114,7 @@ if ($PermissionMode -eq 'workspace-write') {
 }
 
 if (-not $interactiveLaunch) {
-  $cliArgs += @('-p', $Prompt, '--silent')
+  $cliArgs += @('--silent')
 }
 
 Push-Location -LiteralPath $repoRoot

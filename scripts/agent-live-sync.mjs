@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { appendFile, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream, existsSync } from 'node:fs';
+import { mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -117,9 +117,27 @@ async function safeGit(repo, args) {
   }
 }
 
-async function safeReadText(filePath, fallback = '') {
+async function safeReadText(filePath, fallback = '', { maxBytes = 1_048_576, fromTail = false } = {}) {
   try {
-    return await readFile(filePath, 'utf8');
+    const info = await stat(filePath);
+    if (!info.isFile()) return fallback;
+    if (info.size === 0) return '';
+    if (info.size <= maxBytes) return await readFile(filePath, 'utf8');
+    const fh = await open(filePath, 'r');
+    try {
+      const readSize = Math.min(info.size, maxBytes);
+      const offset = fromTail ? Math.max(0, info.size - readSize) : 0;
+      const buf = Buffer.allocUnsafe(readSize);
+      const { bytesRead } = await fh.read(buf, 0, readSize, offset);
+      const text = buf.subarray(0, bytesRead).toString('utf8');
+      if (fromTail && offset > 0) {
+        const nl = text.indexOf('\n');
+        return nl >= 0 ? text.slice(nl + 1) : text;
+      }
+      return text;
+    } finally {
+      await fh.close();
+    }
   } catch {
     return fallback;
   }
@@ -206,6 +224,26 @@ function parseJsonc(raw) {
   let out = '';
   let inString = false;
   let escaped = false;
+  let lastNonWs = '';
+  const peekNextCodeChar = (startIdx) => {
+    for (let j = startIdx; j < raw.length; j += 1) {
+      const c = raw[j];
+      const n = raw[j + 1];
+      if (c === '/' && n === '/') {
+        while (j < raw.length && raw[j] !== '\n') j += 1;
+        continue;
+      }
+      if (c === '/' && n === '*') {
+        j += 2;
+        while (j < raw.length && !(raw[j] === '*' && raw[j + 1] === '/')) j += 1;
+        j += 1;
+        continue;
+      }
+      if (/\s/.test(c)) continue;
+      return c;
+    }
+    return '';
+  };
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     const next = raw[i + 1];
@@ -213,7 +251,10 @@ function parseJsonc(raw) {
       out += ch;
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
+      else if (ch === '"') {
+        inString = false;
+        lastNonWs = '"';
+      }
       continue;
     }
     if (ch === '"') { inString = true; out += ch; continue; }
@@ -228,9 +269,16 @@ function parseJsonc(raw) {
       i += 1;
       continue;
     }
+    if (ch === ',') {
+      const nextToken = peekNextCodeChar(i + 1);
+      if ((nextToken === '}' || nextToken === ']') && lastNonWs !== ',' && lastNonWs !== '{' && lastNonWs !== '[' && lastNonWs !== '') {
+        continue;
+      }
+    }
     out += ch;
+    if (!/\s/.test(ch)) lastNonWs = ch;
   }
-  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+  return JSON.parse(out);
 }
 
 function parseWorktrees(raw) {
@@ -451,12 +499,14 @@ function detectLockConflict({ harness, locks, primaryRepo, repo, payload }) {
   const scopesOverlap = (left, right) => isWithin(left, right) || isWithin(right, left);
   if (targetPaths.length) {
     const inRepoTargets = targetPaths.filter(target => isWithin(normalizedPrimary, target));
-    if (!inRepoTargets.length) return null;
-    return blockingLocks.find(lock => {
-      if (lock.owner === 'corrupt-lock-file') return true;
-      const lockTarget = path.resolve(lock.target || primaryRepo).toLowerCase();
-      return inRepoTargets.some(target => scopesOverlap(lockTarget, target));
-    }) || null;
+    if (inRepoTargets.length) {
+      return blockingLocks.find(lock => {
+        if (lock.owner === 'corrupt-lock-file') return true;
+        const lockTarget = path.resolve(lock.target || primaryRepo).toLowerCase();
+        return inRepoTargets.some(target => scopesOverlap(lockTarget, target));
+      }) || null;
+    }
+    if (!MUTATING_GIT_OR_FS_RE.test(payload.command || '')) return null;
   }
   return blockingLocks.find(l => path.resolve(l.target || primaryRepo).toLowerCase() === normalizedPrimary) || blockingLocks[0];
 }
@@ -476,7 +526,15 @@ async function writeStateFiles(targets, state, md) {
 async function updateLockFile(lockPath, updater) {
   return withFileMutex(`${lockPath}.lock`, async () => {
     const nowMs = Date.now();
-    const existing = normalizeLocks(await safeReadText(lockPath, '[]'), nowMs).filter(l => l.owner !== 'corrupt-lock-file');
+    const rawExisting = await safeReadLockFile(lockPath, '[]');
+    const existing = normalizeLocks(rawExisting, nowMs);
+    // Fail closed when ACTIVE_LOCKS.json is corrupt: back up raw bytes and abort without overwriting.
+    if (existing.some(l => l.owner === 'corrupt-lock-file')) {
+      const backupPath = `${lockPath}.corrupt.${nowMs}`;
+      await mkdir(path.dirname(backupPath), { recursive: true });
+      await atomicWriteAndRename(backupPath, rawExisting);
+      throw new Error(`ACTIVE_LOCKS.json is corrupt; backup saved to ${path.basename(backupPath)}. Refusing to overwrite locks.`);
+    }
     const next = updater(existing, nowMs);
     await mkdir(path.dirname(lockPath), { recursive: true });
     await atomicWriteAndRename(lockPath, `${JSON.stringify({ updated_at: new Date(nowMs).toISOString(), locks: next }, null, 2)}\n`);
@@ -744,23 +802,70 @@ async function readConfinedProjectDoc(repoRoot, rawPath, { startLine = 1, maxLin
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || BLOCKED_READ_DOC_RE.test(rel)) {
     throw new Error('Access denied: resolved target is outside project repository or restricted');
   }
-  const text = await readFile(realTarget, 'utf8');
-  const lines = text.split(/\r?\n/);
+  const info = await stat(realTarget);
+  if (!info.isFile()) {
+    throw new Error('Access denied: target is not a file');
+  }
   const start = Math.max(1, Math.trunc(Number(startLine) || 1));
   const count = Math.min(400, Math.max(1, Math.trunc(Number(maxLines) || 200)));
-  const slice = lines.slice(start - 1, start - 1 + count);
-  let body = slice.join('\n');
-  let charTruncated = false;
-  if (body.length > 24_000) {
-    body = body.slice(0, 24_000);
-    charTruncated = true;
+  if (info.size <= 262_144) {
+    const text = await readFile(realTarget, 'utf8');
+    const lines = text.split(/\r?\n/);
+    const slice = lines.slice(start - 1, start - 1 + count);
+    let body = slice.join('\n');
+    let charTruncated = false;
+    if (body.length > 24_000) {
+      body = body.slice(0, 24_000);
+      charTruncated = true;
+    }
+    return {
+      path: rel.replace(/\\/g, '/'),
+      total_lines: lines.length,
+      start_line: start,
+      end_line: Math.min(lines.length, Math.max(0, start - 1 + slice.length)),
+      truncated: charTruncated || (start - 1 + slice.length) < lines.length,
+      content: body,
+    };
   }
+
+  // Stream large files instead of reading multi-MB documents into RAM.
+  const slice = [];
+  let lineNo = 0;
+  let hasMore = false;
+  let collectedChars = 0;
+  let charTruncated = false;
+  const stream = createReadStream(realTarget, { encoding: 'utf8' });
+  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      lineNo += 1;
+      if (lineNo < start) continue;
+      if (slice.length >= count || charTruncated) {
+        hasMore = true;
+        break;
+      }
+      const nextCost = (slice.length > 0 ? 1 : 0) + line.length;
+      if (collectedChars + nextCost > 24_000) {
+        const remaining = 24_000 - collectedChars - (slice.length > 0 ? 1 : 0);
+        if (remaining > 0) slice.push(line.slice(0, remaining));
+        charTruncated = true;
+        hasMore = true;
+        break;
+      }
+      slice.push(line);
+      collectedChars += nextCost;
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  const body = slice.join('\n');
   return {
     path: rel.replace(/\\/g, '/'),
-    total_lines: lines.length,
+    total_lines: hasMore ? lineNo : Math.max(lineNo, start - 1 + slice.length),
     start_line: start,
-    end_line: Math.min(lines.length, Math.max(0, start - 1 + slice.length)),
-    truncated: charTruncated || (start - 1 + slice.length) < lines.length,
+    end_line: Math.min(lineNo, Math.max(0, start - 1 + slice.length)),
+    truncated: charTruncated || hasMore,
     content: body,
   };
 }
@@ -841,20 +946,63 @@ export function truncateUnicodeSafe(raw, maxLen = 800) {
   return { text: out, truncated: false };
 }
 
+export function redactSecrets(raw) {
+  return String(raw ?? '')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|cpat_[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gi, '[REDACTED]')
+    .replace(/("(?:api[_-]?key|token|secret|password|pin)"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
+    .replace(/\b((?:[A-Za-z0-9_]+_)?(?:api[_-]?key|token|secret|password|pin)\s*=\s*)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;]+)/gi, '$1[REDACTED]');
+}
+
 function sanitizeChatText(raw, maxLen = 800) {
-  const cleaned = String(raw ?? '')
-    .toWellFormed()
-    .replace(/[\x00-\x1F\x7F]+/g, ' ')
-    .replace(/`/g, "'")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[REDACTED]')
-    .trim();
+  const cleaned = redactSecrets(
+    String(raw ?? '')
+      .toWellFormed()
+      .replace(/[\x00-\x1F\x7F]+/g, ' ')
+      .replace(/`/g, "'"),
+  ).trim();
   return truncateUnicodeSafe(cleaned, maxLen).text;
 }
 
 const VALID_CHAT_STATUSES = new Set(['open', 'discuss', 'propose', 'agree', 'fixed', 'resolved']);
 const CHAT_ENTRY_LINE_RE = /^\s*-\s+\[(\d{4}-\d{2}-\d{2}T[^\]]+)\]\s+\[([^\]]+)\]/;
 const MAX_OUTBOX_RETRIES = 50;
-const PERMANENT_OUTBOX_STATUSES = new Set([400, 404, 410, 422]);
+const PERMANENT_OUTBOX_STATUSES = new Set([400, 404, 409, 410, 422]);
+
+function isTransientOutboxStatus(status) {
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+}
+
+function resolveOutboxDestination(edge, env = process.env) {
+  const serviceUrl = String(edge?.baseUrl || '').trim();
+  let serviceOrigin = '';
+  if (serviceUrl) {
+    try { serviceOrigin = new URL(serviceUrl).origin; } catch {}
+  }
+  const workspace = String(env?.BRIDGE_WORKSPACE_ID || '').trim();
+  const streamId = `${serviceUrl}\0${workspace || 'project'}`;
+  return { serviceOrigin, serviceUrl, workspace, streamId };
+}
+
+function extractPinnedOutboxDestination(payload) {
+  const d = payload?._outbox_dest;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+  const serviceOrigin = typeof d.serviceOrigin === 'string' ? d.serviceOrigin.trim() : '';
+  const serviceUrl = typeof d.serviceUrl === 'string' ? d.serviceUrl.trim() : serviceOrigin;
+  const workspace = typeof d.workspace === 'string' ? d.workspace.trim() : '';
+  const streamId = typeof d.streamId === 'string' ? d.streamId : `${serviceUrl}\0${workspace || 'project'}`;
+  const messageId = typeof d.messageId === 'string' ? d.messageId : (payload?.id ? String(payload.id) : '');
+  if (!serviceOrigin && !serviceUrl) return null;
+  return { serviceOrigin, serviceUrl, workspace, streamId, messageId };
+}
+
+function isMatchingOutboxDestination(pinned, current) {
+  if (!pinned || !current) return false;
+  if (pinned.serviceOrigin && current.serviceOrigin && pinned.serviceOrigin !== current.serviceOrigin) return false;
+  if (pinned.serviceUrl && current.serviceUrl && pinned.serviceUrl !== current.serviceUrl) return false;
+  if (pinned.workspace !== current.workspace) return false;
+  if (pinned.streamId !== current.streamId) return false;
+  return true;
+}
 
 function buildEdgeChatHeaders(edge, env = process.env, contentTypeJson = false) {
   const headers = {
@@ -884,16 +1032,19 @@ async function verifyChatSyncAck(res, expectedId = null) {
   if (data.ok === false || Boolean(data.error)) {
     return { ok: false, status: Number(res.status) || 200, reason: String(data.error || 'ack_rejected').slice(0, 120) };
   }
-  if (data.id !== undefined && data.id !== null) {
-    if (expectedId && String(data.id) !== String(expectedId)) {
-      return { ok: false, status: Number(res.status) || 200, reason: 'ack_id_mismatch' };
+  const ackId = data.id !== undefined && data.id !== null ? String(data.id).trim() : '';
+  if (!ackId) {
+    return { ok: false, status: Number(res?.status) || 200, reason: 'missing_ack_id' };
+  }
+  if (expectedId && ackId !== String(expectedId)) {
+    return { ok: false, status: Number(res?.status) || 200, reason: 'ack_id_mismatch' };
+  }
+  if (data.seq !== undefined && data.seq !== null) {
+    if (typeof data.seq !== 'number' || !Number.isFinite(data.seq) || data.seq < 1) {
+      return { ok: false, status: Number(res?.status) || 200, reason: 'invalid_ack_seq' };
     }
-    return { ok: true, id: String(data.id), seq: data.seq ?? null };
   }
-  if (data.ok === true) {
-    return { ok: true, id: expectedId, seq: data.seq ?? null };
-  }
-  return { ok: false, status: Number(res.status) || 200, reason: 'missing_ack_confirmation' };
+  return { ok: true, id: ackId, seq: data.seq ?? null };
 }
 
 async function readCursorWithBackup(cursorPath) {
@@ -922,16 +1073,53 @@ async function readCursorWithBackup(cursorPath) {
     } catch {}
     return { cursor: null, corrupt: true, restored: false, warning: 'cursor_corrupt_no_backup' };
   }
+
+  // Primary cursor is missing or empty; restore from .bak if present.
+  let bakRaw = '';
+  let bakExists = true;
+  try {
+    bakRaw = await readFile(`${cursorPath}.bak`, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') bakExists = true;
+    else bakExists = false;
+  }
+  if (bakExists) {
+    try {
+      const bakParsed = JSON.parse(bakRaw);
+      if (bakParsed && typeof bakParsed === 'object' && !Array.isArray(bakParsed)) {
+        return {
+          cursor: bakParsed,
+          corrupt: true,
+          restored: true,
+          warning: exists ? 'cursor_empty_restored' : 'cursor_missing_restored',
+        };
+      }
+    } catch {}
+    return {
+      cursor: null,
+      corrupt: true,
+      restored: false,
+      warning: exists ? 'cursor_empty_corrupt_backup' : 'cursor_missing_corrupt_backup',
+    };
+  }
+  if (exists) {
+    return { cursor: null, corrupt: true, restored: false, warning: 'cursor_empty_no_backup' };
+  }
   return { cursor: null, corrupt: false, restored: false, warning: '' };
 }
 
-async function appendQuarantineLines(outboxPath, entries) {
+async function writeQuarantineAtomic(outboxPath, entries) {
   if (!entries.length) return;
+  const qPath = `${outboxPath}.quarantine.jsonl`;
+  await mkdir(path.dirname(qPath), { recursive: true });
+  let existing = '';
   try {
-    const qPath = `${outboxPath}.quarantine.jsonl`;
-    await mkdir(path.dirname(qPath), { recursive: true });
-    await appendFile(qPath, `${entries.join('\n')}\n`, 'utf8');
-  } catch {}
+    existing = await readFile(qPath, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+  await atomicWriteAndRename(qPath, `${existing}${prefix}${entries.join('\n')}\n`);
 }
 
 export function clearEdgeChatSyncCache() {
@@ -1219,6 +1407,10 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
   let remaining = 0;
   let dropped = 0;
   let quarantined = 0;
+  let quarantineFailed = false;
+  let quarantineError = '';
+  let destinationMismatch = 0;
+  let legacyIsolated = 0;
   let edgeSynced = false;
 
   try {
@@ -1238,12 +1430,15 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
         return;
       }
 
-      const toReplay = lines.slice(0, Math.min(maxReplay, lines.length));
-      const failed = [];
-      const quarantineBatch = [];
+      const currentDest = resolveOutboxDestination(edge, env);
       const headers = buildEdgeChatHeaders(edge, env, true);
+      const haltedLanes = new Set();
+      const quarantineQueue = [];
+      const keptEntries = [];
+      let attempted = 0;
 
-      for (const line of toReplay) {
+      for (let idx = 0; idx < lines.length; idx += 1) {
+        const line = lines[idx];
         let payload;
         try {
           payload = JSON.parse(line);
@@ -1251,13 +1446,47 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
             throw new Error('outbox_row_not_object');
           }
         } catch {
-          // Quarantine corrupt JSONL lines instead of aborting or stalling the entire drain.
-          quarantineBatch.push(JSON.stringify({ reason: 'corrupt_jsonl', raw: line.slice(0, 500), at: new Date().toISOString() }));
-          quarantined += 1;
+          quarantineQueue.push({
+            idx,
+            rawLine: line,
+            quarantineLine: JSON.stringify({ reason: 'corrupt_jsonl', raw: line.slice(0, 500), at: new Date().toISOString() }),
+          });
           continue;
         }
-        const { _outbox_attempts, ...wirePayload } = payload;
-        const attempts = (Number(_outbox_attempts) || 0) + 1;
+
+        const pinnedDest = extractPinnedOutboxDestination(payload);
+        if (pinnedDest && !isMatchingOutboxDestination(pinnedDest, currentDest)) {
+          destinationMismatch += 1;
+          keptEntries.push({ idx, line });
+          continue;
+        }
+
+        const lane = pinnedDest ? `pinned:${pinnedDest.streamId}` : 'legacy';
+        if (!pinnedDest) legacyIsolated += 1;
+
+        if (haltedLanes.has(lane) || attempted >= maxReplay) {
+          keptEntries.push({ idx, line });
+          continue;
+        }
+
+        attempted += 1;
+        const { _outbox_attempts, _outbox_dest, ...wirePayload } = payload;
+        if (pinnedDest?.messageId && wirePayload?.id && String(pinnedDest.messageId) !== String(wirePayload.id)) {
+          quarantineQueue.push({
+            idx,
+            rawLine: line,
+            quarantineLine: JSON.stringify({
+              reason: 'pinned_message_id_mismatch',
+              id: wirePayload?.id ?? null,
+              pinned_id: pinnedDest.messageId,
+              at: new Date().toISOString(),
+              payload: wirePayload,
+            }),
+          });
+          continue;
+        }
+
+        const prevAttempts = Number(_outbox_attempts) || 0;
         try {
           const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
             method: 'POST',
@@ -1271,44 +1500,54 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
             continue;
           }
           const status = Number(res?.status) || 0;
-          if (PERMANENT_OUTBOX_STATUSES.has(status) || attempts >= MAX_OUTBOX_RETRIES) {
-            quarantineBatch.push(JSON.stringify({
-              reason: PERMANENT_OUTBOX_STATUSES.has(status) ? `permanent_http_${status}` : `max_retries_${attempts}`,
-              id: wirePayload?.id ?? null,
-              ack_reason: ack.reason,
-              at: new Date().toISOString(),
-              payload: wirePayload,
-            }));
-            quarantined += 1;
+          const transient = isTransientOutboxStatus(status);
+          const nextAttempts = transient ? prevAttempts : prevAttempts + 1;
+          if (PERMANENT_OUTBOX_STATUSES.has(status) || (!transient && nextAttempts >= MAX_OUTBOX_RETRIES)) {
+            quarantineQueue.push({
+              idx,
+              rawLine: line,
+              quarantineLine: JSON.stringify({
+                reason: PERMANENT_OUTBOX_STATUSES.has(status) ? `permanent_http_${status}` : `max_retries_${nextAttempts}`,
+                id: wirePayload?.id ?? null,
+                ack_reason: ack.reason,
+                at: new Date().toISOString(),
+                payload: wirePayload,
+              }),
+            });
             continue;
           }
-          failed.push(JSON.stringify({ ...wirePayload, _outbox_attempts: attempts }));
+          haltedLanes.add(lane);
+          const nextRow = transient
+            ? payload
+            : { ...payload, _outbox_attempts: nextAttempts };
+          keptEntries.push({ idx, line: JSON.stringify(nextRow) });
         } catch {
-          if (attempts >= MAX_OUTBOX_RETRIES) {
-            quarantineBatch.push(JSON.stringify({
-              reason: `max_retries_${attempts}`,
-              id: wirePayload?.id ?? null,
-              at: new Date().toISOString(),
-              payload: wirePayload,
-            }));
-            quarantined += 1;
-            continue;
-          }
-          failed.push(JSON.stringify({ ...wirePayload, _outbox_attempts: attempts }));
+          // Network/timeout outage: preserve item without burning permanent retry budget, and halt lane FIFO.
+          haltedLanes.add(lane);
+          keptEntries.push({ idx, line });
         }
       }
 
-      if (quarantineBatch.length > 0) {
-        await appendQuarantineLines(outboxPath, quarantineBatch);
+      if (quarantineQueue.length > 0) {
+        try {
+          await writeQuarantineAtomic(outboxPath, quarantineQueue.map(q => q.quarantineLine));
+          quarantined = quarantineQueue.length;
+        } catch (err) {
+          quarantineFailed = true;
+          quarantineError = String(err?.code || err?.message || 'quarantine_write_failed').slice(0, 160);
+          for (const q of quarantineQueue) {
+            keptEntries.push({ idx: q.idx, line: q.rawLine });
+          }
+        }
       }
 
+      keptEntries.sort((a, b) => a.idx - b.idx);
+      const nextLines = keptEntries.map(e => e.line);
       edgeSynced = replayed > 0;
 
-      const untried = lines.slice(toReplay.length);
       // Never silently drop the oldest queued instructions; report overflow explicitly.
-      const totalRemaining = failed.length + untried.length;
-      const boundedRemaining = [...failed, ...untried].slice(0, 200);
-      dropped = Math.max(0, totalRemaining - boundedRemaining.length);
+      const boundedRemaining = nextLines.slice(0, 200);
+      dropped = Math.max(0, nextLines.length - boundedRemaining.length);
 
       if (boundedRemaining.length === 0) {
         await unlink(outboxPath).catch(() => {});
@@ -1321,11 +1560,16 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
     });
   } catch {}
 
+  const hasIsolatedFailure = quarantined > 0 || dropped > 0 || quarantineFailed || destinationMismatch > 0;
   return {
     replayed,
     remaining,
     ...(dropped > 0 ? { dropped } : {}),
     ...(quarantined > 0 ? { quarantined } : {}),
+    ...(destinationMismatch > 0 ? { destination_mismatch: destinationMismatch } : {}),
+    ...(legacyIsolated > 0 && hasIsolatedFailure ? { legacy_isolated: legacyIsolated } : {}),
+    ...(quarantineFailed ? { quarantine_failed: true, error: quarantineError } : {}),
+    ...(hasIsolatedFailure ? { partial: replayed > 0, outbound_complete: false } : {}),
     edge_synced: edgeSynced,
   };
 }
@@ -1464,12 +1708,12 @@ async function buildSessionStartContext({ activeRepo, primaryRepo, workspaceRoot
 }
 
 export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic = '', status = 'discuss', env = process.env, fetchImpl = globalThis.fetch } = {}) {
-  const preCleanedMsg = String(rawMessage ?? '')
-    .toWellFormed()
-    .replace(/[\x00-\x1F\x7F]+/g, ' ')
-    .replace(/`/g, "'")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[REDACTED]')
-    .trim();
+  const preCleanedMsg = redactSecrets(
+    String(rawMessage ?? '')
+      .toWellFormed()
+      .replace(/[\x00-\x1F\x7F]+/g, ' ')
+      .replace(/`/g, "'"),
+  ).trim();
   const { text: cleanMsg, truncated: msgTruncated } = truncateUnicodeSafe(preCleanedMsg, 1000);
   if (!cleanMsg) throw new Error('message is required');
   const cleanTopic = sanitizeChatText(topic, 80);
@@ -1523,10 +1767,18 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
       timestamp: ts,
       client_seq: clientSeq,
     };
+    const dest = resolveOutboxDestination(edge, env);
+    const outboxRecord = {
+      ...payload,
+      _outbox_dest: {
+        ...dest,
+        messageId: payload.id,
+      },
+    };
 
     const outboxPath = resolveLiveSyncOutboxPath(repoRoot, env);
-    let priorCount = 0;
-    // M01/M08: Durably persist outbound intent to outbox BEFORE any network transport.
+    let sameDestPriorCount = 0;
+    // M01/M08: Durably persist outbound intent + pinned destination to outbox BEFORE any network transport.
     await withFileMutex(`${outboxPath}.lock`, async () => {
       await mkdir(path.dirname(outboxPath), { recursive: true });
       const existing = await safeReadText(outboxPath, '');
@@ -1537,15 +1789,27 @@ export async function postLiveChatMessage(repoRoot, harness, rawMessage, { topic
         outboxOverflow = true;
         return;
       }
-      priorCount = lines.length;
-      lines.push(JSON.stringify(payload));
+      for (const line of lines) {
+        try {
+          const parsed = JSON.parse(line);
+          const rowDest = extractPinnedOutboxDestination(parsed);
+          if (rowDest && isMatchingOutboxDestination(rowDest, dest)) {
+            sameDestPriorCount += 1;
+          } else if (!rowDest) {
+            sameDestPriorCount += 1;
+          }
+        } catch {
+          sameDestPriorCount += 1;
+        }
+      }
+      lines.push(JSON.stringify(outboxRecord));
       await atomicWriteAndRename(outboxPath, lines.join('\n') + '\n');
     });
 
     if (!outboxOverflow) {
       outboxQueued = true;
-      // Preserve strict FIFO: only send immediately if no older items remain ahead in the outbox.
-      if (priorCount === 0) {
+      // Preserve strict per-destination FIFO: only send immediately if no older items remain ahead for this destination.
+      if (sameDestPriorCount === 0) {
         try {
           const res = await fetchImpl(`${edge.baseUrl}/chat/sync`, {
             method: 'POST',
@@ -1698,6 +1962,8 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   let edgeSynced = false;
   let outboundSynced = true;
   let outboxPending = 0;
+  let outboxQuarantined = 0;
+  let outboxQuarantineFailed = false;
   let anyPageSucceeded = false;
   let pageFailed = false;
   let syncError = '';
@@ -1705,12 +1971,17 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
   let staleEpochIgnored = false;
   let cursorPersisted = true;
   let cursorError = '';
+  let gapDetected = false;
+  let historyTruncated = false;
+  let pageReordered = false;
   const edge = resolveEdgeChatSyncConfig(env);
   if (edge && typeof fetchImpl === 'function') {
     try {
       const replayRes = await replayLiveSyncOutbox(repoRoot, { env, fetchImpl });
       outboxPending = Number(replayRes?.remaining) || 0;
-      outboundSynced = outboxPending === 0;
+      outboxQuarantined = Number(replayRes?.quarantined) || 0;
+      outboxQuarantineFailed = Boolean(replayRes?.quarantine_failed);
+      outboundSynced = outboxPending === 0 && outboxQuarantined === 0 && !outboxQuarantineFailed;
     } catch {}
 
     const explicitWorkspaceId = String(env?.BRIDGE_WORKSPACE_ID || '').trim();
@@ -1761,6 +2032,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       // fast reader; dedup + monotonic cursor advance serialize inside the
       // cursor mutex right after fetch completes.
       let sinceSeq = Math.max(0, lastEdgeSeq);
+      let expectedNextSeq = sinceSeq + 1;
       let epoch = cursorEpoch;
       let epochReset = false;
       let reqLimit = boundedLimit;
@@ -1838,6 +2110,9 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           seenEpochs.add(epoch);
           epoch = incomingEpoch;
           sinceSeq = 0;
+          expectedNextSeq = 1;
+          gapDetected = false;
+          historyTruncated = false;
           epochReset = true;
           fetchedSeenKeys.clear();
           fetchedItems.length = 0;
@@ -1846,7 +2121,38 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           continue;
         }
         if (incomingEpoch) epoch = incomingEpoch;
-        const remoteList = data.messages;
+        if (data.history_truncated === true || data.gap_detected === true) {
+          gapDetected = true;
+          historyTruncated = true;
+          if (!syncWarning) syncWarning = 'gap_detected: history_truncated';
+        }
+
+        // FND-22: Enforce ascending seq order even if an upstream page returns unsorted rows.
+        const rawRemoteList = data.messages;
+        let remoteList = rawRemoteList;
+        let prevCheckSeq = -Infinity;
+        let pageWasUnordered = false;
+        for (const item of rawRemoteList) {
+          if (item && typeof item === 'object' && typeof item.seq === 'number' && Number.isFinite(item.seq)) {
+            if (item.seq < prevCheckSeq) {
+              pageWasUnordered = true;
+              break;
+            }
+            prevCheckSeq = item.seq;
+          }
+        }
+        if (pageWasUnordered) {
+          pageReordered = true;
+          remoteList = rawRemoteList
+            .map((item, idx) => ({ item, idx }))
+            .sort((a, b) => {
+              const sa = a.item && typeof a.item === 'object' && typeof a.item.seq === 'number' && Number.isFinite(a.item.seq) ? a.item.seq : Number.MAX_SAFE_INTEGER;
+              const sb = b.item && typeof b.item === 'object' && typeof b.item.seq === 'number' && Number.isFinite(b.item.seq) ? b.item.seq : Number.MAX_SAFE_INTEGER;
+              return sa !== sb ? sa - sb : a.idx - b.idx;
+            })
+            .map(x => x.item);
+        }
+
         let pageLastSeq = sinceSeq;
         let invalidRowEncountered = false;
         for (const item of remoteList) {
@@ -1861,7 +2167,17 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
             break;
           }
           const seqNum = typeof item?.seq === 'number' && Number.isFinite(item.seq) ? item.seq : null;
-          if (seqNum !== null && seqNum > pageLastSeq) pageLastSeq = seqNum;
+          if (seqNum !== null) {
+            if (seqNum > expectedNextSeq) {
+              gapDetected = true;
+              historyTruncated = true;
+              if (!syncWarning) {
+                syncWarning = `gap_detected: history_truncated (expected seq ${expectedNextSeq}, got ${seqNum})`;
+              }
+            }
+            if (seqNum >= expectedNextSeq) expectedNextSeq = seqNum + 1;
+            if (seqNum > pageLastSeq) pageLastSeq = seqNum;
+          }
           const itemId = item?.id != null ? String(item.id).trim() : '';
           const hasIdentity = Boolean(itemId || seqNum !== null);
           const localEchoCount = localTextCounts.get(formatted) || 0;
@@ -1884,6 +2200,12 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         anyPageSucceeded = true;
         if (invalidRowEncountered || fetchedItems.length >= boundedLimit) break;
         const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
+        if (data.has_more && next <= sinceSeq) {
+          pageFailed = true;
+          syncError = 'incomplete_catchup_page';
+          syncWarning = 'catchup_incomplete_page: has_more_without_cursor_advance';
+          break;
+        }
         if (!data.has_more || next <= sinceSeq) { sinceSeq = Math.max(sinceSeq, next); break; }
         sinceSeq = next;
         reqLimit = Math.max(1, boundedLimit - fetchedItems.length);
@@ -1965,7 +2287,8 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
             const hasNewSeen = isEpochSwitch || effectiveSeen.size !== diskSeenCountBefore;
             const seqAdvanced = isEpochSwitch || advancedSeq > diskLastEdgeSeq;
             const epochChanged = Boolean(epoch !== diskEpoch && (isEpochSwitch || !diskEpoch));
-            if (seqAdvanced || epochChanged || hasNewSeen) {
+            const shouldHealRestored = Boolean(diskLoaded.restored);
+            if (seqAdvanced || epochChanged || hasNewSeen || shouldHealRestored) {
               const nextSeenEpochs = isEpochSwitch
                 ? normalizeSeenEpochs([...diskSeenEpochs, diskEpoch], epoch)
                 : normalizeSeenEpochs([...diskSeenEpochs], epoch);
@@ -2007,7 +2330,11 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       const allItems = [...localItems, ...visibleEdgeItems];
       const returnedItems = allItems.slice(-boundedLimit);
       const inboundSynced = edgeSynced;
-      if (outboxPending > 0 && !syncWarning) {
+      if (outboxQuarantineFailed && !syncWarning) {
+        syncWarning = 'outbox_quarantine_failed';
+      } else if (outboxQuarantined > 0 && !syncWarning) {
+        syncWarning = `outbox_quarantined: ${outboxQuarantined}`;
+      } else if (outboxPending > 0 && !syncWarning) {
         syncWarning = `outbox_pending: ${outboxPending}`;
       }
       return {
@@ -2019,6 +2346,10 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         inbound_synced: inboundSynced,
         outbound_synced: outboundSynced,
         outbox_pending: outboxPending,
+        ...(outboxQuarantined > 0 ? { outbox_quarantined: outboxQuarantined } : {}),
+        ...(outboxQuarantineFailed ? { outbox_quarantine_failed: true } : {}),
+        ...(gapDetected ? { gap_detected: true, history_truncated: historyTruncated } : {}),
+        ...(pageReordered ? { page_reordered: true } : {}),
         ...(scopesEvictedWarning ? { scopes_evicted: true } : {}),
         ...(partial ? { partial: true } : {}),
         ...(staleEpochIgnored ? { stale_epoch_ignored: true } : {}),

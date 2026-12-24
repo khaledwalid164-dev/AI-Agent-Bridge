@@ -4,6 +4,7 @@
 // per turn so context survives Worker cold starts & DO eviction.
 
 import { isTopicResetOrStatusCommand, messageReferencesMedia } from './telegram-context.mjs';
+import { sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { redactSensitiveText } from './security.mjs';
 import { safeJsonParse } from './worker-helpers.mjs';
 
@@ -17,9 +18,17 @@ export const DURABLE_CONTEXT_TTL_MS = 30 * 24 * 3600 * 1000;
 export const DURABLE_MEDIA_TTL_MS = 10 * 60 * 1000;
 
 function cleanTurnText(value, sensitiveValues = [], maxLen = DURABLE_TURN_TEXT_CAP) {
-  const raw = String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ').trim();
-  if (!raw) return '';
-  return redactSensitiveText(raw, sensitiveValues, maxLen).slice(0, maxLen).trim();
+  const withoutControls = String(value ?? '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ');
+  const sanitized = sanitizeExtractedMemory(withoutControls, Math.min(maxLen, 1000));
+  if (!sanitized) return '';
+  return redactSensitiveText(sanitized, sensitiveValues, maxLen).slice(0, maxLen).trim();
+}
+
+function cleanSummaryText(value, sensitiveValues = [], cap = DURABLE_SUMMARY_CAP) {
+  const lines = String(value ?? '').split('\n').map(line => cleanTurnText(line, sensitiveValues, DURABLE_TURN_TEXT_CAP)).filter(Boolean);
+  return lines.join('\n').slice(0, cap);
 }
 
 export function foldSummary(prev, turns, cap = DURABLE_SUMMARY_CAP) {
@@ -70,7 +79,7 @@ export function recordDurableChatTurn(sql, {
     ).toArray()[0] ?? null;
 
     const expired = existing && Number(existing.expires_at) <= now;
-    let summary = expired ? '' : String(existing?.summary_text ?? '').slice(0, DURABLE_SUMMARY_CAP);
+    let summary = expired ? '' : cleanSummaryText(existing?.summary_text ?? '', sensitiveValues, DURABLE_SUMMARY_CAP);
     let turns = expired ? [] : pruneEntries(safeJsonParse(existing?.recent_turns_json, []), now, DURABLE_CONTEXT_TTL_MS, DURABLE_MAX_TURNS);
     let tasks = expired ? [] : pruneEntries(safeJsonParse(existing?.active_tasks_json, []), now, DURABLE_CONTEXT_TTL_MS, DURABLE_MAX_TASKS);
     let mediaRefs = expired ? [] : pruneEntries(safeJsonParse(existing?.media_refs_json, []), now, DURABLE_MEDIA_TTL_MS, DURABLE_MAX_MEDIA);
@@ -116,7 +125,13 @@ export function recordDurableChatTurn(sql, {
       if (mediaRefs.length > DURABLE_MAX_MEDIA) mediaRefs = mediaRefs.slice(-DURABLE_MAX_MEDIA);
     }
 
-    const expiresAt = now + DURABLE_CONTEXT_TTL_MS;
+    // Bound absolute lifetime so sliding turns cannot keep summary_text alive indefinitely.
+    const existingExpiry = existing && !expired && Number.isFinite(Number(existing.expires_at))
+      ? Number(existing.expires_at)
+      : null;
+    const expiresAt = existingExpiry != null
+      ? Math.min(existingExpiry, now + DURABLE_CONTEXT_TTL_MS)
+      : (now + DURABLE_CONTEXT_TTL_MS);
     sql.exec(
       `INSERT INTO telegram_chat_context(user_id, chat_id, summary_text, recent_turns_json, active_tasks_json, media_refs_json, turn_count, updated_at, expires_at)
        VALUES(?,?,?,?,?,?,?,?,?)
@@ -165,7 +180,7 @@ export function loadDurableChatContext(sql, {
       ? pruneEntries(safeJsonParse(row.media_refs_json, []), now, DURABLE_MEDIA_TTL_MS, DURABLE_MAX_MEDIA)
       : [];
     return {
-      summary: String(row.summary_text ?? '').slice(0, DURABLE_SUMMARY_CAP),
+      summary: cleanSummaryText(row.summary_text ?? '', [], DURABLE_SUMMARY_CAP),
       recent_turns: turns,
       active_tasks: tasks,
       media_refs: mediaRefs,

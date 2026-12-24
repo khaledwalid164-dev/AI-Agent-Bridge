@@ -78,8 +78,8 @@ export async function extractZipEntries(bytes, maxEntries = 50) {
   entries.entriesTruncated = entries.length >= maxEntries && offset + 30 <= bytes.byteLength;
   return entries;
 }
-export async function decompressDeflateRaw(compressedBytes, limit = 65536, format = 'deflate-raw') {
-  if (!compressedBytes || compressedBytes.byteLength === 0) return '';
+export async function decompressDeflateRawWithMeta(compressedBytes, limit = 65536, format = 'deflate-raw') {
+  if (!compressedBytes || compressedBytes.byteLength === 0) return { text: '', truncated: false };
   try {
     if (typeof DecompressionStream === 'function') {
       const ds = new DecompressionStream(format);
@@ -89,15 +89,22 @@ export async function decompressDeflateRaw(compressedBytes, limit = 65536, forma
       const reader = ds.readable.getReader();
       const parts = [];
       let total = 0;
+      let truncated = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        total += value.byteLength;
-        parts.push(total > limit ? value.subarray(0, value.byteLength - (total - limit)) : value); // N150 exact cap
-        if (total >= limit) { total = Math.min(total, limit);
+        if (!value?.byteLength) continue;
+        if (total + value.byteLength > limit) {
+          if (total < limit) {
+            parts.push(value.subarray(0, limit - total));
+            total = limit;
+          }
+          truncated = true;
           await reader.cancel().catch(() => {});
           break;
         }
+        parts.push(value);
+        total += value.byteLength;
       }
       const out = new Uint8Array(total);
       let off = 0;
@@ -105,10 +112,14 @@ export async function decompressDeflateRaw(compressedBytes, limit = 65536, forma
         out.set(p, off);
         off += p.byteLength;
       }
-      return new TextDecoder().decode(out);
+      return { text: new TextDecoder().decode(out), truncated };
     }
   } catch {}
   return null;
+}
+export async function decompressDeflateRaw(compressedBytes, limit = 65536, format = 'deflate-raw') {
+  const res = await decompressDeflateRawWithMeta(compressedBytes, limit, format);
+  return res ? res.text : null;
 }
 
 export function xmlToPlainText(xml) {
@@ -146,14 +157,17 @@ const TRUNC_MARK = `\n[truncated: part exceeded ${OFFICE_PART_MAX_BYTES} bytes]`
 
 async function readZipEntryText(entry) {
   if (!entry) return { text: '', truncated: false };
-  const truncated = Number(entry.uncompressedSize) > OFFICE_PART_MAX_BYTES
+  let truncated = Number(entry.uncompressedSize) > OFFICE_PART_MAX_BYTES
     || (entry.method !== 8 && entry.data.byteLength > OFFICE_PART_MAX_BYTES);
   // Expand-2203: non-deflate compression (bzip2/lzma/...) decoded as
   // stored produced garbled text presented as a read; honest empty.
   if (entry.method !== 0 && entry.method !== 8) return { text: '', truncated: false, unsupportedMethod: entry.method };
-  const text = entry.method === 8
-    ? await decompressDeflateRaw(entry.data, OFFICE_PART_MAX_BYTES)
-    : new TextDecoder().decode(entry.data.subarray(0, OFFICE_PART_MAX_BYTES));
+  if (entry.method === 8) {
+    const res = await decompressDeflateRawWithMeta(entry.data, OFFICE_PART_MAX_BYTES);
+    if (!res) return { text: '', truncated };
+    return { text: res.text ?? '', truncated: Boolean(truncated || res.truncated) };
+  }
+  const text = new TextDecoder().decode(entry.data.subarray(0, OFFICE_PART_MAX_BYTES));
   return { text: text ?? '', truncated };
 }
 function withTruncMark(plain, truncated) {

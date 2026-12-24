@@ -79,13 +79,13 @@ export function sha256HexSync(input) {
 export const AUDIT_CHAIN_GENESIS = '0'.repeat(64);
 
 export function auditEntryHash({ prevHash, eventType, source, detail, recordedAt }) {
-  return sha256HexSync([
+  return sha256HexSync(JSON.stringify([
     String(prevHash || AUDIT_CHAIN_GENESIS),
     String(eventType ?? ''),
     String(source ?? ''),
     String(detail ?? ''),
     String(recordedAt ?? ''),
-  ].join('\n'));
+  ]));
 }
 
 // Verify rows in ascending seq order. Legacy rows (entry_hash NULL,
@@ -95,13 +95,13 @@ export function auditEntryHash({ prevHash, eventType, source, detail, recordedAt
 // and every later row must link exactly, so edits, deletions, and
 // reordering inside the retained window are detected.
 export function auditCheckpointHash({ prevCheckpointHash, lastPrunedSeq, lastPrunedEntryHash, prunedCount, recordedAt }) {
-  return sha256HexSync([
+  return sha256HexSync(JSON.stringify([
     String(prevCheckpointHash || AUDIT_CHAIN_GENESIS),
     String(lastPrunedSeq ?? ''),
     String(lastPrunedEntryHash || ''),
     String(prunedCount ?? ''),
     String(recordedAt ?? ''),
-  ].join('\n'));
+  ]));
 }
 
 export function verifyAuditCheckpoints(checkpoints) {
@@ -140,8 +140,8 @@ export function verifyAuditChain(rows, { checkpoint = null } = {}) {
     }
     prevSeq = seq;
     if (!row?.entry_hash) {
-      if (checked > 0) {
-        return { ok: false, checked, legacy_prefix: legacyPrefix, anchored, first_bad_seq: seq, reason: 'legacy_row_after_chain_start' };
+      if (checked > 0 || checkpoint) {
+        return { ok: false, checked, legacy_prefix: legacyPrefix, anchored, first_bad_seq: seq, reason: checkpoint ? 'legacy_row_after_checkpoint' : 'legacy_row_after_chain_start' };
       }
       legacyPrefix += 1;
       continue;
@@ -173,6 +173,9 @@ export function verifyAuditChain(rows, { checkpoint = null } = {}) {
     }
     prevEntryHash = row.entry_hash;
     checked += 1;
+  }
+  if (checkpoint && checked === 0) {
+    return { ok: false, checked: 0, legacy_prefix: legacyPrefix, anchored, first_bad_seq: null, reason: 'empty_post_checkpoint_window' };
   }
   return { ok: true, checked, legacy_prefix: legacyPrefix, anchored, first_bad_seq: null, reason: null, head_hash: prevEntryHash };
 }

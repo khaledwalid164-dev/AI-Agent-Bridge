@@ -155,27 +155,31 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
       };
     }
 
-    const sha256 = sha256HexSync(art.bytes);
+    const originalWithinCap = art.bytes.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
+    let finalBytes = art.bytes;
+    let contentRedacted = null;
+    if (originalWithinCap && isTextArtifact(art.filename, art.mimeType) && secrets.length > 0) {
+      const decoded = new TextDecoder().decode(art.bytes);
+      const redacted = redactSensitiveText(decoded, secrets, MAX_PERSISTED_ARTIFACT_BYTES);
+      contentRedacted = redacted;
+      finalBytes = new TextEncoder().encode(redacted);
+    }
+
+    const sha256 = sha256HexSync(finalBytes);
+    const byteLength = finalBytes.byteLength;
     const prior = priorList.find(p =>
       p && typeof p === 'object' && (
         (p.sha256 && p.sha256 === sha256 && p.filename === art.filename) ||
-        (p.part === part && p.filename === art.filename && p.byteLength === art.bytes.byteLength) ||
+        (p.part === part && p.filename === art.filename && p.byteLength === byteLength) ||
         (p.part_index === partIndex && p.filename === art.filename)
       )
     ) || null;
+    if (prior?.content_redacted != null) contentRedacted = prior.content_redacted;
 
-    let contentRedacted = prior?.content_redacted ?? null;
     let base64 = prior?.base64 ?? null;
-    const withinCap = art.bytes.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
+    const withinCap = byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
     if (base64 == null && withinCap) {
-      if (isTextArtifact(art.filename, art.mimeType) && secrets.length > 0) {
-        const decoded = new TextDecoder().decode(art.bytes);
-        const redacted = redactSensitiveText(decoded, secrets, MAX_PERSISTED_ARTIFACT_BYTES);
-        contentRedacted = redacted;
-        base64 = bytesToBase64(new TextEncoder().encode(redacted));
-      } else {
-        base64 = bytesToBase64(art.bytes);
-      }
+      base64 = bytesToBase64(finalBytes);
     }
     const persisted = base64 !== null;
 
@@ -187,7 +191,7 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
       kind: art.kind,
       required: art.required !== false,
       sha256,
-      byteLength: art.bytes.byteLength,
+      byteLength,
       fingerprint: prior?.fingerprint ?? sha256.slice(0, 16),
       persisted,
       status: prior?.status ?? 'pending',

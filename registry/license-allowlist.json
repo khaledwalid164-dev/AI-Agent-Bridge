@@ -915,7 +915,7 @@
     },
     {
       "name": "ws",
-      "version": "8.21.0",
+      "version": "8.23.4",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/ws",
       "dev": true

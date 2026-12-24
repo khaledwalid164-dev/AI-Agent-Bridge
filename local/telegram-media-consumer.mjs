@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   TELEGRAM_QUEUE_CHUNK_BYTES, TELEGRAM_REFERENCE_MAX_BYTES,
@@ -80,24 +81,49 @@ async function streamBody(response, { maxBytes, chunkBytes, sink }) {
   return { bytes: total, sha256: hash.digest('hex') };
 }
 
-export async function downloadQueuedTelegramMedia({ entry, baseUrl, token, fetchImpl = fetch, sink, chunkBytes = TELEGRAM_QUEUE_CHUNK_BYTES } = {}) {
+const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
+
+export function isSafeTelegramFilePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath) return false;
+  if (/[\0\\?#]/.test(rawPath)) return false;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return false;
+  }
+  if (/[\0\\]/.test(decoded)) return false;
+  for (const candidate of [rawPath, decoded]) {
+    const trimmed = candidate.replace(/^\/+/, '');
+    if (!trimmed) return false;
+    const segments = trimmed.split('/');
+    if (segments.some(seg => seg === '..' || seg === '.')) return false;
+    const normalized = path.posix.normalize(trimmed);
+    if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../') || path.posix.isAbsolute(normalized)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function downloadQueuedTelegramMedia({ entry, baseUrl, token, fetchImpl = fetch, sink, chunkBytes = TELEGRAM_QUEUE_CHUNK_BYTES, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   validateQueueEntry(entry);
   if (entry.kind !== 'telegram_media_reference') throw new Error('queue_kind_unknown');
   if (!token || typeof token !== 'string') throw new Error('telegram_bot_token_missing');
   if (typeof sink !== 'function') throw new Error('queue_sink_missing');
   chunkPlan(entry.reference.file_size, chunkBytes);
   const base = assertLocalBotApiBase(baseUrl);
-  const metaRes = await fetchImpl(`${base}/bot${token}/getFile?file_id=${encodeURIComponent(entry.reference.file_id)}`, { redirect: 'manual' }).catch(() => null);
+  const metaRes = await fetchImpl(`${base}/bot${token}/getFile?file_id=${encodeURIComponent(entry.reference.file_id)}`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
   const meta = metaRes?.ok ? await metaRes.json().catch(() => null) : null;
   const filePath = meta?.result?.file_path;
-  if (!meta?.ok || typeof filePath !== 'string' || !filePath || filePath.includes('..')) throw new Error('queue_getfile_failed');
-  const res = await fetchImpl(`${base}/file/bot${token}/${filePath.replace(/^\/+/, '')}`, { redirect: 'manual' }).catch(() => null);
+  if (!meta?.ok || !isSafeTelegramFilePath(filePath)) throw new Error('queue_getfile_failed');
+  const res = await fetchImpl(`${base}/file/bot${token}/${filePath.replace(/^\/+/, '')}`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
   const proof = await streamBody(res, { maxBytes: TELEGRAM_REFERENCE_MAX_BYTES, chunkBytes, sink });
   if (proof.bytes !== entry.reference.file_size) throw new Error('queue_size_mismatch');
   return { ...proof, status: 'downloaded_unread', explicit_unread: true };
 }
 
-export async function downloadQueuedTelegramLink({ entry, fetchImpl = fetch, sink, chunkBytes = TELEGRAM_QUEUE_CHUNK_BYTES } = {}) {
+export async function downloadQueuedTelegramLink({ entry, fetchImpl = fetch, sink, chunkBytes = TELEGRAM_QUEUE_CHUNK_BYTES, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   validateQueueEntry(entry);
   if (entry.kind !== 'telegram_link_reference') throw new Error('queue_kind_unknown');
   if (typeof sink !== 'function') throw new Error('queue_sink_missing');
@@ -108,7 +134,7 @@ export async function downloadQueuedTelegramLink({ entry, fetchImpl = fetch, sin
     // public URL redirecting to 127.0.0.1/localhost must be refused
     // before fetch, or queued links read laptop-local services.
     try { current = assertPublicUrl(current); } catch { throw new Error('queue_link_refused'); }
-    const res = await fetchImpl(current, { redirect: 'manual' }).catch(() => null);
+    const res = await fetchImpl(current, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
     if (res && [301, 302, 303, 307, 308].includes(res.status)) {
       const location = res.headers?.get?.('location');
       if (!location || hop === 3) throw new Error('queue_redirect_limit');

@@ -13,7 +13,7 @@
  *   - ALLOWED_SENDERS:       Required comma-separated allowlisted email addresses (fails closed if empty)
  */
 
-var INSTINCT_QUERY = 'is:unread "[AI-BRIDGE]" -label:AI-BRIDGE-PROCESSED';
+var INSTINCT_QUERY = 'is:unread "[AI-BRIDGE]" -label:AI-BRIDGE-PROCESSED -from:me';
 var PROCESSED_LABEL = 'AI-BRIDGE-PROCESSED';
 var MAX_BODY_CHARS = 12000;
 var MAX_PAYLOAD_BYTES = 26000;
@@ -127,9 +127,8 @@ function pollInstinctBridge() {
   if (!webhookSecret) {
     throw new Error('Missing Script Property: CF_HMAC_SECRET');
   }
-  var parsedBridgeUrl;
-  try { parsedBridgeUrl = new URL(bridgeUrl); } catch (e) { throw new Error('Invalid BRIDGE_URL'); }
-  if (parsedBridgeUrl.protocol !== 'https:' || !/^(?:[a-z0-9-]+\.)*workers\.dev$/i.test(parsedBridgeUrl.hostname) || parsedBridgeUrl.username || parsedBridgeUrl.password || parsedBridgeUrl.pathname !== '/inbox' || parsedBridgeUrl.search || parsedBridgeUrl.hash) {
+  var normalizedBridgeUrl = String(bridgeUrl || '').trim();
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)*workers\.dev(?::443)?\/inbox$/i.test(normalizedBridgeUrl)) {
     throw new Error('BRIDGE_URL must be an HTTPS Cloudflare Workers /inbox endpoint');
   }
 
@@ -301,14 +300,23 @@ function doPost(e) {
     return jsonResponse({ ok: false, error: 'recipient_not_allowlisted' });
   }
 
-  var statusTag = String((payload && payload.status) || 'update').slice(0, 40);
+  var statusTag = String((payload && payload.status) || 'update').replace(/[\r\n]+/g, ' ').trim().slice(0, 40) || 'update';
   var taskHint = String((payload && (payload.task || payload.idempotency_key)) || 'Bridge Reply').replace(/[\r\n]+/g, ' ').slice(0, 120);
-  var subject = '[AI-BRIDGE] ' + statusTag + ' - ' + taskHint;
+  var subject = '[AI-BRIDGE-REPLY] ' + statusTag + ' - ' + taskHint;
   var summaryText = String((payload && (payload.summary || payload.body || payload.message)) || '').slice(0, 12000);
   var metaFooter = '\n\n---\nProvider: ' + String((payload && payload.provider) || 'bridge') +
     '\nIdempotency Key: ' + String((payload && payload.idempotency_key) || 'none');
 
   GmailApp.sendEmail(recipient, subject, summaryText + metaFooter);
+  try {
+    if (typeof GmailApp !== 'undefined' && typeof GmailApp.search === 'function' && typeof GmailApp.getUserLabelByName === 'function') {
+      var sentLabel = getOrCreateProcessedLabel();
+      var sentThreads = GmailApp.search('in:sent subject:"' + subject.replace(/"/g, '') + '" -label:' + PROCESSED_LABEL, 0, 5);
+      for (var st = 0; st < sentThreads.length; st += 1) {
+        sentThreads[st].addLabel(sentLabel);
+      }
+    }
+  } catch (labelErr) {}
   return jsonResponse({
     ok: true,
     delivered: true,

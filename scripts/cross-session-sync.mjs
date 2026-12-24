@@ -8,6 +8,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { redactSecrets } from './agent-live-sync.mjs';
+
 const execFileAsync = promisify(execFile);
 const DEFAULT_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_BRAIN_DIR = process.env.ANTIGRAVITY_BRAIN_DIR ?? path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
@@ -15,16 +17,35 @@ const DEFAULT_CODEX_SESSIONS_DIR = process.env.CODEX_SESSIONS_DIR ?? 'E:\\AI-Wor
 const DEFAULT_COPILOT_DIR = process.env.COPILOT_HOME ?? path.join(os.homedir(), '.copilot');
 const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\state';
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+const COPILOT_RETENTION_MS = TWELVE_HOURS_MS;
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 export function sanitizeRedacted(raw, maxLen = 240) {
-  return String(raw ?? '')
-    .replace(/[\x00-\x1F\x7F]+/g, ' ')
-    .replace(/`/g, "'")
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|nvapi-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|cpat_[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gi, '[REDACTED]')
-    .replace(/("(?:api[_-]?key|token|secret|password|pin)"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
+  return redactSecrets(
+    String(raw ?? '')
+      .replace(/[\x00-\x1F\x7F]+/g, ' ')
+      .replace(/`/g, "'"),
+  )
     .trim()
     .slice(0, maxLen);
+}
+
+async function safeReadHeadText(filePath, maxBytes = 8192) {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile() || info.size === 0) return '';
+    const readSize = Math.min(info.size, maxBytes);
+    const fh = await open(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(readSize);
+      const { bytesRead } = await fh.read(buf, 0, readSize, 0);
+      return buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return '';
+  }
 }
 
 async function atomicWriteAndRename(targetPath, content) {
@@ -156,14 +177,24 @@ export async function collectCodexSessions({ codexSessionsDir = DEFAULT_CODEX_SE
 
   const sessions = [];
   for (const item of recent) {
-    const headRaw = await readFile(item.full, 'utf8').catch(() => '');
-    const lines = headRaw.split(/\r?\n/).filter(Boolean);
+    const headRaw = await safeReadHeadText(item.full, 8192);
+    const headLines = headRaw.split(/\r?\n/).filter(Boolean);
+    const tailLines = await safeReadTailLines(item.full, 65_536, 120);
     let sessionId = item.name.replace(/\.jsonl$/, '');
     let cwd = '';
     let updatedAt = item.mtimeIso;
     let lastUserInstruction = '';
     let lastAgentMessage = '';
-    for (const line of lines) {
+    for (const line of headLines) {
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      if (obj.timestamp) updatedAt = String(obj.timestamp);
+      if (obj.type === 'session_meta' && obj.payload) {
+        if (obj.payload.session_id || obj.payload.id) sessionId = String(obj.payload.session_id || obj.payload.id);
+        if (obj.payload.cwd) cwd = String(obj.payload.cwd);
+      }
+    }
+    for (const line of tailLines) {
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
       if (obj.timestamp) updatedAt = String(obj.timestamp);
@@ -249,12 +280,10 @@ export async function collectCopilotSessions({
     } catch {}
   }
 
-  const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
-  const recent = rawDirs
-    .filter(item => nowMs - item.mtimeMs <= Math.max(TWELVE_HOURS_MS, FORTY_EIGHT_HOURS_MS))
+  const selectedDirs = rawDirs
+    .filter(item => nowMs - item.mtimeMs <= COPILOT_RETENTION_MS)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, maxSessions);
-  const selectedDirs = recent.length > 0 ? recent : rawDirs.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxSessions);
 
   const sessions = [];
   for (const item of selectedDirs) {
@@ -267,13 +296,13 @@ export async function collectCopilotSessions({
 
     const wsPath = path.join(item.full, 'workspace.yaml');
     if (existsSync(wsPath)) {
-      try {
-        const wsRaw = await readFile(wsPath, 'utf8');
+      const wsRaw = await safeReadHeadText(wsPath, 8192);
+      if (wsRaw) {
         const wsMeta = parseWorkspaceYaml(wsRaw);
         if (wsMeta.cwd) cwd = String(wsMeta.cwd).replace(/^\\\\\?\\/, '');
         if (wsMeta.updated_at) updatedAt = String(wsMeta.updated_at);
         if (wsMeta.client_name) model = String(wsMeta.client_name);
-      } catch {}
+      }
     }
 
     const eventsPath = path.join(item.full, 'events.jsonl');
@@ -298,11 +327,9 @@ export async function collectCopilotSessions({
 
     const planPath = path.join(item.full, 'plan.md');
     if (!lastUserMsg && !lastAgentMsg && existsSync(planPath)) {
-      try {
-        const planText = await readFile(planPath, 'utf8');
-        const firstLine = planText.split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || '';
-        if (firstLine) lastAgentMsg = sanitizeRedacted(firstLine, 240);
-      } catch {}
+      const planText = await safeReadHeadText(planPath, 4096);
+      const firstLine = planText.split(/\r?\n/).map(s => s.trim()).filter(Boolean)[0] || '';
+      if (firstLine) lastAgentMsg = sanitizeRedacted(firstLine, 240);
     }
 
     const dbRow = dbSessions.get(item.id);
@@ -326,6 +353,8 @@ export async function collectCopilotSessions({
   }
 
   for (const [id, r] of dbSessions) {
+    const dbUpdatedMs = r?.updated_at ? Date.parse(r.updated_at) : NaN;
+    if (!Number.isFinite(dbUpdatedMs) || nowMs - dbUpdatedMs > COPILOT_RETENTION_MS) continue;
     if (!sessions.some(s => s.session_id === id)) {
       sessions.push({
         session_id: id,
@@ -470,7 +499,6 @@ export async function runCrossSessionSync(options = {}) {
     const digestChanged = !prevCursor || digest !== prevDigest;
     const cooldownElapsed = !Number.isFinite(lastMirroredMs) || lastMirroredMs <= 0 || (nowMs - lastMirroredMs) >= mirrorCooldownMs;
     if (structuralChanged || (digestChanged && cooldownElapsed)) {
-      await atomicWriteAndRename(cursorPath, `${JSON.stringify({ digest, structural_digest: structuralDigest, last_mirrored_at: snapshot.updated_at, updated_at: snapshot.updated_at }, null, 2)}\n`);
       const peerChats = snapshot.antigravity_chats.filter(c => !snapshot.self_conversation_id || c.id !== snapshot.self_conversation_id).slice(0, 2);
       const topCodex = snapshot.codex_sessions[0];
       const topCopilot = (snapshot.copilot_sessions ?? [])[0];
@@ -494,6 +522,7 @@ export async function runCrossSessionSync(options = {}) {
           `--task=${msg}`,
         ], { windowsHide: true, timeout: 10_000 });
       }
+      await atomicWriteAndRename(cursorPath, `${JSON.stringify({ digest, structural_digest: structuralDigest, last_mirrored_at: snapshot.updated_at, updated_at: snapshot.updated_at }, null, 2)}\n`);
       mirrored = true;
     }
   }

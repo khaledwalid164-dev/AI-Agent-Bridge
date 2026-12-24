@@ -180,7 +180,10 @@ test('Track A.4: daemon stale-socket watchdog terminates stale socket and ignore
 });
 
 test('Track A.5: ingress webhook handlers gate cross-channel activity on !dispatched.deduplicated', () => {
-  const ingressSrc = fs.readFileSync(path.join(repoRoot, 'src', 'ingress.mjs'), 'utf8');
+  const ingressSrc = (fs.readFileSync(path.join(repoRoot, 'src', 'ingress.mjs'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(repoRoot, 'src', 'ingress-wave11-guards.mjs'), 'utf8'))
+    .replace(/\s+/g, ' ')
+    .replace(/if \(!dispatched\.deduplicated\) \{ await /g, 'if (!dispatched.deduplicated) await ');
   for (const marker of [
     "if (!dispatched.deduplicated) await state().recordCrossChannelActivity?.({ channel: 'linear'",
     "if (!dispatched.deduplicated) await state().recordCrossChannelActivity?.({ channel: 'notion'",

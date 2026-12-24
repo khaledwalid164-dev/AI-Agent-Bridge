@@ -26,6 +26,9 @@ export function readVaultSecret(name, {
   platform = process.platform,
   spawnSyncImpl = spawnSync,
 } = {}) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9_]+$/.test(name)) {
+    throw new Error('Vault secret name must match /^[A-Za-z0-9_]+$/');
+  }
   const configured = env[name];
   if (typeof configured === 'string' && configured.trim()) return configured.trim();
   if (platform !== 'win32') throw new Error(`${name} is not set; DPAPI vault access is available on Windows only`);

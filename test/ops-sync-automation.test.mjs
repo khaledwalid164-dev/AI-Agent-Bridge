@@ -242,7 +242,7 @@ test('broadcast-milestone redacts secrets, builds payloads, fans out across mock
   const mockFetch = async (url, init = {}) => {
     const u = String(url);
     requests.push({ url: u, method: init.method || 'GET', body: init.body ? String(init.body) : '' });
-    if (u.endsWith('/chat/sync')) return Response.json({ ok: true });
+    if (u.endsWith('/chat/sync')) return Response.json({ ok: true, id: JSON.parse(init.body || '{}').id, seq: 1 });
     if (u.includes('slack.com/api/chat.postMessage')) return Response.json({ ok: true, channel: 'C0CML04BXS6', ts: '1799999.1' });
     if (u.includes('api.notion.com/v1/databases/')) {
       return Response.json({ properties: { MilestoneTitle: { type: 'title' }, When: { type: 'date' }, Agent: { type: 'rich_text' } } });
@@ -380,7 +380,7 @@ test('gmail-instinct-apps-script doPost verifies Worker HMAC signatures (both ba
   assert.equal(okRes.delivered, true);
   assert.equal(okRes.recipient, 'khaled@example.com');
   assert.equal(sentEmails.length, 1);
-  assert.match(sentEmails[0].subject, /\[AI-BRIDGE\] succeeded/);
+  assert.match(sentEmails[0].subject, /\[AI-BRIDGE-REPLY\] succeeded/);
 
   // 2) sha256= prefixed signature also works
   const prefixedRes = JSON.parse(sandbox.doPost({

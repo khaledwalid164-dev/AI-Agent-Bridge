@@ -731,8 +731,8 @@ export function executePruneExpired(sql, {
   outboxSentRetentionMs = null,
   outboxFailedRetentionMs = null,
   liveChatRetentionMs = null,
-  albumDeadLetterRetentionMs,
-  inboxDeadLetterRetentionMs,
+  albumDeadLetterRetentionMs = RETENTION_POLICY.telegram_album_dead_letter_ms,
+  inboxDeadLetterRetentionMs = RETENTION_POLICY.telegram_inbox_dead_letter_ms,
   maxAuditRows = RETENTION_POLICY.audit_events_max_rows,
   batchLimit = DEFAULT_PRUNE_BATCH_LIMIT,
   syncEmailInflight,
@@ -753,8 +753,14 @@ export function executePruneExpired(sql, {
   syncEmailInflight(now);
   sql.exec('DELETE FROM notion_verification WHERE rowid IN (SELECT rowid FROM notion_verification WHERE expires_at <= ? LIMIT ?)', now, limit);
   const inbound = sql.exec('DELETE FROM inbound_events WHERE rowid IN (SELECT rowid FROM inbound_events WHERE received_at < ? LIMIT ?)', tombstoneCutoff, limit).rowsWritten;
-  sql.exec("DELETE FROM telegram_album_buffer WHERE rowid IN (SELECT rowid FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ? LIMIT ?)", now - albumDeadLetterRetentionMs, limit);
-  sql.exec("DELETE FROM telegram_inbox WHERE rowid IN (SELECT rowid FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ? LIMIT ?)", now - inboxDeadLetterRetentionMs, limit);
+  const effectiveAlbumDeadLetterMs = Number.isFinite(Number(albumDeadLetterRetentionMs)) && albumDeadLetterRetentionMs !== null && albumDeadLetterRetentionMs !== ''
+    ? Number(albumDeadLetterRetentionMs)
+    : RETENTION_POLICY.telegram_album_dead_letter_ms;
+  const effectiveInboxDeadLetterMs = Number.isFinite(Number(inboxDeadLetterRetentionMs)) && inboxDeadLetterRetentionMs !== null && inboxDeadLetterRetentionMs !== ''
+    ? Number(inboxDeadLetterRetentionMs)
+    : RETENTION_POLICY.telegram_inbox_dead_letter_ms;
+  sql.exec("DELETE FROM telegram_album_buffer WHERE rowid IN (SELECT rowid FROM telegram_album_buffer WHERE status='dead_letter' AND updated_at < ? LIMIT ?)", now - effectiveAlbumDeadLetterMs, limit);
+  sql.exec("DELETE FROM telegram_inbox WHERE rowid IN (SELECT rowid FROM telegram_inbox WHERE status='dead_letter' AND updated_at < ? LIMIT ?)", now - effectiveInboxDeadLetterMs, limit);
   const slack = sql.exec('DELETE FROM slack_inbox WHERE rowid IN (SELECT rowid FROM slack_inbox WHERE received_at < ? LIMIT ?)', cutoff, limit).rowsWritten;
   const emailLogs = sql.exec('DELETE FROM email_send_log WHERE rowid IN (SELECT rowid FROM email_send_log WHERE sent_at < ? LIMIT ?)', cutoff, limit).rowsWritten;
   const jobs = sql.exec("DELETE FROM jobs WHERE rowid IN (SELECT rowid FROM jobs WHERE status IN ('succeeded', 'dead_letter', 'blocked') AND updated_at < ? LIMIT ?)", cutoff, limit).rowsWritten;
