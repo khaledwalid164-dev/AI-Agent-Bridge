@@ -253,13 +253,14 @@ test('LOC-11 & M09: replayLiveSyncOutbox quarantines corrupt JSONL and permanent
   mkdirSync(path.join(repo, '.agents'), { recursive: true });
   const env = { BRIDGE_URL: 'https://fixture.invalid', BRIDGE_MASTER_TOKEN: 'dummy', BRIDGE_AUTO_DPAPI: '0', BRIDGE_WORKSPACE_ID: 'lab123' };
   const outbox = resolveLiveSyncOutboxPath(repo, env);
+  const dest = { serviceOrigin: 'https://fixture.invalid', serviceUrl: 'https://fixture.invalid', workspace: 'lab123', streamId: 'https://fixture.invalid\0lab123' };
   writeFileSync(
     outbox,
     [
       '{corrupt-json',
-      JSON.stringify({ id: 'bad-400', seq: 1, message: 'reject' }),
-      JSON.stringify({ id: 'good-1', seq: 2, message: 'deliver-1' }),
-      JSON.stringify({ id: 'good-2', seq: 3, message: 'deliver-2' }),
+      JSON.stringify({ id: 'bad-400', seq: 1, message: 'reject', _outbox_dest: dest }),
+      JSON.stringify({ id: 'good-1', seq: 2, message: 'deliver-1', _outbox_dest: dest }),
+      JSON.stringify({ id: 'good-2', seq: 3, message: 'deliver-2', _outbox_dest: dest }),
     ].join('\n') + '\n',
   );
   const delivered = [];
@@ -269,11 +270,15 @@ test('LOC-11 & M09: replayLiveSyncOutbox quarantines corrupt JSONL and permanent
       const body = JSON.parse(opts.body);
       if (body.id === 'bad-400') return new Response('', { status: 400 });
       delivered.push(body.id);
-      return Response.json({ id: body.id, seq: body.seq });
+      return Response.json({ ok: true, id: body.id, seq: body.seq });
     },
   });
   assert.equal(res.replayed, 2);
-  assert.equal(res.quarantined, 2);
+  // FIX-01: unparseable legacy bytes without migration proof are preserved in the
+  // migration file (never silently dropped); pinned bad-400 is quarantined.
+  assert.equal(res.quarantined, 1);
+  assert.equal(res.legacy_pending_count, 1);
+  assert.equal(res.outbound_complete, false);
   assert.equal(res.remaining, 0);
   assert.deepEqual(delivered, ['good-1', 'good-2']);
   assert.equal(existsSync(`${outbox}.quarantine.jsonl`), true);

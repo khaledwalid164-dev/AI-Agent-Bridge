@@ -301,7 +301,8 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
             await new Promise(r => setTimeout(r, waitSec * 1000));
             continue;
           }
-          return { ok: false, error: 'rate_limited', chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
+          const retryAfterSec = Number.isFinite(waitSec) && waitSec > 0 ? Math.ceil(waitSec) : null;
+          return { ok: false, status: response.status, retryAfterSec, error: 'rate_limited', chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
         }
         if (currentPayload.parse_mode && isTelegramEntityParseError(response, data)) {
           delete currentPayload.parse_mode; currentPayload.text = telegramHtmlToPlain(currentPayload.text); continue;
@@ -314,7 +315,8 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
         if (response.status === 400 && currentPayload.message_thread_id != null && /message thread not found|thread not found|topic_deleted/i.test(desc)) {
           delete currentPayload.message_thread_id; continue;
         }
-        return { ok: false, error: desc || `http_${response.status}`, chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
+        const retryAfterSec = response.status === 429 && Number.isFinite(Number(data?.parameters?.retry_after)) && Number(data.parameters.retry_after) > 0 ? Math.ceil(Number(data.parameters.retry_after)) : null;
+        return { ok: false, status: response.status, retryAfterSec, permanent: response.status === 400 || response.status === 403, error: desc || `http_${response.status}`, chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
       }
     }
     return { ok: true, chunks_sent: chunks.length, total_chunks: chunks.length, sent_message_ids };

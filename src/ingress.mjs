@@ -37,6 +37,7 @@ import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBy
 import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
 import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './telegram-privacy-commands.mjs';
 import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-life-handlers.mjs';
+import { deliverDirectCommandReply } from './telegram-receipts.mjs';
 import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
@@ -1108,15 +1109,17 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdMute = /^\/mute(?:\s|$)/i.test(text);
   const arabicUser = resolveTelegramMessageLanguage(text, message.from ?? {}, displayName) === 'ar';
   const resetMediaCtx = () => applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text, messageId: message.message_id, isStatusOrCommand: true });
+  const sendRaw = (e, c, t, th, r, m) => sendTelegramText(e, { chatId: c, text: t, threadId: th, replyToMessageId: r, replyMarkup: m });
+  const dReply = (c, t, m = null) => deliverDirectCommandReply({ env, doState, update, command: c, eventId, chatId, threadId: message.message_thread_id, text: t, replyMarkup: m, sendReply: sendRaw });
   const privCmd = media.type === 'text' ? await handleTelegramPrivacyCommand(text, { userId, chatId, doState, arabic: arabicUser, expectedBotUsername: env.TELEGRAM_BOT_USERNAME }) : null;
-  if (privCmd?.handled) { typingHeartbeat?.stop(); await sendTelegramReply(env, chatId, privCmd.text, message.message_thread_id); return; }
+  if (privCmd?.handled) { typingHeartbeat?.stop(); await dReply('priv', privCmd.text); return; }
   const allowSave = await canPersistTelegramIdentity({ doState, userId, chatId, isOwner });
   const recAct = (extra = {}) => allowSave ? doState.recordTelegramUserActivity?.({ user_id: userId, chat_id: chatId, ...identity, username: message.from?.username, handle_masked: maskTelegramHandle(message.from?.username), event_id: eventId, ...extra }) : null;
   if (startCommand || (phoneNumber && !text && (media.type === 'text' || (media.type === 'attachment' && media.attachment_kind === 'contact')))) {
     if (allowSave) { await recAct({ media_type: 'text', text }); await doState.upsertClientProfile?.({ user_id: userId, chat_id: chatId, preferred_name: realName || null, first_use_notified_at: Date.now(), onboarding_stage: realName ? 'named' : 'awaiting_name', updated_at: Date.now() }); }
     const replyText = startCommand ? telegramWelcome(message.from ?? {}, displayName, { hasRealName: Boolean(realName), ephemeral: !allowSave, memoryEnabled: allowSave }) : telegramContactSavedReply(message.from ?? {}, displayName);
     typingHeartbeat?.stop();
-    await sendTelegramReply(env, chatId, replyText, message.message_thread_id, null, startCommand ? telegramWelcomeKeyboard() : null);
+    await dReply(startCommand ? 'start' : 'contact', replyText, startCommand ? telegramWelcomeKeyboard() : null);
     return;
   }
   if (cmdInterests) {
@@ -1294,14 +1297,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     resetMediaCtx();
     await recAct({ media_type: media.type, text });
     if (isTelegramLifeCommand(cmdPlane)) {
-      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, update, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } });
+      const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, update, deps: { sendReply: sendRaw, sendMultipart: sendTelegramMultipart } });
       if (!lr?.delivered) {
         await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
         if (!update?.__inbox && env?.TELEGRAM_BOT_TOKEN) throw new Error('telegram_life_reply_failed');
       }
       return;
     }
-    await sendTelegramReply(env, chatId, cmdPlane.text, message.message_thread_id);
+    await dReply(cmdPlane.command || 'cmd', cmdPlane.text);
     return;
   }
   const routingIntent = isOwner && media.type === 'text' ? classifyDeterministicRoutingIntent(text, { expectedBotUsername: env.TELEGRAM_BOT_USERNAME }) : null;
