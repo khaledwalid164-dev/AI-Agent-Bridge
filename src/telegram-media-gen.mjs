@@ -5,10 +5,17 @@
 
 import { assertPublicUrl, readBoundedJsonBody } from './security.mjs';
 
-const IMG_AR = /(?:ارسم(?:\s+لي|\s*لي)?|أنشئ(?:\s+لي)?\s+صورة|انشئ(?:\s+لي)?\s+صورة|ولّد(?:\s+لي)?\s+صورة|ولد(?:\s+لي)?\s+صورة|صمم(?:\s+لي)?\s+صورة|اعملي\s+صورة|اعمل(?:\s+لي)?\s+صورة|صورة\s+(?:لـ|عن))\s*[:\uFF1A-]?\s*([\s\S]*)/;
+const IMG_AR = /(?:ارسم(?:\s*لي)?(?:\s+صور[ةه])?|(?:[أا]نشئ|ول\u0651?د|صم\u0651?م|اعمل)(?:\s*لي|ي)?\s+صور[ةه]|(?:عايز|عاوز|هات(?:\s*لي)?)\s+صور[ةه]|صور[ةه]\s+(?:لـ|عن))\s*[:\uFF1A-]?\s*([\s\S]*)/;
 const IMG_EN = /\b(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|drawing)\s*(?:of|about|showing|for|:)?\s*([\s\S]*)/i;
-const VID_AR = /(?:أنشئ(?:\s+لي)?\s+فيديو|انشئ(?:\s+لي)?\s+فيديو|ولّد(?:\s+لي)?\s+فيديو|ولد(?:\s+لي)?\s+فيديو|اعمل(?:\s+لي)?\s+فيديو|اعملي\s+فيديو|صمم(?:\s+لي)?\s+فيديو|اصنع(?:\s+لي)?\s+فيديو)\s*(?:عن|لـ)?\s*[:\uFF1A-]?\s*([\s\S]*)/;
+const VID_AR = /(?:(?:[أا]نشئ|ول\u0651?د|اعمل|صم\u0651?م|اصنع)(?:\s*لي|ي)?|عايز|عاوز|هات(?:\s*لي)?)\s+فيديو\s*(?:عن|لـ)?\s*[:\uFF1A-]?\s*([\s\S]*)/;
 const VID_EN = /\b(?:generate|create|make|render)\s+(?:me\s+)?(?:an?\s+)?(?:video|clip|animation)\s*(?:of|about|showing|for|:)?\s*([\s\S]*)/i;
+const MEDIA_NEGATION_RE = /(?:لا\s+(?:ترسم|تصمم|تنشئ|تول\u0651?د|تعمل|تنتج|تنطق|تقرأ)|(?:مش|ما)\s+(?:عايز|عاوز|محتاج)\s+(?:صور[ةه]|فيديو|فويس|صوت|رسال[ةه]\s+صوتي[ةه]|ستيكر)|بلاش\s+(?:ترسم|تصمم|تعمل|صور[ةه]|رسم|فيديو|فويس|صوت|ستيكر)|مترسمش|متعملش\s+صور[ةه]|\b(?:don't|do\s+not|never)\s+(?:draw|generate|create|make|paint|render|speak|read)\b)/i;
+const MEDIA_PURE_QUESTION_RE = /(?:(?:^|\s)(?:ازاي|إزاي|كيف|كيفية|كيفيه|طريقة|طريقه)\s+(?:[أاإ]?رسم|[أاإ]?صمم|[أاإ]?عمل|[أاإ]?ولد|[أاإ]?نشئ|رسم|توليد|إنشاء|انشاء|عمل|تصميم)|\bhow\s+(?:to|do\s+(?:i|you|we)|can\s+(?:i|you|we))\s+(?:draw|paint|generate|create|make|render)\b)/i;
+
+function isNegationOrPureQuestion(text) {
+  const s = String(text ?? '');
+  return MEDIA_NEGATION_RE.test(s) || MEDIA_PURE_QUESTION_RE.test(s);
+}
 const MAX_PROMPT = 500;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 18 * 1024 * 1024;
@@ -76,6 +83,7 @@ export function parseMediaGenRequest(text) {
     };
   }
   if (s.startsWith('/')) return null;
+  if (isNegationOrPureQuestion(s)) return null;
   for (const [kind, res] of [['video', [VID_AR, VID_EN]], ['image', [IMG_AR, IMG_EN]]]) {
     for (const re of res) {
       const m = re.exec(s);
@@ -411,10 +419,10 @@ export async function handleGatedMediaGen({
   };
 }
 
-const STICKER_NL_RE = /(?:صمم\s+ستيكر|اصنع\s+ستيكر|ستيكر\s+لـ?|make\s+(?:a\s+)?sticker|generate\s+(?:a\s+)?sticker|create\s+(?:a\s+)?sticker)/i;
-const IMAGE_NL_RE = /(?:ارسم\s+صورة|ارسم\s+لي|أنشئ\s+صورة|انشئ\s+صورة|ولد\s+صورة|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image)/i;
-const VOICE_NL_RE = /(?:بصوت|رسالة\s+صوتية|اقرأ\s+بصوت|حول\s+لصوت|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)/i;
-const VOICE_NL_PREFIX_RE = /^(?:اقرأ\s+بصوت|حول\s+لصوت|بصوت|رسالة\s+صوتية|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)\s*[:：-]?\s*/i;
+const STICKER_NL_RE = /(?:(?:صم\u0651?م|اصنع|اعمل)(?:\s*لي|ي)?\s+ستيكر|(?:عايز|عاوز|هات(?:\s*لي)?)\s+ستيكر|ستيكر\s+لـ?|make\s+(?:a\s+)?sticker|generate\s+(?:a\s+)?sticker|create\s+(?:a\s+)?sticker)/i;
+const IMAGE_NL_RE = /(?:ارسم(?:\s*لي)?(?:\s+صور[ةه])?|(?:[أا]نشئ|ول\u0651?د|صم\u0651?م|اعمل)(?:\s*لي|ي)?\s+صور[ةه]|(?:عايز|عاوز|هات(?:\s*لي)?)\s+صور[ةه]|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image)/i;
+const VOICE_NL_RE = /(?:(?:[أا]قر[أا]|قول)\s+بصوت|بصوت|رسال[ةه]\s+صوتي[ةه]|حول\s+لصوت|(?:^|\s)فويس(?:\s|$|[:：-])|(?:^|\s)انطق(?:\s|$|[:：-])|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)/i;
+const VOICE_NL_PREFIX_RE = /^(?:(?:[أا]قر[أا]|قول)\s+بصوت|حول\s+لصوت|(?:(?:اعمل(?:\s*لي|ي)?|ابعت(?:\s*لي|ي)?|عايز|عاوز|هات(?:\s*لي)?)\s+)?(?:رسال[ةه]\s+صوتي[ةه]|فويس(?:\s+نوت)?)|انطق|بصوت|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)\s*[:：-]?\s*/i;
 
 export async function handleTelegramStickerImageVoiceIntent({
   text,
@@ -429,6 +437,11 @@ export async function handleTelegramStickerImageVoiceIntent({
 } = {}) {
   const sample = String(text ?? '').trim();
   if (!sample) return { handled: false };
+
+  const voiceCmd = parseVoiceGenRequest(sample);
+  if (!voiceCmd && (sample.startsWith('/') || isNegationOrPureQuestion(sample))) {
+    return { handled: false };
+  }
 
   const isSticker = STICKER_NL_RE.test(sample);
   const isImage = !isSticker && IMAGE_NL_RE.test(sample);
@@ -473,7 +486,6 @@ export async function handleTelegramStickerImageVoiceIntent({
     }
   }
 
-  const voiceCmd = parseVoiceGenRequest(sample);
   const isVoice = Boolean(voiceCmd) || VOICE_NL_RE.test(sample);
   if (isVoice) {
     if ((!env.AI?.run && !env.GROQ_API_KEY && !env.GEMINI_API_KEY) || typeof generateFreeSpeech !== 'function') {
