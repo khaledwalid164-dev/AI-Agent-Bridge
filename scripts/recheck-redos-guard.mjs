@@ -52,19 +52,56 @@ function extractRegexLiteralsWithAcorn(code) {
   return literals;
 }
 
+function scanRegexLiteralAt(line, startSlash) {
+  let i = startSlash + 1;
+  let inClass = false;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '\\') {
+      if (i + 1 >= line.length) return null;
+      i += 2;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/') {
+      const pattern = line.slice(startSlash + 1, i);
+      if (!pattern) return null;
+      let j = i + 1;
+      while (j < line.length && /[dgimsuvy]/.test(line[j])) j += 1;
+      return { pattern, flags: line.slice(i + 1, j), end: j };
+    }
+    i += 1;
+  }
+  return null;
+}
+
 function extractRegexLiteralsFallback(code) {
   const literals = [];
   const lines = code.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const m = line.match(/(?:=|return|\(|\[|,|:|\?)\s*\/((?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\r\n])+)\/([dgimsuvy]*)/g);
-    if (!m) continue;
-    for (const raw of m) {
-      const inner = raw.match(/\/((?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\r\n])+)\/([dgimsuvy]*)$/);
-      if (!inner) continue;
+    for (let pos = 0; pos < line.length; pos += 1) {
+      if (line[pos] !== '/') continue;
+      let prev = pos - 1;
+      while (prev >= 0 && (line[prev] === ' ' || line[prev] === '\t')) prev -= 1;
+      if (prev >= 0 && !'=(:,?[!&|;{}'.includes(line[prev]) && line.slice(Math.max(0, prev - 5), prev + 1) !== 'return') {
+        continue;
+      }
+      const parsed = scanRegexLiteralAt(line, pos);
+      if (!parsed) continue;
       try {
-        new RegExp(inner[1], inner[2]);
-        literals.push({ pattern: inner[1], flags: inner[2], line: i + 1 });
+        new RegExp(parsed.pattern, parsed.flags);
+        literals.push({ pattern: parsed.pattern, flags: parsed.flags, line: i + 1 });
+        pos = parsed.end - 1;
       } catch { /* not a regex literal */ }
     }
   }
