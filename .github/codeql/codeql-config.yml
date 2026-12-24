@@ -1,0 +1,3 @@
+name: "AI-Agent-Bridge CodeQL Config"
+paths-ignore:
+  - "test/**"

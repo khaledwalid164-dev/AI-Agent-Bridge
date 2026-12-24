@@ -21,3 +21,4 @@ __pycache__/
 .agents/.sync-cursor-*.json
 .agents/*.lock
 .claude/worktrees/
+/wrangler.local.jsonc
