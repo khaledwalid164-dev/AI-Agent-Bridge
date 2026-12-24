@@ -80,27 +80,41 @@ export function paginateCatchupByUtf8Bytes(
     maxJsonBytes = CATCHUP_MAX_JSON_BYTES,
     streamEpoch = null,
     hasMoreFromDb = false,
+    prunedFloorSeq = null,
+    topic = null,
   } = {},
 ) {
   const list = Array.isArray(rows) ? rows : [];
   const cap = Math.min(500, Math.max(1, Math.trunc(Number(safeLimit) || 50)));
   const byteCap = Math.max(512, Math.trunc(Number(maxJsonBytes) || CATCHUP_MAX_JSON_BYTES));
+  const floorProvided = Number.isFinite(prunedFloorSeq);
+  const hasTopicFilter = typeof topic === 'string' && topic.length > 0;
   const messages = [];
   let deferred = false;
+
+  const historyTruncatedFor = (items) => {
+    if (floorProvided && prunedFloorSeq > safeSince) return true;
+    if (!floorProvided && !hasTopicFilter) {
+      const firstSeq = items.length && Number.isFinite(Number(items[0]?.seq))
+        ? Number(items[0].seq)
+        : null;
+      return firstSeq !== null && firstSeq > safeSince + 1;
+    }
+    return false;
+  };
+
   const buildEnvelope = (items, hasMore) => {
     const lastSeq = items.length && Number.isFinite(Number(items[items.length - 1]?.seq))
       ? Number(items[items.length - 1].seq)
       : safeSince;
-    const firstSeq = items.length && Number.isFinite(Number(items[0]?.seq))
-      ? Number(items[0].seq)
-      : null;
-    const historyTruncated = firstSeq !== null && firstSeq > safeSince + 1;
+    const historyTruncated = historyTruncatedFor(items);
     return {
       messages: items,
       next_since_seq: lastSeq,
       has_more: Boolean(hasMore),
       ...(streamEpoch ? { stream_epoch: streamEpoch } : {}),
       ...(historyTruncated ? { gap_detected: true, history_truncated: true } : {}),
+      ...(historyTruncated && floorProvided ? { pruned_floor_seq: prunedFloorSeq } : {}),
     };
   };
 
@@ -118,22 +132,65 @@ export function paginateCatchupByUtf8Bytes(
     messages.push(item);
     const remainingMore = hasMoreFromDb || i < list.length - 1;
     const estEnvelopeBytes = baseEnvelopeBytes + runningItemsBytes + commaBytes + itemBytes + 64;
-    if (estEnvelopeBytes > byteCap && utf8JsonByteLength(buildEnvelope(messages, true)) > byteCap) {
-      messages.pop();
-      if (messages.length === 0) {
-        const envelopeOverhead = baseEnvelopeBytes + 128;
-        const maxRowBytes = Math.max(256, byteCap - envelopeOverhead);
-        messages.push(truncateOversizedRow(item, maxRowBytes));
-        if (remainingMore) deferred = true;
+    if (estEnvelopeBytes > byteCap && utf8JsonByteLength(buildEnvelope(messages, remainingMore)) > byteCap) {
+      if (messages.length === 1) {
+        // Keep the single item so the final byte-cap pass can truncate it safely.
+        deferred = remainingMore;
         break;
       }
+      messages.pop();
       deferred = true;
       break;
     }
     runningItemsBytes += commaBytes + itemBytes;
   }
 
-  return buildEnvelope(messages, deferred || hasMoreFromDb);
+  let hasMore = Boolean(deferred || hasMoreFromDb);
+  let finalEnv = buildEnvelope(messages, hasMore);
+  // `has_more: false` is one byte longer than `true`; verify the actual final envelope.
+  while (messages.length > 1 && utf8JsonByteLength(finalEnv) > byteCap) {
+    messages.pop();
+    hasMore = true;
+    finalEnv = buildEnvelope(messages, hasMore);
+  }
+  if (messages.length === 1 && utf8JsonByteLength(finalEnv) > byteCap) {
+    const row = messages[0];
+    const originalMsg = typeof row?.message === 'string' ? row.message : '';
+    const originalBytes = utf8Encoder.encode(originalMsg).byteLength;
+    const chars = Array.from(originalMsg);
+    let low = 0;
+    let high = chars.length;
+    let best = null;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const candidate = { ...row, message: chars.slice(0, mid).join(''), truncated: true, original_bytes: originalBytes };
+      if (utf8JsonByteLength(buildEnvelope([candidate], hasMore)) <= byteCap) {
+        best = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    if (!best) {
+      // Minimal fallback if even an empty message with full metadata is too large.
+      const fallback = {
+        ...(Number.isFinite(Number(row?.seq)) ? { seq: Number(row.seq) } : {}),
+        message: '',
+        truncated: true,
+        original_bytes: originalBytes,
+      };
+      if (row?.id !== undefined) fallback.id = row.id;
+      best = fallback;
+      while (typeof best.id === 'string' && best.id.length > 0
+        && utf8JsonByteLength(buildEnvelope([best], hasMore)) > byteCap) {
+        best = { ...best, id: best.id.slice(0, Math.floor(best.id.length / 2)) };
+      }
+    }
+    messages[0] = best;
+    finalEnv = buildEnvelope(messages, hasMore);
+  }
+
+  return finalEnv;
 }
 
 export function validateCatchupPayload(raw) {

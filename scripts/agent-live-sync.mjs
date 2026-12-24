@@ -24,6 +24,7 @@ let cachedDpapiEdgeToken = null;
 let cachedDpapiEdgeAttempted = false;
 let cachedDpapiEdgeUrl = null;
 let cachedDpapiEdgeUrlAttempted = false;
+const outboxTransientStreaks = new Map();
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
 const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'opencode', 'openbot', 'gemini', 'cli', 'ci']);
 const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'powershell', 'opencode', 'openbot', 'gemini']);
@@ -1016,7 +1017,22 @@ function buildEdgeChatHeaders(edge, env = process.env, contentTypeJson = false) 
   return headers;
 }
 
-async function verifyChatSyncAck(res, expectedId = null) {
+export function parseRetryAfterMs(headerVal, nowMs = Date.now()) {
+  if (headerVal === null || headerVal === undefined) return null;
+  const raw = String(headerVal).trim();
+  if (!raw) return null;
+  let ms = null;
+  if (/^\d+$/.test(raw)) {
+    ms = Number(raw) * 1000;
+  } else {
+    const parsedAt = Date.parse(raw);
+    if (Number.isFinite(parsedAt)) ms = parsedAt - Number(nowMs);
+  }
+  if (ms === null || !Number.isFinite(ms)) return null;
+  return Math.min(3_600_000, Math.max(1_000, Math.trunc(ms)));
+}
+
+export async function verifyChatSyncAck(res, expectedId = null) {
   if (!res?.ok) {
     return { ok: false, status: Number(res?.status) || 0, reason: `http_${Number(res?.status) || 0}` };
   }
@@ -1032,19 +1048,34 @@ async function verifyChatSyncAck(res, expectedId = null) {
   if (data.ok === false || Boolean(data.error)) {
     return { ok: false, status: Number(res.status) || 200, reason: String(data.error || 'ack_rejected').slice(0, 120) };
   }
+  const expected = expectedId === null || expectedId === undefined ? '' : String(expectedId).trim();
+  if (!expected) {
+    return { ok: false, status: Number(res?.status) || 200, reason: 'missing_expected_id' };
+  }
   const ackId = data.id !== undefined && data.id !== null ? String(data.id).trim() : '';
   if (!ackId) {
     return { ok: false, status: Number(res?.status) || 200, reason: 'missing_ack_id' };
   }
-  if (expectedId && ackId !== String(expectedId)) {
+  if (ackId !== expected) {
     return { ok: false, status: Number(res?.status) || 200, reason: 'ack_id_mismatch' };
   }
-  if (data.seq !== undefined && data.seq !== null) {
-    if (typeof data.seq !== 'number' || !Number.isFinite(data.seq) || data.seq < 1) {
-      return { ok: false, status: Number(res?.status) || 200, reason: 'invalid_ack_seq' };
+  const validSeq = Number.isSafeInteger(data.seq) && data.seq >= 1;
+  if (data.ok === true) {
+    if (!validSeq) {
+      return { ok: false, status: Number(res.status) || 200, reason: 'invalid_ack_seq' };
+    }
+  } else {
+    const legacyCompat = data.ok === undefined
+      && typeof data.created_at === 'number'
+      && typeof data.harness === 'string';
+    if (!legacyCompat) {
+      return { ok: false, status: Number(res.status) || 200, reason: 'invalid_ack_contract' };
+    }
+    if (!validSeq) {
+      return { ok: false, status: Number(res.status) || 200, reason: 'invalid_ack_seq' };
     }
   }
-  return { ok: true, id: ackId, seq: data.seq ?? null };
+  return { ok: true, id: ackId, seq: data.seq };
 }
 
 async function readCursorWithBackup(cursorPath) {
@@ -1120,6 +1151,99 @@ async function writeQuarantineAtomic(outboxPath, entries) {
   }
   const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
   await atomicWriteAndRename(qPath, `${existing}${prefix}${entries.join('\n')}\n`);
+}
+
+function getRetryAfterHeader(res) {
+  const headers = res?.headers;
+  if (typeof headers?.get === 'function') return headers.get('retry-after');
+  if (headers && typeof headers === 'object') return headers['retry-after'] ?? headers['Retry-After'] ?? null;
+  return null;
+}
+
+function legacyProofMatches(bindLegacyDest, currentDest) {
+  if (!bindLegacyDest || typeof bindLegacyDest !== 'object' || Array.isArray(bindLegacyDest)) return false;
+  if (typeof bindLegacyDest.serviceOrigin !== 'string' || typeof bindLegacyDest.workspace !== 'string') return false;
+  return bindLegacyDest.serviceOrigin.trim() === String(currentDest?.serviceOrigin || '').trim()
+    && bindLegacyDest.workspace.trim() === String(currentDest?.workspace || '').trim();
+}
+
+async function readBackoffMap(outboxPath) {
+  const backoffPath = `${outboxPath}.backoff.json`;
+  try {
+    const raw = await readFile(backoffPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const entries = {};
+    for (const [lane, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const nextAttemptAt = Number(value.next_attempt_at);
+      if (!Number.isFinite(nextAttemptAt)) continue;
+      entries[lane] = {
+        next_attempt_at: nextAttemptAt,
+        status: Number.isFinite(Number(value.status)) ? Number(value.status) : 0,
+      };
+    }
+    return entries;
+  } catch (err) {
+    // Missing or corrupt backoff metadata falls back to an empty schedule.
+    if (err?.code === 'ENOENT') return {};
+    return {};
+  }
+}
+
+async function writeBackoffMap(outboxPath, map) {
+  const backoffPath = `${outboxPath}.backoff.json`;
+  const entries = Object.entries(map || {}).filter(([, value]) => (
+    value && Number.isFinite(Number(value.next_attempt_at))
+  ));
+  if (entries.length === 0) {
+    try {
+      await unlink(backoffPath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    return;
+  }
+  await mkdir(path.dirname(backoffPath), { recursive: true });
+  await atomicWriteAndRename(backoffPath, `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`);
+}
+
+async function readLegacyMigrationLines(migrationPath) {
+  try {
+    const raw = await readFile(migrationPath, 'utf8');
+    const seen = new Set();
+    const lines = [];
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line && line !== '0') continue;
+      if (!line.trim() || seen.has(line)) continue;
+      seen.add(line);
+      lines.push(line);
+    }
+    return lines;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw err;
+  }
+}
+
+async function writeLegacyMigrationLines(migrationPath, lines) {
+  const unique = [];
+  const seen = new Set();
+  for (const line of lines) {
+    if (typeof line !== 'string' || seen.has(line)) continue;
+    seen.add(line);
+    unique.push(line);
+  }
+  if (unique.length === 0) {
+    try {
+      await unlink(migrationPath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    return;
+  }
+  await mkdir(path.dirname(migrationPath), { recursive: true });
+  await atomicWriteAndRename(migrationPath, `${unique.join('\n')}\n`);
 }
 
 export function clearEdgeChatSyncCache() {
@@ -1399,9 +1523,27 @@ async function writeSyncCursorFast(agentsDir, harness, lastEntry, nowDate = new 
   return { persisted: true, path: cursorPath, ...(scopesEvicted > 0 ? { scopes_evicted: scopesEvicted } : {}) };
 }
 
-export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchImpl = globalThis.fetch, maxReplay = 25 } = {}) {
+export async function replayLiveSyncOutbox(repoRoot, {
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  maxReplay = 25,
+  bindLegacyDest = null,
+  now = null,
+  nowMs = null,
+} = {}) {
   const outboxPath = resolveLiveSyncOutboxPath(repoRoot, env);
   const lockPath = `${outboxPath}.lock`;
+  const migrationPath = `${outboxPath}.legacy-migration.jsonl`;
+  const readNow = () => {
+    if (nowMs !== null && nowMs !== undefined && Number.isFinite(Number(nowMs))) return Number(nowMs);
+    if (typeof now === 'function') {
+      const value = Number(now());
+      if (Number.isFinite(value)) return value;
+    } else if (now !== null && now !== undefined && Number.isFinite(Number(now))) {
+      return Number(now);
+    }
+    return Date.now();
+  };
 
   let replayed = 0;
   let remaining = 0;
@@ -1410,35 +1552,54 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
   let quarantineFailed = false;
   let quarantineError = '';
   let destinationMismatch = 0;
-  let legacyIsolated = 0;
+  let legacyPendingCount = 0;
+  let legacyMigrationFailed = false;
+  let legacyMigrationError = '';
+  let backoffError = '';
+  let replayError = '';
   let edgeSynced = false;
 
   try {
     await withFileMutex(lockPath, async () => {
-      if (!existsSync(outboxPath)) return;
-
-      const raw = await safeReadText(outboxPath, '');
+      const outboxExists = existsSync(outboxPath);
+      const raw = outboxExists ? await safeReadText(outboxPath, '') : '';
       const lines = raw.split(/\r?\n/).filter(line => line.trim());
-      if (lines.length === 0) {
-        await unlink(outboxPath).catch(() => {});
-        return;
-      }
-
+      const migrationInitial = await readLegacyMigrationLines(migrationPath);
       const edge = resolveEdgeChatSyncConfig(env);
       if (!edge || !fetchImpl) {
         remaining = lines.length;
+        legacyPendingCount = migrationInitial.length;
         return;
       }
+      if (!outboxExists && lines.length === 0 && migrationInitial.length === 0) return;
 
       const currentDest = resolveOutboxDestination(edge, env);
       const headers = buildEdgeChatHeaders(edge, env, true);
+      const proofMatches = legacyProofMatches(bindLegacyDest, currentDest);
       const haltedLanes = new Set();
-      const quarantineQueue = [];
       const keptEntries = [];
+      const newMigrationEntries = [];
+      const keptMigrationLines = proofMatches ? [] : [...migrationInitial];
+      const backoff = await readBackoffMap(outboxPath);
       let attempted = 0;
 
+      const items = [];
+      if (proofMatches) {
+        for (const line of migrationInitial) {
+          items.push({ source: 'migration', idx: -1, line });
+        }
+      }
       for (let idx = 0; idx < lines.length; idx += 1) {
-        const line = lines[idx];
+        items.push({ source: 'outbox', idx, line: lines[idx] });
+      }
+
+      const keepItem = (item, line = item.line) => {
+        if (item.source === 'migration') keptMigrationLines.push(line);
+        else keptEntries.push({ idx: item.idx, line });
+      };
+
+      for (const item of items) {
+        const line = item.line;
         let payload;
         try {
           payload = JSON.parse(line);
@@ -1446,43 +1607,70 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
             throw new Error('outbox_row_not_object');
           }
         } catch {
-          quarantineQueue.push({
-            idx,
-            rawLine: line,
-            quarantineLine: JSON.stringify({ reason: 'corrupt_jsonl', raw: line.slice(0, 500), at: new Date().toISOString() }),
-          });
+          if (item.source === 'migration' || !proofMatches) {
+            // Preserve unparseable legacy bytes for explicit manual recovery.
+            if (item.source === 'migration') keptMigrationLines.push(line);
+            else newMigrationEntries.push({ idx: item.idx, line });
+            continue;
+          }
+          const quarantineLine = JSON.stringify({ reason: 'corrupt_jsonl', raw: line.slice(0, 500), at: new Date().toISOString() });
+          try {
+            await writeQuarantineAtomic(outboxPath, [quarantineLine]);
+            quarantined += 1;
+          } catch (err) {
+            quarantineFailed = true;
+            quarantineError = String(err?.code || err?.message || 'quarantine_write_failed').slice(0, 160);
+            haltedLanes.add('legacy');
+            keptEntries.push({ idx: item.idx, line });
+          }
           continue;
         }
 
         const pinnedDest = extractPinnedOutboxDestination(payload);
+        if (!pinnedDest && !proofMatches) {
+          if (item.source === 'migration') {
+            keptMigrationLines.push(line);
+          } else {
+            newMigrationEntries.push({ idx: item.idx, line });
+          }
+          continue;
+        }
         if (pinnedDest && !isMatchingOutboxDestination(pinnedDest, currentDest)) {
           destinationMismatch += 1;
-          keptEntries.push({ idx, line });
+          keepItem(item);
           continue;
         }
 
         const lane = pinnedDest ? `pinned:${pinnedDest.streamId}` : 'legacy';
-        if (!pinnedDest) legacyIsolated += 1;
-
+        const laneBackoff = backoff[lane];
+        if (laneBackoff && readNow() < Number(laneBackoff.next_attempt_at)) {
+          keepItem(item);
+          continue;
+        }
         if (haltedLanes.has(lane) || attempted >= maxReplay) {
-          keptEntries.push({ idx, line });
+          keepItem(item);
           continue;
         }
 
         attempted += 1;
         const { _outbox_attempts, _outbox_dest, ...wirePayload } = payload;
         if (pinnedDest?.messageId && wirePayload?.id && String(pinnedDest.messageId) !== String(wirePayload.id)) {
-          quarantineQueue.push({
-            idx,
-            rawLine: line,
-            quarantineLine: JSON.stringify({
-              reason: 'pinned_message_id_mismatch',
-              id: wirePayload?.id ?? null,
-              pinned_id: pinnedDest.messageId,
-              at: new Date().toISOString(),
-              payload: wirePayload,
-            }),
+          const quarantineLine = JSON.stringify({
+            reason: 'pinned_message_id_mismatch',
+            id: wirePayload?.id ?? null,
+            pinned_id: pinnedDest.messageId,
+            at: new Date().toISOString(),
+            payload: wirePayload,
           });
+          try {
+            await writeQuarantineAtomic(outboxPath, [quarantineLine]);
+            quarantined += 1;
+          } catch (err) {
+            quarantineFailed = true;
+            quarantineError = String(err?.code || err?.message || 'quarantine_write_failed').slice(0, 160);
+            haltedLanes.add(lane);
+            keepItem(item);
+          }
           continue;
         }
 
@@ -1497,49 +1685,97 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
           const ack = await verifyChatSyncAck(res, wirePayload?.id ?? null);
           if (ack.ok) {
             replayed += 1;
+            outboxTransientStreaks.delete(`${outboxPath}\0${lane}`);
+            if (backoff[lane]) {
+              delete backoff[lane];
+              try {
+                await writeBackoffMap(outboxPath, backoff);
+              } catch (err) {
+                backoffError = String(err?.code || err?.message || 'backoff_write_failed').slice(0, 160);
+              }
+            }
             continue;
           }
           const status = Number(res?.status) || 0;
+          if (status === 429 || status === 503) {
+            const attemptedAt = readNow();
+            const streakKey = `${outboxPath}\0${lane}`;
+            const prevTransient = outboxTransientStreaks.get(streakKey) || 0;
+            const retryAfterMs = parseRetryAfterMs(getRetryAfterHeader(res), attemptedAt);
+            const backoffMs = retryAfterMs !== null
+              ? retryAfterMs
+              : Math.min(300_000, 1000 * 2 ** Math.min(8, prevTransient));
+            backoff[lane] = { next_attempt_at: attemptedAt + backoffMs, status };
+            outboxTransientStreaks.set(streakKey, prevTransient + 1);
+            haltedLanes.add(lane);
+            try {
+              await writeBackoffMap(outboxPath, backoff);
+            } catch (err) {
+              backoffError = String(err?.code || err?.message || 'backoff_write_failed').slice(0, 160);
+            }
+            keepItem(item);
+            continue;
+          }
           const transient = isTransientOutboxStatus(status);
           const nextAttempts = transient ? prevAttempts : prevAttempts + 1;
           if (PERMANENT_OUTBOX_STATUSES.has(status) || (!transient && nextAttempts >= MAX_OUTBOX_RETRIES)) {
-            quarantineQueue.push({
-              idx,
-              rawLine: line,
-              quarantineLine: JSON.stringify({
-                reason: PERMANENT_OUTBOX_STATUSES.has(status) ? `permanent_http_${status}` : `max_retries_${nextAttempts}`,
-                id: wirePayload?.id ?? null,
-                ack_reason: ack.reason,
-                at: new Date().toISOString(),
-                payload: wirePayload,
-              }),
+            const quarantineLine = JSON.stringify({
+              reason: PERMANENT_OUTBOX_STATUSES.has(status) ? `permanent_http_${status}` : `max_retries_${nextAttempts}`,
+              id: wirePayload?.id ?? null,
+              ack_reason: ack.reason,
+              at: new Date().toISOString(),
+              payload: wirePayload,
             });
+            try {
+              await writeQuarantineAtomic(outboxPath, [quarantineLine]);
+              quarantined += 1;
+            } catch (err) {
+              quarantineFailed = true;
+              quarantineError = String(err?.code || err?.message || 'quarantine_write_failed').slice(0, 160);
+              haltedLanes.add(lane);
+              keepItem(item);
+            }
             continue;
           }
           haltedLanes.add(lane);
-          const nextRow = transient
-            ? payload
-            : { ...payload, _outbox_attempts: nextAttempts };
-          keptEntries.push({ idx, line: JSON.stringify(nextRow) });
+          if (item.source === 'migration') {
+            keepItem(item);
+          } else {
+            const nextRow = transient
+              ? payload
+              : { ...payload, _outbox_attempts: nextAttempts };
+            keptEntries.push({ idx: item.idx, line: JSON.stringify(nextRow) });
+          }
         } catch {
           // Network/timeout outage: preserve item without burning permanent retry budget, and halt lane FIFO.
           haltedLanes.add(lane);
-          keptEntries.push({ idx, line });
+          keepItem(item);
         }
       }
 
-      if (quarantineQueue.length > 0) {
+      const finalMigrationLines = [];
+      const migrationSeen = new Set();
+      for (const line of proofMatches
+        ? keptMigrationLines
+        : [...keptMigrationLines, ...newMigrationEntries.map(entry => entry.line)]) {
+        if (migrationSeen.has(line)) continue;
+        migrationSeen.add(line);
+        finalMigrationLines.push(line);
+      }
+      const migrationChanged = finalMigrationLines.length !== migrationInitial.length
+        || finalMigrationLines.some((line, idx) => line !== migrationInitial[idx]);
+      if (migrationChanged) {
         try {
-          await writeQuarantineAtomic(outboxPath, quarantineQueue.map(q => q.quarantineLine));
-          quarantined = quarantineQueue.length;
+          await writeLegacyMigrationLines(migrationPath, finalMigrationLines);
         } catch (err) {
-          quarantineFailed = true;
-          quarantineError = String(err?.code || err?.message || 'quarantine_write_failed').slice(0, 160);
-          for (const q of quarantineQueue) {
-            keptEntries.push({ idx: q.idx, line: q.rawLine });
+          legacyMigrationFailed = true;
+          legacyMigrationError = String(err?.code || err?.message || 'legacy_migration_write_failed').slice(0, 160);
+          for (const entry of newMigrationEntries) {
+            keptEntries.push({ idx: entry.idx, line: entry.line });
           }
         }
       }
+      legacyPendingCount = (legacyMigrationFailed ? migrationInitial : finalMigrationLines).length;
 
       keptEntries.sort((a, b) => a.idx - b.idx);
       const nextLines = keptEntries.map(e => e.line);
@@ -1550,7 +1786,7 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
       dropped = Math.max(0, nextLines.length - boundedRemaining.length);
 
       if (boundedRemaining.length === 0) {
-        await unlink(outboxPath).catch(() => {});
+        if (existsSync(outboxPath)) await unlink(outboxPath).catch(() => {});
       } else {
         await mkdir(path.dirname(outboxPath), { recursive: true });
         await atomicWriteAndRename(outboxPath, boundedRemaining.join('\n') + '\n');
@@ -1558,18 +1794,24 @@ export async function replayLiveSyncOutbox(repoRoot, { env = process.env, fetchI
 
       remaining = boundedRemaining.length;
     });
-  } catch {}
+  } catch (err) {
+    replayError = String(err?.code || err?.message || 'replay_failed').slice(0, 160);
+  }
 
-  const hasIsolatedFailure = quarantined > 0 || dropped > 0 || quarantineFailed || destinationMismatch > 0;
+  const hasIsolatedFailure = quarantined > 0 || dropped > 0 || quarantineFailed
+    || destinationMismatch > 0 || legacyPendingCount > 0 || legacyMigrationFailed;
   return {
     replayed,
     remaining,
     ...(dropped > 0 ? { dropped } : {}),
     ...(quarantined > 0 ? { quarantined } : {}),
     ...(destinationMismatch > 0 ? { destination_mismatch: destinationMismatch } : {}),
-    ...(legacyIsolated > 0 && hasIsolatedFailure ? { legacy_isolated: legacyIsolated } : {}),
+    ...(legacyPendingCount > 0 ? { legacy_pending_count: legacyPendingCount } : {}),
     ...(quarantineFailed ? { quarantine_failed: true, error: quarantineError } : {}),
+    ...(legacyMigrationFailed ? { legacy_migration_failed: true, legacy_migration_error: legacyMigrationError } : {}),
+    ...(backoffError ? { backoff_error: backoffError } : {}),
     ...(hasIsolatedFailure ? { partial: replayed > 0, outbound_complete: false } : {}),
+    ...(replayError ? { error: replayError } : {}),
     edge_synced: edgeSynced,
   };
 }

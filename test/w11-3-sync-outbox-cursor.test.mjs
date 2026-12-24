@@ -331,8 +331,8 @@ test('FND-02 & FND-06 & FND-19: atomic quarantine write before outbox removal, f
   const env = { BRIDGE_URL: 'https://fixture.invalid', BRIDGE_MASTER_TOKEN: 'tok', BRIDGE_AUTO_DPAPI: '0', BRIDGE_WORKSPACE_ID: 'wsQ' };
   const outboxFail = resolveLiveSyncOutboxPath(repoFail, env);
   writeFileSync(outboxFail, [
-    JSON.stringify({ id: 'bad-400', message: 'reject-me' }),
-    JSON.stringify({ id: 'good-1', message: 'deliver-me' }),
+    JSON.stringify({ id: 'bad-400', message: 'reject-me', _outbox_dest: { serviceOrigin: 'https://fixture.invalid', serviceUrl: 'https://fixture.invalid', workspace: 'wsQ', streamId: 'https://fixture.invalid\0wsQ' } }),
+    JSON.stringify({ id: 'good-1', message: 'deliver-me', _outbox_dest: { serviceOrigin: 'https://fixture.invalid', serviceUrl: 'https://fixture.invalid', workspace: 'wsQ', streamId: 'https://fixture.invalid\0wsQ' } }),
   ].join('\n') + '\n');
   mkdirSync(`${outboxFail}.quarantine.jsonl`, { recursive: true });
 
@@ -341,13 +341,14 @@ test('FND-02 & FND-06 & FND-19: atomic quarantine write before outbox removal, f
     fetchImpl: async (_u, o) => {
       const b = JSON.parse(o.body);
       if (b.id === 'bad-400') return new Response('', { status: 400 });
-      return Response.json({ id: b.id, seq: 1 });
+      return Response.json({ ok: true, id: b.id, seq: 1 });
     },
   });
-  assert.equal(failDrain.replayed, 1);
+  // FIX-03: quarantine write failure halts the same lane FIFO so good-1 never bypasses bad-400.
+  assert.equal(failDrain.replayed, 0);
   assert.equal(failDrain.quarantined, undefined);
   assert.equal(failDrain.quarantine_failed, true);
-  assert.equal(failDrain.remaining, 1);
+  assert.equal(failDrain.remaining, 2);
   assert.match(readFileSync(outboxFail, 'utf8'), /bad-400/);
 
   // 2. Successful 409 conflict quarantine + isolated-failure signal in replay and readLiveChatMessages.
@@ -355,8 +356,8 @@ test('FND-02 & FND-06 & FND-19: atomic quarantine write before outbox removal, f
   mkdirSync(path.join(repoOk, '.agents'), { recursive: true });
   const outboxOk = resolveLiveSyncOutboxPath(repoOk, env);
   writeFileSync(outboxOk, [
-    JSON.stringify({ id: 'conflict-409', message: 'conflicting-body' }),
-    JSON.stringify({ id: 'healthy-1', message: 'ok-body' }),
+    JSON.stringify({ id: 'conflict-409', message: 'conflicting-body', _outbox_dest: { serviceOrigin: 'https://fixture.invalid', serviceUrl: 'https://fixture.invalid', workspace: 'wsQ', streamId: 'https://fixture.invalid\0wsQ' } }),
+    JSON.stringify({ id: 'healthy-1', message: 'ok-body', _outbox_dest: { serviceOrigin: 'https://fixture.invalid', serviceUrl: 'https://fixture.invalid', workspace: 'wsQ', streamId: 'https://fixture.invalid\0wsQ' } }),
   ].join('\n') + '\n');
 
   const readRes = await readLiveChatMessages(repoOk, 10, {
@@ -366,7 +367,7 @@ test('FND-02 & FND-06 & FND-19: atomic quarantine write before outbox removal, f
       if (o?.method === 'POST') {
         const b = JSON.parse(o.body);
         if (b.id === 'conflict-409') return Response.json({ ok: false, error: 'live_chat_seq_conflict' }, { status: 409 });
-        return Response.json({ id: b.id, seq: 1 });
+        return Response.json({ ok: true, id: b.id, seq: 1 });
       }
       return Response.json({ messages: [], stream_epoch: 'v1', has_more: false, next_since_seq: 0 });
     },
