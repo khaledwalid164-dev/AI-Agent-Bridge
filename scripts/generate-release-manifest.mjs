@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeSourceTreeHash } from './verify-live-deploy-attestation.mjs';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -107,6 +108,7 @@ export function generateReleaseManifest({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     package_lock_sha256: resolvePackageLockSha256(root),
     wrangler_compatibility_date: resolveWranglerCompatibilityDate(root),
     src_tree_sha256: computeSrcTreeSha256(root),
+    source_tree_sha256: computeSourceTreeHash(root),
   };
 }
 

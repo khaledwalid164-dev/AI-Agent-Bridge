@@ -1,7 +1,7 @@
 // Durable partial-delivery outbox state + server-side completion fingerprint helpers (B02 + B14 + B01 schema).
 // Pure JS (zero Node-only imports) so it runs synchronously inside DO transactionSync in both workerd and Node.
 
-import { MAX_ARTIFACTS, normalizeArtifacts } from './telegram-artifacts.mjs';
+import { MAX_ARTIFACTS, decodeArtifactBase64, normalizeArtifacts } from './telegram-artifacts.mjs';
 import { redactSensitiveText } from './security.mjs';
 
 const MAX_PERSISTED_ARTIFACT_BYTES = 512 * 1024;
@@ -361,6 +361,209 @@ export function filterUndeliveredArtifactParts(entries = [], deliveredParts = []
   return { remaining, skipped, oversized, max_persist_bytes: MAX_PERSISTED_ARTIFACT_BYTES };
 }
 
+function parseFiniteByteLength(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function getRequiredResubmitParts(artifactStates = []) {
+  const list = Array.isArray(artifactStates) ? artifactStates : [];
+  const required = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.status === 'sent' || entry.status === 'ambiguous') continue;
+    const byteLength = parseFiniteByteLength(entry.byteLength);
+    const exceedsCap = byteLength !== null && byteLength > MAX_PERSIST_BYTES;
+    const notPersisted = entry.persisted === false || entry.status === 'too_large';
+    if (!exceedsCap && !notPersisted) continue;
+    required.push({
+      part: entry.part ?? null,
+      part_index: entry.part_index ?? (entry.part != null ? entry.part - 1 : null),
+      filename: entry.filename ?? null,
+      sha256: entry.sha256 ?? null,
+      byteLength,
+      max_persist_bytes: MAX_PERSIST_BYTES,
+      reason: 'exceeds_inline_cap',
+    });
+  }
+  return required;
+}
+
+function findMatchingArtifactEntryIndex(entries, raw) {
+  const rawSha = typeof raw?.sha256 === 'string' && raw.sha256.trim() ? raw.sha256.trim().toLowerCase() : null;
+  const rawFilename = typeof raw?.filename === 'string' && raw.filename.trim() ? raw.filename.trim() : null;
+  if (rawSha) {
+    const exactWithName = rawFilename
+      ? entries.findIndex((e) => e.sha256 && String(e.sha256).toLowerCase() === rawSha && e.filename === rawFilename)
+      : -1;
+    if (exactWithName >= 0) return exactWithName;
+    const exactSha = entries.findIndex((e) => e.sha256 && String(e.sha256).toLowerCase() === rawSha);
+    if (exactSha >= 0) return exactSha;
+  }
+  const hasPart = Number.isInteger(raw?.part);
+  const hasPartIndex = Number.isInteger(raw?.part_index);
+  if (hasPart || hasPartIndex) {
+    const idx = entries.findIndex((e) => {
+      const partMatches = (hasPart && e.part === raw.part)
+        || (hasPartIndex && (e.part_index === raw.part_index || (e.part != null && e.part - 1 === raw.part_index)));
+      if (!partMatches) return false;
+      if (rawFilename && e.filename && e.filename !== rawFilename) return false;
+      return true;
+    });
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
+
+export function mergeResubmittedArtifactParts(existingEntries = [], resubmittedArtifacts = [], { secrets = [] } = {}) {
+  const entries = (Array.isArray(existingEntries) ? existingEntries : [])
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => ({ ...e }));
+  const accepted = [];
+  const skipped_sent = [];
+  const rejected = [];
+  const mismatched = [];
+  const acceptedIndices = new Set();
+  const secretList = Array.isArray(secrets) ? secrets : [];
+
+  for (const raw of (Array.isArray(resubmittedArtifacts) ? resubmittedArtifacts : [])) {
+    if (!raw || typeof raw !== 'object') {
+      rejected.push({ reason: 'invalid_artifact', part: null, part_index: null, filename: null, sha256: null });
+      continue;
+    }
+    const matchIdx = findMatchingArtifactEntryIndex(entries, raw);
+    if (matchIdx < 0) {
+      rejected.push({
+        part: raw.part ?? null,
+        part_index: raw.part_index ?? (raw.part != null ? raw.part - 1 : null),
+        filename: raw.filename ?? null,
+        sha256: raw.sha256 ?? null,
+        reason: 'no_matching_entry',
+      });
+      continue;
+    }
+    const entry = entries[matchIdx];
+    if (entry.status === 'sent' || entry.status === 'ambiguous') {
+      skipped_sent.push({
+        part: entry.part ?? null,
+        part_index: entry.part_index ?? (entry.part != null ? entry.part - 1 : null),
+        filename: entry.filename ?? null,
+        sha256: entry.sha256 ?? null,
+        status: entry.status,
+        reason: entry.status === 'sent' ? 'already_sent' : 'ambiguous_delivery',
+      });
+      continue;
+    }
+    if (acceptedIndices.has(matchIdx)) {
+      rejected.push({
+        part: entry.part ?? null,
+        part_index: entry.part_index ?? (entry.part != null ? entry.part - 1 : null),
+        filename: entry.filename ?? raw.filename ?? null,
+        sha256: raw.sha256 ?? entry.sha256 ?? null,
+        reason: 'duplicate_resubmit',
+      });
+      continue;
+    }
+    const decodedBytes = decodeArtifactBase64(raw.base64);
+    if (!decodedBytes) {
+      rejected.push({
+        part: entry.part ?? null,
+        part_index: entry.part_index ?? (entry.part != null ? entry.part - 1 : null),
+        filename: entry.filename ?? raw.filename ?? null,
+        sha256: raw.sha256 ?? entry.sha256 ?? null,
+        reason: 'invalid_base64',
+      });
+      continue;
+    }
+
+    const filename = entry.filename ?? raw.filename ?? `artifact-${entry.part ?? 1}.bin`;
+    const mimeType = raw.mimeType || raw.mime_type || entry.mimeType || 'application/octet-stream';
+    const rawSha256 = sha256HexSync(decodedBytes);
+    const expectedSha = typeof entry.sha256 === 'string' && entry.sha256.trim() ? entry.sha256.trim().toLowerCase() : null;
+    const declaredSha = typeof raw.sha256 === 'string' && raw.sha256.trim() ? raw.sha256.trim().toLowerCase() : null;
+
+    let finalBytes = decodedBytes;
+    let redactedSha256 = null;
+    const withinCapRaw = decodedBytes.byteLength <= MAX_PERSIST_BYTES;
+    if (secretList.length > 0 && isTextArtifact(filename, mimeType)) {
+      if (withinCapRaw) {
+        const decodedText = new TextDecoder().decode(decodedBytes);
+        const redactedText = redactSensitiveText(decodedText, secretList, MAX_PERSIST_BYTES);
+        finalBytes = new TextEncoder().encode(redactedText);
+        redactedSha256 = sha256HexSync(finalBytes);
+      }
+    }
+
+    const expectedMatches = !expectedSha
+      || expectedSha === rawSha256
+      || (redactedSha256 !== null && expectedSha === redactedSha256);
+    const declaredMatches = !declaredSha
+      || declaredSha === rawSha256
+      || (redactedSha256 !== null && declaredSha === redactedSha256);
+    if (!expectedMatches || !declaredMatches) {
+      const mismatch = {
+        part: entry.part ?? null,
+        part_index: entry.part_index ?? (entry.part != null ? entry.part - 1 : null),
+        filename,
+        expected_sha256: expectedSha ?? declaredSha,
+        actual_sha256: rawSha256,
+        reason: 'sha256_mismatch',
+      };
+      mismatched.push(mismatch);
+      rejected.push(mismatch);
+      continue;
+    }
+
+    if (!withinCapRaw && secretList.length > 0 && isTextArtifact(filename, mimeType)) {
+      const decodedText = new TextDecoder().decode(decodedBytes);
+      const safeMax = Math.max(decodedText.length * 3, MAX_PERSIST_BYTES);
+      finalBytes = new TextEncoder().encode(redactSensitiveText(decodedText, secretList, safeMax));
+    }
+
+    const withinCap = finalBytes.byteLength <= MAX_PERSIST_BYTES;
+    const verifiedSha = expectedSha ?? rawSha256;
+    const part = entry.part ?? null;
+    const partIndex = entry.part_index ?? (part != null ? part - 1 : null);
+    acceptedIndices.add(matchIdx);
+    accepted.push({
+      part,
+      part_index: partIndex,
+      filename,
+      mimeType,
+      kind: entry.kind || raw.kind || 'document',
+      required: entry.required !== false,
+      sha256: verifiedSha,
+      byteLength: finalBytes.byteLength,
+      fingerprint: entry.fingerprint ?? verifiedSha.slice(0, 16),
+      persisted: withinCap,
+      transient: !withinCap,
+      base64: bytesToBase64(finalBytes),
+    });
+
+    if (!withinCap) {
+      const nextEntry = { ...entry };
+      delete nextEntry.base64;
+      delete nextEntry.content_redacted;
+      nextEntry.persisted = false;
+      nextEntry.persisted_reason = 'exceeds_inline_cap';
+      nextEntry.sha256 = nextEntry.sha256 ?? rawSha256;
+      nextEntry.byteLength = nextEntry.byteLength ?? finalBytes.byteLength;
+      entries[matchIdx] = nextEntry;
+    } else if (typeof entry.base64 !== 'string') {
+      entries[matchIdx] = {
+        ...entry,
+        persisted: true,
+        sha256: verifiedSha,
+        byteLength: finalBytes.byteLength,
+        base64: bytesToBase64(finalBytes),
+      };
+    }
+  }
+
+  return { entries, accepted, skipped_sent, rejected, mismatched };
+}
+
 export function ensureWave4bSchema(sql) {
   const addCol = (table, col, def) => {
     try {
@@ -403,9 +606,12 @@ export async function executeDrainPendingDeliveries(state, {
   redactSensitiveText,
   safeJsonParse,
 } = {}) {
-  if (state.controlMode() !== 'RUNNING') return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0 };
+  if (state.controlMode() !== 'RUNNING') {
+    return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0, resubmit_required_parts: [] };
+  }
   const { rows: pending, orphanSkipped } = selectEligibleOutboxBatch(state.ctx.storage.sql, { cutoffMs: now - 60_000, limit });
   let drained = 0; let sent = 0; let failed = 0; let ambiguous = 0; let skipped = orphanSkipped;
+  const resubmitRequiredParts = [];
   for (const row of pending) {
     if (state.controlMode() !== 'RUNNING') break;
     const replyTarget = row.reply_target || row.job_reply_target || null;
@@ -447,6 +653,8 @@ export async function executeDrainPendingDeliveries(state, {
       replyStatus = { delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) };
     }
     const mergedStates = mergeArtifactStates(persisted.artifactStates, replyStatus?.artifact_states ?? []);
+    const requiredResubmit = getRequiredResubmitParts(mergedStates);
+    if (requiredResubmit.length) resubmitRequiredParts.push(...requiredResubmit);
     const nextTextSent = Boolean(persisted.textSent || replyStatus?.text_sent === true || replyStatus?.text_delivered === true || replyStatus?.delivered === true);
     const nextMsgIds = Array.isArray(replyStatus?.sent_message_ids) && replyStatus.sent_message_ids.length ? replyStatus.sent_message_ids : persisted.textMessageIds;
     const hasAmbiguousPart = mergedStates.some(s => s && s.required !== false && s.status === 'ambiguous');
@@ -465,5 +673,5 @@ export async function executeDrainPendingDeliveries(state, {
     else failed += 1;
     drained += 1;
   }
-  return { drained, sent, failed, ambiguous, skipped };
+  return { drained, sent, failed, ambiguous, skipped, resubmit_required_parts: resubmitRequiredParts };
 }
