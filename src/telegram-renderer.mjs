@@ -51,6 +51,16 @@ const EXTRA_AUTHOR_DISPLAYS = Object.freeze({
 const RAW_JOB_META_LINE = /^\s*(?:\[(?:job(?:_id|_key)?|correlation_id|idempotency_key|execution_plane|lease_token|dispatch_id|reply_target|handoff_ttl)\s*:[^\]]*\]|(?:job_id|job_key|correlation_id|idempotency_key|execution_plane|lease_token|dispatch_id)\s*[:=]\s*\S+)\s*$/i;
 const RAW_JOB_META_INLINE = /\[(?:job(?:_id|_key)?|correlation_id|idempotency_key|execution_plane|lease_token|dispatch_id)\s*:[^\]]*\]\s*/gi;
 
+const INTERNAL_UNTAGGED_PROVIDERS = new Set([
+  'auto',
+  'llm-mesh',
+  'router',
+  'unknown',
+  'cloud-callback',
+  'superpower-mesh',
+  'cloud-council',
+]);
+
 export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null, provider = null } = {}) {
   const norm = (v) => String(v ?? '').trim().toLowerCase();
   if (consensusLaneParticipants(author) || consensusLaneParticipants(targetAgent) || (!author && !targetAgent && consensusLaneParticipants(provider))) {
@@ -58,7 +68,7 @@ export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null
   }
   const a = norm(author);
   if (a && EXTRA_AUTHOR_DISPLAYS[a]) return EXTRA_AUTHOR_DISPLAYS[a];
-  if (a && author && /^[A-Za-z0-9 ._-]{1,32}$/.test(String(author).trim()) && !['auto', 'llm-mesh', 'router'].includes(a)) {
+  if (a && author && /^[A-Za-z0-9 ._-]{1,32}$/.test(String(author).trim()) && !INTERNAL_UNTAGGED_PROVIDERS.has(a)) {
     return String(author).trim();
   }
 
@@ -69,7 +79,7 @@ export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null
   if (['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router'].includes(t) || ['auto', 'llm-mesh'].includes(a)) {
     const p = norm(provider);
     if (p && EXTRA_AUTHOR_DISPLAYS[p]) return EXTRA_AUTHOR_DISPLAYS[p];
-    if (p && !['auto', 'llm-mesh', 'router', 'unknown', 'cloud-callback'].includes(p)) {
+    if (p && !INTERNAL_UNTAGGED_PROVIDERS.has(p)) {
       return String(provider).trim();
     }
   }

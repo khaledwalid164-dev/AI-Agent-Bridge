@@ -122,7 +122,15 @@ const SYSTEM_COMMANDS = Object.freeze({
   plan: 'system:plan',
   schedule: 'system:schedule',
   image: 'system:image',
+  draw: 'system:image',
+  img: 'system:image',
   video: 'system:video',
+  voice: 'system:voice',
+  tts: 'system:voice',
+  say: 'system:voice',
+  council: 'system:council',
+  profile: 'system:profile',
+  remember: 'system:remember',
   memory: 'system:privacy_memory',
   mydata: 'system:privacy_data',
   route: 'system:route_plan',
@@ -275,11 +283,11 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
     ].join('\n');
   }
   const fileLineAr = localEnabled
-    ? '/file <اسم أو وصف> — إنشاء وإرفاق ملف فعلي عبر المنفذ المحلي'
-    : '/file <اسم أو وصف> — إنشاء ملف (يتطلب تفعيل المنفذ المحلي)';
+    ? '/file · /doc <اسم أو وصف> — إنشاء وإرفاق ملف فعلي 24/7 (Cloud Edge + المنفذ المحلي)'
+    : '/file · /doc <اسم أو وصف> — إنشاء وإرفاق ملف 24/7 عبر Cloud Edge (+ المنفذ المحلي عند التفعيل)';
   const fileLineEn = localEnabled
-    ? '/file <name_or_spec> — create and attach a real file via the local executor'
-    : '/file <name_or_spec> — file creation (requires local executor to be enabled)';
+    ? '/file · /doc <name_or_spec> — 24/7 Cloud Edge + Local real file creation and attachment'
+    : '/file · /doc <name_or_spec> — 24/7 Cloud Edge + Local (when local executor is enabled) file creation';
   if (arabic) {
     return [
       'أوامر الـ bridge (Tier-0، للمالك بس):',
@@ -292,6 +300,8 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
       '/time — الوقت الحالي (القاهرة + UTC + الرياض + لندن + نيويورك + طوكيو)',
       '/weather · /fx · /define · /paper · /holiday — أدوات APIs عامة مجانية بدون مفاتيح',
       '/remind · /reminders · /sticker — التذكيرات (EN/AR) وتوليد استيكر SVG 512x512',
+      '/image · /draw · /img <وصف> — توليد صور مجانية ($0) · /voice · /tts · /say <نص> — رسالة صوتية',
+      '/council <سؤال> — استشارة Cloud Council ($0) · /profile · /remember <معلومة>',
       fileLineAr,
       '/muse <مهمة> · /instinct <مهمة> · /dot <مهمة> — توجيه مباشر لوكيل مسمّى (لازم يكون مفعّل، وبدون بديل)',
       '/both <سؤال> · /dual <سؤال> · /trio <سؤال> · /quad <سؤال> — أوضاع الإجماع (لازم تكون مفعّلة)',
@@ -311,6 +321,8 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
     '/time — current time (Cairo + UTC + Riyadh + London + New York + Tokyo)',
     '/weather · /fx · /define · /paper · /holiday — zero-key public API toolkit',
     '/remind · /reminders · /sticker — EN/AR reminders and 512x512 SVG stickers',
+    '/image · /draw · /img <prompt> — $0 image generation · /voice · /tts · /say <text> — voice note synthesis',
+    '/council <question> — multi-provider $0 Cloud Council · /profile · /remember <note>',
     fileLineEn,
     '/muse <task> · /instinct <task> · /dot <task> — direct routing to a named agent (must be enabled, no substitute)',
     '/both <question> · /dual <question> · /trio <question> · /quad <question> — consensus modes (must be enabled)',
@@ -503,15 +515,24 @@ export function buildTelegramTimeReply({ now = Date.now(), arabic = false } = {}
 
 import { parseFileCreationRequest } from './telegram-artifacts.mjs';
 
-export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaType = 'text', isOwner = false, genResult = null, understood = {}, modeResolution = {}, isExplicitLocal = false, daemonsConnected = 0 } = {}) {
+export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaType = 'text', isOwner = false, genResult = null, understood = {}, modeResolution = {}, isExplicitLocal = false, daemonsConnected = 0, allowOfflineCloudFallback = false } = {}) {
   const isMultimodal = mediaType !== 'text';
   const localHarness = isOwner && !isMultimodal ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const fileReq = isOwner && !isMultimodal && !localHarness ? parseFileCreationRequest(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const isLocalVideo = Boolean(genResult?.routeToLocalVideo);
-  const isExplicitLocalTask = Boolean(localHarness || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1' && daemonsConnected > 0) || isExplicitLocal);
+  const offlineLocalHarnessFallback = localHarness && daemonsConnected === 0 && allowOfflineCloudFallback === true
+    ? localHarness.targetAgent
+    : null;
+  const isExplicitLocalTask = Boolean((localHarness && !offlineLocalHarnessFallback) || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1' && daemonsConnected > 0) || (isExplicitLocal && !offlineLocalHarnessFallback));
   const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
   const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
-  const targetAgent = localHarness ? localHarness.targetAgent : (referenceQueuedForDaemon || isExplicitLocalTask) ? 'auto' : (isMultimodal ? 'multimodal' : 'llm-mesh');
+  const targetAgent = offlineLocalHarnessFallback
+    ? 'llm-mesh'
+    : localHarness
+      ? localHarness.targetAgent
+      : (referenceQueuedForDaemon || isExplicitLocalTask)
+        ? 'auto'
+        : (isMultimodal ? 'multimodal' : 'llm-mesh');
   const smartRoute = planSmartTaskRoute({
     text: effectiveText,
     mediaType,
@@ -520,7 +541,7 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
     userContext: {
       is_owner: isOwner,
       is_guest: !isOwner,
-      requested_target: localHarness ? localHarness.targetAgent : targetAgent,
+      requested_target: targetAgent,
     },
   });
   const policyAllowed = Boolean(
@@ -537,10 +558,11 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
     isLocalVideo,
     isExplicitLocalTask,
     referenceQueuedForDaemon,
+    offlineLocalHarnessFallback,
     executionPlane,
     targetAgent,
     mode: localHarness ? 'code' : fileReq ? 'file' : isLocalVideo ? 'video' : modeResolution.mode,
-    fallback: !(referenceQueuedForDaemon || localHarness),
+    fallback: !(referenceQueuedForDaemon || (localHarness && !offlineLocalHarnessFallback)),
     smartRoute,
     policyAllowed,
     policyReason,
@@ -749,9 +771,35 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
     return { handled: true, command: 'route', text: lines.join('\n'), plan };
   }
 
-  if (cmd === 'image' || cmd === 'video') {
+  if (cmd === 'image' || cmd === 'draw' || cmd === 'img' || cmd === 'video') {
     if (isMediaGenEnabled(env) || (cmd === 'video' && env?.LOCAL_AGENT_EXEC_ENABLED === '1')) return null;
     return { handled: true, command: cmd, text: mediaGenReply(cmd, { arabic, reason: 'gate_off' }) };
+  }
+
+  if (cmd === 'voice' || cmd === 'tts' || cmd === 'say') {
+    if (arg) return null;
+    return {
+      handled: true,
+      command: cmd,
+      text: arabic
+        ? `الاستخدام: /${cmd} <النص> — لتحويل النص إلى رسالة صوتية.`
+        : `Usage: /${cmd} <text> — synthesize a voice note from text.`,
+    };
+  }
+
+  if (cmd === 'council') {
+    if (arg) return null;
+    return {
+      handled: true,
+      command: 'council',
+      text: arabic
+        ? 'الاستخدام: /council <سؤال أو مهمة> — استشارة متعددة النماذج عبر Cloud Council ($0).'
+        : 'Usage: /council <question_or_task> — multi-provider $0 Cloud Council synthesis.',
+    };
+  }
+
+  if (cmd === 'profile' || cmd === 'remember') {
+    return null;
   }
 
   if (Object.hasOwn(LOCAL_HARNESS_COMMANDS, cmd)) {

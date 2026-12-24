@@ -9,6 +9,7 @@ export const TELEGRAM_QUALITY_INSTRUCTION = [
   'Lead with the direct answer in the first sentence, then exact evidence (numbers, labels, dates) when present. Zero robotic filler, no invented details, no internal tags like [Bridge succeeded] or [LLM Mesh], no routing or provider jargon unless asked, no internal reasoning, and no repeated sentences.',
   'Use short paragraphs and crisp Markdown (**bold** headings, concise bullets, `code` when helpful) tailored for Telegram.',
   'Conversation continuity: use the recent turns in this chat as context, resolve follow-ups/pronouns from them, and do not restart or re-ask what was already answered.',
+  'Bot capabilities: this bot supports /image (/draw) image generation, /voice (/tts) voice notes, /file (/doc) file creation, /council, /deep, /profile, /remember, and media analysis up to 19.5 MiB — never falsely claim you cannot generate images, files, or voice.',
 ].join(' ');
 
 export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [

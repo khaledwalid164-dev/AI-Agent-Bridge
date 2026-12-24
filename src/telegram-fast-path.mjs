@@ -90,7 +90,7 @@ export function buildTelegramFastPathReply(intent, { env = {}, now = Date.now(),
     case 'help':
       return buildTelegramHelpReply({ arabic, isOwner, env });
     case 'agents':
-      return buildTelegramAgentsSummaryReply({ env, arabic });
+      return buildTelegramAgentsSummaryReply({ env, arabic, doStatus });
     case 'status':
       return buildTelegramStatusReply({ env, doStatus, arabic });
     case 'time':
