@@ -14,6 +14,8 @@ export const MAX_REMINDER_RETRIES = 5;
 export const REMINDER_RETRY_BASE_MS = 30_000;
 export const REMINDER_STUCK_SENDING_MS = 5 * 60_000;
 
+export const DEFAULT_REMINDER_PER_CHAT_PACE_MS = 1_000;
+
 export const REMINDERS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS telegram_reminders (
   id TEXT PRIMARY KEY,
@@ -762,6 +764,53 @@ export function fairPickRemindersByChat(rows, limit = 25) {
     }
   }
   return picked;
+}
+
+export function selectAndPaceRemindersForFlush(sql, candidateDue, { now = Date.now(), limit = 25, perChatPaceMs = DEFAULT_REMINDER_PER_CHAT_PACE_MS } = {}) {
+  if (!Array.isArray(candidateDue) || candidateDue.length === 0) {
+    return { picked: [], deferred: 0, nextWakeMs: null };
+  }
+  const cap = Math.max(1, Math.trunc(Number(limit) || 25));
+  const stepMs = Number(perChatPaceMs);
+  if (!(stepMs > 0)) {
+    return { picked: fairPickRemindersByChat(candidateDue, cap), deferred: 0, nextWakeMs: null };
+  }
+  const nowMs = Math.floor(Number.isFinite(Number(now)) ? Number(now) : Date.now());
+  const paceStep = Math.floor(stepMs);
+  const queues = new Map();
+  for (const row of candidateDue) {
+    if (!row || typeof row !== 'object') continue;
+    const key = row.chat_id === null || row.chat_id === undefined ? '' : String(row.chat_id);
+    if (!queues.has(key)) queues.set(key, []);
+    queues.get(key).push(row);
+  }
+  const picked = [];
+  let deferred = 0;
+  let nextWakeMs = null;
+  for (const [, queue] of queues.entries()) {
+    if (picked.length < cap) {
+      picked.push(queue.shift());
+      for (let idx = 0; idx < queue.length; idx += 1) {
+        const row = queue[idx];
+        const pacedAt = nowMs + paceStep * (idx + 1);
+        if (sql) {
+          sqlExec(
+            sql,
+            `UPDATE telegram_reminders
+             SET next_retry_at = CASE WHEN next_retry_at IS NULL OR next_retry_at < ? THEN ? ELSE next_retry_at END,
+                 updated_at = ?
+             WHERE id = ? AND status = 'pending'`,
+            [pacedAt, pacedAt, nowMs, row.id],
+          );
+        }
+        deferred += 1;
+        if (nextWakeMs === null || pacedAt < nextWakeMs) {
+          nextWakeMs = pacedAt;
+        }
+      }
+    }
+  }
+  return { picked, deferred, nextWakeMs };
 }
 
 export function claimReminderWithLease(sql, { id, now = Date.now(), expectedDueAt = null } = {}) {
