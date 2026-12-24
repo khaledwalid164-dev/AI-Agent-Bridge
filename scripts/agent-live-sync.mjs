@@ -2364,7 +2364,10 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           continue;
         }
         if (incomingEpoch) epoch = incomingEpoch;
-        if (data.history_truncated === true || data.gap_detected === true) {
+        const incomingPrunedFloor = data.pruned_floor_seq !== undefined && data.pruned_floor_seq !== null && Number.isFinite(Number(data.pruned_floor_seq))
+          ? Number(data.pruned_floor_seq)
+          : null;
+        if (data.history_truncated === true || data.gap_detected === true || (incomingPrunedFloor !== null && incomingPrunedFloor > sinceSeq)) {
           gapDetected = true;
           historyTruncated = true;
           if (!syncWarning) syncWarning = 'gap_detected: history_truncated';
@@ -2411,13 +2414,6 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           }
           const seqNum = typeof item?.seq === 'number' && Number.isFinite(item.seq) ? item.seq : null;
           if (seqNum !== null) {
-            if (seqNum > expectedNextSeq) {
-              gapDetected = true;
-              historyTruncated = true;
-              if (!syncWarning) {
-                syncWarning = `gap_detected: history_truncated (expected seq ${expectedNextSeq}, got ${seqNum})`;
-              }
-            }
             if (seqNum >= expectedNextSeq) expectedNextSeq = seqNum + 1;
             if (seqNum > pageLastSeq) pageLastSeq = seqNum;
           }

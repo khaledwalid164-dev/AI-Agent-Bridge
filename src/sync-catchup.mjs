@@ -88,26 +88,16 @@ export function paginateCatchupByUtf8Bytes(
   const cap = Math.min(500, Math.max(1, Math.trunc(Number(safeLimit) || 50)));
   const byteCap = Math.max(512, Math.trunc(Number(maxJsonBytes) || CATCHUP_MAX_JSON_BYTES));
   const floorProvided = Number.isFinite(prunedFloorSeq);
-  const hasTopicFilter = typeof topic === 'string' && topic.length > 0;
   const messages = [];
   let deferred = false;
 
-  const historyTruncatedFor = (items) => {
-    if (floorProvided && prunedFloorSeq > safeSince) return true;
-    if (!floorProvided && !hasTopicFilter) {
-      const firstSeq = items.length && Number.isFinite(Number(items[0]?.seq))
-        ? Number(items[0].seq)
-        : null;
-      return firstSeq !== null && firstSeq > safeSince + 1;
-    }
-    return false;
-  };
+  const historyTruncatedFor = () => floorProvided && prunedFloorSeq > safeSince;
 
   const buildEnvelope = (items, hasMore) => {
     const lastSeq = items.length && Number.isFinite(Number(items[items.length - 1]?.seq))
       ? Number(items[items.length - 1].seq)
       : safeSince;
-    const historyTruncated = historyTruncatedFor(items);
+    const historyTruncated = historyTruncatedFor();
     return {
       messages: items,
       next_since_seq: lastSeq,
@@ -293,6 +283,10 @@ export function normalizeCatchupResponse(raw, query, { streamEpoch = null, maxJs
     maxJsonBytes,
     streamEpoch: raw.stream_epoch ?? streamEpoch,
     hasMoreFromDb: Boolean(raw.has_more),
+    prunedFloorSeq: (raw.pruned_floor_seq !== undefined && raw.pruned_floor_seq !== null && Number.isFinite(Number(raw.pruned_floor_seq)))
+      ? Number(raw.pruned_floor_seq)
+      : 0,
+    topic: query.topic ?? null,
   });
   if (raw.history_truncated) res.history_truncated = true;
   if (raw.gap_detected) res.gap_detected = true;

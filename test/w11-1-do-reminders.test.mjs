@@ -656,9 +656,10 @@ test('FND-04/05/11/15/20/21: reminder ambiguity, lease_generation fencing, reply
       update: { update_id: 777, __inbox: { update_id: 777, phase: 'replying', lease_until: t0 + 60_000 } },
       deps: { now: t0, sendReply: async (_e, _c, msg) => { sentMsgs.push(msg); return true; } },
     });
-    assert.equal(rReplying.delivered, true);
-    assert.equal(sentMsgs.length, 1);
-    assert.equal(phases.at(-1), 'replied');
+    // FIX-07 (J05/N06): crash while phase='replying' must NOT blindly resend a duplicate confirmation.
+    assert.equal(rReplying.delivered, false);
+    assert.equal(rReplying.ambiguous, true);
+    assert.equal(sentMsgs.length, 0);
 
     const rReplied = await executeTelegramLifeCommand({
       cmdPlane: { handled: true, command: 'remind', pendingAsync: true, parsed: { action: 'create', text: 'recover', dueAt: t0 + 60_000 } },
@@ -668,7 +669,7 @@ test('FND-04/05/11/15/20/21: reminder ambiguity, lease_generation fencing, reply
       deps: { now: t0, sendReply: async (_e, _c, msg) => { sentMsgs.push(msg); return true; } },
     });
     assert.equal(rReplied.recovered, true);
-    assert.equal(sentMsgs.length, 1, 'phase=replied must not send a duplicate confirmation');
+    assert.equal(sentMsgs.length, 0, 'phase=replied must not send a duplicate confirmation');
   } finally {
     db.close();
   }

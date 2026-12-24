@@ -224,8 +224,10 @@ export function withTelegramInbox(Base) {
       const sanitized = sanitizeTelegramInboxUpdate(update);
       if (!sanitized || sanitized.update_id == null) return { status: 'invalid' };
       // NEW-01: A receipt survives queue-row deletion, so a late replay of an
-      // already-completed update_id must never re-enter the durable inbox.
-      if (getTelegramUpdateReceipt(this.ctx.storage.sql, sanitized.update_id)) {
+      // already-completed or ambiguous update_id must never re-enter the durable
+      // inbox, while a failed receipt without an inbox row may retry.
+      const existingReceipt = getTelegramUpdateReceipt(this.ctx.storage.sql, sanitized.update_id);
+      if (existingReceipt && (existingReceipt.reply_state === 'delivered' || existingReceipt.reply_state === 'ambiguous')) {
         return { status: 'duplicate', update_id: sanitized.update_id };
       }
       const payload = JSON.stringify(sanitized);
@@ -390,7 +392,9 @@ export function withTelegramInbox(Base) {
           }, now);
           return { status: 'dead_letter', attempts };
         }
-        const nextAttemptAt = now + telegramInboxBackoffMs(attempts);
+        const rawRetrySec = Number(error?.retryAfterSec);
+        const retryAfterMs = Number.isFinite(rawRetrySec) && rawRetrySec > 0 ? Math.ceil(rawRetrySec * 1000) : 0;
+        const nextAttemptAt = now + Math.max(telegramInboxBackoffMs(attempts), retryAfterMs);
         this.ctx.storage.sql.exec(
           "UPDATE telegram_inbox SET status='pending', attempts=?, last_error=?, next_attempt_at=?, updated_at=? WHERE update_id=?",
           attempts, message, nextAttemptAt, now, updateId,
@@ -445,7 +449,12 @@ export async function drainTelegramInboxRows(doState, now = Date.now(), processU
         }
         drained += 1;
       } catch (err) {
-        try { await doState.failTelegramInboxUpdate(row.update_id, err, claimNow, row.lease_until ?? null); } catch { /* non-fatal: lease expiry recovers inbox row if fail update errors */ }
+        try {
+          const failRes = await doState.failTelegramInboxUpdate(row.update_id, err, claimNow, row.lease_until ?? null);
+          if (failRes?.status === 'requeued') {
+            await Promise.resolve(doState.reconcileAlarm?.(claimNow, failRes.next_attempt_at) ?? doState.scheduleNextAlarm?.(claimNow)).catch(() => {});
+          }
+        } catch { /* non-fatal: lease expiry recovers inbox row if fail update errors */ }
       }
     }
     if (!progressed || batch.length > 1) break;

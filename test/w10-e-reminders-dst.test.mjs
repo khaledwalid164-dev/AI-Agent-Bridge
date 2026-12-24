@@ -704,7 +704,7 @@ test('K01-K04: cold SQLite restart delivers 31 reminders once with no crash; mid
   }
 });
 
-test('J01-J05: durable inbox survives process exit at stored/leased/claimed/inserted/replied with rows=1, inbox=0, and replies=1 (2 when the replied checkpoint crashes)', () => {
+test('J01-J05: durable inbox survives process exit at stored/leased/claimed/inserted/replied with rows=1, inbox=0, and replies=1 (ambiguous receipt on replied checkpoint)', () => {
   const helperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w10e-sub-'));
   const helperPath = path.join(helperDir, 'runner.mjs');
   fs.writeFileSync(helperPath, SUBPROC_SCRIPT);
@@ -718,8 +718,8 @@ test('J01-J05: durable inbox survives process exit at stored/leased/claimed/inse
         assert.equal(resume.status, 0, `${id}/resume: ${resume.stderr}`);
         const after = JSON.parse(resume.stdout.trim());
         assert.equal(after.rows, 1, `${id}: expected 1 reminder row, got ${JSON.stringify(after)}`);
-        // FND-11/N05: crash while 'replying' (before 'replied' persisted) delivers confirmation on resume
-        assert.equal(after.replies, point === 'replied' ? 2 : 1, `${id}: expected ${point === 'replied' ? 2 : 1} reply attempt(s), got ${JSON.stringify(after)}`);
+        // FIX-07 (J05/N06): crash while 'replying' / receipt 'sending' transitions to 'ambiguous' with 0 duplicate confirmations.
+        assert.equal(after.replies, 1, `${id}: expected 1 reply attempt(s), got ${JSON.stringify(after)}`);
         assert.equal(after.inbox, 0, `${id}: expected 0 inbox rows, got ${JSON.stringify(after)}`);
       } finally {
         fs.rmSync(d, { recursive: true, force: true });
