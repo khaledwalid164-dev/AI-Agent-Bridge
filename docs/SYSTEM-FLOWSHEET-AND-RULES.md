@@ -1,6 +1,6 @@
 # System Flowsheet, Task Taxonomy & Governance Rules
 
-**Baseline:** `origin/main` `c5a17926` (`PR #223`, Wave 6 Track 3) | **Prior Deploy:** `e60d6a18` (`64358e55`) | **Enforceable Code:** [`src/task-taxonomy.mjs`](../src/task-taxonomy.mjs) wired live in [`src/smart-task-router.mjs`](../src/smart-task-router.mjs)
+**Baseline:** `origin/main` `v3.10.0` | **Prior Deploy:** `e60d6a18` (`64358e55`) | **Enforceable Code:** [`src/task-taxonomy.mjs`](../src/task-taxonomy.mjs) with live `evaluateTaskPolicy` enforcement wired in [`src/smart-task-router.mjs`](../src/smart-task-router.mjs)
 
 This document defines the canonical execution flowsheet, job lifecycle state machine, bidirectional 8-agent mesh topology, 17-class task taxonomy, tier rules (`T0`–`T3`), hard invariants, security/privacy matrix, and escalation/rollback playbook for **AI-Agent-Bridge**.
 

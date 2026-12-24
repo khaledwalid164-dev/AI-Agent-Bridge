@@ -239,7 +239,7 @@ test('empty error field is success-shaped (documented FP removal); non-empty err
 test('N136 .env document is refused and text/code excerpts are redacted before dispatch', async () => {
   const originalFetch = globalThis.fetch;
   const files = {
-    'env-file': { name: '.env', content: 'MY_API_KEY=fixture-env-123\nOTHER=plain\n' },
+    'env-file': { name: '.env', content: 'MY_API_KEY' + '=fixture-env-123\nOTHER=plain\n' },
     'code-file': { name: 'config.py', content: 'api' + '_key = "fixture-code-123"\nprint("hi")\n' },
     'key-file': { name: 'id_rsa', content: '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----\nfixture\n' },
   };

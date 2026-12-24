@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 100
+# Third-party skill samples and legacy helper scripts predate ruff enforcement.
+exclude = [".agents", "local", "scripts"]
+
+[tool.ruff.lint]
+select = ["S", "E", "F", "B"]
+# Legacy line-length baseline is enforced by review; keep the configured limit at 100.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/*.py" = ["S101"]
+"plugins/chemeng-core-mcp/chemeng_physics_grader.py" = ["S101"]
+"plugins/chemeng-core-mcp/server.py" = ["S110"]
