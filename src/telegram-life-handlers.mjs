@@ -37,8 +37,64 @@ const REMINDER_COMMANDS = new Set(['remind', 'reminders']);
 export const LIFE_RATE_LIMIT_MAX_REQUESTS = 12;
 export const LIFE_RATE_LIMIT_WINDOW_MS = 60_000;
 export const LIFE_RATE_LIMIT_MAX_KEYS = 2_000;
+const PUBLIC_API_REPLY_CACHE_MAX_ENTRIES = 64;
+const PUBLIC_API_REPLY_CACHE_TTL_MS = 5 * 60_000;
 
 const lifeRateLimitBuckets = new Map();
+const publicApiReplyCache = new Map();
+
+function readPublicApiReplyCache(key, now) {
+  if (!key) return null;
+  const entry = publicApiReplyCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    publicApiReplyCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function writePublicApiReplyCache(key, value, now) {
+  if (!key) return;
+  for (const [k, entry] of publicApiReplyCache) {
+    if (entry.expiresAt <= now) publicApiReplyCache.delete(k);
+  }
+  while (publicApiReplyCache.size >= PUBLIC_API_REPLY_CACHE_MAX_ENTRIES) {
+    const oldestKey = publicApiReplyCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    publicApiReplyCache.delete(oldestKey);
+  }
+  publicApiReplyCache.set(key, { ...value, expiresAt: now + PUBLIC_API_REPLY_CACHE_TTL_MS });
+}
+
+function parseReplyResult(raw) {
+  if (raw === true) {
+    return { ok: true, delivered: true, permanent: false, transient: false, status: null, retryAfterSec: 0, error: null };
+  }
+  if (raw === false || raw === null || raw === undefined) {
+    return { ok: false, delivered: false, permanent: false, transient: true, status: null, retryAfterSec: 0, error: 'telegram_reply_rejected' };
+  }
+  if (typeof raw === 'object') {
+    if (raw.ok === true || raw.delivered === true) {
+      return { ok: true, delivered: true, permanent: false, transient: false, status: null, retryAfterSec: 0, error: null };
+    }
+    const rawStatus = Number(raw.status ?? raw.status_code ?? raw.statusCode);
+    const status = Number.isFinite(rawStatus) ? rawStatus : null;
+    const rawRetry = Number(raw.retryAfterSec ?? raw.retry_after_sec ?? raw.retry_after ?? 0);
+    const retryAfterSec = Number.isFinite(rawRetry) && rawRetry > 0 ? rawRetry : 0;
+    const permanent = raw.permanent === true || (status !== null && status >= 400 && status < 500 && status !== 429);
+    return {
+      ok: false,
+      delivered: false,
+      permanent,
+      transient: !permanent,
+      status,
+      retryAfterSec,
+      error: raw.error ?? raw.description ?? 'telegram_reply_rejected',
+    };
+  }
+  return { ok: false, delivered: false, permanent: false, transient: true, status: null, retryAfterSec: 0, error: 'telegram_reply_rejected' };
+}
 
 export function clearLifeRateLimits() {
   lifeRateLimitBuckets.clear();
@@ -222,31 +278,87 @@ export async function executeTelegramLifeCommand({
   const isArabic = langCode === 'ar' || arabic;
 
   const reply = async (msgText) => {
-    if (typeof sendReply !== 'function') return false;
+    if (typeof sendReply !== 'function') {
+      return { ok: false, delivered: false, permanent: true, transient: false, status: null, retryAfterSec: 0, error: 'sendReply_unavailable' };
+    }
     try {
-      const delivered = Boolean(await sendReply(env, chatId, msgText, threadId, messageId));
-      if (!delivered) {
+      const raw = await sendReply(env, chatId, msgText, threadId, messageId);
+      const outcome = parseReplyResult(raw);
+      if (!outcome.ok) {
         console.warn?.(JSON.stringify({
           event: 'telegram_life_reply_failed',
           command: cmdPlane?.command,
           chat_id: String(chatId),
-          reason: 'telegram_reply_rejected',
+          reason: outcome.error || 'telegram_reply_rejected',
         }));
       }
-      return delivered;
+      return outcome;
     } catch (err) {
+      const reason = redactSensitiveText(err?.message ?? String(err), [], 120);
       console.warn?.(JSON.stringify({
         event: 'telegram_life_reply_failed',
         command: cmdPlane?.command,
         chat_id: String(chatId),
-        reason: redactSensitiveText(err?.message ?? String(err), [], 120),
+        reason,
       }));
-      return false;
+      return parseReplyResult({
+        ok: false,
+        status: err?.status,
+        retryAfterSec: err?.retryAfterSec,
+        permanent: err?.permanent,
+        error: reason,
+      });
     }
   };
-  const withDeliveryStatus = (payload, delivered) => (delivered
-    ? { ...payload, delivered: true }
-    : { ...payload, ok: false, delivered: false, deliveryError: 'telegram_reply_rejected' });
+  const withDeliveryStatus = (payload, outcome) => {
+    const parsed = parseReplyResult(outcome);
+    if (parsed.delivered) return { ...payload, delivered: true };
+    return {
+      ...payload,
+      ok: false,
+      delivered: false,
+      permanent: Boolean(parsed.permanent),
+      transient: Boolean(parsed.transient),
+      ...(parsed.status != null ? { status: parsed.status } : {}),
+      ...(parsed.retryAfterSec > 0 ? { retryAfterSec: parsed.retryAfterSec } : {}),
+      deliveryError: parsed.error || 'telegram_reply_rejected',
+    };
+  };
+
+  const inboxMeta = update?.__inbox ?? null;
+  const stableUpdateId = inboxMeta?.update_id ?? update?.update_id ?? null;
+  const hasInboxPhase = Boolean(inboxMeta && typeof doState?.setTelegramInboxPhase === 'function');
+  const receiptSql = resolveDoSql(doState);
+  const readReceipt = async () => {
+    if (stableUpdateId == null) return null;
+    if (typeof doState?.getTelegramUpdateReceipt === 'function') {
+      return Promise.resolve(doState.getTelegramUpdateReceipt(stableUpdateId));
+    }
+    return receiptSql ? getTelegramUpdateReceipt(receiptSql, stableUpdateId) : null;
+  };
+  const writeReceipt = async (meta) => {
+    if (stableUpdateId == null) return null;
+    if (typeof doState?.recordTelegramEffectReceipt === 'function') {
+      return Promise.resolve(doState.recordTelegramEffectReceipt(meta));
+    }
+    return receiptSql ? recordTelegramEffectReceipt(receiptSql, meta) : null;
+  };
+  const markReceipt = async (replyState, at = now) => {
+    if (stableUpdateId == null) return false;
+    const markMeta = { updateId: stableUpdateId, replyState, now: at };
+    if (typeof doState?.markTelegramReceiptReply === 'function') {
+      return Promise.resolve(doState.markTelegramReceiptReply(markMeta));
+    }
+    return receiptSql ? markTelegramReceiptReply(receiptSql, markMeta) : false;
+  };
+  const setInboxPhase = async (phase, resultObj = null) => {
+    if (!hasInboxPhase) return;
+    try {
+      let payload = resultObj;
+      if (payload != null && JSON.stringify(payload).length > 4096) payload = null;
+      await doState.setTelegramInboxPhase(inboxMeta.update_id, phase, payload, inboxMeta.lease_until ?? null);
+    } catch { /* non-fatal: lease prevents duplicate delivery */ }
+  };
 
   if (!cmdPlane?.handled) return { handled: false, delivered: false };
 
@@ -260,8 +372,8 @@ export async function executeTelegramLifeCommand({
     });
     if (!rate.allowed) {
       const msg = formatRateLimitNotice(langCode, rate.retryAfterSec);
-      const delivered = await reply(msg);
-      return {
+      const outcome = await reply(msg);
+      return withDeliveryStatus({
         handled: true,
         kind: 'rate_limit',
         command: cmdPlane.command,
@@ -269,31 +381,76 @@ export async function executeTelegramLifeCommand({
         rateLimited: true,
         retryAfterSec: rate.retryAfterSec,
         text: msg,
-        delivered,
-      };
+      }, outcome);
     }
   }
 
   // 1. Keyless Public APIs (/fx, /weather, /define, /paper, /holiday, /nasa, /country)
   if (PUBLIC_API_COMMANDS.has(cmdPlane.command) && cmdPlane.pendingAsync && cmdPlane.parsed) {
-    try {
-      const result = await runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now, env });
-      const formatted = result?.ok
-        ? formatPublicApiResult(result, { langCode, arabic: isArabic })
-        : getLocalizedCopy(langCode, 'api_failed', {
-          kind: result?.kind ?? cmdPlane.command,
-          error: redactSensitiveText(result?.message ?? result?.error ?? 'unknown', [], 180),
-        });
-      const delivered = await reply(formatted);
-      return withDeliveryStatus({ handled: true, kind: 'public_api', command: cmdPlane.command, result, text: formatted }, delivered);
-    } catch (err) {
-      const errText = getLocalizedCopy(langCode, 'api_failed', {
-        kind: cmdPlane.command,
-        error: redactSensitiveText(err?.message ?? String(err), [], 180),
-      });
-      const delivered = await reply(errText);
-      return withDeliveryStatus({ handled: true, kind: 'public_api', command: cmdPlane.command, ok: false, text: errText }, delivered);
+    const cacheKey = stableUpdateId != null ? `${String(userId)}:${String(chatId)}:${String(stableUpdateId)}` : null;
+    const existingReceipt = await readReceipt();
+    if (existingReceipt?.reply_state === 'delivered' || inboxMeta?.phase === 'replied') {
+      return { handled: true, kind: 'public_api', command: cmdPlane.command, ok: true, recovered: true, delivered: true };
     }
+    if (existingReceipt?.reply_state === 'sending' || (inboxMeta?.phase === 'replying' && existingReceipt)) {
+      await markReceipt('ambiguous');
+      return { handled: true, kind: 'public_api', command: cmdPlane.command, ok: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+    }
+    if (existingReceipt?.reply_state === 'ambiguous') {
+      return { handled: true, kind: 'public_api', command: cmdPlane.command, ok: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+    }
+
+    const inboxCachedText = typeof inboxMeta?.result?.replyText === 'string' ? inboxMeta.result.replyText : null;
+    const memCached = cacheKey ? readPublicApiReplyCache(cacheKey, now) : null;
+    let formatted = inboxCachedText ?? memCached?.replyText ?? null;
+    let result = memCached?.result ?? null;
+    let payloadOk = memCached ? Boolean(memCached.ok) : true;
+
+    if (formatted == null) {
+      try {
+        result = await runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now, env });
+        formatted = result?.ok
+          ? formatPublicApiResult(result, { langCode, arabic: isArabic })
+          : getLocalizedCopy(langCode, 'api_failed', {
+            kind: result?.kind ?? cmdPlane.command,
+            error: redactSensitiveText(result?.message ?? result?.error ?? 'unknown', [], 180),
+          });
+      } catch (err) {
+        payloadOk = false;
+        formatted = getLocalizedCopy(langCode, 'api_failed', {
+          kind: cmdPlane.command,
+          error: redactSensitiveText(err?.message ?? String(err), [], 180),
+        });
+      }
+      if (cacheKey) {
+        writePublicApiReplyCache(cacheKey, { replyText: formatted, result, ok: payloadOk }, now);
+      }
+    }
+
+    if (stableUpdateId != null && !existingReceipt) {
+      await writeReceipt({
+        updateId: stableUpdateId,
+        scope: `${userId}:${chatId}`,
+        action: `public_api_${cmdPlane.command}`,
+        outcome: payloadOk ? 'fetched' : 'failed',
+        replyState: 'sending',
+        now,
+      });
+    } else if (stableUpdateId != null) {
+      await markReceipt('sending');
+    }
+    await setInboxPhase('replying', { replyText: formatted });
+    const outcome = await reply(formatted);
+    await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+    await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { replyText: formatted });
+    if (outcome.delivered && cacheKey) publicApiReplyCache.delete(cacheKey);
+    return withDeliveryStatus({
+      handled: true,
+      kind: 'public_api',
+      command: cmdPlane.command,
+      ...(payloadOk ? { result } : { ok: false }),
+      text: formatted,
+    }, outcome);
   }
 
   // 2. Reminders (/remind create|delete, /reminders list)
@@ -323,8 +480,6 @@ export async function executeTelegramLifeCommand({
       }
 
       // I11 / J03-J05: Deterministic reminder ID per update_id for idempotent crash recovery.
-      const inboxMeta = update?.__inbox ?? null;
-      const stableUpdateId = inboxMeta?.update_id ?? update?.update_id ?? null;
       const deterministicId = stableUpdateId != null ? `rem-tg-${stableUpdateId}` : undefined;
       const canDeferAlarm = typeof doState?.reconcileAlarm === 'function';
       const createPayload = {
@@ -348,37 +503,29 @@ export async function executeTelegramLifeCommand({
           res = createReminder(sql, createPayload);
         } else {
           const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
-          const delivered = await reply(msg);
-          return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, text: msg, delivered };
+          const outcome = await reply(msg);
+          return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, text: msg }, outcome);
         }
       } catch {
         const msg = isArabic
           ? 'تعذّر حفظ التذكير حالياً. يرجى المحاولة لاحقاً.'
           : 'Unable to save your reminder right now. Please try again later.';
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, error: 'reminder_create_failed', text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, error: 'reminder_create_failed', text: msg }, outcome);
       }
 
       if (!res?.ok) {
         const msg = res?.reason === 'guest_explicit_command_required'
           ? getLocalizedCopy(langCode, 'reminder_guest_denied')
           : getLocalizedCopy(langCode, 'api_failed', { kind: 'remind', error: res?.reason || 'invalid' });
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, result: res, text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'remind', action: 'create', ok: false, result: res, text: msg }, outcome);
       }
 
       const r = res.reminder;
-      const hasInboxPhase = Boolean(inboxMeta && typeof doState?.setTelegramInboxPhase === 'function');
-      const receiptSql = sql;
-      const existingReceipt = stableUpdateId != null
-        ? (typeof doState?.getTelegramUpdateReceipt === 'function'
-          ? await Promise.resolve(doState.getTelegramUpdateReceipt(stableUpdateId))
-          : (receiptSql ? getTelegramUpdateReceipt(receiptSql, stableUpdateId) : null))
-        : null;
+      const existingReceipt = await readReceipt();
       if (stableUpdateId != null && !existingReceipt) {
-        const recMeta = { updateId: stableUpdateId, scope: `${userId}:${chatId}`, action: 'remind_create', outcome: res.deduplicated ? 'deduplicated' : 'created', targetId: r.id, replyState: 'pending', now: effectiveNow };
-        if (typeof doState?.recordTelegramEffectReceipt === 'function') await Promise.resolve(doState.recordTelegramEffectReceipt(recMeta));
-        else if (receiptSql) recordTelegramEffectReceipt(receiptSql, recMeta);
+        await writeReceipt({ updateId: stableUpdateId, scope: `${userId}:${chatId}`, action: 'remind_create', outcome: res.deduplicated ? 'deduplicated' : 'created', targetId: r.id, replyState: 'pending', now: effectiveNow });
       }
 
       // A09: Reconcile DO alarm explicitly; never claim "saved" silently if setAlarm throws.
@@ -397,8 +544,9 @@ export async function executeTelegramLifeCommand({
         alarmWarning = res?.warning || 'alarm_schedule_failed';
       }
 
-      // FIX-07: Only skip resending when 'replied' or receipt reply_state='delivered';
-      // never blindly resend when receipt reply_state='ambiguous'.
+      // FIX-07 (J05/N06): Only skip resending when 'replied' or receipt reply_state='delivered';
+      // if a prior process crashed mid-send ('sending' or inbox phase 'replying'), transition
+      // to 'ambiguous' and never send a duplicate confirmation.
       if ((inboxMeta && inboxMeta.phase === 'replied') || existingReceipt?.reply_state === 'delivered') {
         return {
           handled: true,
@@ -410,6 +558,20 @@ export async function executeTelegramLifeCommand({
           recovered: true,
           reminder: r,
           ...(alarmWarning ? { alarm_scheduled: false, warning: alarmWarning } : {}),
+        };
+      }
+      if (existingReceipt?.reply_state === 'sending' || inboxMeta?.phase === 'replying') {
+        await markReceipt('ambiguous', effectiveNow);
+        return {
+          handled: true,
+          kind: 'reminder',
+          command: 'remind',
+          action: 'create',
+          ok: alarmScheduled,
+          delivered: false,
+          ambiguous: true,
+          reminder: r,
+          warning: 'confirmation_delivery_ambiguous',
         };
       }
       if (existingReceipt?.reply_state === 'ambiguous') {
@@ -441,30 +603,11 @@ export async function executeTelegramLifeCommand({
           : `Reminder recorded (${r.id}), but alarm scheduling failed (alarm_schedule_failed — retry scheduled). It will be reconciled on the next wake.`);
       const msg = `${baseMsg}${dstNote}`;
 
-      if (hasInboxPhase) {
-        try { await doState.setTelegramInboxPhase(inboxMeta.update_id, 'replying', { reminder_id: r.id }, inboxMeta.lease_until ?? null); } catch { /* non-fatal: lease prevents duplicate delivery */ }
-      }
-      if (stableUpdateId != null) {
-        const markMeta = { updateId: stableUpdateId, replyState: 'sending' };
-        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
-        else if (receiptSql) markTelegramReceiptReply(receiptSql, markMeta);
-      }
-      const delivered = await reply(msg);
-      if (stableUpdateId != null) {
-        const markMeta = { updateId: stableUpdateId, replyState: delivered ? 'delivered' : 'failed' };
-        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
-        else if (receiptSql) markTelegramReceiptReply(receiptSql, markMeta);
-      }
-      if (hasInboxPhase) {
-        try {
-          await doState.setTelegramInboxPhase(
-            inboxMeta.update_id,
-            delivered ? 'replied' : 'effect_done',
-            { reminder_id: r.id },
-            inboxMeta.lease_until ?? null,
-          );
-        } catch { /* non-fatal: phase recovery handled by inbox lease */ }
-      }
+      await setInboxPhase('replying', { reminder_id: r.id });
+      await markReceipt('sending', effectiveNow);
+      const outcome = await reply(msg);
+      await markReceipt(outcome.delivered ? 'delivered' : 'failed', effectiveNow);
+      await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { reminder_id: r.id });
       const payload = {
         handled: true,
         kind: 'reminder',
@@ -475,10 +618,21 @@ export async function executeTelegramLifeCommand({
         text: msg,
         ...(alarmWarning ? { alarm_scheduled: false, warning: alarmWarning } : {}),
       };
-      return withDeliveryStatus(payload, delivered);
+      return withDeliveryStatus(payload, outcome);
     }
 
     if (parsed.action === 'list') {
+      const existingReceipt = await readReceipt();
+      if (existingReceipt?.reply_state === 'delivered' || inboxMeta?.phase === 'replied') {
+        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, recovered: true, delivered: true };
+      }
+      if (existingReceipt?.reply_state === 'sending' || (inboxMeta?.phase === 'replying' && existingReceipt)) {
+        await markReceipt('ambiguous');
+        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+      }
+      if (existingReceipt?.reply_state === 'ambiguous') {
+        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+      }
       const pageSize = 20;
       const page = Math.max(1, Number(parsed.page) || 1);
       const offset = (page - 1) * pageSize;
@@ -496,23 +650,23 @@ export async function executeTelegramLifeCommand({
           totalCount = countReminders(sql, { userId, chatId });
         } else {
           const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
-          const delivered = await reply(msg);
-          return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, text: msg, delivered };
+          const outcome = await reply(msg);
+          return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, text: msg }, outcome);
         }
       } catch {
         const msg = isArabic
           ? 'تعذّر تحميل تذكيراتك حالياً. يرجى المحاولة لاحقاً.'
           : 'Unable to load your reminders right now. Please try again later.';
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, error: 'reminder_list_failed', text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, error: 'reminder_list_failed', text: msg }, outcome);
       }
 
       if (rows && !Array.isArray(rows) && rows.ok === false) {
         const msg = isArabic
           ? 'تعذّر تحميل تذكيراتك حالياً. يرجى المحاولة لاحقاً.'
           : 'Unable to load your reminders right now. Please try again later.';
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, error: rows.error || 'reminder_list_failed', text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: false, error: rows.error || 'reminder_list_failed', text: msg }, outcome);
       }
 
       const list = Array.isArray(rows) ? rows : [];
@@ -560,12 +714,41 @@ export async function executeTelegramLifeCommand({
           ...list.map((r, i) => `${i + 1}. [${r.id}] ${r.text} — ${new Date(Number(r.due_at)).toISOString()}`),
         ].join('\n') + reviewSection;
       }
-      const delivered = await reply(msg);
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, total, page, totalPages, reminders: list, ambiguous: ambiguousRows, text: msg }, delivered);
+      if (stableUpdateId != null && !existingReceipt) {
+        await writeReceipt({ updateId: stableUpdateId, scope: `${userId}:${chatId}`, action: 'remind_list', outcome: 'listed', replyState: 'sending', now });
+      } else if (stableUpdateId != null) {
+        await markReceipt('sending');
+      }
+      await setInboxPhase('replying', { action: 'list' });
+      const outcome = await reply(msg);
+      await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+      await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { action: 'list' });
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: 'reminders', action: 'list', ok: true, total, page, totalPages, reminders: list, ambiguous: ambiguousRows, text: msg }, outcome);
     }
 
     if (parsed.action === 'resolve' || parsed.action === 'retry' || parsed.action === 'cancel') {
       const resolution = parsed.action === 'resolve' ? parsed.resolution : parsed.action;
+      const priorReceipt = await readReceipt();
+      if (priorReceipt?.action === 'remind_resolve' && (priorReceipt.outcome === 'retry' || priorReceipt.outcome === 'cancel')) {
+        if (priorReceipt.reply_state === 'delivered') {
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: true, recovered: true, delivered: true };
+        }
+        if (priorReceipt.reply_state === 'sending' || priorReceipt.reply_state === 'ambiguous') {
+          if (priorReceipt.reply_state === 'sending') await markReceipt('ambiguous');
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+        }
+        const savedId = priorReceipt.target_id || parsed.id;
+        const msg = priorReceipt.outcome === 'retry'
+          ? (isArabic ? `تمت إعادة جدولة التذكير (${savedId}) للإرسال.` : `Reminder (${savedId}) rescheduled for delivery.`)
+          : (isArabic ? `تم إلغاء التذكير (${savedId}).` : `Reminder (${savedId}) cancelled.`);
+        await setInboxPhase('replying', { reminder_id: savedId, resolution: priorReceipt.outcome });
+        await markReceipt('sending');
+        const outcome = await reply(msg);
+        await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+        await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { reminder_id: savedId, resolution: priorReceipt.outcome });
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: true, recovered: true, text: msg }, outcome);
+      }
+
       let res = null;
       try {
         if (typeof doState?.resolveAmbiguousReminder === 'function') {
@@ -574,42 +757,59 @@ export async function executeTelegramLifeCommand({
           res = resolveAmbiguousReminder(sql, { userId, chatId, id: parsed.id, resolution, now });
         } else {
           const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
-          const delivered = await reply(msg);
-          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: false, text: msg, delivered };
+          const outcome = await reply(msg);
+          return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: false, text: msg }, outcome);
         }
       } catch {
         const msg = isArabic ? `تعذّر تحديث التذكير ${parsed.id} حالياً.` : `Unable to update reminder ${parsed.id} right now.`;
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: false, error: 'reminder_resolve_failed', text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: false, error: 'reminder_resolve_failed', text: msg }, outcome);
+      }
+      if (stableUpdateId != null) {
+        await writeReceipt({
+          updateId: stableUpdateId,
+          scope: `${userId}:${chatId}`,
+          action: 'remind_resolve',
+          outcome: res?.ok ? resolution : 'not_found',
+          targetId: parsed.id,
+          replyState: 'sending',
+          now,
+        });
       }
       const msg = res?.ok
         ? (resolution === 'retry'
           ? (isArabic ? `تمت إعادة جدولة التذكير (${parsed.id}) للإرسال.` : `Reminder (${parsed.id}) rescheduled for delivery.`)
           : (isArabic ? `تم إلغاء التذكير (${parsed.id}).` : `Reminder (${parsed.id}) cancelled.`))
         : (isArabic ? `لا يوجد تذكير غير محسوم بالمعرّف ${parsed.id}.` : `No ambiguous reminder found with id ${parsed.id}.`);
-      const delivered = await reply(msg);
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: Boolean(res?.ok), result: res, text: msg }, delivered);
+      await setInboxPhase('replying', { reminder_id: parsed.id, resolution });
+      const outcome = await reply(msg);
+      await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+      await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { reminder_id: parsed.id, resolution });
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: resolution, ok: Boolean(res?.ok), result: res, text: msg }, outcome);
     }
 
     if (parsed.action === 'delete') {
-      const inboxMeta = update?.__inbox ?? null;
-      const stableUpdateId = inboxMeta?.update_id ?? update?.update_id ?? null;
-      const priorReceipt = stableUpdateId != null
-        ? (typeof doState?.getTelegramUpdateReceipt === 'function'
-          ? await Promise.resolve(doState.getTelegramUpdateReceipt(stableUpdateId))
-          : (sql ? getTelegramUpdateReceipt(sql, stableUpdateId) : null))
-        : null;
+      const priorReceipt = await readReceipt();
       // NEW-03: if prior delete succeeded before reply delivered, confirm deletion without re-deleting.
       if (priorReceipt?.action === 'remind_delete' && priorReceipt?.outcome === 'deleted') {
         if (priorReceipt.reply_state === 'delivered') {
           return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, delivered: true };
         }
-        const msg = getLocalizedCopy(langCode, 'reminder_deleted', { id: priorReceipt.target_id || parsed.id });
-        const delivered = await reply(msg);
-        const markMeta = { updateId: stableUpdateId, replyState: delivered ? 'delivered' : 'failed' };
-        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
-        else if (sql) markTelegramReceiptReply(sql, markMeta);
-        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, text: msg }, delivered);
+        if (priorReceipt.reply_state === 'sending') {
+          await markReceipt('ambiguous');
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+        }
+        if (priorReceipt.reply_state === 'ambiguous') {
+          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+        }
+        const savedId = priorReceipt.target_id || parsed.id;
+        const msg = getLocalizedCopy(langCode, 'reminder_deleted', { id: savedId });
+        await setInboxPhase('replying', { reminder_id: savedId });
+        await markReceipt('sending');
+        const outcome = await reply(msg);
+        await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+        await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { reminder_id: savedId });
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: true, deleted: true, recovered: true, text: msg }, outcome);
       }
 
       let res = null;
@@ -620,38 +820,34 @@ export async function executeTelegramLifeCommand({
           res = deleteReminder(sql, { userId, chatId, id: parsed.id });
         } else {
           const msg = getLocalizedCopy(langCode, 'reminder_storage_unavailable');
-          const delivered = await reply(msg);
-          return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, text: msg, delivered };
+          const outcome = await reply(msg);
+          return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, text: msg }, outcome);
         }
       } catch {
         const msg = isArabic
           ? `تعذّر حذف التذكير ${parsed.id} حالياً. يرجى المحاولة لاحقاً.`
           : `Unable to delete reminder ${parsed.id} right now. Please try again later.`;
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: 'reminder_delete_failed', text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: 'reminder_delete_failed', text: msg }, outcome);
       }
 
       if (res?.ok === false) {
         const msg = isArabic
           ? `تعذّر حذف التذكير ${parsed.id} حالياً. يرجى المحاولة لاحقاً.`
           : `Unable to delete reminder ${parsed.id} right now. Please try again later.`;
-        const delivered = await reply(msg);
-        return { handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: res?.error || 'reminder_delete_failed', text: msg, delivered };
+        const outcome = await reply(msg);
+        return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: false, deleted: false, error: res?.error || 'reminder_delete_failed', text: msg }, outcome);
       }
 
-      if (stableUpdateId != null) {
-        const recMeta = {
-          updateId: stableUpdateId,
-          scope: `${userId}:${chatId}`,
-          action: 'remind_delete',
-          outcome: res?.deleted ? 'deleted' : (res?.reason === 'sending_in_progress' ? 'sending_in_progress' : 'not_found'),
-          targetId: parsed.id,
-          replyState: 'sending',
-          now,
-        };
-        if (typeof doState?.recordTelegramEffectReceipt === 'function') await Promise.resolve(doState.recordTelegramEffectReceipt(recMeta));
-        else if (sql) recordTelegramEffectReceipt(sql, recMeta);
-      }
+      await writeReceipt({
+        updateId: stableUpdateId,
+        scope: `${userId}:${chatId}`,
+        action: 'remind_delete',
+        outcome: res?.deleted ? 'deleted' : (res?.reason === 'sending_in_progress' ? 'sending_in_progress' : 'not_found'),
+        targetId: parsed.id,
+        replyState: 'sending',
+        now,
+      });
 
       const msg = res?.deleted
         ? getLocalizedCopy(langCode, 'reminder_deleted', { id: parsed.id })
@@ -660,13 +856,11 @@ export async function executeTelegramLifeCommand({
             ? `التذكير ${parsed.id} قيد الإرسال حالياً ولا يمكن حذفه الآن.`
             : `Reminder ${parsed.id} is currently being sent and cannot be deleted right now.`)
           : getLocalizedCopy(langCode, 'reminder_not_found', { id: parsed.id });
-      const delivered = await reply(msg);
-      if (stableUpdateId != null) {
-        const markMeta = { updateId: stableUpdateId, replyState: delivered ? 'delivered' : 'failed' };
-        if (typeof doState?.markTelegramReceiptReply === 'function') await Promise.resolve(doState.markTelegramReceiptReply(markMeta));
-        else if (sql) markTelegramReceiptReply(sql, markMeta);
-      }
-      return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, delivered);
+      await setInboxPhase('replying', { reminder_id: parsed.id });
+      const outcome = await reply(msg);
+      await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+      await setInboxPhase(outcome.delivered ? 'replied' : 'effect_done', { reminder_id: parsed.id });
+      return withDeliveryStatus({ handled: true, kind: 'reminder', command: cmdPlane.command, action: 'delete', ok: Boolean(res?.ok), deleted: Boolean(res?.deleted), text: msg }, outcome);
     }
   }
 
@@ -698,13 +892,29 @@ export async function executeTelegramLifeCommand({
       return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: true, delivered: true, text: caption };
     }
     const failMsg = getLocalizedCopy(langCode, 'sticker_failed', { filename: sticker.filename });
-    const fallbackDelivered = await reply(failMsg);
-    return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: false, delivered: false, fallbackDelivered, deliveryError: 'telegram_sticker_rejected', text: failMsg };
+    const fallbackOutcome = await reply(failMsg);
+    return { handled: true, kind: 'sticker', command: 'sticker', sticker, ok: false, delivered: false, fallbackDelivered: fallbackOutcome.delivered, deliveryError: 'telegram_sticker_rejected', text: failMsg };
   }
 
   // Fallback for any other command
-  const delivered = await reply(cmdPlane.text);
-  return withDeliveryStatus({ handled: true, kind: 'text', command: cmdPlane.command, text: cmdPlane.text }, delivered);
+  if (stableUpdateId != null) {
+    const existingReceipt = await readReceipt();
+    if (existingReceipt?.reply_state === 'delivered') {
+      return { handled: true, kind: 'text', command: cmdPlane.command, text: cmdPlane.text, delivered: true, recovered: true };
+    }
+    if (existingReceipt?.reply_state === 'sending' || existingReceipt?.reply_state === 'ambiguous') {
+      if (existingReceipt.reply_state === 'sending') await markReceipt('ambiguous');
+      return { handled: true, kind: 'text', command: cmdPlane.command, text: cmdPlane.text, ok: true, delivered: false, ambiguous: true, warning: 'confirmation_delivery_ambiguous' };
+    }
+    if (!existingReceipt) {
+      await writeReceipt({ updateId: stableUpdateId, scope: `${userId}:${chatId}`, action: `life_${cmdPlane.command || 'text'}`, outcome: 'dispatched', replyState: 'sending', now });
+    } else {
+      await markReceipt('sending');
+    }
+  }
+  const outcome = await reply(cmdPlane.text);
+  await markReceipt(outcome.delivered ? 'delivered' : 'failed');
+  return withDeliveryStatus({ handled: true, kind: 'text', command: cmdPlane.command, text: cmdPlane.text }, outcome);
 }
 
 export async function flushDueTelegramReminders({

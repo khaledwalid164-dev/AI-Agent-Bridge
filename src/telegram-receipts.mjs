@@ -251,6 +251,12 @@ export async function deliverDirectCommandReply({
     if (state === 'ambiguous') {
       return { ok: false, delivered: false, ambiguous: true };
     }
+    if (state === 'sending') {
+      if (canMarkReceipt) {
+        await Promise.resolve(doState.markTelegramReceiptReply({ updateId, replyState: 'ambiguous', now: nowMs }));
+      }
+      return { ok: false, delivered: false, ambiguous: true };
+    }
   }
 
   if (typeof sendReply !== 'function') {
@@ -332,7 +338,7 @@ export async function deliverDirectCommandReply({
         transient: true,
       },
     );
-  const shouldThrow = !update?.__inbox && Boolean(env?.TELEGRAM_BOT_TOKEN);
+  const shouldThrow = Boolean(env?.TELEGRAM_BOT_TOKEN);
   if (shouldThrow) throw transientError;
   return {
     ok: false,

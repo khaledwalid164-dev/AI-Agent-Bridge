@@ -1129,7 +1129,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ? data.interests.slice(0, 8).map(item => `${item.topic} (${item.category || 'general'})`).join(', ')
       : null;
     typingHeartbeat?.stop();
-    await sendTelegramReply(env, chatId, top ? `Top interests: ${top}` : 'No saved interests yet — keep chatting and I will learn your preferences.', message.message_thread_id);
+    await dReply('interests', top ? `Top interests: ${top}` : 'No saved interests yet — keep chatting and I will learn your preferences.');
     return;
   }
   if (cmdPreferences) {
@@ -1139,7 +1139,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ? `Language: ${prefs.language || 'auto'} | Format: ${prefs.preferred_format || 'concise'} | Proactive: ${prefs.proactive_opt_in === 0 ? 'off' : 'on'}. Use /recommend or /mute <topic>.`
       : 'Use /recommend to see tailored suggestions, or /mute <topic> to mute a topic.';
     typingHeartbeat?.stop();
-    await sendTelegramReply(env, chatId, summary, message.message_thread_id);
+    await dReply('preferences', summary);
     return;
   }
   if (cmdRecommend) {
@@ -1149,19 +1149,19 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       ? recs.slice(0, 3).map((r, idx) => `${idx + 1}. ${r.title || r.topic}: ${r.suggestion_text || r.reason || ''}`).join('\n')
       : 'No new recommendations right now.';
     typingHeartbeat?.stop();
-    await sendTelegramReply(env, chatId, `Recommendations:\n${list}`, message.message_thread_id);
+    await dReply('recommend', `Recommendations:\n${list}`);
     return;
   }
   if (cmdMute) {
     const topic = text.replace(/^\/mute\s+/i, '').trim().slice(0, 120);
     typingHeartbeat?.stop();
     if (!topic) {
-      await sendTelegramReply(env, chatId, 'Usage: /mute <topic>', message.message_thread_id);
+      await dReply('mute', 'Usage: /mute <topic>');
       return;
     }
     await recAct({ media_type: 'text', text: '' });
     await callDoAnalytics(env, doState, '/analytics/preferences', 'POST', { user_id: userId, channel: 'telegram', mute: topic });
-    await sendTelegramReply(env, chatId, `Muted topic: "${topic}". Use /recommend to see updated suggestions.`, message.message_thread_id);
+    await dReply('mute', `Muted topic: "${topic}". Use /recommend to see updated suggestions.`);
     return;
   }
 
@@ -1187,7 +1187,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       if (fastPath.intent === 'help' || fastPath.intent === 'time') {
         typingHeartbeat?.stop();
         resetMediaCtx();
-        await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, isOwner: false }), message.message_thread_id);
+        await dReply(fastPath.intent, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, isOwner: false }));
         return;
       }
     } else {
@@ -1196,7 +1196,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await auditFastPath('handled');
       await recAct({ media_type: 'text', text: '' });
       const doStatus = fastPath.intent === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
-      await sendTelegramReply(env, chatId, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }), message.message_thread_id);
+      await dReply(fastPath.intent, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }));
       return;
     }
   }
@@ -1213,22 +1213,22 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     typingHeartbeat?.stop();
     await recAct({ media_type: media.type, text });
     if (!isOwner) {
-      await sendTelegramReply(env, chatId, 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.', message.message_thread_id);
+      await dReply('agents', 'Named agents (/muse, /instinct, /dot, /both) are owner-only. No task was dispatched.');
       return;
     }
     if (agentsCommand) {
       resetMediaCtx();
-      await sendTelegramReply(env, chatId, resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }).text, message.message_thread_id);
+      await dReply('agents', resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }).text);
       return;
     }
     if (dualCommand) {
       const { participants, note: rosterNote } = resolveConsensusCommandRoster(dualCommand, env);
       if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => isBlockedTarget({ target: a, env, consensus: true, isOwner, source: 'telegram' }).blocked || !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
-        await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }), message.message_thread_id);
+        await dReply(dualCommand.mode, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }));
         return;
       }
       if (!dualCommand.task && media.type === 'text') {
-        await sendTelegramReply(env, chatId, `Usage: /${dualCommand.word} <question>`, message.message_thread_id);
+        await dReply(dualCommand.mode, `Usage: /${dualCommand.word} <question>`);
         return;
       }
       const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}) : { media };
@@ -1244,7 +1244,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       const dualMediaPayload = { ...dualUnderstood, type: media.type, ...(dualLinks.length ? { url_excerpts: dualLinks.map(({ url: u, title, ok, media_queue_entry }) => ({ url: u, title, ok, ...(media_queue_entry ? { media_queued: true, media_queue_status: 'queued_unread', media_queue_entry } : {}) })) } : {}) };
       const dualReplyTarget = message.message_id == null ? `telegram:${chatId}` : `telegram:${chatId}:${message.message_id}${threadId ? `:${threadId}` : ''}`;
       const admission = await dispatchDualConsensus(doState, { eventId, question: dualQuestion, replyTarget: dualReplyTarget, chatId, userId, message, mediaPayload: dualMediaPayload, participants });
-      await sendTelegramReply(env, chatId, consensusAdmissionText(admission, participants, rosterNote), message.message_thread_id);
+      await dReply('dual', consensusAdmissionText(admission, participants, rosterNote));
       return;
     }
     const agent = agentCommand.agent;
@@ -1252,11 +1252,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     const agentTask = agentCommand.task;
     const blockedAgent = isBlockedTarget({ target: agent, env, isOwner, source: 'telegram' });
     if (!isTelegramAgentEnabled(agent, env) || blockedAgent.blocked || !validateTelegramRoutingTarget({ target: agent, env, fallback: false, source: 'telegram' }).ok) {
-      await sendTelegramReply(env, chatId, formatDisabledAgentRefusal({ target: agent, env, arabic: arabicUser }), message.message_thread_id);
+      await dReply(agent, formatDisabledAgentRefusal({ target: agent, env, arabic: arabicUser }));
       return;
     }
     if (!agentTask && media.type === 'text') {
-      await sendTelegramReply(env, chatId, `Usage: /${entry.command} <task>`, message.message_thread_id);
+      await dReply(agent, `Usage: /${entry.command} <task>`);
       return;
     }
     const agentUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
@@ -1287,7 +1287,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
           : dispatchedAgent?.deduplicated
             ? `Already queued for ${entry.displayName} (job ${eventId}); duplicate ignored.`
             : `Queued for ${entry.displayName} (job ${eventId}). [${entry.displayName}] replies here on completion; if it does not complete within the handoff TTL the job is marked blocked — it is never answered by another model.`;
-    await sendTelegramReply(env, chatId, ack, message.message_thread_id);
+    await dReply(agent, ack);
     return;
   }
 
@@ -1300,7 +1300,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       const lr = await executeTelegramLifeCommand({ cmdPlane, env, doState, userId, chatId, threadId, messageId: message.message_id, isOwner, arabic: arabicUser, text, hintLang: message.from?.language_code, update, deps: { sendReply: sendRaw, sendMultipart: sendTelegramMultipart } });
       if (!lr?.delivered) {
         await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: cmdPlane.command, reason: lr?.deliveryError || 'rejected' } })).catch(() => {});
-        if (!update?.__inbox && env?.TELEGRAM_BOT_TOKEN) throw new Error('telegram_life_reply_failed');
+        if (!lr?.permanent && lr?.ambiguous !== true && env?.TELEGRAM_BOT_TOKEN) throw Object.assign(new Error('telegram_life_reply_failed'), { status: lr?.status ?? null, retryAfterSec: lr?.retryAfterSec ?? 0, transient: true });
       }
       return;
     }
@@ -1313,7 +1313,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     resetMediaCtx();
     const doStatus = routingIntent.kind === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
     const reply = routingIntent.kind === 'enable_status' ? resolveTelegramCommandPlane('/enable status', { env, isOwner, arabic: arabicUser }).text : buildTelegramFastPathReply('status', { env, arabic: arabicUser, doStatus });
-    await sendTelegramReply(env, chatId, reply, message.message_thread_id);
+    await dReply('routing', reply);
     return;
   }
 
