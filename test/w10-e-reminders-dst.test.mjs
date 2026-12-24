@@ -17,6 +17,7 @@ import {
   isLifeRateLimitExempt,
 } from '../src/telegram-life-handlers.mjs';
 import {
+  REMINDER_RETRY_BASE_MS,
   countReminders,
   createReminder,
   ensureRemindersSchema,
@@ -24,6 +25,10 @@ import {
   parseNaturalReminderExpression,
   parseTelegramReminderCommand,
 } from '../src/telegram-reminders.mjs';
+import {
+  fetchHolidays,
+  formatPublicApiResult,
+} from '../src/public-apis-toolkit.mjs';
 import {
   TELEGRAM_INBOX_LEASE_MS,
   drainTelegramInboxRows,
@@ -72,7 +77,7 @@ function makeTgReq(update) {
 
 // ---- F22: Full 2026 DST sweep (8 IANA zones x 2,190 timestamps = 17,520 checks) ----
 
-test('F22: 2026 DST sweep across 8 IANA zones (17,520 checks) resolves valid times exactly, rejects gaps, and flags folds deterministically', () => {
+test('F22: 2026 DST sweep across 8 IANA zones (17,520 checks) resolves valid times exactly, rejects nonexistent gap times with no dueAt, and picks the earlier fold deterministically', () => {
   const zones = [
     'Africa/Cairo',
     'Europe/Berlin',
@@ -122,6 +127,7 @@ test('F22: 2026 DST sweep across 8 IANA zones (17,520 checks) resolves valid tim
           totalGaps += 1;
           assert.equal(parsed?.error, 'dst_nonexistent_time', `Expected gap rejection for ${zone} ${wanted}`);
           assert.equal(parsed?.dueAt, undefined, `Gap time must not return dueAt for ${zone} ${wanted}`);
+          assert.equal(Object.hasOwn(parsed ?? {}, 'dueAt'), false, `Gap time must omit dueAt entirely for ${zone} ${wanted}`);
         } else {
           assert.ok(Number.isFinite(parsed?.dueAt), `Expected finite dueAt for ${zone} ${wanted}, got ${JSON.stringify(parsed)}`);
           assert.equal(wall(parsed.dueAt), wanted, `Wall clock mismatch for ${zone} ${wanted}`);
@@ -140,9 +146,80 @@ test('F22: 2026 DST sweep across 8 IANA zones (17,520 checks) resolves valid tim
   assert.ok(totalAmbiguous >= 4, `Expected multiple fall-back ambiguous times, got ${totalAmbiguous}`);
 });
 
+// ---- P06 (semantic): holiday truncation shows both visible count and total count ----
+
+test('P06 (semantic): holidays report shown count and total count in the localized truncation note', async () => {
+  const twelve = Array.from({ length: 12 }, (_, i) => ({
+    name: `Holiday ${i + 1}`,
+    date: `2026-01-${String(i + 1).padStart(2, '0')}`,
+  }));
+  const result = await fetchHolidays({ countryCode: 'EG', year: 2026 }, {
+    fetchImpl: async () => Response.json(twelve),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.items.length, 8);
+  assert.equal(result.totalCount, 12);
+  assert.equal(result.truncated, true);
+  const formatted = formatPublicApiResult(result);
+  assert.match(formatted, /Showing 8 of 12 holidays/);
+  const spokenNumbers = formatted.match(/\b(8|12)\b/g) ?? [];
+  assert.ok(spokenNumbers.includes('8') && spokenNumbers.includes('12'), 'Expected both shown and total counts');
+});
+
+// ---- X02 (semantic): default 30s retry backoff under a fake clock ----
+
+test('X02 (semantic): failed reminder retries after the default 30s backoff on a fake clock and succeeds once due', async () => {
+  const db = new DatabaseSync(':memory:');
+  const realNow = Date.now;
+  let clock = 2_000_000;
+  Date.now = () => clock;
+  try {
+    assert.ok(createReminder(db, {
+      userId: 'x02',
+      chatId: 'c02',
+      text: 'RETRY_30S',
+      dueAt: clock + 1_000,
+      explicitCommand: true,
+      now: clock,
+    }).ok);
+    assert.equal(REMINDER_RETRY_BASE_MS, 30_000);
+    clock += 2_000;
+    const first = await flushDueTelegramReminders({
+      doState: db,
+      sendReply: async () => false,
+    });
+    assert.equal(first.retried, 1);
+    const retryRow = db.prepare('SELECT status, retry_count, next_retry_at FROM telegram_reminders').get();
+    assert.equal(retryRow.status, 'pending');
+    assert.equal(retryRow.retry_count, 1);
+    assert.equal(retryRow.next_retry_at, clock + 30_000);
+
+    let attempts = 0;
+    clock += 29_999;
+    const tooEarly = await flushDueTelegramReminders({
+      doState: db,
+      sendReply: async () => { attempts += 1; return true; },
+    });
+    assert.equal(attempts, 0);
+    assert.equal(tooEarly.fired, 0);
+
+    clock += 1;
+    const retried = await flushDueTelegramReminders({
+      doState: db,
+      sendReply: async () => { attempts += 1; return true; },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(retried.fired, 1);
+    assert.equal(retried.delivered, 1);
+    assert.equal(db.prepare('SELECT status FROM telegram_reminders').get().status, 'fired');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 // ---- A09: Alarm schedule failure surfaced & reconciled on next wake ----
 
-test('A09: setAlarm() failure warns alarm_schedule_failed instead of claiming saved and reconciles later', async () => {
+test('A09: setAlarm() failure warns alarm_schedule_failed instead of claiming saved and reconciles on the next listReminders call', async () => {
   const rig = createDoHarness(TE);
   const s = rig.doInstance;
   s.setControlMode('RUNNING');
@@ -338,7 +415,7 @@ test('A14 & A15: SQLite delete/read failures return honest retry errors', async 
 
 // ---- I02: Durable inbox idempotency (fenced stale drain not double-counted) ----
 
-test('I02: re-draining a fenced/already-completed inbox update does not report 1 new effect twice', async () => {
+test('I02: re-draining a fenced/already-completed inbox update counts at most one total effect across both drains (earlier + second = 1)', async () => {
   const rig = createDoHarness(TE);
   const s = rig.doInstance;
   try {
@@ -588,7 +665,7 @@ if (kind === 'cold') {
 }
 `;
 
-test('K01-K04: cold SQLite restart delivers all 31 reminders exactly once across mid-batch crashes', () => {
+test('K01-K04: cold SQLite restart delivers 31 reminders once with no crash; mid-batch crashes deliver 30 unique messages plus 1 explicit ambiguous row (no duplicates)', () => {
   const helperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w10e-sub-'));
   const helperPath = path.join(helperDir, 'runner.mjs');
   fs.writeFileSync(helperPath, SUBPROC_SCRIPT);
@@ -627,7 +704,7 @@ test('K01-K04: cold SQLite restart delivers all 31 reminders exactly once across
   }
 });
 
-test('J01-J05: durable inbox survives process exit at stored/leased/claimed/inserted/replied with rows=1, replies=1, inbox=0', () => {
+test('J01-J05: durable inbox survives process exit at stored/leased/claimed/inserted/replied with rows=1, inbox=0, and replies=1 (2 when the replied checkpoint crashes)', () => {
   const helperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w10e-sub-'));
   const helperPath = path.join(helperDir, 'runner.mjs');
   fs.writeFileSync(helperPath, SUBPROC_SCRIPT);
