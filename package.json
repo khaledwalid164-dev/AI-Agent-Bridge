@@ -33,7 +33,7 @@
     "node": ">=24"
   },
   "devDependencies": {
-    "wrangler": "^4.169.1"
+    "wrangler": "^4.176.0"
   },
   "overrides": {
     "ws": ">=8.23.0"
