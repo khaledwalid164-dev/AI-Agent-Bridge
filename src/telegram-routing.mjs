@@ -29,7 +29,7 @@ function normalizeRoutingText(text) {
 }
 
 export const NO_SUBSTITUTE_AGENT_TARGETS = Object.freeze(['muse', 'instinct', 'dot', 'chatgpt']);
-export const ROUTER_TARGETS = Object.freeze(['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router']);
+export const ROUTER_TARGETS = Object.freeze(['auto', 'llm-mesh', 'multimodal', 'chat', 'research', 'ask', 'router', 'chatgpt-cloud']);
 
 const LOCAL_RUNTIME_TARGETS = new Set(['codex', 'claude', 'claude-code', 'dsh', 'goose', 'opencode', 'openbot', 'freefall']);
 const CLOUD_RUNNER_TARGETS = new Set(['github-runner', 'antigravity-runner', 'chemeng-cloud']);
@@ -103,6 +103,25 @@ function buildRoutingTable() {
       never_substitute_for: Object.freeze([...NO_SUBSTITUTE_AGENT_TARGETS]),
     });
   }
+  // Virtual cloud router alias for direct /chatgpt commands (not in registry/agents.json 42-entry list).
+  table['chatgpt-cloud'] = Object.freeze({
+    target: 'chatgpt-cloud',
+    display_name: 'ChatGPT Cloud (OpenAI / GPT-OSS-120B)',
+    kind: 'router',
+    provider: 'chatgpt-cloud',
+    channel: 'cloudflare-edge',
+    fallback_policy: 'disclose_provider',
+    completion_proof_required: false,
+    dispatch_target: true,
+    allow_substitution: true,
+    disclose_actual_provider: true,
+    can_vote_independently: false,
+    single_attempt_when_no_fallback: false,
+    enable_gate: null,
+    consensus_gate: null,
+    staged_order: null,
+    never_substitute_for: Object.freeze([...NO_SUBSTITUTE_AGENT_TARGETS]),
+  });
   return Object.freeze(table);
 }
 

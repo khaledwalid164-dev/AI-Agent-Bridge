@@ -195,21 +195,24 @@ export function normalizeArtifacts(rawArtifacts, { maxFiles = MAX_ARTIFACTS, max
   const normalized = [];
   for (const item of rawArtifacts.slice(0, maxFiles)) {
     if (!item || typeof item !== 'object') continue;
-    const bytes = decodeArtifactBase64(item.base64, maxBytes);
+    const rawBase64 = typeof item.base64 === 'string' && item.base64 ? item.base64 : item.bytes_base64;
+    const bytes = decodeArtifactBase64(rawBase64, maxBytes);
     if (!bytes) continue;
     const filename = sanitizeArtifactFilename(item.filename, `artifact-${normalized.length + 1}.txt`);
     const ext = filename.toLowerCase().split('.').pop() || '';
     const fallbackMime = EXT_TO_MIME[ext] || 'application/octet-stream';
-    const mimeType = String(item.mimeType || item.mime_type || fallbackMime)
+    const mimeType = String(item.mimeType || item.mime_type || item.content_type || fallbackMime)
       .split(';')[0]
       .trim()
       .slice(0, 100) || fallbackMime;
+    const caption = typeof item.caption === 'string' && item.caption.trim() ? item.caption.trim().slice(0, 200) : '';
     normalized.push({
       filename,
       displayFilename: item.filename ? sanitizeArtifactFilename(item.filename, filename) : filename,
       mimeType,
       bytes,
       kind: inferArtifactMediaKind(filename, mimeType, bytes),
+      ...(caption ? { caption } : {}),
       ...(item.required === false ? { required: false } : { required: true }),
     });
   }

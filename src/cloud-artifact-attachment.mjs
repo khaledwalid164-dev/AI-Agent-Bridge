@@ -167,13 +167,17 @@ function redactExplicitArtifact(raw, secrets, maxBytes, index) {
   if (isHighRiskCredentialFile(raw.filename) || isHighRiskCredentialFile(filename)) {
     return { ok: false, reason: 'blocked_credential_artifact', filename, index };
   }
-  const mimeType = String(raw.mimeType || raw.mime_type || 'application/octet-stream').split(';')[0].trim().slice(0, 100);
-  if (typeof raw.base64 !== 'string' || !raw.base64.trim()) {
+  const mimeType = String(raw.mimeType || raw.mime_type || raw.content_type || 'application/octet-stream').split(';')[0].trim().slice(0, 100);
+  const rawBase64 = typeof raw.base64 === 'string' && raw.base64.trim()
+    ? raw.base64
+    : (typeof raw.bytes_base64 === 'string' && raw.bytes_base64.trim() ? raw.bytes_base64 : null);
+  if (!rawBase64) {
     return { ok: false, reason: 'missing_base64', filename, index };
   }
-  const decoded = decodeArtifactBase64(raw.base64, maxBytes);
+  const caption = typeof raw.caption === 'string' && raw.caption.trim() ? raw.caption.trim().slice(0, 200) : '';
+  const decoded = decodeArtifactBase64(rawBase64, maxBytes);
   if (!decoded) {
-    const cleanedLen = /\s/.test(raw.base64) ? countNonWhitespaceChars(raw.base64) : raw.base64.length;
+    const cleanedLen = /\s/.test(rawBase64) ? countNonWhitespaceChars(rawBase64) : rawBase64.length;
     const estBytes = Math.floor((cleanedLen * 3) / 4);
     if (estBytes > maxBytes) {
       return { ok: false, reason: 'artifact_too_large', filename, bytes: estBytes, max_bytes: maxBytes, index };
@@ -196,6 +200,7 @@ function redactExplicitArtifact(raw, secrets, maxBytes, index) {
         base64: utf8ToBase64(redacted),
         bytes: redactedBytes,
         required: raw.required !== false,
+        ...(caption ? { caption } : {}),
       },
     };
   }
@@ -205,9 +210,10 @@ function redactExplicitArtifact(raw, secrets, maxBytes, index) {
     artifact: {
       filename,
       mimeType,
-      base64: /\s/.test(raw.base64) ? raw.base64.replace(/\s+/g, '') : raw.base64,
+      base64: /\s/.test(rawBase64) ? rawBase64.replace(/\s+/g, '') : rawBase64,
       bytes: decoded.byteLength,
       required: raw.required !== false,
+      ...(caption ? { caption } : {}),
     },
   };
 }

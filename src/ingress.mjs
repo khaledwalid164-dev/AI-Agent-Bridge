@@ -32,7 +32,7 @@ import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegra
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId, resolveConsensusCommandRoster } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
-import { parseLocalHarnessCommand, resolveTelegramCommandPlane, resolveTelegramDispatchRoute } from './telegram-command-plane.mjs';
+import { parseDirectCloudCommand, parseLocalHarnessCommand, resolveTelegramCommandPlane, resolveTelegramDispatchRoute } from './telegram-command-plane.mjs';
 import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
 import { applyTelegramChatContext, assessTelegramMediaHonesty, buildTelegramDispatchUserText, buildTelegramVoicePrompt, formatTelegramChatContextMedia, resolveTelegramMessageLanguage } from './telegram-context.mjs';
 import { formatTelegramErrorReply } from './telegram-renderer.mjs';
@@ -1218,7 +1218,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   const effectiveText = nameIntent && !nameIntent.standalone ? nameIntent.remainder : text;
   const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME, { tzOffsetMin: Number(existingProfile?.timezone_offset_min) || 120 }) : null;
-  if (planIntent?.kind === 'one_shot_reminder' && await executeTelegramLifeCommand({ text: `/remind ${planIntent.expression}`, env, doState, userId, chatId, threadId, arabic: arabicUser, isOwner, sendReply: sendTelegramReply })) {
+  if (planIntent?.kind === 'one_shot_reminder' && await executeTelegramLifeCommand({ text: `/remind ${planIntent.prompt}`, env, doState, userId, chatId, threadId, arabic: arabicUser, isOwner, sendReply: sendTelegramReply })) {
     typingHeartbeat?.stop();
     await recAct({ media_type: 'text', text: effectiveText });
     return;
@@ -1376,9 +1376,10 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const { fileReq, isExplicitLocalTask, referenceQueuedForDaemon, executionPlane, targetAgent, mode: dispatchMode, fallback: dispatchFallback, offlineLocalHarnessFallback, smartRoute, policyAllowed, policyReason } = resolveTelegramDispatchRoute({
     effectiveText, env, mediaType: media.type, isOwner, genResult, understood, modeResolution, isExplicitLocal: isExplicitBase, daemonsConnected: routeDaemonsConnected, allowOfflineCloudFallback: true,
   });
+  const directCloudMatch = !isMultimodal ? parseDirectCloudCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const effectiveDispatchTask = offlineLocalHarnessFallback
     ? truncateUtf8(`[Cloud fallback: laptop was offline so local ${offlineLocalHarnessFallback} could not run; answer directly on Cloudflare Edge without claiming to be ${offlineLocalHarnessFallback}.]\n\n${task}`, maxBytes)
-    : task;
+    : (directCloudMatch?.task ? truncateUtf8(directCloudMatch.task, maxBytes) : task);
   if (policyAllowed === false || smartRoute?.task_taxonomy?.policy_allowed === false) {
     typingHeartbeat?.stop();
     await sendTelegramReply(env, chatId, formatTelegramErrorReply({ blocker: `Routing blocked (${policyReason || smartRoute?.reason || 'policy_denied'})`, nextStep: 'Use /agents all or /enable status.', arabic: arabicUser }), message.message_thread_id);
