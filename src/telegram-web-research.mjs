@@ -16,14 +16,21 @@ function clampBytes(maxBytes) {
   return Number.isFinite(n) && n > 0 ? Math.min(MAX_RESPONSE_BYTES, Math.max(1, Math.trunc(n))) : MAX_RESPONSE_BYTES;
 }
 
+const HTML_ENTITY_DECODE_MAP = Object.freeze({
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&apos;': "'",
+  '&nbsp;': ' ',
+});
+
 function decodeHtmlEntities(str) {
-  return String(str || '')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&nbsp;/gi, ' ');
+  return String(str || '').replace(
+    /&(?:amp|lt|gt|quot|#39|apos|nbsp);/gi,
+    (entity) => HTML_ENTITY_DECODE_MAP[entity.toLowerCase()] ?? entity,
+  );
 }
 
 function stripTrailingUrlPunctuation(raw) {

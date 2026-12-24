@@ -12,11 +12,11 @@
 
 Please do **not** open public issues containing exploit details, secrets, webhook signing keys, personal data, or raw stack traces.
 
-1. Use **GitHub Private Vulnerability Reporting** (`Security` tab -> `Report a vulnerability`) when available.
+1. Use **GitHub Private Vulnerability Reporting** at [https://github.com/khaledwalid164-dev/AI-Agent-Bridge/security/advisories/new](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/security/advisories/new) (`Security` tab -> `Report a vulnerability`) when available.
 2. Otherwise contact the repository maintainer (`@khaledwalid164-dev`) privately through GitHub.
 3. Include the affected commit SHA, component, impact assessment, and redacted reproduction steps.
 
-The maintainer will acknowledge reports, coordinate triage, and agree on a remediation and disclosure timeline with the reporter.
+The maintainer will acknowledge vulnerability reports **within 7 days**, coordinate triage, and target a **30 to 90 days** coordinated disclosure timeline with the reporter.
 
 Never commit credentials, tokens, OAuth files, `.env` files, DPAPI vaults, or local runtime state. If a credential is exposed, **revoke or rotate it immediately**; deleting it from HEAD does not purge it from Git history.
 
