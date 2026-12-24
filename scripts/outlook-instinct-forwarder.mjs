@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
@@ -54,9 +54,11 @@ function extractTopmostAuthResults(payload) {
   return '';
 }
 
+const TRUSTED_OUTLOOK_AUTHSERV_RE = /^(?:authentication-results:\s*)?(?:[a-z0-9-]+\.)*(?:protection\.outlook\.com|prod\.outlook\.com|outlook\.com)(?:\s+\d+)?\s*;/i;
+
 export function hasPassingOutlookAuthResults(payload) {
   const topmost = extractTopmostAuthResults(payload).replace(/\r?\n[ \t]+/g, ' ').trim();
-  if (!topmost) return false;
+  if (!topmost || !TRUSTED_OUTLOOK_AUTHSERV_RE.test(topmost)) return false;
   return /\bspf=pass\b/i.test(topmost) || /\bdkim=pass\b/i.test(topmost);
 }
 
@@ -127,11 +129,7 @@ export async function forwardOutlookAlert(payload, { secret, request = fetch, no
   } catch {
     throw new Error('Outlook webhook endpoint must use HTTPS or loopback HTTP');
   }
-  const allowlistConfigured = allowedSenders !== undefined
-    || Boolean(String(env?.OUTLOOK_ALLOWED_SENDERS ?? env?.ALLOWED_SENDERS ?? '').trim());
-  const auth = (allowlistConfigured || extractTopmostAuthResults(payload))
-    ? authorizeOutlookSender(payload, { allowedSenders, env })
-    : { canonicalSender: extractCanonicalOutlookSender(payload) || payload?.from };
+  const auth = authorizeOutlookSender(payload, { allowedSenders, env });
   const normalizedPayload = { ...payload, from: auth.canonicalSender };
   const signed = signOutlookAlert(normalizedPayload, secret, now);
   const response = await request(safeEndpoint, { method: 'POST', ...signed, redirect: 'error', signal: AbortSignal.timeout(20000) });
@@ -187,8 +185,10 @@ async function main() {
     else throw new Error('Usage: node scripts/outlook-instinct-forwarder.mjs [--self-check] [--dry-run] [--file alert.json]');
   }
   let raw = '';
-  if (inputFile) raw = await readFile(inputFile, 'utf8');
-  else for await (const chunk of process.stdin) {
+  if (inputFile) {
+    if ((await stat(inputFile)).size > 32768) throw new Error('Outlook alert exceeds 32 KiB');
+    raw = await readFile(inputFile, 'utf8');
+  } else for await (const chunk of process.stdin) {
     raw += chunk.toString();
     if (Buffer.byteLength(raw) > 32768) throw new Error('Outlook alert exceeds 32 KiB');
   }

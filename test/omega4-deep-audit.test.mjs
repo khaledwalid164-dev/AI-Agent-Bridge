@@ -88,7 +88,7 @@ test('runProvider strips bridge and connector secrets from child process env', a
 });
 
 test('routeLocalTask read-only ask blocks write-unbounded agy and sets Goose read-only env', async () => {
-  const blockedAgy = await routeLocalTask('read repo', { provider: 'agy', mode: 'ask' });
+  const blockedAgy = await routeLocalTask('read repo', { provider: 'agy', mode: 'ask', agyPath: 'missing-agy' });
   assert.equal(blockedAgy.status, 'blocked');
 
   let gooseEnv = null;

@@ -12,28 +12,50 @@
 function balanceTelegramChunk(chunk, maxChars) {
   let s = chunk.replace(/<[^>]*$/, '').replace(/&[a-z]*$/i, '');
   const stack = [];
+  // Strict LIFO tag balancing: close inner tags before closing outer tag, then reopen inner tags.
   s = s.replace(/<(\/?)(b|i|s|u|code|pre|a)(?:\s[^>]*)?>/gi, (tag, slash, name) => {
     const n = name.toLowerCase();
-    if (!slash) { stack.push(n); return tag; }
-    const at = stack.lastIndexOf(n);
-    if (at === -1) return ''; // stray closer from a split span
+    if (!slash) {
+      stack.push({ name: n, openTag: tag });
+      return tag;
+    }
+    let at = -1;
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (stack[i].name === n) { at = i; break; }
+    }
+    if (at === -1) return ''; // stray closer
+    const inner = stack.slice(at + 1);
     stack.splice(at, 1);
-    return tag;
+    const closeInner = inner.slice().reverse().map((i) => `</${i.name}>`).join('');
+    const reopenInner = inner.map((i) => i.openTag).join('');
+    return `${closeInner}</${n}>${reopenInner}`;
   });
-  const closers = stack.reverse().map((n) => `</${n}>`).join('');
+  const closers = stack.slice().reverse().map((i) => `</${i.name}>`).join('');
   if (s.length + closers.length > maxChars) {
     let cut = maxChars - closers.length - 1;
+    if (cut <= 0) return '…'.slice(0, Math.max(0, maxChars));
     const lt = s.lastIndexOf('<', cut); const gt = s.lastIndexOf('>', cut);
     if (lt > gt) cut = lt;
     const amp = s.lastIndexOf('&', cut); const semi = s.lastIndexOf(';', cut);
     if (amp > semi && cut - amp < 10) cut = amp;
     if (cut > 0 && /[\uD800-\uDBFF]/.test(s[cut - 1])) cut -= 1;
-    s = `${s.slice(0, Math.max(cut, 0))}…`;
+    if (cut <= 0) return '…'.slice(0, Math.max(0, maxChars));
+    s = `${s.slice(0, cut)}…`;
     // Truncation may have removed a closer balanced above; re-balance
     // the shortened body once (closers then fit by construction).
     return balanceTelegramChunk(s, maxChars);
   }
   return s + closers;
+}
+
+function advancePreState(initialInPre, fragment) {
+  let state = initialInPre;
+  const re = /<(\/?)pre>/gi;
+  let m;
+  while ((m = re.exec(fragment)) !== null) {
+    state = !m[1];
+  }
+  return state;
 }
 
 // Split rendered HTML on line boundaries; a single over-long line is cut
@@ -54,9 +76,8 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
     let line = lines[lineIdx];
     const lineStart = lineOffset;
     lineOffset += line.length + (lineIdx < lines.length - 1 ? 1 : 0);
-    // Expand-0144: a <pre> opened on this same over-long line must be
-    // known before splitting, or the first chunk ships unclosed.
-    if ((line.match(/<pre>/g) || []).length > (line.match(/<\/pre>/g) || []).length) inPre = true;
+    // Track <pre> open/close state per emitted slice so long single-line
+    // <pre>...</pre> blocks preserve monospace across every chunk.
     while (line.length > maxChars - 16) {
       let cut = line.lastIndexOf(' ', maxChars - 16);
       if (cut < maxChars / 3) cut = maxChars - 16;
@@ -78,8 +99,9 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
         if (cut <= 0) cut = /[\uD800-\uDBFF]/.test(line[0]) && line.length >= 2 ? 2 : 1;
       }
       const part = line.slice(0, cut);
-      if (cur && cur.length + part.length + 1 > maxChars) push();
-      cur = cur ? `${cur}\n${part}` : part;
+      if (cur && cur !== '<pre>' && cur.length + part.length + 1 > maxChars) push();
+      cur = cur === '<pre>' ? `<pre>${part}` : (cur ? `${cur}\n${part}` : part);
+      inPre = advancePreState(inPre, part);
       push();
       line = line.slice(cut).trimStart();
       if (chunks.length >= maxChunks - 1) {
@@ -87,12 +109,12 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
         break;
       }
     }
-    const opens = (line.match(/<pre>/g) || []).length;
-    const closes = (line.match(/<\/pre>/g) || []).length;
-    if (cur && cur.length + line.length + 2 > maxChars) { cur += '\n'; push(); }
-    cur = cur ? `${cur}\n${line}` : line;
-    if (opens > closes) inPre = true;
-    if (closes > opens) inPre = false;
+    const reserve = inPre ? 8 : 2;
+    if (cur && cur.length + line.length + reserve > maxChars) { cur += '\n'; push(); }
+    if (line) {
+      cur = cur === '<pre>' ? `<pre>${line}` : (cur ? `${cur}\n${line}` : line);
+      inPre = advancePreState(inPre, line);
+    }
     if (chunks.length >= maxChunks - 1 && cur.length > maxChars) {
       truncated = true;
       resumeOffset = lineStart + Math.min(line.length, Math.max(0, maxChars - 1));
@@ -109,7 +131,11 @@ export function splitTelegramHtmlWithMeta(html, maxChars = 3500, maxChunks = 6) 
     truncated = true;
     if (resumeOffset === null) resumeOffset = chunks.slice(0, maxChunks).reduce((sum, c) => sum + c.length, 0);
   }
-  const bounded = chunks.slice(0, maxChunks);
+  const bounded = chunks.filter((c) => {
+    if (!c) return false;
+    const stripped = c.replace(/<\/?pre>/gi, '').trim();
+    return Boolean(stripped);
+  }).slice(0, maxChunks);
   // wave-0040: the remainder path above can append ONE oversized final
   // chunk (chunks.length === maxChunks, never >), which Telegram
   // rejects (>4096) after earlier chunks already sent. Cap EVERY

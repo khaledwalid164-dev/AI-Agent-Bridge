@@ -2,6 +2,8 @@ import { readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './sec
 
 const DEFAULT_GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite', 'gemma-4-31b-it', 'gemini-3.6-flash'];
 const ALLOWED_STANDALONE_MODES = new Set(['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline', 'ask', 'review', 'code', 'ops', 'linear', 'research']);
+const ALLOWED_STANDALONE_TOOLS = new Set(['antigravity_execute']);
+const TOTAL_ADAPTER_BUDGET_MS = 25_000;
 
 export async function executeAntigravityCloud({ prompt, messages = null, systemInstruction = null, mode = 'router', model = null, models = null, env = {}, fetchImpl = fetch }) {
   if (!env.GEMINI_API_KEY) {
@@ -15,12 +17,17 @@ export async function executeAntigravityCloud({ prompt, messages = null, systemI
   // caller/env model outside DEFAULT_GEMINI_MODELS is never fetched
   // unless explicitly opted in via MESH_ALLOW_UNKNOWN_COST_MODELS.
   const optIn = String(env.MESH_ALLOW_UNKNOWN_COST_MODELS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
-  const candidates = [...new Set((models ?? [model, env.ANTIGRAVITY_MODEL, env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS]).filter(Boolean))]
-    .filter(name => DEFAULT_GEMINI_MODELS.includes(name) || optIn.includes('*') || optIn.includes(String(name).toLowerCase()));
+  const candidates = [...new Set((models ?? [model, env.ANTIGRAVITY_MODEL, env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS]).filter(Boolean).map(name => String(name).trim().toLowerCase()))]
+    .filter(name => DEFAULT_GEMINI_MODELS.includes(name) || optIn.includes('*') || optIn.includes(name));
   if (!candidates.length) throw new Error('No allowlisted Gemini model configured (opt in via MESH_ALLOW_UNKNOWN_COST_MODELS)');
   const errors = [];
 
   for (const candidate of candidates) {
+    const remainingMs = TOTAL_ADAPTER_BUDGET_MS - (Date.now() - startedAt);
+    if (remainingMs <= 0) {
+      errors.push('total adapter wall-clock budget exceeded');
+      break;
+    }
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`;
       const resp = await fetchImpl(url, {
@@ -41,7 +48,7 @@ export async function executeAntigravityCloud({ prompt, messages = null, systemI
             : [{ parts: [{ text: String(prompt ?? '') }] }],
           generationConfig: { maxOutputTokens: 4096, temperature: 0.3 },
         }),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(Math.min(25_000, remainingMs)),
       });
       if (!resp.ok) {
         errors.push(`${candidate}: HTTP ${resp.status}`);
@@ -196,6 +203,12 @@ export function createStandaloneMcpA2aHandler(env = {}) {
         });
       }
       if (body.method === 'tasks/send' || body.method === 'message/send' || body.method === 'tools/call') {
+        if (body.method === 'tools/call') {
+          const toolName = body.params?.name;
+          if (typeof toolName !== 'string' || !ALLOWED_STANDALONE_TOOLS.has(toolName)) {
+            return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'Unknown or unsupported tool name' } }, { status: 400 });
+          }
+        }
         const parts = body.params?.message?.parts;
         const message = Array.isArray(parts) ? parts.map(part => typeof part?.text === 'string' ? part.text : '').join('\n') : '';
         const prompt = body.params?.arguments?.prompt ?? body.params?.task ?? message;

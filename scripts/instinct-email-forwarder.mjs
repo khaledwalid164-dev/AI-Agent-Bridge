@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
@@ -82,8 +82,10 @@ async function main() {
     else throw new Error('Usage: node scripts/instinct-email-forwarder.mjs [--dry-run] [--file email.json]');
   }
   let raw = '';
-  if (inputFile) raw = await readFile(inputFile, 'utf8');
-  else for await (const chunk of process.stdin) {
+  if (inputFile) {
+    if ((await stat(inputFile)).size > 32768) throw new Error('Email exceeds 32 KiB');
+    raw = await readFile(inputFile, 'utf8');
+  } else for await (const chunk of process.stdin) {
     raw += chunk.toString();
     if (Buffer.byteLength(raw) > 32768) throw new Error('Email exceeds 32 KiB');
   }

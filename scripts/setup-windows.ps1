@@ -62,8 +62,9 @@ foreach ($dir in $workspaceDirs) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 $secretsDir = Join-Path $WorkspaceRoot 'secrets'
-if ($env:USERNAME) {
-  & icacls $secretsDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "$($env:USERNAME):(OI)(CI)F" 2>&1 | Out-Null
+$currentUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($currentUserSid) {
+  & icacls $secretsDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "*${currentUserSid}:(OI)(CI)F" 2>&1 | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "Failed to harden ACLs on secrets directory $secretsDir (exit code $LASTEXITCODE)" }
 }
 
@@ -118,10 +119,10 @@ if (-not (Test-Path -LiteralPath $gooseConfig)) {
   [System.IO.File]::WriteAllText($gooseConfig, "GOOSE_MODE: chat`nGOOSE_ENABLE_CODE_EXECUTION: false`n", $utf8NoBom)
 } else {
   if (-not (Select-String -LiteralPath $gooseConfig -Pattern '^GOOSE_MODE:' -Quiet)) {
-    Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_MODE: chat"
+    [System.IO.File]::AppendAllText($gooseConfig, "`nGOOSE_MODE: chat", $utf8NoBom)
   }
   if (-not (Select-String -LiteralPath $gooseConfig -Pattern '^GOOSE_ENABLE_CODE_EXECUTION:' -Quiet)) {
-    Add-Content -LiteralPath $gooseConfig -Value "`nGOOSE_ENABLE_CODE_EXECUTION: false"
+    [System.IO.File]::AppendAllText($gooseConfig, "`nGOOSE_ENABLE_CODE_EXECUTION: false", $utf8NoBom)
   }
 }
 
@@ -169,7 +170,8 @@ if (-not $nodeExe) {
   $quotedDaemon = $daemonScript.Replace("'", "''")
   $quotedWorkspace = $WorkspaceRoot.Replace("'", "''")
   $cmd = "`$env:AI_BRIDGE_WORKSPACE = '$quotedWorkspace'; . '$quotedLoader' -Name 'BRIDGE_DAEMON_SECRET' -AsEnv; & '$quotedNode' '$quotedDaemon'"
-  $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -Command `"$cmd`"" -WorkingDirectory $repoRoot
+  $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
+  $action = New-ScheduledTaskAction -Execute $pwshExe -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCmd" -WorkingDirectory $repoRoot
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
   try {
     if (Get-ScheduledTask -TaskName 'AI-Agent-Bridge-Daemon' -TaskPath '\' -ErrorAction SilentlyContinue) {

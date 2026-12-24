@@ -549,7 +549,7 @@ test('Intermediary auto-participation: Slack multi-channel + app_mention, Linear
       body: mailBody,
     }), env);
     assert.equal(mailRes.status, 200);
-    const mailJob = dispatched.find(d => d.id === 'mail-auto-1');
+    const mailJob = dispatched.find(d => d.id === 'email:mail-auto-1');
     assert.equal(mailJob.decision.mode, 'router');
     assert.equal(mailJob.decision.privilege_downgraded, true);
     assert.equal(mailJob.decision.reply_target, 'email:boss@trusted.example');

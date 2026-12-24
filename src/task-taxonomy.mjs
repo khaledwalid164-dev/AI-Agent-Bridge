@@ -584,7 +584,7 @@ export function evaluateTaskPolicy(taskClass, ctx = {}) {
     }
   }
 
-  if (policy.sensitivity === 'privileged_owner' && ctx.isOwner === false) {
+  if (policy.sensitivity === 'privileged_owner' && ctx.isOwner !== true) {
     return {
       allowed: false,
       tier: policy.tier,
@@ -598,7 +598,7 @@ export function evaluateTaskPolicy(taskClass, ctx = {}) {
   if (policy.requires_opt_in) {
     const selfServiceAllowed = taskClass === 'privacy_data' && ctx.selfServicePrivacy === true;
     if (!selfServiceAllowed) {
-      if (taskClass === 'local_gui_observe' && !ctx.freefallObserveEnabled && ctx.optedIn !== true) {
+      if (taskClass === 'local_gui_observe' && !ctx.freefallObserveEnabled) {
         return {
           allowed: false,
           tier: policy.tier,

@@ -179,8 +179,16 @@ export function formatTelegramErrorReply({
   const cleanBlocker = sanitizeTelegramText(String(blocker || (arabic ? 'حدث خطأ غير متوقع' : 'Unexpected error')), { authorDisplay })
     .replace(/\bat\s+\S+:\d+:\d+/g, '') // strip any stack location
     .trim();
-  const body = nextStep
-    ? (arabic ? `${cleanBlocker}\nالخطوة التالية: ${nextStep}` : `${cleanBlocker}\nNext step: ${nextStep}`)
+  let cleanNextStep = nextStep
+    ? sanitizeTelegramText(String(nextStep), { authorDisplay })
+      .replace(/\bat\s+\S+:\d+:\d+/g, '')
+      .trim()
+    : '';
+  if (authorDisplay && cleanNextStep.startsWith(`[${authorDisplay}]`)) {
+    cleanNextStep = cleanNextStep.slice(`[${authorDisplay}]`.length).replace(/^[:\-\s]+/, '').trim();
+  }
+  const body = cleanNextStep
+    ? (arabic ? `${cleanBlocker}\nالخطوة التالية: ${cleanNextStep}` : `${cleanBlocker}\nNext step: ${cleanNextStep}`)
     : cleanBlocker;
   return `[${authorDisplay}]\n${body}`;
 }

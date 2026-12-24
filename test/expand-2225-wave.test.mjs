@@ -164,7 +164,10 @@ test('2225 skills: BOM frontmatter, INDEX cap, case duplicates', async () => {
   const report = await lintSkillsDirectory(root);
   assert.equal(report.ok, false);
   assert.ok(report.budgetErrors.some((e) => e.includes('top_level_index_bytes_exceeds_cap')));
-  assert.ok(report.items.some((i) => i.errors.some((e) => e.includes('duplicate_skill_dir_case_insensitive'))));
+  const { readdirSync } = await import('node:fs');
+  if (readdirSync(root).filter(n => n.toLowerCase() === 'alpha').length === 2) {
+    assert.ok(report.items.some((i) => i.errors.some((e) => e.includes('duplicate_skill_dir_case_insensitive'))));
+  }
 });
 
 test('2225 daemon queue: proof mismatch rejected, concurrent retries safe', async () => {

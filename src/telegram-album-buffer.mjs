@@ -270,6 +270,9 @@ export function withTelegramAlbumBuffer(Base) {
         if (telegramAlbumPayloadBytes(items) > TELEGRAM_ALBUM_PAYLOAD_MAX_BYTES) {
           return { status: 'overflow', key: buffered.album_key, reason: 'payload_cap' };
         }
+        if (items.length > TELEGRAM_ALBUM_MAX_ITEMS) {
+          return { status: 'overflow', key: buffered.album_key, reason: 'max_items' };
+        }
         const flushAt = items.length >= TELEGRAM_ALBUM_MAX_ITEMS
           ? Math.min(buffered.flush_at ?? now, now) : buffered.flush_at;
         this.ctx.storage.sql.exec(
@@ -392,8 +395,8 @@ export async function flushDueTelegramAlbums(env, doState, now, dispatchUpdate) 
       const built = buildAggregatedAlbumUpdate(row.items);
       if (!built) throw new Error('album_payload_empty');
       await dispatchUpdate(built.update);
-      await doState.completeTelegramAlbumFlush(row.album_key, row.lease_until ?? null);
-      flushed += 1;
+      const completed = await doState.completeTelegramAlbumFlush(row.album_key, row.lease_until ?? null);
+      if (completed) flushed += 1;
     } catch (err) {
       try { await doState.failTelegramAlbumFlush(row.album_key, err, Date.now(), row.lease_until ?? null); } catch {}
     }

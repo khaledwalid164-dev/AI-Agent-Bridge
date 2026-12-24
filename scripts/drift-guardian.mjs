@@ -45,6 +45,26 @@ function parseJsonc(raw) {
   let out = '';
   let inString = false;
   let escaped = false;
+  let lastNonWs = '';
+  const peekNextCodeChar = (startIdx) => {
+    for (let j = startIdx; j < raw.length; j += 1) {
+      const c = raw[j];
+      const n = raw[j + 1];
+      if (c === '/' && n === '/') {
+        while (j < raw.length && raw[j] !== '\n') j += 1;
+        continue;
+      }
+      if (c === '/' && n === '*') {
+        j += 2;
+        while (j < raw.length && !(raw[j] === '*' && raw[j + 1] === '/')) j += 1;
+        j += 1;
+        continue;
+      }
+      if (/\s/.test(c)) continue;
+      return c;
+    }
+    return '';
+  };
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     const next = raw[i + 1];
@@ -52,7 +72,10 @@ function parseJsonc(raw) {
       out += ch;
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
+      else if (ch === '"') {
+        inString = false;
+        lastNonWs = '"';
+      }
       continue;
     }
     if (ch === '"') { inString = true; out += ch; continue; }
@@ -67,9 +90,16 @@ function parseJsonc(raw) {
       i += 1;
       continue;
     }
+    if (ch === ',') {
+      const nextToken = peekNextCodeChar(i + 1);
+      if ((nextToken === '}' || nextToken === ']') && lastNonWs !== ',' && lastNonWs !== '{' && lastNonWs !== '[' && lastNonWs !== '') {
+        continue;
+      }
+    }
     out += ch;
+    if (!/\s/.test(ch)) lastNonWs = ch;
   }
-  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+  return JSON.parse(out);
 }
 
 function readInput() {
@@ -193,7 +223,14 @@ function checkDiff(repo, mode, invariant, env, errors) {
     const untracked = safeGit(repo, ['ls-files', '--others', '--exclude-standard']);
     for (const rel of untracked.split(/\r?\n/).filter(Boolean)) {
       if (rel.endsWith('.dpapi')) continue;
-      try { diff += `\n${readFileSync(path.join(repo, rel), 'utf8')}`; } catch { /* binary or unreadable file */ }
+      const abs = path.join(repo, rel);
+      try {
+        const st = statSync(abs, { throwIfNoEntry: false });
+        if (!st || !st.isFile() || st.size > 1_048_576) continue;
+        const buf = readFileSync(abs);
+        if (buf.includes(0)) continue;
+        diff += `\n${buf.toString('utf8')}`;
+      } catch { /* binary or unreadable file */ }
     }
   }
   for (const source of invariant.forbiddenDiffRegexes ?? []) {

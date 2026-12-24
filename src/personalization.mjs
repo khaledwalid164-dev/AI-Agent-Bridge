@@ -102,7 +102,10 @@ export function generateTailoredRecommendations({ user, preferences, interests, 
   const prefs = preferences || {};
   const optIn = prefs.proactive_opt_in == null ? 0 : Number(prefs.proactive_opt_in); // N151 default off
   if (optIn !== 1) return [];
-  const muted = new Set((prefs.muted_topics_json ? safeParse(prefs.muted_topics_json) : (prefs.muted_topics || [])).map(x => String(x).toLowerCase()));
+  const mutedList = prefs.muted_topics_json
+    ? safeParse(prefs.muted_topics_json)
+    : (Array.isArray(prefs.muted_topics) ? prefs.muted_topics : []);
+  const muted = new Set(mutedList.map(x => String(x).toLowerCase()));
   const lang = prefs.language || user?.language || 'en';
   const format = prefs.preferred_format || 'concise';
   // Track A: invalid nowIso must not mint NaN ids / disable cooldown.
@@ -179,6 +182,19 @@ export function isExplicitMemoryPreference(text) {
   return /(?:أفضل|بفضّل|بحب|اسمي|ناديني|نادني|افتكر\s+إن|افتكر\s+ان|تذكّر\s+إن|تذكر\s+ان|هدفي|بشتغل|أعمل\s+في|صحّح|صحح\s+معلومة)/.test(s);
 }
 
+function toEpochMs(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return 0;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
 // C29: task-aware memory ranking. Relevance = token overlap with the
 // current task (Arabic + English tokens, >=3 chars); verified notes
 // and latest corrections break ties, so a newer correction outranks
@@ -194,13 +210,14 @@ export function rankMemoryNotes(notes = [], task = '', limit = 6) {
     })
     .sort((a, b) => b.overlap - a.overlap
       || Number(b.note?.is_verified ?? 0) - Number(a.note?.is_verified ?? 0)
-      || Number(b.note?.created_at ?? 0) - Number(a.note?.created_at ?? 0)
+      || toEpochMs(b.note?.created_at) - toEpochMs(a.note?.created_at)
       || Number(b.note?.confidence_score ?? 0) - Number(a.note?.confidence_score ?? 0))
     .slice(0, Math.max(0, limit))
     .map(x => x.note);
 }
 
 const VALID_CADENCES = new Set(['always_active', 'regular', 'occasional', 'dormant']);
+const VALID_FORMATS = new Set(['concise', 'detailed', 'bullets', 'audio']);
 
 // Build a clean, injection-safe personalization hint from saved profile,
 // language, top interests, and activity cadence — never leaking raw DB
@@ -209,7 +226,8 @@ export function buildPersonalizationPromptContext(ctx = {}) {
   const c = ctx && typeof ctx === 'object' ? ctx : {};
   const p = c.profile && typeof c.profile === 'object' ? c.profile : {};
   const clean = (v, n) => String(v ?? '')
-    .replace(/[\u0000-\u001F<>]/g, ' ')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF"'`]/g, '')
+    .replace(/[\u0000-\u001F\u007F<>]/g, ' ')
     .replace(/\b(?:user_id|chat_id|telegram_number|handle_masked|rows_written|bridge_meta)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -218,7 +236,8 @@ export function buildPersonalizationPromptContext(ctx = {}) {
   const rawName = clean(c.preferred_name ?? p.preferred_name ?? p.display_name, 60);
   const name = rawName && !/^user\*+|^unknown$/i.test(rawName) ? rawName : '';
   const lang = clean(p.language ?? c.language, 12).toLowerCase();
-  const format = clean(p.preferred_format ?? c.preferred_format, 24).toLowerCase();
+  const rawFormat = clean(p.preferred_format ?? c.preferred_format, 24).toLowerCase();
+  const format = VALID_FORMATS.has(rawFormat) ? rawFormat : '';
   const rawCadence = clean(p.activity_status ?? c.activity_status ?? c.cadence, 24).toLowerCase();
   const cadence = VALID_CADENCES.has(rawCadence) ? rawCadence : '';
   const interests = (Array.isArray(c.interests) ? c.interests : [])

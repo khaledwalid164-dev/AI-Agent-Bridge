@@ -140,8 +140,9 @@ test('edge gossip fallback mirrors/syncs POST and GET /chat/sync when configured
     status: 'propose',
     env: edgeEnv,
     fetchImpl: async (url, init) => {
-      calls.push({ url: String(url), method: init.method, auth: init.headers.authorization, body: JSON.parse(init.body) });
-      return { ok: true, json: async () => ({ ok: true }) };
+      const parsed = JSON.parse(init.body);
+      calls.push({ url: String(url), method: init.method, auth: init.headers.authorization, body: parsed });
+      return { ok: true, json: async () => ({ ok: true, id: parsed.id, seq: 1 }) };
     },
   });
   assert.equal(onlinePost.edge_synced, true);

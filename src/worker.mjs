@@ -50,6 +50,7 @@ import { CROSS_CHANNELS, ONBOARDING_STAGES, PREFERENCE_FIELDS, PROTOTYPE_POISON_
 import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEnabled, meshAttributionLabel, meshConsensusStatus, meshContentHash, meshDedupKey, meshDigest, meshParticipants, planMeshRouting, verifyMeshEnvelope } from './mesh-consensus.mjs';
 export { contentFingerprint };
 import { OAUTH_PIN_WINDOW_MS, OAUTH_REG_WINDOW_MS, boundedAuditDetail, classifyJobFailure, initOAuthSchema, pruneOAuthStorage, sanitizeConversationContent, verifyPreCommitJobOutcome } from './worker-gates.mjs';
+import { checkCompletionSubstitutionBeforeCommit, evictOldestDaemonSockets, executeClientAlarms, processOfflineNoticeQueue, recordBridgeHopTelemetry, recordOAuthHopTelemetry, runDoTx } from './worker-wave11-helpers.mjs';
 export { verifyPreCommitJobOutcome };
 
 // Migration files in strict numeric order. A test asserts this list
@@ -120,15 +121,8 @@ export class OAuthState extends DurableObject {
     this._quotaMeter.withScope('constructor', () => initOAuthSchema(this.ctx.storage.sql));
     this.scheduleOAuthPrune();
   }
-  // Audit-cache rollback guard: snapshot/restore chain heads+counts.
-  tx(fn) {
-    const snap = [this._auditChainHead, this._auditRowCount, this._auditTotalEver, this._oauthAuditChainHead, this._oauthAuditRowCount, this._jobsStatusCounts ? { ...this._jobsStatusCounts, data: { ...this._jobsStatusCounts.data } } : null];
-    try { return this.ctx.storage.transactionSync(fn); }
-    catch (err) {
-      [this._auditChainHead, this._auditRowCount, this._auditTotalEver, this._oauthAuditChainHead, this._oauthAuditRowCount, this._jobsStatusCounts] = snap;
-      throw err;
-    }
-  }
+  // Audit-cache rollback guard: defer in-memory audit mutations until tx commits.
+  tx(fn) { return runDoTx(this, fn); }
   scheduleOAuthPrune(now = Date.now()) {
     if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
     this.ctx.waitUntil?.(
@@ -137,32 +131,8 @@ export class OAuthState extends DurableObject {
         .catch(() => {}),
     );
   }
-  recordHopTelemetry(jobId, event, { agent = 'oauth', status = 'ok', latencyMs = null, source = 'oauth', extra = null } = {}, now = Date.now()) {
-    const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(extra ?? {}) }, this.sensitiveValues ?? []); // N146
-    if (this._oauthAuditRowCount == null) {
-      this._oauthAuditRowCount = readDurableMetricCount(this.ctx.storage.sql, 'oauth_audit_row_count', 'oauth_audit_events');
-    }
-    if (this._oauthAuditChainHead == null) {
-      this._oauthAuditChainHead = this.ctx.storage.sql.exec('SELECT entry_hash FROM oauth_audit_events WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1').toArray()[0]?.entry_hash ?? AUDIT_CHAIN_GENESIS;
-    }
-    const prevHash = this._oauthAuditChainHead;
-    const entryHash = auditEntryHash({ prevHash, eventType: event, source, detail, recordedAt: now });
-    this.ctx.storage.sql.exec(
-      'INSERT INTO oauth_audit_events (event_type, source, detail, recorded_at, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?)',
-      event, source, detail, now, prevHash, entryHash,
-    );
-    this._oauthAuditChainHead = entryHash;
-    this._oauthAuditRowCount += 1;
-    const excess = this._oauthAuditRowCount - MAX_OAUTH_AUDIT_ROWS;
-    if (excess > 0) {
-      const deleted = this.ctx.storage.sql.exec(
-        'DELETE FROM oauth_audit_events WHERE seq IN (SELECT seq FROM oauth_audit_events ORDER BY seq ASC LIMIT ?)',
-        excess,
-      ).rowsWritten;
-      this._oauthAuditRowCount = deleted < excess
-        ? (this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM oauth_audit_events').toArray()[0]?.c ?? 0)
-        : this._oauthAuditRowCount - deleted;
-    }
+  recordHopTelemetry(jobId, event, opts = {}, now = Date.now()) {
+    return recordOAuthHopTelemetry(this, jobId, event, opts, now, MAX_OAUTH_AUDIT_ROWS);
   }
 
   registerOAuthClient({ clientId, clientName, redirectUris, tokenEndpointAuthMethod = 'none', jwks = null, jwksUri = null, rateLimitBucket = 'global' }) {
@@ -1216,10 +1186,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (url.pathname === '/ws/daemon' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
       if (!internalAuth) return new Response('Unauthorized', { status: 401 });
       const active = this.activeDaemonSockets();
-      while (active.length >= MAX_DAEMON_WS) {
-        const oldest = active.shift();
-        try { oldest?.close(1008, 'connection_limit'); } catch {}
-      }
+      evictOldestDaemonSockets(active, MAX_DAEMON_WS);
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       // Hibernation: acceptWebSocket (not server.accept()) keeps the
@@ -1569,62 +1536,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   checkpointAuditPrune(rows, now) { return checkpointAuditPrune(this.ctx.storage.sql, rows, now, MAX_AUDIT_CHECKPOINTS); }
   latestAuditCheckpoint() { return latestAuditCheckpoint(this.ctx.storage.sql); }
 
-  recordHopTelemetry(jobId, event, { agent = 'auto', status = 'ok', latencyMs = null, source = 'bridge', extra = null } = {}, now = Date.now()) {
-    if (this._quotaGuard?.shouldCoalesceTelemetry({ event, jobId, status, source, now })) return;
-    const cleanExtra = this._quotaGuard ? this._quotaGuard.pruneAuditExtra(extra) : extra;
-    const detail = boundedAuditDetail({ job_id: jobId == null ? null : String(jobId), event, agent, status, latency_ms: latencyMs, created_at: now, ...(cleanExtra ?? {}) }, this.sensitiveValues ?? []);
-    if (this._auditRowCount == null) {
-      this._auditRowCount = readDurableMetricCount(this.ctx.storage.sql, 'audit_row_count', 'audit_events');
-    }
-    if (this._auditTotalEver == null) {
-      // F11: exact total lives in memory + MAX(seq) (seq is the rowid
-      // alias and trim deletes only the oldest rows, so MAX(seq) is
-      // monotonic); bridge_metrics is the durable floor for legacy
-      // gaps. Persisting it on every event cost a second rows-written
-      // per telemetry event.
-      const floor = this.ctx.storage.sql.exec(
-        "SELECT MAX(COALESCE((SELECT value FROM bridge_metrics WHERE name='audit_total_ever'), 0), COALESCE((SELECT MAX(seq) FROM audit_events), 0)) AS v",
-      ).toArray()[0]?.v ?? 0;
-      this._auditTotalEver = Math.max(Number(floor) || 0, this._auditRowCount);
-    }
-    // Hash-chain: head cached on the instance (one PK-desc read per
-    // cold start, zero extra SQL per insert after that). Synchronous
-    // hash because callers run inside transactionSync.
-    if (this._auditChainHead == null) {
-      this._auditChainHead = this.ctx.storage.sql.exec('SELECT entry_hash FROM audit_events WHERE entry_hash IS NOT NULL ORDER BY seq DESC LIMIT 1').toArray()[0]?.entry_hash ?? AUDIT_CHAIN_GENESIS;
-    }
-    const prevHash = this._auditChainHead;
-    const entryHash = auditEntryHash({ prevHash, eventType: event, source, detail, recordedAt: now });
-    this.ctx.storage.sql.exec(
-      'INSERT INTO audit_events (task_id, event_type, source, detail, recorded_at, prev_hash, entry_hash) VALUES (NULL, ?, ?, ?, ?, ?, ?)',
-      event, source, detail, now, prevHash, entryHash,
-    );
-    this._auditChainHead = entryHash;
-    this._auditRowCount += 1;
-    this._auditTotalEver += 1;
-    // F11 batch: persist the floor every 32 events. Between persists
-    // a DO eviction loses nothing exact: reconstruction reconciles
-    // bridge_metrics up to MAX(seq) (constructor) and status/list
-    // read max(in-memory, metrics, retained).
-    if (this._auditTotalEver % 32 === 0) {
-      this.ctx.storage.sql.exec(
-        "INSERT INTO bridge_metrics(name, value) VALUES ('audit_total_ever', ?) ON CONFLICT(name) DO UPDATE SET value = MAX(value, excluded.value)",
-        this._auditTotalEver,
-      );
-    }
-    const excess = this._auditRowCount - MAX_AUDIT_ROWS;
-    if (excess > 0) {
-      this.checkpointAuditPrune(this.ctx.storage.sql.exec('SELECT seq, entry_hash FROM audit_events ORDER BY seq ASC LIMIT ?', excess).toArray(), now);
-      // Indexed PK B-tree head-trim keeps the rolling window exact without per-insert OFFSET scans.
-      const deleted = this.ctx.storage.sql.exec(
-        'DELETE FROM audit_events WHERE seq IN (SELECT seq FROM audit_events ORDER BY seq ASC LIMIT ?)',
-        excess,
-      ).rowsWritten;
-      this._auditRowCount = deleted < excess
-        ? (this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM audit_events').toArray()[0]?.c ?? 0)
-        : this._auditRowCount - deleted;
-    }
-    this.invalidateStatusDetails(); // F7: recent_audits/audit_total_ever changed
+  recordHopTelemetry(jobId, event, opts = {}, now = Date.now()) {
+    return recordBridgeHopTelemetry(this, jobId, event, opts, now, MAX_AUDIT_ROWS);
   }
 
   recordSecurityEvent(event, source, details = {}) {
@@ -1734,7 +1647,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     // dot checklist 1: offline/notice MINs only when eligible (RUNNING +
     // no daemon) — avoidable rows-read otherwise; rows stay durable.
     const offlineEligibleEarly = this.controlMode() === 'RUNNING' && connected === 0;
-    const earliestOffline = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL").toArray()[0]?.next_deadline ?? null : null;
+    const handoffExcl = handoffAgents.length ? ` AND (target_agent IS NULL OR target_agent NOT IN (${handoffIn}))` : '';
+    const handoffParams = handoffAgents.length ? handoffAgents : [];
+    const earliestOffline = offlineEligibleEarly ? this.ctx.storage.sql.exec(`SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL${handoffExcl}`, ...handoffParams).toArray()[0]?.next_deadline ?? null : null;
     const earliestNotice = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(next_run_at) AS next_notice FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3").toArray()[0]?.next_notice ?? null : null;
     const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
     const retryIn = `target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')})`;
@@ -1825,7 +1740,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       if (v != null && Number(v) > now) immediate.push(Number(v));
     }
     if (offlineEligible) {
-      futureMin(earliestOffline, "SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?", now);
+      futureMin(earliestOffline, `SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?${handoffExcl}`, now, ...handoffParams);
       futureMin(earliestNotice, "SELECT MIN(next_run_at) AS v FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at>?", now);
     }
     if (this.controlMode() === 'RUNNING') {
@@ -1955,15 +1870,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         this.recordHopTelemetry(row.idempotency_key, 'offline_deadline', { agent: 'bridge', status: 'blocked', source: 'bridge-maintenance' }, now);
       }
     }
-    const pending = this.ctx.storage.sql.exec("SELECT idempotency_key,reply_target,offline_notice_attempts FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at<=? LIMIT 20", now).toArray();
-    let notified = 0;
-    for (const row of pending) {
-      const notice = await deliverViaOutbox({ state: this, enqueue: row.reply_target ? { jobKey: row.idempotency_key, replyTarget: row.reply_target, output: 'offline-blocked-notice' } : null, env: this.env, replyTarget: row.reply_target, idempotencyKey: row.idempotency_key, taskSummary: '', resultSummary: 'Your task could not run while the laptop was offline and all free cloud providers were unavailable. Please try again later.', ok: false, provider: 'bridge', jobStatus: 'blocked' });
-      const sent = notice?.delivered === true;
-      this.ctx.storage.sql.exec('UPDATE jobs SET offline_notice_attempts=offline_notice_attempts+1,offline_notice_sent_at=?,next_run_at=? WHERE idempotency_key=? AND status=\'blocked\' AND offline_notice_sent_at IS NULL', sent ? now : null, sent ? null : now + cloudRetryDelayMs(row.offline_notice_attempts + 1, row.idempotency_key), row.idempotency_key);
-      await recordTelegramReplyDelivery(this, row.idempotency_key, row.reply_target, notice, 'bridge');
-      if (sent) notified++;
-    }
+    const notified = await processOfflineNoticeQueue(this, now);
     return { blocked: preflightSweep.blocked + expired.length, notified };
   }
   resumeBlockedJob(key, now = Date.now()) { return resumeBlockedJob(this, key, now); }
@@ -2320,9 +2227,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const claimed = this.tx(() => {
       if (this.controlMode() !== 'RUNNING') return null;
       const cache = this._jobsStatusCounts;
-      const prevStatus = (cache && !cache.dirty && (cache.data.queued ?? 0) > 0 && (cache.data.retry_wait ?? 0) > 0)
-        ? this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0]?.status
-        : ((cache?.data?.queued ?? 0) > 0 ? 'queued' : 'retry_wait');
+      const prevStatus = (cache && !cache.dirty)
+        ? (this.ctx.storage.sql.exec('SELECT status FROM jobs WHERE idempotency_key=?', key).toArray()[0]?.status ?? 'unknown')
+        : 'unknown';
       const rows = allowEarlyRetry
         ? this.ctx.storage.sql.exec(
             "UPDATE jobs SET lease_generation=COALESCE(lease_generation,0)+1, status='running',attempts=attempts+1,lease_token=?,execution_plane=?,provider=NULL,last_error=NULL,error_details=NULL,heartbeat_at=NULL,lease_until=?,next_run_at=NULL,legacy_fence_mode=?,updated_at=? WHERE idempotency_key=? AND attempts<3 AND COALESCE(execution_plane,'') NOT LIKE '%-connector' AND status IN ('queued','retry_wait') RETURNING idempotency_key,payload_json,decision_json,status,attempts,lease_token,lease_generation,lease_until,target_agent,reply_target,execution_plane,legacy_fence_mode",
@@ -2383,8 +2290,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   jobStatus(key) {
     // N140: reads are read-only; lease sweep runs in alarm/claim paths.
-    const row = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,next_run_at,lease_until,lease_generation,heartbeat_at,handoff_expires_at,last_error,error_details,last_error_code,attempts_summary,result_json,provider,target_agent,reply_target,correlation_id,execution_plane,updated_at FROM jobs WHERE idempotency_key=?', key).toArray()[0];
+    const row = this.ctx.storage.sql.exec('SELECT idempotency_key,status,attempts,next_run_at,lease_until,lease_generation,heartbeat_at,handoff_expires_at,last_error,error_details,last_error_code,attempts_summary,decision_json,result_json,provider,target_agent,reply_target,correlation_id,execution_plane,updated_at FROM jobs WHERE idempotency_key=?', key).toArray()[0];
     if (!row) return null;
+    const dec = safeJsonParse(row.decision_json, {});
     return {
       idempotency_key: row.idempotency_key,
       status: row.status,
@@ -2403,6 +2311,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       provider: row.provider ?? null,
       target_agent: row.target_agent ?? null,
       reply_target: row.reply_target ?? null,
+      source: dec?.source ?? null,
+      fallback: dec?.fallback ?? null,
       correlation_id: row.correlation_id ?? null,
       execution_plane: row.execution_plane ?? 'local-daemon',
       updated_at: row.updated_at,
@@ -2628,13 +2538,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             output_fingerprint: storedFp, fingerprint_version: 'v2', fingerprint_has_artifacts: hasArts, lease_generation: row.lease_generation ?? 0,
             reply_target: row.reply_target ?? null, delivery_outbox: this.listDeliveryOutbox(key) };
         }
-        if (isMatchingLease && !ok && (row.status === 'dead_letter' || row.status === 'blocked')) {
-          // Allow active lease holder to finalize failure details on a transitioned false-success job
-        } else {
-          return row.lease_token > 0 || row.status === 'retry_wait'
-            ? { updated: false, stale_lease: true } // N135
-            : { updated: false };
+        if (row.status === 'dead_letter' || row.status === 'blocked') {
+          return { updated: false, terminal: true, status: row.status, ...(row.lease_token > 0 ? { stale_lease: true } : {}) };
         }
+        return row.lease_token > 0 || row.status === 'retry_wait'
+          ? { updated: false, stale_lease: true } // N135
+          : { updated: false };
       }
       if ((row.lease_until != null && row.lease_until <= now && !isMatchingLease) || (row.lease_token > 0 && (lease_token === null || lease_token === undefined || Number(lease_token) !== Number(row.lease_token)))) {
         return { updated: false, stale_lease: true } // N135;
@@ -2712,6 +2621,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           this.trackJobStatusTransition(row.status, 'dead_letter');
           return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus: this.failConsensusJobVote(key) };
         }
+        const subBlocked = checkCompletionSubstitutionBeforeCommit({ key, row, storedDecision, ok, provider, plane, state: this, now });
+        if (subBlocked) return subBlocked;
         const serializedOutput = JSON.stringify(output);
         const outputFp = computeServerOutputFingerprint({ outputText: output, artifacts: Array.isArray(artifacts) ? artifacts : [], leaseGeneration: row.lease_generation ?? lease_generation ?? 0 });
         try {
@@ -3652,94 +3563,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 
   async processClientAlarms(now = Date.now(), buildDigest = buildProactiveDigestMessage) {
-    // PAUSED policy (above): due plans are preserved untouched while
-    // control != RUNNING — no dispatch, no recorded miss, no completion.
-    // Recorded misses below are only for RUNNING-time failures
-    // (invalid prompt / queue full / blocked / conflict / error).
-    const duePlans = this.controlMode() === 'RUNNING'
-      ? this.ctx.storage.sql.exec("SELECT * FROM client_plans WHERE status='active' AND next_run_at<=? ORDER BY next_run_at LIMIT 20", now).toArray()
-      : [];
-    let plansMissed = 0;
-    for (const plan of duePlans) {
-      const cadence = Math.max(0, Number(plan.cadence_minutes) || 0);
-      // N141: advance only on accepted dispatch; otherwise record missed.
-      // Cadence-0 is one-shot (completed after accept or recorded miss),
-      // never a silent 6h repeat.
-      let accepted = false; let missReason = null;
-      if (!plan.task_prompt || plan.task_prompt.length > 4000) missReason = 'invalid_prompt';
-      else {
-        try {
-          // Stable occurrence key: scheduled time, not wake time, so
-          // reprocessing the same occurrence dedups instead of
-          // minting a second job.
-          const outcome = await this.dispatchEvent(`plan-${plan.id}-${plan.next_run_at}`, 'client-plan', { task: plan.task_prompt, reply_target: `telegram:${plan.chat_id}` }, { task: plan.task_prompt, target_agent: 'auto', fallback: true, reply_target: `telegram:${plan.chat_id}` }, { maxQueued: 100 });
-          accepted = Boolean(outcome && !outcome.blocked && !outcome.queue_full && !outcome.conflict);
-          if (!accepted) missReason = outcome?.queue_full ? 'queue_full' : outcome?.blocked ? 'blocked' : 'conflict';
-        } catch { missReason = 'dispatch_error'; }
-      }
-      const anchoredNext = cadence
-        ? Number(plan.next_run_at) + cadence * 60000 * Math.max(1, Math.floor((now - Number(plan.next_run_at)) / (cadence * 60000)) + 1)
-        : null;
-      if (accepted) {
-        if (cadence) {
-          const next = anchoredNext;
-          this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=? AND status='active'", now, next, now, plan.id);
-          this.upsertScheduledTimer('client_plan', plan.id, next);
-        } else {
-          this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,status='completed',updated_at=? WHERE id=? AND status='active'", now, now, plan.id);
-          this.deleteScheduledTimer('client_plan', plan.id);
-        }
-      } else {
-        plansMissed++;
-        this.recordHopTelemetry(null, 'client_plan_missed', { agent: 'bridge', status: 'missed', source: 'client-plan', extra: { plan_id: plan.id, reason: missReason } }, now);
-        if (cadence) {
-          const next = anchoredNext;
-          this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=? AND status='active'", now, next, now, plan.id);
-          this.upsertScheduledTimer('client_plan', plan.id, next);
-        } else {
-          // A missed one-shot is 'missed', never shown 'completed'.
-          this.ctx.storage.sql.exec("UPDATE client_plans SET last_run_at=?,status='missed',updated_at=? WHERE id=? AND status='active'", now, now, plan.id);
-          this.deleteScheduledTimer('client_plan', plan.id);
-        }
-      }
-    }
-    // Pause scope: digests are external sends; while control is not
-    // RUNNING they wait like plans do (external review).
-    const profiles = this.controlMode() !== 'RUNNING' ? [] : this.ctx.storage.sql.exec(`SELECT p.*,u.display_name FROM client_profiles p JOIN telegram_users u ON u.user_id=p.user_id AND u.chat_id=p.chat_id
-      WHERE p.digest_enabled=1 AND (p.digest_next_attempt_at IS NULL OR p.digest_next_attempt_at<=?)
-      AND (p.last_digest_at IS NULL OR p.last_digest_at<=? - MAX(1,COALESCE(p.digest_cadence_hours,24)) * 3600000)
-      AND EXISTS(SELECT 1 FROM telegram_user_interests i WHERE i.user_id=p.user_id AND i.chat_id=p.chat_id AND i.last_seen_at>=?) LIMIT 20`, now, now, now - 90 * 24 * 60 * 60 * 1000).toArray();
-    let digests = 0;
-    const digestBackoff = (profile) => {
-      // N141: exponential backoff on failed/unavailable digest.
-      const failures = Number(profile.digest_failures || 0) + 1;
-      const delay = Math.min(3600000 * 2 ** (failures - 1), 24 * 3600000);
-      this.ctx.storage.sql.exec('UPDATE client_profiles SET digest_failures=?,digest_next_attempt_at=?,updated_at=? WHERE user_id=? AND chat_id=?', failures, now + delay, now, profile.user_id, profile.chat_id);
-    };
-    for (const profile of profiles) {
-      if (this.controlMode() !== 'RUNNING') break;
-      const interests = this.ctx.storage.sql.exec('SELECT topic,category,score FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC,last_seen_at DESC LIMIT 5', profile.user_id, profile.chat_id).toArray();
-      if (!interests.length) { digestBackoff(profile); continue; }
-      const digest = buildDigest({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
-      const text = typeof digest === 'string' ? digest : String(digest?.text ?? '');
-      const id = `digest-${profile.user_id}-${profile.chat_id}-${now}`;
-      if (!this.env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') { digestBackoff(profile); continue; }
-      // Shared Telegram sender (Track C): digest gets the same HTML
-      // formatting + 429/specific-400 ladder as ingress replies;
-      // pause check runs before every chunk.
-      const digestOutcome = await sendTelegramText(this.env, {
-        chatId: profile.chat_id, text,
-        shouldContinue: () => this.controlMode() === 'RUNNING',
-      }).catch(() => ({ ok: false }));
-      let sentOk = digestOutcome.ok === true;
-      if (this.controlMode() !== 'RUNNING') break;
-      if (sentOk) {
-        this.ctx.storage.sql.exec('INSERT OR IGNORE INTO sent_digests(id,user_id,chat_id,topic,summary,sent_at) VALUES(?,?,?,?,?,?)', id, profile.user_id, profile.chat_id, String(interests[0].topic).slice(0,120), String(text).slice(0,4000), now);
-        this.ctx.storage.sql.exec('UPDATE client_profiles SET last_digest_at=?,digest_failures=0,digest_next_attempt_at=NULL,updated_at=? WHERE user_id=? AND chat_id=?', now, now, profile.user_id, profile.chat_id);
-        digests++;
-      } else digestBackoff(profile);
-    }
-    return { plans: duePlans.length, plans_missed: plansMissed, digests };
+    return executeClientAlarms(this, now, buildDigest);
   }
 }
 

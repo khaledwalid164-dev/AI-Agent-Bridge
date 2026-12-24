@@ -86,7 +86,7 @@ test('run-muse-dpapi.ps1 executes loopback completion, rejects non-loopback host
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts\\run-muse-dpapi.ps1', '-Prompt', 'ssrf', '-ApiBase', 'https://evil.example.com'],
         { cwd: process.cwd(), encoding: 'utf8' },
       ),
-      /loopback FreeLLMAPI host/,
+      /loopback HTTP\/HTTPS FreeLLMAPI URI/,
     );
   } finally {
     await new Promise(resolve => server.close(resolve));

@@ -79,33 +79,69 @@ export function sanitizeArtifactFilename(rawName, fallback = 'artifact.txt') {
 }
 
 export function deduplicateArtifactFilenames(artifacts = []) {
-  const used = new Map();
+  const used = new Set();
   return artifacts.map(art => {
-    const rawName = art.filename || 'artifact.txt';
-    const key = rawName.normalize('NFC').toLowerCase();
-    const count = (used.get(key) || 0) + 1;
-    used.set(key, count);
-    if (count === 1) return art;
-    const dot = rawName.lastIndexOf('.');
-    const uniqueName = dot > 0
-      ? truncatePreservingExt(`${rawName.slice(0, dot)}-${count}${rawName.slice(dot)}`, 100)
-      : truncatePreservingExt(`${rawName}-${count}`, 100);
-    return { ...art, filename: uniqueName };
+    const rawName = (art.filename || 'artifact.txt').normalize('NFC');
+    let candidate = truncatePreservingExt(rawName, 100);
+    let candidateKey = candidate.toLowerCase();
+    let suffix = 1;
+    while (used.has(candidateKey)) {
+      suffix += 1;
+      const tag = `-${suffix}`;
+      const dot = rawName.lastIndexOf('.');
+      if (dot > 0 && rawName.length - dot <= 16) {
+        const ext = rawName.slice(dot);
+        const maxStem = Math.max(1, 100 - ext.length - tag.length);
+        let stem = rawName.slice(0, Math.min(dot, maxStem));
+        if (stem.length > 0 && /[\uD800-\uDBFF]/.test(stem[stem.length - 1])) stem = stem.slice(0, -1);
+        candidate = `${stem || 'file'}${tag}${ext}`;
+      } else {
+        const maxBase = Math.max(1, 100 - tag.length);
+        let base = rawName.slice(0, maxBase);
+        if (base.length > 0 && /[\uD800-\uDBFF]/.test(base[base.length - 1])) base = base.slice(0, -1);
+        candidate = `${base || 'file'}${tag}`;
+      }
+      candidateKey = candidate.toLowerCase();
+    }
+    used.add(candidateKey);
+    return { ...art, filename: candidate };
   });
 }
 
-export function inferArtifactMediaKind(filename = '', mimeType = '') {
-  const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
-  const ext = String(filename || '').toLowerCase().split('.').pop() || '';
-  if (mime === 'image/gif' || ext === 'gif') return 'animation';
-  if ((mime.startsWith('image/') && mime !== 'image/svg+xml') || ['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
-    return 'photo';
-  }
-  return 'document';
+function verifyMagicBytes(bytes, expectedKind) {
+  if (!bytes || !(bytes instanceof Uint8Array) || bytes.length < 4) return false;
+  // PNG: 89 50 4E 47
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return expectedKind === 'photo';
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return expectedKind === 'photo';
+  // GIF: 47 49 46 38
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return expectedKind === 'animation';
+  // WEBP: RIFF ... WEBP
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return expectedKind === 'photo';
+  return false;
 }
 
-export function utf8ToBase64(text) {
-  const bytes = new TextEncoder().encode(String(text ?? ''));
+const NON_IMAGE_TEXT_EXT_RE = /^(?:txt|md|markdown|json|csv|html|htm|css|js|mjs|ts|py|ya?ml|sql|xml|svg|log|env|ini|toml|cfg|conf|properties|sh|bat|ps1|pem|key)$/;
+
+export function inferArtifactMediaKind(filename = '', mimeType = '', decodedBytes = null) {
+  const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  const ext = String(filename || '').toLowerCase().split('.').pop() || '';
+  if (mime && mime !== 'application/octet-stream' && !/^image\/(?:png|jpeg|jpg|gif|webp)$/i.test(mime)) {
+    return 'document';
+  }
+  const isImageMime = /^image\/(?:png|jpeg|jpg|gif|webp)$/i.test(mime);
+  const isImageExt = ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext);
+  if (!isImageMime && !isImageExt) return 'document';
+  const targetKind = (mime === 'image/gif' || ext === 'gif') ? 'animation' : 'photo';
+  if (decodedBytes && decodedBytes instanceof Uint8Array) {
+    if (verifyMagicBytes(decodedBytes, targetKind)) return targetKind;
+    return 'document'; // fallback on magic byte mismatch
+  }
+  if (NON_IMAGE_TEXT_EXT_RE.test(ext)) return 'document';
+  return targetKind;
+}
+
+function encodeBytesToBase64(bytes) {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -114,9 +150,26 @@ export function utf8ToBase64(text) {
   return btoa(binary);
 }
 
+export function utf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ''));
+  return encodeBytesToBase64(bytes);
+}
+
 export function decodeArtifactBase64(base64, maxBytes = MAX_ARTIFACT_JSON_BYTES) {
-  if (typeof base64 !== 'string') return null;
-  const cleaned = base64.replace(/\s+/g, '');
+  if (typeof base64 !== 'string' || !base64) return null;
+  const maxCleanedLen = Math.ceil(((maxBytes + 3) * 4) / 3);
+  const hasWs = /\s/.test(base64);
+  if (!hasWs && base64.length > maxCleanedLen) return null;
+  if (hasWs && base64.length > maxBytes * 4) {
+    let nonWs = 0;
+    for (let i = 0; i < base64.length; i += 1) {
+      if (base64.charCodeAt(i) > 32) {
+        nonWs += 1;
+        if (nonWs > maxCleanedLen) return null;
+      }
+    }
+  }
+  const cleaned = hasWs ? base64.replace(/\s+/g, '') : base64;
   if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
     return null;
   }
@@ -154,7 +207,7 @@ export function normalizeArtifacts(rawArtifacts, { maxFiles = MAX_ARTIFACTS, max
       displayFilename: item.filename ? sanitizeArtifactFilename(item.filename, filename) : filename,
       mimeType,
       bytes,
-      kind: inferArtifactMediaKind(filename, mimeType),
+      kind: inferArtifactMediaKind(filename, mimeType, bytes),
       ...(item.required === false ? { required: false } : { required: true }),
     });
   }
@@ -223,8 +276,10 @@ export function maybeBuildResearchReportArtifact(output, { prompt = '', filename
   const asksForFile = /\b(?:report|file|markdown\s+file|doc(?:ument)?\s+file|export|attach|download)\b|\b(?:create|write|generate|make|build|save)\b[\s\S]{0,40}\b(?:md|markdown|doc(?:ument)?|file|report)\b|تقرير|ملف/i.test(p);
   if (!isDeepOrResearch && !asksForFile) return null;
   if (text.length <= 2500 && !asksForFile) return null;
-  const base64 = utf8ToBase64(text);
-  if (base64.length > Math.floor((MAX_ARTIFACT_JSON_BYTES * 4) / 3)) return null;
+  if (text.length > MAX_ARTIFACT_JSON_BYTES) return null;
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.byteLength > MAX_ARTIFACT_JSON_BYTES) return null;
+  const base64 = encodeBytesToBase64(bytes);
   return {
     filename: sanitizeArtifactFilename(filename, 'research-report.md'),
     mimeType: 'text/markdown; charset=utf-8',

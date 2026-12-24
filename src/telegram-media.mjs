@@ -9,6 +9,8 @@
 // for the local daemon / Codex Computer / a named agent, which can use
 // a Local Bot API Server), but the cloud Worker never promises to
 // download or analyze bytes above its analysis caps.
+import { validatePublicReachUrl, redactPublicReachUrl } from './public-reach.mjs';
+
 export const TELEGRAM_BOT_API_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
 export const TELEGRAM_SAFE_DOWNLOAD_BYTES = Math.floor(19.5 * 1024 * 1024);
 export const TELEGRAM_REFERENCE_MAX_BYTES = 100 * 1024 * 1024;
@@ -284,26 +286,22 @@ export function buildTelegramMediaQueueEntry({ media = {}, inlineCapBytes, targe
 // under the 100MiB streamed cap; size unproven until streamed.
 export function buildTelegramLinkQueueEntry({ url, targetAgent = null } = {}) {
   let parsed;
-  try { parsed = new URL(String(url ?? '')); } catch { return null; }
-  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443')) return null;
-  if (parsed.username || parsed.password) return null;
-  if (/^api\.telegram\.org$/i.test(parsed.hostname)) return null;
-  // wave-0040: never queue private/local hosts for the laptop consumer.
-  { const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-    if (!h.includes('.') && !h.includes(':')) return null;
-    if (h === 'localhost' || /\.(localhost|local|internal|arpa|svc|corp|home|lan|intranet)$/.test(h)) return null;
-    const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-    if (m) { const [a,b] = [Number(m[1]), Number(m[2])];
-      if (a===0||a===10||a===127||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===169&&b===254)||(a===100&&b>=64&&b<=127)||a>=224) return null; }
-    if (h.includes(':') && /^(::1|::|fe[89ab]|f[cd])/.test(h)) return null; }
+  try {
+    parsed = validatePublicReachUrl(String(url ?? ''));
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (host === 'api.telegram.org' || host.endsWith('.api.telegram.org')) return null;
   const fileName = (() => { try { return decodeURIComponent(parsed.pathname.split('/').at(-1) || ''); } catch { return ''; } })();
   if (isCredentialFileName(fileName)) return null;
+  const redactedUrl = redactPublicReachUrl(parsed.toString()).slice(0, 2048);
   return {
     kind: 'telegram_link_reference', version: TELEGRAM_QUEUE_VERSION,
     status: 'queued_unread', explicit_unread: true,
     reason: 'over_inline_link_cap',
     ...(targetAgent ? { target_agent: cleanStr(targetAgent, 32) } : {}),
-    reference: { url: parsed.toString().slice(0, 2048), file_name: cleanStr(fileName, 512) },
+    reference: { url: redactedUrl, file_name: cleanStr(fileName, 512) },
     consumer: { ...QUEUE_CONSUMER, requires: 'owner_laptop_https_stream', env_names: [] },
   };
 }
@@ -468,6 +466,7 @@ export function formatTelegramAlbumContext(album) {
 export function createTelegramAlbumAggregator({
   windowMs = 1200,
   maxItems = TELEGRAM_ALBUM_MAX_ITEMS,
+  maxBuffers = 500,
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -475,6 +474,7 @@ export function createTelegramAlbumAggregator({
 } = {}) {
   const buffers = new Map();
   const clampWindow = v => Math.max(50, Math.min(10_000, Math.trunc(v) || 1200));
+  const bufferCap = Math.max(1, Math.trunc(maxBuffers) || 500);
   function flush(key) {
     const buffer = buffers.get(key);
     if (!buffer) return null;
@@ -484,16 +484,27 @@ export function createTelegramAlbumAggregator({
     const result = onFlush ? onFlush(aggregate, buffer.messages, key) : aggregate;
     return { status: 'flushed', aggregate, messages: buffer.messages, result };
   }
+  function safeTimerFlush(key) {
+    try {
+      const out = flush(key);
+      Promise.resolve(out?.result).catch(() => {});
+    } catch {}
+  }
   return {
     push(message, { windowMs: pushWindowMs = null } = {}) {
       const key = albumKeyOf(message);
       if (!key) return { status: 'not_album' };
       let buffer = buffers.get(key);
       if (!buffer) {
+        while (buffers.size >= bufferCap) {
+          const oldestKey = buffers.keys().next().value;
+          if (oldestKey === undefined) break;
+          safeTimerFlush(oldestKey);
+        }
         const startedAt = now();
         const effectiveWindow = clampWindow(pushWindowMs ?? windowMs);
         buffer = { messages: [], seen: new Set(), startedAt, flushAt: startedAt + effectiveWindow, timer: null };
-        buffer.timer = setTimer(() => { flush(key); }, effectiveWindow);
+        buffer.timer = setTimer(() => { safeTimerFlush(key); }, effectiveWindow);
         buffer.timer?.unref?.();
         buffers.set(key, buffer);
       }

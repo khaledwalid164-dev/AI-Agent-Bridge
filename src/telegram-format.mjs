@@ -46,13 +46,54 @@ export function collapseDegenerateRepetition(text) {
 }
 
 export function stripInternalTelegramTags(text) {
-  let out = String(text ?? '').replace(/\r\n?/g, '\n');
+  let out = String(text ?? '').replace(/\r\n?/g, '\n').replace(/[\u0005\u0006]/g, '');
+  // Protect fenced code blocks and inline backticks so XML/HTML examples (e.g. <analysis>) survive untouched.
+  const protectedSpans = [];
+  const rawLines = out.split('\n');
+  const maskedLines = [];
+  let inFence = false;
+  let fenceBuf = [];
+  for (const line of rawLines) {
+    if (/^\s*```/.test(line)) {
+      if (!inFence) {
+        inFence = true;
+        fenceBuf = [line];
+      } else {
+        fenceBuf.push(line);
+        const idx = protectedSpans.push(fenceBuf.join('\n')) - 1;
+        maskedLines.push(`\u0005${idx}\u0006`);
+        fenceBuf = [];
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) {
+      fenceBuf.push(line);
+    } else {
+      maskedLines.push(line.replace(/`[^`\n]+`/g, (m) => {
+        const idx = protectedSpans.push(m) - 1;
+        return `\u0005${idx}\u0006`;
+      }));
+    }
+  }
+  if (inFence && fenceBuf.length) {
+    const idx = protectedSpans.push(fenceBuf.join('\n')) - 1;
+    maskedLines.push(`\u0005${idx}\u0006`);
+  }
+  out = maskedLines.join('\n');
+
   out = out.replace(REASONING_BLOCK, '\n').replace(REASONING_OPEN, '');
   out = out.split('\n').filter((line) => !INTERNAL_LINE.test(line)).join('\n');
   out = out.replace(INTERNAL_TAG, (m, a, b, i, s) => (i && s[i - 1] !== '\n' && s[i + m.length] && s[i + m.length] !== '\n' && a && b ? ' ' : ''));
-  // Leading reasoning section: drop until blank line / answer marker.
-  out = out.replace(/^\s*(?:internal reasoning|reasoning|chain[- ]of[- ]thought|thinking|analysis)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:|$)/i, '');
+  // Leading reasoning section:
+  // - Explicit internal-only markers strip up to blank line, answer delimiter, or EOF.
+  // - Reasoning/Thinking strip only when followed by a blank line + next paragraph or explicit Answer delimiter.
+  // - Analysis strips ONLY when followed by an explicit Answer/Final answer delimiter so technical openings survive.
+  out = out.replace(/^\s*(?:internal reasoning|chain[- ]of[- ]thought)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:|$)/i, '');
+  out = out.replace(/^\s*(?:reasoning|thinking)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n(?=\s*\S)|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)/i, '');
+  out = out.replace(/^\s*analysis\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n(?:\s*\n)*\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)/i, '');
   out = out.replace(/^\s*(?:answer|final answer)\s*:\s*/i, '');
+  out = out.replace(/\u0005(\d+)\u0006/g, (_, i) => protectedSpans[Number(i)]);
   return collapseDegenerateRepetition(out).replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -81,10 +122,11 @@ function inlineHtml(line) {
   s = s.replace(/\*\*((?:[^*\n]|\*[^*\n]+\*)+)\*\*/g, '<b>$1</b>');
   s = s.replace(/__([^_\n]+)__/g, '<b>$1</b>');
   // Intraword stars are math/globs (2*3*4), not italic: require a
-  // non-word boundary before the opener and after the closer.
-  s = s.replace(/(^|[^*\w])\*([^*\n]+)\*(?![\w*])/g, '$1<i>$2</i>');
-  s = s.replace(/(^|[^_\w])_([^_\n]+)_(?![\w_])/g, '$1<i>$2</i>');
-  s = s.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  // non-word boundary before the opener and after the closer, and never
+  // cross already-inserted HTML tags (< / >) to avoid crossed spans.
+  s = s.replace(/(^|[^*\w])\*([^*\n<>]+)\*(?![\w*])/g, '$1<i>$2</i>');
+  s = s.replace(/(^|[^_\w])_([^_\n<>]+)_(?![\w_])/g, '$1<i>$2</i>');
+  s = s.replace(/~~([^~\n<>]+)~~/g, '<s>$1</s>');
   s = s.replace(/\u0003(\d+)\u0004/g, (_, i) => literals[Number(i)]);
   return s.replace(/\u0001(\d+)\u0002/g, (_, i) => tokens[Number(i)]);
 }

@@ -25,7 +25,8 @@ function normDuration(value) {
 function normList(value) {
   if (value == null || value === '') return '';
   const items = Array.isArray(value) ? value : String(value).split(',');
-  return items.map(v => String(v).trim()).filter(Boolean).sort().join(',');
+  const normalized = items.map(v => String(v).trim()).filter(Boolean).sort();
+  return normalized.length ? JSON.stringify(normalized) : '';
 }
 
 export function approvalScopeRecord({ jobKey, action, task = '', targetAgent = null, replyTarget = null,
@@ -51,9 +52,11 @@ export function approvalScopeIsValid(record) {
 // Canonical hash input. Field order is fixed; changing any bound
 // field changes the fingerprint (material change re-asks approval).
 export function approvalFingerprintInput(record) {
-  return [record.job_key, record.action, record.task, record.executor,
+  return JSON.stringify([
+    record.job_key, record.action, record.task, record.executor,
     record.reply_destination, record.fallback, record.max_cost_usd,
-    record.write_scope, record.data_sources, record.duration_seconds].join('\n');
+    record.write_scope, record.data_sources, record.duration_seconds,
+  ]);
 }
 
 // Human card lines generated from the same record (never free text).

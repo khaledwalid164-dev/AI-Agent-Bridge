@@ -753,7 +753,7 @@ export function exportClientPrivacyData(sql, userId, chatId) {
   const u = String(userId ?? '').trim().slice(0, 128);
   const c = String(chatId ?? '').trim().slice(0, 128);
   if (!u || !c) return {};
-  const isMissing = err => /no such table|no such column/i.test(String(err?.message ?? err ?? ''));
+  const isMissing = err => /no such table/i.test(String(err?.message ?? err ?? ''));
   const failedTables = [];
   const readTable = (table, q, ...args) => {
     try {
@@ -850,7 +850,7 @@ export function deleteClientPrivacyData(sql, userId, chatId) {
   const u = String(userId ?? '').trim().slice(0, 128);
   const c = String(chatId ?? '').trim().slice(0, 128);
   if (!u || !c) return { ok: false, deleted: false, partial: false, remaining: 0, counts: {} };
-  const isMissing = err => /no such table|no such column/i.test(String(err?.message ?? err ?? ''));
+  const isMissing = err => /no such table/i.test(String(err?.message ?? err ?? ''));
   const counts = {};
   const failedTables = [];
   const remainingByTable = {};

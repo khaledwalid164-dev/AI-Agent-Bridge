@@ -28,7 +28,7 @@
 //     bodies refused, secret names only, fail-closed gates ($0: pure
 //     functions, no network, no storage writes in this module).
 
-import { canonicalJsonStringify, hmacSha256Hex, timingSafeEqual } from './security.mjs';
+import { canonicalJsonStringify, hmacSha256Hex, redactSensitiveText, timingSafeEqual } from './security.mjs';
 
 export const MESH_PROTOCOL_VERSION = 1;
 export const MESH_MAX_HOPS = 3;
@@ -91,7 +91,7 @@ export function validateMeshEnvelope(envelope) {
   if (!MESH_TYPES.includes(envelope.type)) issues.push('type_invalid');
   if (typeof envelope.body !== 'string' || !envelope.body.trim()) issues.push('body_missing');
   else if (envelope.body.length > MESH_MAX_BODY_CHARS) issues.push('body_too_large');
-  else if (CREDENTIAL_BODY_RE.test(envelope.body)) issues.push('body_credential_shaped');
+  else if (CREDENTIAL_BODY_RE.test(envelope.body) || redactSensitiveText(envelope.body, [], Infinity) !== envelope.body) issues.push('body_credential_shaped');
   if (!Number.isSafeInteger(envelope.lamport) || envelope.lamport < 0) issues.push('lamport_invalid');
   if (!Number.isSafeInteger(envelope.hops) || envelope.hops < 0 || envelope.hops > MESH_MAX_HOPS) issues.push('hops_out_of_bounds');
   if (envelope.supersedes !== undefined && envelope.supersedes !== null

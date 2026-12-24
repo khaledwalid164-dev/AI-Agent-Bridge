@@ -87,8 +87,8 @@ const slackRes = await handleIngress(new Request('https://eval.test/webhooks/sla
   headers: { 'x-slack-request-timestamp': '1000000000', 'x-slack-signature': `v0=${createHmac('sha256', 'x').update('y').digest('hex')}` },
   body: '{}',
 }), { SLACK_SIGNING_SECRET: 'x', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1', BRIDGE_STATE: { getByName: () => ({}) } });
-assert.equal(slackRes.status, 400);
-assert.equal(await slackRes.text(), '', 'rejected Slack replay/authentication response has no body');
+assert.equal(slackRes.status, 401);
+assert.equal(await slackRes.text(), 'Invalid signature', 'rejected Slack invalid signature returns 401');
 
 // Verify Telegram onboarding, contact share, and captionless multimodal updates (zero-cost)
 const tgSecret = 'eval-telegram-secret';

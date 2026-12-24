@@ -99,15 +99,15 @@ test('Slack manifest is valid and enables the actions endpoint; local agent rost
 });
 
 test('Outlook forwarder classifies, signs the ingress HMAC, and accepts HTTPS or loopback only', async () => {
-  const payload = { id: 'message-1', subject: 'Instinct alert', bodyPreview: 'New alert from Microsoft Graph', from: { emailAddress: { address: 'alerts@example.test' } } };
+  const payload = { id: 'message-1', subject: 'Instinct alert', bodyPreview: 'New alert from Microsoft Graph', from: { emailAddress: { address: 'alerts@example.test' } }, headers: { 'Authentication-Results': 'mx.outlook.com; spf=pass' } };
   const signed = signOutlookAlert(payload, 'fixture-secret', 1_800_000_000_000);
   assert.deepEqual(classifyInstinctAlert(payload).tags, ['instinct']);
   assert.equal(await verifyBridgeHmac({ rawBody: signed.body, timestamp: signed.headers['x-bridge-timestamp'], signature: signed.headers['x-bridge-signature'], secret: 'fixture-secret', nowSeconds: 1_800_000_000 }), true);
   assert.equal(selfCheckOutlookForwarder(), true);
   let forwarded;
-  await forwardOutlookAlert(payload, { secret: 'fixture-secret', endpoint: 'http://127.0.0.1:8787/inbox', request: async (url, init) => { forwarded = { url, init }; return Response.json({ deduped: true }); } });
+  await forwardOutlookAlert(payload, { secret: 'fixture-secret', endpoint: 'http://127.0.0.1:8787/inbox', allowedSenders: ['alerts@example.test'], request: async (url, init) => { forwarded = { url, init }; return Response.json({ deduped: true }); } });
   assert.equal(forwarded.url, 'http://127.0.0.1:8787/inbox');
-  await assert.rejects(forwardOutlookAlert(payload, { secret: 'fixture-secret', endpoint: 'http://example.com/inbox' }), /HTTPS or loopback/);
+  await assert.rejects(forwardOutlookAlert(payload, { secret: 'fixture-secret', endpoint: 'http://example.com/inbox', allowedSenders: ['alerts@example.test'] }), /HTTPS or loopback/);
   await assert.rejects(resolveOutlookWebhookSecret({ env: { BRIDGE_SECRET: 'fixture-secret' } }), /CF_HMAC_SECRET/); // N133 no daemon/shared alias
   assert.equal(await resolveOutlookWebhookSecret({ env: { CF_HMAC_SECRET: 'fixture-secret' } }), 'fixture-secret');
   assert.equal((await resolveOutlookWebhookSecret({ env: { CF_HMAC_SECRET_FILE: 'E:\\vault\\cf-hmac', BRIDGE_SECRET: '', CF_HMAC_SECRET: '' }, read: async () => 'vault-secret' })), 'vault-secret');

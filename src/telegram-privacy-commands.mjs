@@ -296,13 +296,38 @@ export async function handleTelegramPrivacyCommand(text, {
   if (parsed.command === 'mydata' && parsed.action === 'export') {
     let exportedData = null;
     let handledByStore = false;
+    let storeError = null;
     if (typeof doState?.exportClientData === 'function' && userId && chatId) {
-      exportedData = await Promise.resolve().then(() => doState.exportClientData(userId, chatId)).catch(() => null);
-      if (exportedData !== null && typeof exportedData === 'object') handledByStore = true;
+      try {
+        exportedData = await Promise.resolve().then(() => doState.exportClientData(userId, chatId));
+        if (exportedData !== null && typeof exportedData === 'object') handledByStore = true;
+      } catch (err) {
+        storeError = err;
+        handledByStore = false;
+      }
     }
     if (!handledByStore && hasSqlStorage(doState) && userId && chatId) {
-      exportedData = exportClientPrivacyData(doState, userId, chatId);
-      handledByStore = true;
+      try {
+        exportedData = exportClientPrivacyData(doState, userId, chatId);
+        handledByStore = true;
+      } catch (err) {
+        storeError = err;
+        handledByStore = false;
+      }
+    }
+    if (storeError) {
+      return {
+        handled: true,
+        ok: false,
+        command: 'mydata',
+        action: 'export',
+        persisted: false,
+        error: String(storeError?.message ?? storeError).slice(0, 200),
+        privacyState: resolveTelegramPrivacyState(currentProfile),
+        text: arabic
+          ? 'تعذّر تصدير بياناتك المحفوظة حالياً بسبب خطأ في التخزين. يرجى المحاولة مرة أخرى عبر /mydata export لاحقاً.'
+          : 'Could not export your stored data right now due to a storage error. Please try /mydata export again later.',
+      };
     }
     if (!handledByStore) {
       exportedData = sanitizeExportedProfile(currentProfile, userId, chatId);
@@ -321,6 +346,7 @@ export async function handleTelegramPrivacyCommand(text, {
     }
     return {
       handled: true,
+      ok: true,
       command: 'mydata',
       action: 'export',
       persisted: true,
@@ -416,9 +442,12 @@ export async function handleTelegramPrivacyCommand(text, {
         deleteError = String(err?.message ?? err).slice(0, 200);
       }
     } else {
-      deleted = Boolean(currentProfile && shouldAutoSaveIdentity(currentProfile));
+      ok = false;
+      persisted = false;
+      deleted = false;
+      deleteError = 'storage_unavailable';
     }
-    if (!ok && (typeof doState?.deleteClientData === 'function' || hasSqlStorage(doState) || typeof doState?.upsertClientProfile === 'function')) {
+    if (!ok || !persisted) {
       const detail = failedTables.length ? ` (${failedTables.join(', ')})` : '';
       const text = partial || remaining > 0
         ? (arabic
@@ -445,7 +474,7 @@ export async function handleTelegramPrivacyCommand(text, {
     }
     return {
       handled: true,
-      ok: true,
+      ok: Boolean(persisted),
       command: 'mydata',
       action: 'delete',
       persisted,

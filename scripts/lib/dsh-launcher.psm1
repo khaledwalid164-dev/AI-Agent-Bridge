@@ -173,28 +173,57 @@ function Invoke-DshAgentSync {
   return [pscustomobject]@{ Succeeded = $false; ExitCode = $exitCode; Message = "agent-live-sync $Mode failed (exit code $exitCode)" }
 }
 
+$script:DshProviderKeyMap = [ordered]@{
+  'zai'           = @('ZAI_API_KEY')
+  'google'        = @('GEMINI_API_KEY')
+  'openrouter'    = @('OPENROUTER_API_KEY')
+  'cohere'        = @('COHERE_API_KEY')
+  'cloudflare'    = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
+  'cloudflare-ai' = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
+  'freellmapi'    = @('FREELLMAPI_UNIFIED_KEY')
+  'groq'          = @('GROQ_API_KEY')
+  'openai'        = @('OPENAI_API_KEY')
+  'mistral'       = @('MISTRAL_API_KEY')
+  'huggingface'   = @('HF_TOKEN')
+  'hf'            = @('HF_TOKEN')
+  'ollama'        = @('OLLAMA_API_KEY')
+  'routeway'      = @('ROUTEWAY_API_KEY')
+  'bazaarlink'    = @('BAZAARLINK_API_KEY')
+  'orcarouter'    = @('ORCAROUTER_API_KEY')
+  'unorouter'     = @('UNOROUTER_API_KEY')
+  'agnes'         = @('AGNES_API_KEY')
+  'longcat'       = @('LONGCAT_API_KEY')
+  'cheapllm'      = @('CHEAPLLM_API_KEY')
+  'ovhcloud'      = @('OVHCLOUD_API_KEY')
+  'ovh'           = @('OVHCLOUD_API_KEY')
+  'llm7'          = @('LLM7_API_KEY')
+  'nvidia-nim'    = @('NVIDIA_NIM_API_KEY')
+}
+
 function Get-DshProviderEnvKeys {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$Provider)
-  $providerMap = @{
-    'zai' = @('ZAI_API_KEY')
-    'google' = @('GEMINI_API_KEY')
-    'openrouter' = @('OPENROUTER_API_KEY')
-    'cohere' = @('COHERE_API_KEY')
-    'cloudflare' = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
-    'cloudflare-ai' = @('CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')
-    'freellmapi' = @('FREELLMAPI_UNIFIED_KEY')
-    'groq' = @('GROQ_API_KEY')
-    'openai' = @('OPENAI_API_KEY')
-    'nvidia-nim' = if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1') { @('NVIDIA_NIM_API_KEY') } else { @() }
+  if ($Provider -eq 'nvidia-nim') {
+    if ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1') { return @('NVIDIA_NIM_API_KEY') }
+    return @()
   }
-  return $providerMap[$Provider]
+  if ($script:DshProviderKeyMap.Contains($Provider)) {
+    return @($script:DshProviderKeyMap[$Provider])
+  }
+  return $null
 }
 
 function Get-DshCrossProviderSecrets {
   [CmdletBinding()]
   param()
-  return @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FREELLMAPI_UNIFIED_KEY', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'NVIDIA_NIM_API_KEY')
+  $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  $keys = [System.Collections.Generic.List[string]]::new()
+  foreach ($entry in $script:DshProviderKeyMap.Values) {
+    foreach ($key in $entry) {
+      if ($seen.Add($key)) { $keys.Add($key) }
+    }
+  }
+  return @($keys)
 }
 
 function Invoke-WithScopedProviderEnv {

@@ -661,10 +661,20 @@ export async function runAutonomousPipeline(task, options = {}) {
   const plan = await runner(`Step 1 (Plan only, no side effects): Produce a concise numbered verification plan for:\n${task}`, options);
   const execution = await runner(`Step 2 (Execute within authorized scope):\nTask: ${task}\n\nPlan:\n${plan.output}`, options);
   const verification = await runner(`Step 3 (Verify result against task and plan — report concrete gaps or PASS; end with exactly one line: VERDICT: PASS, VERDICT: FAIL, or VERDICT: NEEDS_REVISION):\nTask: ${task}\n\nPlan:\n${plan.output}\n\nOutput:\n${execution.output}`, options);
-  // External review: a FAIL verdict must not ride out as success.
-  const verdictMatch = /VERDICT:\s*(PASS|FAIL|NEEDS_REVISION)/i.exec(verification.output)
-    ?? /\b(FAIL|NEEDS_REVISION)\b/.exec(verification.output);
-  const verdict = verdictMatch ? verdictMatch[1].toUpperCase() : 'UNVERIFIED';
+  // External review: a FAIL verdict must not ride out as success; extract
+  // the final line-anchored VERDICT and fail closed on conflicting lines.
+  const verdictMatches = [...String(verification.output ?? '').matchAll(/^[ \t]*VERDICT:\s*(PASS|FAIL|NEEDS_REVISION)\b[^\r\n]*$/gim)]
+    .map(m => m[1].toUpperCase());
+  const uniqueVerdicts = new Set(verdictMatches);
+  let verdict;
+  if (uniqueVerdicts.size > 1) {
+    verdict = 'UNVERIFIED';
+  } else if (verdictMatches.length > 0) {
+    verdict = verdictMatches[verdictMatches.length - 1];
+  } else {
+    const fallbackMatch = /\b(FAIL|NEEDS_REVISION)\b/i.exec(String(verification.output ?? ''));
+    verdict = fallbackMatch ? fallbackMatch[1].toUpperCase() : 'UNVERIFIED';
+  }
   const blocked = verdict !== 'PASS';
   return {
     provider: execution.provider,
@@ -681,21 +691,60 @@ export async function runAutonomousPipeline(task, options = {}) {
 }
 
 export const REVIEW_DIFF_MAX_CHARS = 12000;
-function defaultReviewCollector(worktree) {
+export function defaultReviewCollector(worktree, options = {}) {
   // Stage everything in the isolated worktree first so untracked new
   // files appear in the diff (git diff HEAD alone hides them).
+  const spawnImpl = options.spawn ?? spawn;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+  const maxBytes = REVIEW_DIFF_MAX_CHARS + 1;
   return new Promise((resolve, reject) => {
-    const add = spawn('git', ['add', '-A'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    add.on('error', reject);
+    let settled = false;
+    let activeChild = null;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try { activeChild?.kill(); } catch {}
+      finish(new Error(`git diff timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    const add = spawnImpl('git', ['add', '-A'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    activeChild = add;
+    add.on('error', err => finish(err));
     add.on('close', addCode => {
-      if (addCode !== 0) return reject(new Error(`git add exited ${addCode}`));
-      const child = spawn('git', ['diff', '--cached', 'HEAD'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-      child.stdout.on('data', chunk => { stdout += chunk; });
-      child.stderr.on('data', chunk => { stderr += chunk; });
-      child.on('error', reject);
-      child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(stderr || `git diff exited ${code}`)));
+      if (settled) return;
+      if (addCode !== 0) return finish(new Error(`git add exited ${addCode}`));
+      const child = spawnImpl('git', ['diff', '--cached', 'HEAD'], { cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      activeChild = child;
+      const stdoutChunks = [];
+      let stdoutBytes = 0;
+      let stderr = '';
+      child.stdout.on('data', chunk => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+        const remaining = maxBytes - stdoutBytes;
+        if (remaining > 0) {
+          stdoutChunks.push(buf.subarray(0, remaining));
+          stdoutBytes += Math.min(buf.length, remaining);
+        }
+        if (stdoutBytes >= maxBytes) {
+          try { child.kill(); } catch {}
+          finish(null, Buffer.concat(stdoutChunks, maxBytes).toString('utf8'));
+        }
+      });
+      child.stderr.on('data', chunk => {
+        if (stderr.length < 16384) stderr += String(chunk).slice(0, 16384 - stderr.length);
+      });
+      child.on('error', err => finish(err));
+      child.on('close', code => {
+        if (settled) return;
+        if (code === 0) finish(null, Buffer.concat(stdoutChunks, stdoutBytes).toString('utf8'));
+        else finish(new Error(stderr || `git diff exited ${code}`));
+      });
     });
   });
 }

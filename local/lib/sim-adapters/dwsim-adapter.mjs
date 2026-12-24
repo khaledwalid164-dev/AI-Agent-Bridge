@@ -4,7 +4,7 @@
 // execution against an optional standalone `dwsim-mcp` stdio binary
 // requires explicit opt-in (`optIn: true`).
 
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
@@ -38,10 +38,49 @@ function hasPathTraversal(raw) {
   return normalized.split('/').some((seg) => seg === '..');
 }
 
+function resolveRealOrAncestor(targetPath, p, realpathFn) {
+  let cur = targetPath;
+  const suffix = [];
+  while (true) {
+    try {
+      const real = realpathFn(cur);
+      return suffix.length ? p.join(real, ...suffix.reverse()) : real;
+    } catch {
+      const parent = p.dirname(cur);
+      if (parent === cur) return targetPath;
+      suffix.push(p.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export function isPathWithinAllowedRoots(resolvedTarget, allowedRoots, {
+  platform = process.platform,
+  realpathFn = realpathSync,
+} = {}) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const useReal = typeof realpathFn === 'function' && platform === process.platform;
+  const targetReal = useReal ? resolveRealOrAncestor(resolvedTarget, p, realpathFn) : resolvedTarget;
+  return allowedRoots.some((root) => {
+    const resolvedRoot = p.resolve(String(root));
+    const rootReal = useReal ? resolveRealOrAncestor(resolvedRoot, p, realpathFn) : resolvedRoot;
+    if (platform === 'win32') {
+      const lowerRoot = rootReal.toLowerCase();
+      const lowerResolved = targetReal.toLowerCase();
+      return lowerResolved === lowerRoot || (
+        lowerResolved.startsWith(lowerRoot.endsWith('\\') ? lowerRoot : `${lowerRoot}\\`)
+      );
+    }
+    const rel = p.relative(rootReal, targetReal);
+    return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
+  });
+}
+
 export function validateFlowsheetPath(filePath, {
   allowedExtensions = DEFAULT_DWSIM_EXTENSIONS,
   allowedRoots = [],
   platform = process.platform,
+  realpathFn = realpathSync,
 } = {}) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     throw new Error('flowsheet path must be a non-empty string');
@@ -64,19 +103,7 @@ export function validateFlowsheetPath(filePath, {
   }
   const resolved = p.resolve(raw);
   if (Array.isArray(allowedRoots) && allowedRoots.length > 0) {
-    const ok = allowedRoots.some((root) => {
-      const resolvedRoot = p.resolve(String(root));
-      const rel = p.relative(resolvedRoot, resolved);
-      if (platform === 'win32') {
-        const lowerRoot = resolvedRoot.toLowerCase();
-        const lowerResolved = resolved.toLowerCase();
-        return lowerResolved === lowerRoot || (
-          lowerResolved.startsWith(lowerRoot.endsWith('\\') ? lowerRoot : `${lowerRoot}\\`)
-        );
-      }
-      return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
-    });
-    if (!ok) {
+    if (!isPathWithinAllowedRoots(resolved, allowedRoots, { platform, realpathFn })) {
       throw new Error(`flowsheet path escapes allowedRoots: ${resolved}`);
     }
   }
@@ -374,6 +401,7 @@ export function createDwsimMcpInvoker({
         child.stderr.on('data', (chunk) => {
           stderr = (stderr + chunk.toString('utf8')).slice(-4096);
         });
+        child.stdin?.on?.('error', () => {}); // N151: prevent EPIPE/EOF crash
         child.on('error', (err) => done(err));
         child.on('close', (code) => {
           if (code !== 0) {

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [string]$Name,
-  [string]$Value,
+  [System.Security.SecureString]$AsSecureString,
   [switch]$FromClipboard,
   [switch]$ListKeys,
   [switch]$ReloadFreeLlmApi,
@@ -35,7 +35,7 @@ if ($ListKeys) {
 if ([string]::IsNullOrWhiteSpace($Name) -or $Name -cnotmatch '^[A-Z0-9_]+$') {
   throw 'Name is required and must match ^[A-Z0-9_]+$.'
 }
-if ($FromClipboard -and $PSBoundParameters.ContainsKey('Value')) { throw 'Choose either -Value or -FromClipboard.' }
+if ($FromClipboard -and $PSBoundParameters.ContainsKey('AsSecureString')) { throw 'Choose either -AsSecureString or -FromClipboard.' }
 
 $secretValue = $null
 $secureValue = $null
@@ -45,8 +45,11 @@ $bstr = [IntPtr]::Zero
 try {
   if ($FromClipboard) {
     $secretValue = [string](Get-Clipboard -Raw)
-  } elseif ($PSBoundParameters.ContainsKey('Value')) {
-    $secretValue = $Value
+  } elseif ($PSBoundParameters.ContainsKey('AsSecureString')) {
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($AsSecureString)
+    $secretValue = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+  } elseif ([Console]::IsInputRedirected) {
+    $secretValue = ([Console]::In.ReadToEnd()).TrimEnd("`r", "`n")
   } else {
     $secureValue = Read-Host -Prompt "Enter value for $Name" -AsSecureString
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureValue)
@@ -90,7 +93,6 @@ try {
   if ($bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
   if ($secureValue) { $secureValue.Dispose() }
   $secretValue = $null
-  $Value = $null
 }
 
 if ($ReloadFreeLlmApi) {

@@ -173,7 +173,7 @@ export function parseStructuredVerdict(output) {
   const distinct = [...new Map(valid.map(v => [JSON.stringify([v.job_id ?? null, v.agent ?? null, v.status]), v])).values()];
   if (distinct.length > 1) return { kind: 'malformed', issues: ['multiple_structured_verdicts'] };
   if (distinct.length === 1) {
-    if (/\b(example|template|sample|quoted)\b[^\n]{0,80}$/im.test(text.slice(0, Math.max(0, firstMarkerIdx - 200)))) {
+    if (/\b(example|template|sample|quoted)\b[^\n]{0,80}$/im.test(text.slice(Math.max(0, firstMarkerIdx - 200), firstMarkerIdx))) {
       return { kind: 'malformed', issues: ['example_verdict_not_authoritative'] };
     }
     return { kind: 'structured', verdict: distinct[0] };
@@ -334,7 +334,12 @@ export function parseBridgeReviewVerdict(output) {
   }
   const distinct = [...new Map(valid.map(v => [JSON.stringify([v.job_id ?? null, v.agent ?? null, v.verdict]), v])).values()];
   if (distinct.length > 1) return { kind: 'malformed', issues: ['multiple_review_verdicts'] };
-  if (distinct.length === 1) return { kind: 'structured', verdict: distinct[0] };
+  if (distinct.length === 1) {
+    if (firstMarkerIdx >= 0 && /\b(example|template|sample|quoted)\b[^\n]{0,80}$/im.test(text.slice(Math.max(0, firstMarkerIdx - 200), firstMarkerIdx))) {
+      return { kind: 'malformed', issues: ['example_verdict_not_authoritative'] };
+    }
+    return { kind: 'structured', verdict: distinct[0] };
+  }
   return { kind: 'malformed', issues: lastIssues };
 }
 

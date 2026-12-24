@@ -222,10 +222,22 @@ export async function verifyEnvelope(envelope, { secret, secretForAgent = null, 
   if (!Number.isFinite(envelope.issued_at_ms) || envelope.issued_at_ms > nowMs + skewMs) {
     return { ok: false, reason: 'issued_in_future' };
   }
+  if (envelope.expires_at_ms <= envelope.issued_at_ms) {
+    return { ok: false, reason: 'bad_expiry' };
+  }
   if (!Number.isInteger(envelope.ttl_hops) || envelope.ttl_hops < 0 || envelope.ttl_hops > MESH_MAX_TTL_HOPS) {
     return { ok: false, reason: 'bad_ttl' };
   }
-  const payloadHash = await sha256Hex(canonicalJcs(envelope.payload ?? null));
+  let payloadJson;
+  try {
+    payloadJson = canonicalJcs(envelope.payload ?? null);
+  } catch {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  if (enc.encode(payloadJson).length > MESH_MAX_PAYLOAD_BYTES) {
+    return { ok: false, reason: 'payload_too_large' };
+  }
+  const payloadHash = await sha256Hex(payloadJson);
   if (!timingSafeEqual(payloadHash, String(envelope.payload_hash ?? ''))) return { ok: false, reason: 'payload_hash_mismatch' };
   const expected = await hmacSha256Hex(signingSecret, canonicalJcs(unsigned));
   if (!timingSafeEqual(expected, signature)) return { ok: false, reason: 'bad_signature' };
@@ -238,12 +250,15 @@ export async function verifyEnvelope(envelope, { secret, secretForAgent = null, 
 export async function relayEnvelope(envelope, { relay, secret, secretForAgent = null, nowMs = Date.now() } = {}) {
   if (!envelope || envelope.ttl_hops <= 0) return { ok: false, reason: 'ttl_exhausted' };
   if (relay === envelope.from) return { ok: false, reason: 'origin_cannot_relay_own' };
+  if (!Number.isFinite(envelope.expires_at_ms) || envelope.expires_at_ms <= nowMs) {
+    return { ok: false, reason: 'expired' };
+  }
   const wrapped = await createEnvelope({
     from: relay, to: envelope.to, kind: 'mesh.relay',
     payload: { original: envelope, relayed_by: relay },
     correlationId: envelope.correlation_id ?? envelope.id,
     ttlHops: envelope.ttl_hops - 1, nowMs, secret, secretForAgent,
-    lifetimeMs: Math.max(0, (envelope.expires_at_ms ?? nowMs) - nowMs),
+    lifetimeMs: envelope.expires_at_ms - nowMs,
   });
   return { ok: true, envelope: wrapped };
 }

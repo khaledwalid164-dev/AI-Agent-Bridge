@@ -1,9 +1,15 @@
 param(
   [Parameter(Mandatory=$true)][ValidateSet('create','predict','merge','cleanup')][string]$Action,
-  [string]$Name = 'agent-task',
-  [string]$BaseBranch = 'main'
+  [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$Name = 'agent-task',
+  [ValidatePattern('^[A-Za-z0-9._/-]+$')][string]$BaseBranch = 'main'
 )
 $ErrorActionPreference = 'Stop'
+if ($Name -eq '.' -or $Name -eq '..' -or $Name.Contains('..') -or $Name.StartsWith('-')) {
+  throw "Invalid worktree Name: $Name"
+}
+if ($BaseBranch.Contains('..') -or $BaseBranch.StartsWith('/') -or $BaseBranch.EndsWith('/') -or $BaseBranch.StartsWith('-')) {
+  throw "Invalid BaseBranch: $BaseBranch"
+}
 $PrimaryRoot = (git worktree list --porcelain | Where-Object { $_ -like 'worktree *' } | Select-Object -First 1).Substring(9).Trim()
 $WtBase = 'E:\AI-Workspace\worktrees'
 New-Item -ItemType Directory -Path $WtBase -Force | Out-Null
@@ -15,7 +21,11 @@ try {
   if (-not $Acquired) { throw "Timed out waiting for Win32 Mutex $MutexName" }
 
   $Branch = "agent/$Name"
-  $WtPath = Join-Path $WtBase $Name
+  $ResolvedWtBase = [System.IO.Path]::GetFullPath($WtBase).TrimEnd('\')
+  $WtPath = [System.IO.Path]::GetFullPath((Join-Path $ResolvedWtBase $Name))
+  if (-not $WtPath.StartsWith("$ResolvedWtBase\", [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing worktree path outside ${ResolvedWtBase}: $WtPath"
+  }
 
   if ($Action -eq 'create') {
     git -C $PrimaryRoot worktree add -b $Branch $WtPath $BaseBranch

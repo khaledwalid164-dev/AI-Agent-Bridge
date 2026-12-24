@@ -313,9 +313,15 @@ export function pruneExpiredReminders(target, {
   const cols = queryRows(sql, 'PRAGMA table_info(telegram_reminders)');
   if (!cols || cols.length === 0) return 0;
   const colNames = new Set(cols.map(c => c?.name).filter(Boolean));
-  const safeMs = Number.isFinite(Number(retentionMs)) && Number(retentionMs) >= 0
-    ? Number(retentionMs)
-    : Math.max(1, Number(retentionDays) || DEFAULT_PRIVACY_RETENTION_DAYS) * 86_400_000;
+  const hasRetentionMs = retentionMs !== null && retentionMs !== undefined && retentionMs !== '';
+  const parsedRetentionMs = hasRetentionMs ? Number(retentionMs) : Number.NaN;
+  const parsedRetentionDays = Number(retentionDays);
+  const effectiveDays = Number.isFinite(parsedRetentionDays) && parsedRetentionDays > 0
+    ? parsedRetentionDays
+    : DEFAULT_PRIVACY_RETENTION_DAYS;
+  const safeMs = Number.isFinite(parsedRetentionMs) && parsedRetentionMs >= 0
+    ? parsedRetentionMs
+    : effectiveDays * 86_400_000;
   const cutoff = Math.trunc(now - safeMs);
   const safeLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || 500)));
   const tsExpr = colNames.has('updated_at')
@@ -356,21 +362,31 @@ export function deleteClientPrivacyData(target, userId, chatId) {
   let lastError = null;
   let totalDeleted = 0;
   let remaining = 0;
+  const isMissingTableOnly = err => /no such table/i.test(String(err?.message ?? err ?? ''));
+  const countTableRows = table => {
+    const res = sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
+    const rows = res && typeof res.toArray === 'function' ? res.toArray() : (Array.isArray(res) ? res : []);
+    return Number(rows[0]?.n ?? 0) || 0;
+  };
   for (const table of PRIVACY_DELETE_TABLES) {
     let before = 0;
     try {
-      before = countRows(sql, table, uid, cid);
+      before = countTableRows(table);
       if (before > 0) {
-        execSafe(sql, `DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
+        sql.exec(`DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
       }
       counts[table] = before;
     } catch (err) {
+      if (isMissingTableOnly(err)) {
+        counts[table] = 0;
+        continue;
+      }
       counts[table] = 0;
       failedTables.push(table);
       lastError = String(err?.message ?? err).slice(0, 200);
     }
     try {
-      const after = countRows(sql, table, uid, cid);
+      const after = countTableRows(table);
       if (after > 0) {
         remainingByTable[table] = after;
         remaining += after;
@@ -378,8 +394,10 @@ export function deleteClientPrivacyData(target, userId, chatId) {
       }
       totalDeleted += counts[table];
     } catch (err) {
-      if (!failedTables.includes(table)) failedTables.push(table);
-      lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
+      if (!isMissingTableOnly(err)) {
+        if (!failedTables.includes(table)) failedTables.push(table);
+        lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
+      }
     }
   }
   const ok = failedTables.length === 0 && remaining === 0;

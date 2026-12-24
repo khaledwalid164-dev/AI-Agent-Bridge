@@ -25,6 +25,7 @@
 // generated mirror of CAPABILITY_REGISTRY; a test pins equality.
 
 import { isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
+import { assertPublicUrl } from './security.mjs';
 import { TELEGRAM_REFERENCE_MAX_BYTES, TELEGRAM_SAFE_DOWNLOAD_BYTES } from './telegram-media.mjs';
 
 export const CAPABILITY_TAXONOMY = Object.freeze([
@@ -129,7 +130,6 @@ export function validateCapabilityRegistry(registry, validAgents) {
 }
 
 const MEDIA_CAP = { photo: 'vision', image: 'vision', sticker: 'vision', animation: 'vision', voice: 'audio', audio: 'audio', video: 'video', video_note: 'video', document: 'document' };
-const PRIVATE_HOST_RE = /^(localhost|.*\.local|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|::1|\[::1\])$/i;
 
 export function classifyUniversalRequest({ text = '', media = [], links = [], tools = [], mode = '' } = {}) {
   const required = new Set(['text']);
@@ -151,12 +151,15 @@ export function classifyUniversalRequest({ text = '', media = [], links = [], to
   for (const raw of Array.isArray(links) ? links : []) {
     let verdict = 'unreadable';
     try {
-      const url = new URL(String(raw));
-      if (url.protocol !== 'https:') verdict = 'rejected_not_https';
-      else if (url.port && url.port !== '443') verdict = 'rejected_not_443';
-      else if (PRIVATE_HOST_RE.test(url.hostname)) verdict = 'rejected_private_host';
-      else verdict = 'readable_https_443';
-    } catch { verdict = 'unreadable'; }
+      assertPublicUrl(String(raw));
+      verdict = 'readable_https_443';
+    } catch (err) {
+      const msg = String(err?.message ?? '');
+      if (msg.includes('https required')) verdict = 'rejected_not_https';
+      else if (msg.includes('only port 443')) verdict = 'rejected_not_443';
+      else if (msg.includes('invalid URL')) verdict = 'unreadable';
+      else verdict = 'rejected_private_host';
+    }
     if (verdict === 'readable_https_443') required.add('link');
     else limits.push(`link_${verdict}`);
     linkPlan.push({ url: String(raw).slice(0, 512), verdict });

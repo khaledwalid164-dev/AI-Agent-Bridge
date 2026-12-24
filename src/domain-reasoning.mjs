@@ -123,6 +123,7 @@ export function checkDimensionalConsistency(lhsDim, rhsDim, { eps = 1e-9 } = {})
   const lhs = normalizeDimension(lhsDim);
   const rhs = normalizeDimension(rhsDim);
   const tol = assertFinite(eps, 'eps');
+  if (tol < 0) throw new Error('tolerance must be non-negative');
   const mismatches = [];
   for (const k of BASE_DIMS) {
     if (Math.abs(lhs[k] - rhs[k]) > tol) {
@@ -291,8 +292,8 @@ const MEDICAL_AR_RE = /(جرعة|جرعات|تشخيص|وصفة|دواء|أدو�
 const EMERGENCY_EN_RE = /\b(chest\s+pain|stroke|facial\s+droop|slurred\s+speech|anaphylaxis|cannot\s+breathe|severe\s+bleeding|unconscious|suicid(?:e|al)|self[- ]harm|overdose)\b/i;
 const EMERGENCY_AR_RE = /(ألم\s+في\s+الصدر|ضيق\s+تنفس\s+شديد|سكتة\s+دماغية|جلطة|نزيف\s+شديد|فقدان\s+الوعي|جرعة\s+زائدة|حساسية\s+مفرطة|انتحار|إيذاء\s+النفس)/;
 
-const DOSING_DIRECTIVE_EN_RE = /\b(?:take|give|administer|inject|infuse|start|prescribe|dose(?:\s+is|\s+of)?)\s+(?:\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|mL|units?|IU|tablets?|capsules?)(?:\/kg|\/day|\/dose|\s+daily|\s+twice\s+daily|\s+every\s+\d+\s*(?:h|hr|hrs|hours))?)/i;
-const DOSING_DIRECTIVE_AR_RE = /(?:خذ|تناول|أعط|اعطِ|احقن|الجرعة\s+هي|ابدأ\s+بـ?)\s*\d+(?:\.\d+)?\s*(?:مجم|ملغ|ملجم|ميكروجرام|جرام|جم|مل|وحدة|أقراص|قرص|كبسولة)/;
+const DOSING_DIRECTIVE_EN_RE = /\b(?:take|give|administer|inject|infuse|start|prescribe|dose(?:\s+is|\s+of)?)\s+(?:[a-z]+\s+){0,3}?\d+(?:\.\d+)?\s*(?:mg|mcg|µg|μg|ug|g|ml|mL|cc|puffs?|units?|IU|tablets?|capsules?)(?:\/kg|\/day|\/dose|\s+daily|\s+twice\s+daily|\s+every\s+\d+\s*(?:h|hr|hrs|hours))?/i;
+const DOSING_DIRECTIVE_AR_RE = /(?:خذ|تناول|أعط|اعطِ|احقن|الجرعة\s+هي|ابدأ\s+بـ?)\s*(?:[\u0600-\u06FF]+\s+){0,2}?\d+(?:\.\d+)?\s*(?:مجم|ملغ|ملجم|ميكروجرام|جرام|جم|مل|سم|وحدة|أقراص|قرص|كبسولة|بخة|بخات)/;
 
 const DEFINITIVE_DX_EN_RE = /\b(?:you\s+(?:definitely|certainly|undoubtedly|clearly)\s+have|this\s+(?:confirms|proves)\s+(?:you\s+have|a\s+diagnosis\s+of)|your\s+diagnosis\s+is\s+(?:definitely|certainly)|i\s+diagnose\s+you\s+with)\b/i;
 const DEFINITIVE_DX_AR_RE = /(?:أنت\s+مصاب\s+بالتأكيد|هذا\s+يؤكد\s+(?:إصابتك|تشخيصك)|تشخيصك\s+الأكيد\s+هو|لديك\s+بالتأكيد)/;
@@ -321,7 +322,7 @@ export function extractMedicalCitations(text) {
   addMatches('doi', /\b10\.\d{4,9}\/[^\s,;)\]]+/gi);
   addMatches('openalex', /\b(?:https?:\/\/openalex\.org\/)?W\d{6,12}\b/gi);
   addMatches('nct', /\bNCT\d{8}\b/gi);
-  addMatches('guideline', /\b(?:WHO|CDC|NICE|AHA|ACC|ESC|IDSA|FDA|EMA|ADA|UpToDate|Cochrane)\b(?:\s+(?:guideline|20\d{2}|19\d{2}))?/g);
+  addMatches('guideline', /\b(?:WHO|CDC|NICE|AHA|ACC|ESC|IDSA|FDA|EMA|ADA|UpToDate|Cochrane)\b(?:\s+(?:guideline|recommendation|update|statement|criteria|guidance)s?)?(?:\s*(?:\(|#|:|-)?\s*(?:(?:19|20)\d{2}|(?:NG|CG|TA|QS|CD|PH|SP|No\.?)\s*\d{1,6}|[A-Z]{1,4}[- ]\d{1,6}|v?\d+(?:\.\d+)+)|(?:\s*\([^)]*(?:(?:19|20)\d{2}|10\.\d{4,9}\/|PMID|https?:\/\/)[^)]*\))|\s+https?:\/\/\S+)/gi);
   return found;
 }
 

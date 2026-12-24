@@ -58,11 +58,16 @@ $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
 )
 try {
   $vault = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
-  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
   function New-Hex([int]$len) {
     $b = New-Object byte[] $len
-    $rng.GetBytes($b)
-    return -join ($b | ForEach-Object { '{0:x2}' -f $_ })
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+      $rng.GetBytes($b)
+      return (-join ($b | ForEach-Object { '{0:x2}' -f $_ }))
+    } finally {
+      [Array]::Clear($b, 0, $b.Length)
+      $rng.Dispose()
+    }
   }
 
   $dirtyVault = $false

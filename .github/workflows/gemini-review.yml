@@ -27,7 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      GEMINI_CLI_TRUST_WORKSPACE: 'true'
       PR_NUMBER: ${{ inputs.pr_number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,16 +72,21 @@ jobs:
             echo "skip_review=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip_review=false" >> "$GITHUB_OUTPUT"
+            echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+            echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           fi
       - name: Run clean-context Gemini CLI diff review
         if: steps.review-scope.outputs.skip_review != 'true'
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.review-scope.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.review-scope.outputs.head_sha }}
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           gemini_model: 'gemini-3.5-flash-lite'
           prompt: |
-            Review only the git diff for the manually dispatched pull request (already checked out in this workspace).
+            Review ONLY the diff produced by running `git diff ${{ steps.review-scope.outputs.base_sha }}...${{ steps.review-scope.outputs.head_sha }}`.
+            The PR branch is fetched as commit SHAs, not checked out as HEAD; inspect the exact commit-range diff above rather than assuming HEAD matches the PR.
             Check SSRF, HMAC and replay flaws, bot loops, exposed secrets, and free-tier violations.
             Return concise severity-tagged findings with exact file and line references.

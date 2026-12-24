@@ -11,7 +11,10 @@ export function buildTelegramPersonalizationHint(userContext = {}) {
 
 export function maskTelegramHandle(username) {
   if (typeof username !== 'string' || !username) return 'unknown';
-  return `user****${username.slice(-2)}`;
+  const clean = username.replace(/^@/, '').trim();
+  if (!clean) return 'unknown';
+  if (clean.length <= 4) return 'user****';
+  return `user****${clean.slice(-2)}`;
 }
 
 export function telegramDisplayName(from = {}) {
@@ -28,8 +31,10 @@ export function telegramPromptName(from = {}) {
 export function sharedTelegramPhone(message, chatId, userId) {
   const contact = message.contact;
   if (typeof contact?.phone_number !== 'string' || !contact.phone_number.trim()) return null;
-  const sharedWithSender = contact.user_id != null && String(contact.user_id) === userId;
-  const sharedInPrivateChat = contact.user_id == null && String(chatId) === userId;
+  const uid = String(userId ?? '').trim();
+  if (!uid) return null;
+  const sharedWithSender = contact.user_id != null && String(contact.user_id) === uid;
+  const sharedInPrivateChat = contact.user_id == null && String(chatId) === uid;
   return sharedWithSender || sharedInPrivateChat ? contact.phone_number.trim().slice(0, 64) : null;
 }
 

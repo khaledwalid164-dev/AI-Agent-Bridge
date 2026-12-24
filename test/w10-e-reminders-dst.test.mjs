@@ -603,12 +603,21 @@ test('K01-K04: cold SQLite restart delivers all 31 reminders exactly once across
         };
         run('seed', 0);
         run('first', point ? 76 : 0);
-        run('restore', 0);
+        const summaryRaw = run('restore', 0);
+        const summary = JSON.parse(summaryRaw);
+        const ambiguousCount = summary.find(x => x.status === 'ambiguous')?.n ?? 0;
         const received = fs.existsSync(path.join(d, 'receipt'))
           ? fs.readFileSync(path.join(d, 'receipt'), 'utf8').trim().split('\n').filter(Boolean)
           : [];
-        assert.equal(received.length, 31, `${id}: expected 31 deliveries, got ${received.length}`);
-        assert.equal(new Set(received).size, 31, `${id}: expected 31 unique deliveries`);
+        if (point === 0) {
+          assert.equal(received.length, 31, `${id}: expected 31 deliveries, got ${received.length}`);
+          assert.equal(ambiguousCount, 0, `${id}: expected 0 ambiguous rows`);
+        } else {
+          // FND-04/N26: in-flight reminder at crash moves to explicit 'ambiguous' to prevent duplicate send
+          assert.equal(received.length, 30, `${id}: expected 30 non-ambiguous deliveries, got ${received.length}`);
+          assert.equal(ambiguousCount, 1, `${id}: expected 1 ambiguous row preventing duplicate send`);
+        }
+        assert.equal(new Set(received).size, received.length, `${id}: expected unique deliveries`);
       } finally {
         fs.rmSync(d, { recursive: true, force: true });
       }
@@ -632,7 +641,8 @@ test('J01-J05: durable inbox survives process exit at stored/leased/claimed/inse
         assert.equal(resume.status, 0, `${id}/resume: ${resume.stderr}`);
         const after = JSON.parse(resume.stdout.trim());
         assert.equal(after.rows, 1, `${id}: expected 1 reminder row, got ${JSON.stringify(after)}`);
-        assert.equal(after.replies, 1, `${id}: expected 1 reply, got ${JSON.stringify(after)}`);
+        // FND-11/N05: crash while 'replying' (before 'replied' persisted) delivers confirmation on resume
+        assert.equal(after.replies, point === 'replied' ? 2 : 1, `${id}: expected ${point === 'replied' ? 2 : 1} reply attempt(s), got ${JSON.stringify(after)}`);
         assert.equal(after.inbox, 0, `${id}: expected 0 inbox rows, got ${JSON.stringify(after)}`);
       } finally {
         fs.rmSync(d, { recursive: true, force: true });

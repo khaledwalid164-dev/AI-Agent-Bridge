@@ -198,9 +198,9 @@ test('P0 #1: explicit fallback boolean preserved across email, MCP, Telegram, re
       body: whBody,
     });
     assert.equal(whRes.status, 200);
-    const whRow = JSON.parse(rig.db.prepare('SELECT decision_json FROM jobs WHERE idempotency_key=?').get('wh-mail-no-cloud').decision_json);
+    const whRow = JSON.parse(rig.db.prepare('SELECT decision_json FROM jobs WHERE idempotency_key=?').get('email:wh-mail-no-cloud').decision_json);
     assert.equal(whRow.fallback, false);
-    assert.equal((await rig.state.jobStatus('wh-mail-no-cloud')).status, 'queued');
+    assert.equal((await rig.state.jobStatus('email:wh-mail-no-cloud')).status, 'queued');
     assert.equal(aiCalls, 0);
 
     // Even after 25s, resumeCloudJobs and scheduleMaintenance skip fallback: false emails completely

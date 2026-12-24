@@ -246,14 +246,64 @@ export async function verifySlackSignature({ rawBody, timestamp, signature, sign
   return crypto.subtle.verify('HMAC', key, digest, enc.encode(`v0:${timestamp}:${rawBody}`));
 }
 
-export async function verifyNotionSignature({ rawBody, signature, secret, timestamp, maxSkewSeconds = 300, nowSeconds = Math.floor(Date.now() / 1000) }) {
-  if (!secret || !signature) return false;
-  if (timestamp !== undefined && timestamp !== null && timestamp !== '') {
-    const parsed = typeof timestamp === 'number' ? timestamp : (/^\d+$/.test(String(timestamp)) ? Number(timestamp) : Date.parse(String(timestamp)) / 1000);
-    const tsSeconds = parsed > 1e12 ? Math.floor(parsed / 1000) : parsed;
-    if (!isTimestampFresh(tsSeconds, maxSkewSeconds, nowSeconds)) return false;
+function parseNotionTimestampSeconds(timestamp) {
+  if (timestamp === undefined || timestamp === null || timestamp === '') return null;
+  if (typeof timestamp === 'number') {
+    if (!Number.isFinite(timestamp)) return null;
+    return timestamp > 1e12 ? Math.floor(timestamp / 1000) : timestamp;
   }
-  return timingSafeEqual(`sha256=${await hmacSha256Hex(secret, rawBody)}`, signature);
+  const str = String(timestamp).trim();
+  if (!str) return null;
+  const parsed = /^\d+(?:\.\d+)?$/.test(str) ? Number(str) : Date.parse(str) / 1000;
+  if (!Number.isFinite(parsed)) return null;
+  return parsed > 1e12 ? Math.floor(parsed / 1000) : parsed;
+}
+
+export async function verifyNotionSignature({
+  rawBody,
+  signature,
+  secret,
+  timestamp,
+  maxSkewSeconds = 300,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  requireTimestamp = false,
+  replayCache = null,
+}) {
+  if (!secret || !signature) return false;
+  let argTs = null;
+  if (timestamp !== undefined && timestamp !== null && timestamp !== '') {
+    argTs = parseNotionTimestampSeconds(timestamp);
+    if (argTs === null || !isTimestampFresh(argTs, maxSkewSeconds, nowSeconds)) return false;
+  } else if (requireTimestamp) {
+    return false;
+  }
+  if (!timingSafeEqual(`sha256=${await hmacSha256Hex(secret, rawBody)}`, signature)) return false;
+  let parsedBody = null;
+  if (typeof rawBody === 'string') {
+    try { parsedBody = JSON.parse(rawBody); } catch { parsedBody = null; }
+  }
+  if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+    if (parsedBody.timestamp !== undefined && parsedBody.timestamp !== null && parsedBody.timestamp !== '') {
+      const bodyTs = parseNotionTimestampSeconds(parsedBody.timestamp);
+      if (bodyTs === null || !isTimestampFresh(bodyTs, maxSkewSeconds, nowSeconds)) return false;
+      if (argTs !== null && Math.abs(argTs - bodyTs) > 1) return false;
+    } else if (argTs === null) {
+      return false;
+    }
+  }
+  if (replayCache && typeof replayCache.has === 'function' && typeof replayCache.set === 'function') {
+    if (typeof replayCache.entries === 'function' && typeof replayCache.delete === 'function') {
+      for (const [k, exp] of replayCache.entries()) {
+        if (exp <= nowSeconds) replayCache.delete(k);
+      }
+    }
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode(String(rawBody ?? '')));
+    const bodyHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+    const replayKey = parsedBody?.id ? `id:${String(parsedBody.id)}` : `body:${bodyHash}`;
+    if (replayCache.has(replayKey)) return false;
+    replayCache.set(replayKey, nowSeconds + maxSkewSeconds);
+  }
+  return true;
 }
 
 function parseIpv4(host) {

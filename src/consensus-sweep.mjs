@@ -220,18 +220,20 @@ export function withConsensusSweep(Base) {
           this.markConsensusFinalDelivered(fin.session_id, now);
           continue;
         }
+        const consensusSucceeded = fin.outcome === 'agreed' || fin.outcome === 'majority';
         const replyStatus = await deliverViaOutbox({
           state: this, intent,
           env: this.env, replyTarget: fin.reply_target,
           idempotencyKey: fin.session_id, taskSummary: 'consensus',
           resultSummary: redactSensitiveText(fin.text, this.sensitiveValues ?? [], 16000),
-          ok: true, trustedAuthorAgent: 'consensus', provider: (fin.participants ?? []).join('+'),
-          jobStatus: 'succeeded', body: {}, secrets: this.sensitiveValues ?? [],
+          ok: consensusSucceeded, trustedAuthorAgent: 'consensus', provider: (fin.participants ?? []).join('+'),
+          jobStatus: consensusSucceeded ? 'succeeded' : 'failed', body: {}, secrets: this.sensitiveValues ?? [],
         }).catch(err => ({ delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) }));
         await recordTelegramReplyDelivery(this, fin.session_id, fin.reply_target, replyStatus, (fin.participants ?? []).join('+'));
-        if (replyStatus.delivered || replyStatus.ambiguous || replyStatus.outbox_status === 'ambiguous' || replyStatus.outbox_status === 'sent') {
+        const confirmedDelivered = Boolean(replyStatus.delivered || replyStatus.outbox_status === 'sent');
+        if (confirmedDelivered || replyStatus.ambiguous || replyStatus.outbox_status === 'ambiguous') {
           this.markConsensusFinalDelivered(fin.session_id, Date.now());
-          delivered += 1;
+          if (confirmedDelivered) delivered += 1;
         }
       }
       return { finals: finals.length, delivered };

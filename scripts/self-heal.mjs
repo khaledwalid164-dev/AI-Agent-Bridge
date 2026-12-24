@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
 import { spawnSync } from 'node:child_process';
-import { access, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +17,7 @@ import {
 import { lintSkillsDirectory } from './bridge-doctor.mjs';
 import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { readDaemonSecret, readVaultSecret } from './lib/vault-secret.mjs';
+import { withFileMutex } from './lib/live-sync-mutex.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WINDOWS_ROOT = 'E:\\AI-Workspace';
@@ -389,8 +390,20 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   }
 
   if (!ci) {
-    const gitleaksPath = process.platform === 'win32' ? path.join(WINDOWS_ROOT, 'bin', 'gitleaks.exe') : 'gitleaks';
-    const gitleaksExists = process.platform !== 'win32' || await access(gitleaksPath).then(() => true).catch(() => false);
+    let gitleaksPath = 'gitleaks';
+    let gitleaksExists = true;
+    if (process.platform === 'win32') {
+      const workspaceGitleaks = path.join(workspaceRoot, 'bin', 'gitleaks.exe');
+      const fallbackGitleaks = path.join(WINDOWS_ROOT, 'bin', 'gitleaks.exe');
+      if (await access(workspaceGitleaks).then(() => true).catch(() => false)) {
+        gitleaksPath = workspaceGitleaks;
+      } else if (await access(fallbackGitleaks).then(() => true).catch(() => false)) {
+        gitleaksPath = fallbackGitleaks;
+      } else {
+        gitleaksPath = workspaceGitleaks;
+        gitleaksExists = false;
+      }
+    }
     if (!gitleaksExists) failures.push({ id: 'gitleaks_missing', repairable: false, detail: 'gitleaks binary is not installed in the required workspace location' });
     else {
       const result = command(gitleaksPath, ['detect', '--source', repoRoot, '--log-opts=--all', '--no-banner', '--exit-code', '1'], 60_000);
@@ -433,33 +446,7 @@ async function restartDaemonTask() {
 }
 
 export async function withReportLock(lockPath, fn, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  let handle = null;
-  await mkdir(path.dirname(lockPath), { recursive: true });
-  while (!handle) {
-    try {
-      handle = await open(lockPath, 'wx');
-    } catch (err) {
-      if (!['EEXIST', 'EPERM', 'EACCES'].includes(err.code)) throw err;
-      const info = await stat(lockPath).catch(() => null);
-      if (info && Date.now() - info.mtimeMs > 120_000) {
-        const stalePath = `${lockPath}.${process.pid}.${Date.now()}.stale`;
-        try {
-          await rename(lockPath, stalePath);
-          await unlink(stalePath).catch(() => {});
-        } catch {}
-        continue;
-      }
-      if (Date.now() >= deadline) throw new Error('Timed out waiting for self-heal report lock');
-      await delay(25);
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    await handle.close().catch(() => {});
-    await unlink(lockPath).catch(() => {});
-  }
+  return withFileMutex(lockPath, fn, { harness: 'self-heal', deadlineMs: timeoutMs });
 }
 
 async function writeAtomicJson(targetPath, payload) {

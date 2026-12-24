@@ -47,14 +47,18 @@ function fail(status, reason, extra = {}) {
 function validUploadUrl(raw) {
   try {
     const url = new URL(String(raw ?? ''));
-    return url.protocol === 'https:' && url.hostname === 'generativelanguage.googleapis.com'
+    return url.protocol === 'https:'
+      && (!url.port || url.port === '443')
+      && url.hostname === 'generativelanguage.googleapis.com'
       && !url.username && !url.password ? url.toString() : null;
   } catch { return null; }
 }
 function validFileUri(raw) {
   try {
     const url = new URL(String(raw ?? ''));
-    return url.protocol === 'https:' && url.hostname === 'generativelanguage.googleapis.com'
+    return url.protocol === 'https:'
+      && (!url.port || url.port === '443')
+      && url.hostname === 'generativelanguage.googleapis.com'
       && !url.username && !url.password ? url.toString() : null;
   } catch { return null; }
 }
@@ -78,12 +82,20 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
   const pollAttempts = Math.max(1, Math.min(12, Math.trunc(opts.pollAttempts) || 6));
   const pollDelayMs = Math.max(0, Math.min(10_000, Math.trunc(opts.pollDelayMs ?? 2000)));
   const headers = { 'x-goog-api-key': env.GEMINI_API_KEY };
-  const signal = () => AbortSignal.timeout(timeoutMs);
+  const deleteReserveMs = Math.min(10_000, Math.max(500, Math.floor(timeoutMs * 0.2)));
+  const workDeadlineMs = Date.now() + Math.max(250, timeoutMs - deleteReserveMs);
+  const remainingMs = () => workDeadlineMs - Date.now();
+  const stepSignal = () => {
+    const rem = remainingMs();
+    return rem > 0 ? AbortSignal.timeout(rem) : null;
+  };
   let fileName = null;
   try {
     // 1) Resumable-upload session start (metadata only).
+    const startSig = stepSignal();
+    if (!startSig) return fail('failed', 'timeout');
     const start = await fetchImpl(`${API_BASE}/upload/v1beta/files`, {
-      method: 'POST', redirect: 'manual', signal: signal(),
+      method: 'POST', redirect: 'manual', signal: startSig,
       headers: {
         ...headers, 'content-type': 'application/json',
         'x-goog-upload-protocol': 'resumable',
@@ -95,15 +107,17 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
     }).catch(() => null);
     if (!start?.ok || start.status >= 300) {
       try { await start?.body?.cancel?.(); } catch {}
-      return fail('failed', start ? `files_upload_start_http_${start.status}` : 'files_upload_start_network');
+      return fail('failed', start ? `files_upload_start_http_${start.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_upload_start_network'));
     }
     const uploadUrl = validUploadUrl(start.headers?.get?.('x-goog-upload-url'));
     try { await start.body?.cancel?.(); } catch {}
     if (!uploadUrl) return fail('failed', 'files_upload_url_invalid');
 
     // 2) Upload + finalize the bytes (no API key on this request).
+    const uploadSig = stepSignal();
+    if (!uploadSig) return fail('failed', 'timeout');
     const uploaded = await fetchImpl(uploadUrl, {
-      method: 'POST', redirect: 'manual', signal: signal(),
+      method: 'POST', redirect: 'manual', signal: uploadSig,
       headers: {
         'content-length': String(bytes.byteLength),
         'x-goog-upload-offset': '0',
@@ -113,7 +127,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
     }).catch(() => null);
     if (!uploaded?.ok || uploaded.status >= 300) {
       try { await uploaded?.body?.cancel?.(); } catch {}
-      return fail('failed', uploaded ? `files_upload_http_${uploaded.status}` : 'files_upload_network');
+      return fail('failed', uploaded ? `files_upload_http_${uploaded.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_upload_network'));
     }
     let file = (await readBoundedJsonBody(uploaded, 262_144).catch(() => null))?.file ?? null;
     if (!file || !FILE_NAME_RE.test(String(file.name ?? '')) || !validFileUri(file.uri)) {
@@ -124,14 +138,21 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
     // 3) Bounded ACTIVE poll (video/PDF processing is async).
     for (let attempt = 0; file.state !== 'ACTIVE'; attempt += 1) {
       if (file.state === 'FAILED') return fail('failed', 'files_processing_failed');
+      if (remainingMs() <= 0) return fail('failed', 'timeout');
       if (attempt >= pollAttempts) return fail('failed', 'files_processing_timeout');
-      if (pollDelayMs) await sleep(pollDelayMs);
+      if (pollDelayMs) {
+        const waitMs = Math.min(pollDelayMs, remainingMs());
+        if (waitMs <= 0) return fail('failed', 'timeout');
+        await sleep(waitMs);
+      }
+      const pollSig = stepSignal();
+      if (!pollSig) return fail('failed', 'timeout');
       const polled = await fetchImpl(`${API_BASE}/v1beta/${fileName}`, {
-        method: 'GET', redirect: 'manual', signal: signal(), headers,
+        method: 'GET', redirect: 'manual', signal: pollSig, headers,
       }).catch(() => null);
       if (!polled?.ok || polled.status >= 300) {
         try { await polled?.body?.cancel?.(); } catch {}
-        return fail('failed', polled ? `files_poll_http_${polled.status}` : 'files_poll_network');
+        return fail('failed', polled ? `files_poll_http_${polled.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_poll_network'));
       }
       file = await readBoundedJsonBody(polled, 262_144).catch(() => null);
       if (!file || !FILE_NAME_RE.test(String(file.name ?? '')) || !validFileUri(file.uri)) {
@@ -148,8 +169,10 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       : [configured, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']).filter(Boolean))];
     let lastReason = 'request_failed';
     for (const model of models) {
+      const genSig = stepSignal();
+      if (!genSig) return fail('failed', 'timeout');
       const res = await fetchImpl(`${API_BASE}/v1beta/models/${model}:generateContent`, {
-        method: 'POST', redirect: 'manual', signal: signal(),
+        method: 'POST', redirect: 'manual', signal: genSig,
         headers: { ...headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [
@@ -160,8 +183,9 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
         }),
       }).catch(() => null);
       if (!res?.ok || res.status >= 300) {
-        lastReason = res ? `http_${res.status}` : 'network_error';
+        lastReason = res ? `http_${res.status}` : (remainingMs() <= 0 ? 'timeout' : 'network_error');
         try { await res?.body?.cancel?.(); } catch {}
+        if (!res && remainingMs() <= 0) return fail('failed', 'timeout', { model });
         if (res && [400, 404].includes(res.status)) continue;
         return fail('failed', lastReason, { model });
       }
@@ -182,7 +206,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       try {
         const res = await fetchImpl(`${API_BASE}/v1beta/${fileName}`, {
           method: 'DELETE', redirect: 'manual', headers,
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(Math.max(1000, deleteReserveMs)),
         });
         try { await res?.body?.cancel?.(); } catch {}
       } catch {}

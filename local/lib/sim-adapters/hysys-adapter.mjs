@@ -4,10 +4,10 @@
 // Includes deterministic unit conversion & consistency checking for common
 // HYSYS/Aspen units (`kJ/mol`, `MPa`, `kg/h`, `K` vs `°C`, etc.).
 
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { assertFiniteNumber, verifyDwsimFlowsheetBalance } from './dwsim-adapter.mjs';
+import { assertFiniteNumber, isPathWithinAllowedRoots, verifyDwsimFlowsheetBalance } from './dwsim-adapter.mjs';
 
 export const HYSYS_CLOSURE_TOLERANCE = 1e-6;
 export const DEFAULT_HYSYS_EXTENSIONS = Object.freeze(['.hsc', '.hsz', '.bkp', '.apw', '.apwz']);
@@ -186,6 +186,7 @@ export function validateHysysCasePath(filePath, {
   allowedExtensions = DEFAULT_HYSYS_EXTENSIONS,
   allowedRoots = [],
   platform = process.platform,
+  realpathFn = realpathSync,
 } = {}) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     throw new Error('HYSYS case path must be a non-empty string');
@@ -208,17 +209,9 @@ export function validateHysysCasePath(filePath, {
   }
   const resolved = p.resolve(raw);
   if (Array.isArray(allowedRoots) && allowedRoots.length > 0) {
-    const ok = allowedRoots.some((root) => {
-      const rr = p.resolve(String(root));
-      if (platform === 'win32') {
-        const lr = rr.toLowerCase();
-        const lres = resolved.toLowerCase();
-        return lres === lr || lres.startsWith(lr.endsWith('\\') ? lr : `${lr}\\`);
-      }
-      const rel = p.relative(rr, resolved);
-      return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
-    });
-    if (!ok) throw new Error(`HYSYS case path escapes allowedRoots: ${resolved}`);
+    if (!isPathWithinAllowedRoots(resolved, allowedRoots, { platform, realpathFn })) {
+      throw new Error(`HYSYS case path escapes allowedRoots: ${resolved}`);
+    }
   }
   return resolved;
 }
@@ -314,9 +307,10 @@ export function buildHysysReadOnlyComPlan({ casePath, allowedRoots = [], optIn =
     throw new Error('Aspen HYSYS COM execution is disabled by default (pass optIn: true)');
   }
   const safePath = validateHysysCasePath(casePath, { allowedRoots });
+  const lower = safePath.toLowerCase();
   return {
     simulator: 'aspen-hysys',
-    progId: safePath.toLowerCase().endsWith('.bkp') || safePath.toLowerCase().endsWith('.apw')
+    progId: (lower.endsWith('.bkp') || lower.endsWith('.apw') || lower.endsWith('.apwz'))
       ? 'Apwn.Document'
       : 'HYSYS.Application',
     casePath: safePath,

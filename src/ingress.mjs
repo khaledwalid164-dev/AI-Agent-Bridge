@@ -37,6 +37,7 @@ import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBy
 import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
 import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './telegram-privacy-commands.mjs';
 import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-life-handlers.mjs';
+import { handleEmailWebhookDispatch, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -2035,6 +2036,8 @@ export async function handleIngress(request, env, ctx = null) {
       const approvalId = typeof params.approval_id === 'string' && params.approval_id ? params.approval_id : null;
       const decision = { mode, source: 'a2a', correlation_id: correlationId, task: text, ...(targetAgent ? { target_agent: targetAgent } : {}), ...(replyTarget ? { reply_target: replyTarget } : {}), ...(approvalId ? { approval_id: approvalId } : {}) };
       const result = await state().dispatchEvent(key, 'a2a', { task: text, correlation_id: correlationId, target_agent: targetAgent, reply_target: replyTarget, ...(approvalId ? { approval_id: approvalId } : {}) }, decision);
+      const shedA2a = loadShedResponse(result, { jsonrpcId: body.id ?? null });
+      if (shedA2a) return shedA2a;
       if (result?.blocked && result.reason?.startsWith('approval_')) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32003, message: 'HITL approval required or invalid' } }, { status: 403 });
       if (result?.blocked) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32002, message: 'Bridge control mode is STOPPED' } }, { status: 503 });
       if (result?.queue_full) {
@@ -2147,6 +2150,7 @@ export async function handleIngress(request, env, ctx = null) {
       executor: (body.executor && typeof body.executor === 'object') ? body.executor : null,
       ...(Array.isArray(body.artifacts) ? { artifacts: body.artifacts } : {}),
     });
+    if (result.substitution_forbidden) return Response.json({ error: `Substitution forbidden: ${result.reason}`, substitution_forbidden: true, reason: result.reason }, { status: 409 });
     if (result.output_mismatch) {
       return Response.json({ ok: false, error: 'output_mismatch', already_succeeded: true }, { status: 409 });
     }
@@ -2170,7 +2174,7 @@ export async function handleIngress(request, env, ctx = null) {
     const resultSummary = result.reply_target && AUTHOR_AGENTS.includes(result.target_agent)
       ? labelAgentReply(result.target_agent, rawSummary)
       : rawSummary;
-    const postSub = verifyCompletionNoSubstitution({ jobRow, result, body });
+    const postSub = !jobRow ? verifyCompletionNoSubstitution({ jobRow, result, body }) : { ok: true };
     if (!postSub.ok) return Response.json({ error: `Substitution forbidden: ${postSub.reason}`, substitution_forbidden: true, reason: postSub.reason }, { status: 409 });
     const replyStatus = await deliverViaOutbox({
       state: doState, intent: result.delivery_outbox?.[0] ?? null,
@@ -2367,8 +2371,9 @@ export async function handleIngress(request, env, ctx = null) {
   }
   if (request.method === 'POST' && path === '/webhooks/slack/actions') {
     if (!env.SLACK_SIGNING_SECRET) return new Response(null, { status: 503 });
-    let rawBody;
-    try { rawBody = await readBoundedBody(request); } catch { return new Response(null, { status: 400 }); }
+    const rawRes = await readRawBodySafely(request);
+    if (!rawRes.ok) return rawRes.response;
+    const rawBody = rawRes.raw;
     const valid = await verifySlackSignature({
       rawBody,
       timestamp: request.headers.get('x-slack-request-timestamp'),
@@ -2644,6 +2649,8 @@ export async function handleIngress(request, env, ctx = null) {
       const dispatched = await state().dispatchEvent(key, 'linear', { correlation_id: delivery, task }, decision, {
         replay: { source: 'linear-body', id: bodyReplayKey },
       });
+      const shedLin = loadShedResponse(dispatched);
+      if (shedLin) return shedLin;
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
       if (dispatched.queue_full) return new Response('Queue full', { status: 429, headers: { 'retry-after': '30' } });
       if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
@@ -2774,6 +2781,8 @@ export async function handleIngress(request, env, ctx = null) {
         const dispatched = await state().dispatchEvent(key, 'notion', { correlation_id: eventId, task, ...(payload.entity ? { entity: payload.entity } : {}) }, decision, {
           replay: { source: 'notion', id: eventId },
         });
+        const shedNot = loadShedResponse(dispatched);
+        if (shedNot) return shedNot;
         if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
         if (dispatched.queue_full) return new Response('Queue full', { status: 429, headers: { 'retry-after': '30' } });
         if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
@@ -2794,44 +2803,7 @@ export async function handleIngress(request, env, ctx = null) {
         return Response.json({ error: 'sender_not_authorized', sender: emailSenderCheck.sender }, { status: 403 });
       }
     }
-    try {
-      const doState = state();
-      if (typeof doState.dispatchEvent !== 'function') return new Response('State unavailable', { status: 503 });
-      const text = String(payload.task || payload.text || payload.subject || payload.type || `Email webhook ${eventId}`);
-      const prefix = extractCommandPrefix(text);
-      const modeRes = resolveUntrustedMode(prefix);
-      const emailReplyTarget = emailSenderCheck.authorized && emailSenderCheck.sender ? `email:${emailSenderCheck.sender}` : null;
-      const emailReplayKey = eventId.startsWith('email:') ? eventId : `email:${eventId}`;
-      const fallback = emailSenderCheck.authorized && payload.fallback === true;
-      const decision = {
-        mode: modeRes.mode,
-        source: 'email-webhook',
-        correlation_id: eventId,
-        task: text,
-        autonomous_participation: true,
-        untrusted_source: true,
-        fallback,
-        ...(modeRes.downgraded ? { privilege_downgraded: true } : {}),
-        ...(emailReplyTarget ? { reply_target: emailReplyTarget } : {}),
-      };
-      const dispatched = await doState.dispatchEvent(
-        eventId,
-        'email',
-        { correlation_id: eventId, task: text },
-        decision,
-        { replay: { source: 'email', id: emailReplayKey } },
-      );
-      if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
-      if (dispatched.queue_full) return Response.json({ error: 'queue_full', retry_after_sec: 30 }, { status: 429, headers: { 'retry-after': '30' } });
-      if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
-      const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: eventId, decision, dispatchResult: dispatched });
-      if (!ctx?.waitUntil) await pending;
-      if (!dispatched.deduplicated) await doState.recordCrossChannelActivity?.({ channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(), source: 'email-webhook', user_id: String(payload.original_sender || payload.sender || payload.from || eventId), text, event_id: emailReplayKey });
-      return Response.json(dispatched.deduplicated ? { ok: true, deduped: true } : { ok: true, event_id: eventId });
-    } catch (error) {
-      console.error('webhook_state_failure', { route: path, name: error?.name ?? 'Error' });
-      return new Response('State unavailable', { status: 503 });
-    }
+    return handleEmailWebhookDispatch({ payload, eventId, emailSenderCheck, env, ctx, state, routePath: path });
   }
   if (path === '/webhooks/github') {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
@@ -2903,6 +2875,8 @@ export async function handleIngress(request, env, ctx = null) {
       }, decision, {
         replay: { source: 'github-body', id: bodyReplayKey },
       });
+      const shedGh = loadShedResponse(dispatched);
+      if (shedGh) return shedGh;
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503 });
       if (dispatched.queue_full) return new Response('Queue full', { status: 429, headers: { 'retry-after': '30' } });
       if (dispatched.conflict) return new Response('Delivery conflict', { status: 409 });
@@ -2923,16 +2897,9 @@ export async function handleIngress(request, env, ctx = null) {
   };
   if (Object.values(settings).some(value => !value)) return new Response(null, { status: 503 });
 
-  let event;
-  try {
-    event = await verifySlackEvent({
-      raw: await readBoundedBody(request),
-      timestamp: request.headers.get('x-slack-request-timestamp'),
-      signature: request.headers.get('x-slack-signature'),
-    }, { ...settings, botUserId: env.SLACK_BOT_USER_ID || null });
-  } catch {
-    return new Response(null, { status: 400 });
-  }
+  const slackRes = await parseAndVerifySlackEvent(request, { ...settings, botUserId: env.SLACK_BOT_USER_ID || null });
+  if (!slackRes.ok) return slackRes.response;
+  const event = slackRes.event;
   if (event.kind === 'challenge') return Response.json({ challenge: event.challenge });
   if (event.kind === 'ignored') return new Response(null, { status: 200 });
 
@@ -2963,6 +2930,8 @@ export async function handleIngress(request, env, ctx = null) {
         { task: event.text, correlation_id: event.eventId, slackUserId: event.slackUserId, channelId: event.channelId ?? null, threadTimestamp: event.threadTimestamp },
         decision,
       );
+      const shedSlk = loadShedResponse(dispatched);
+      if (shedSlk) return shedSlk;
       if (dispatched.blocked) return new Response('Bridge stopped', { status: 503, headers: { 'retry-after': '30' } });
       if (dispatched.queue_full) return Response.json({ error: 'queue_full', retry_after_sec: 30 }, { status: 429, headers: { 'retry-after': '30' } });
       if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });

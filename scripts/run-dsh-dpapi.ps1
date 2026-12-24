@@ -73,8 +73,7 @@ if (Test-Path -LiteralPath $vaultPath) {
   try {
     $parsed = ([System.Text.Encoding]::UTF8.GetString($plainBytes) | ConvertFrom-Json)
     $nimAllowed = ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1')
-    $loadedKeys = @('ZAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'CLOUDFLARE_AI_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FREELLMAPI_UNIFIED_KEY', 'OPENAI_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY', 'HF_TOKEN', 'OLLAMA_API_KEY', 'ROUTEWAY_API_KEY', 'BAZAARLINK_API_KEY', 'ORCAROUTER_API_KEY', 'UNOROUTER_API_KEY', 'AGNES_API_KEY', 'LONGCAT_API_KEY', 'CHEAPLLM_API_KEY', 'OVHCLOUD_API_KEY', 'LLM7_API_KEY')
-    if ($nimAllowed) { $loadedKeys += 'NVIDIA_NIM_API_KEY' }
+    $loadedKeys = @(Get-DshCrossProviderSecrets | Where-Object { $nimAllowed -or $_ -ne 'NVIDIA_NIM_API_KEY' })
     foreach ($key in $loadedKeys) {
       $prop = $parsed.PSObject.Properties[$key]
       if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
@@ -135,6 +134,7 @@ try {
     $env:_DSH_TASK = [string]$taskForPlan
     $env:_DSH_MODE = [string]$Mode
     $env:_DSH_TIER = [string]$tierForPlan
+    $env:_DSH_BRIDGE_URL = [string]$bridgeUrl
     $savedPlanEnv = @{}
     foreach ($vaultKey in $vaultSecrets.Keys) {
       $savedPlanEnv[$vaultKey] = [Environment]::GetEnvironmentVariable($vaultKey, 'Process')
@@ -143,11 +143,11 @@ try {
       }
     }
     try {
-      $planJson = node -e "import('$bridgeUrl').then(m => console.log(JSON.stringify(m.buildDshFailoverSequence({ task: process.env._DSH_TASK || '', mode: process.env._DSH_MODE || 'ask', env: process.env, strength: process.env._DSH_TIER || 'auto' }))))"
+      $planJson = node -e "import(process.env._DSH_BRIDGE_URL).then(m => console.log(JSON.stringify(m.buildDshFailoverSequence({ task: process.env._DSH_TASK || '', mode: process.env._DSH_MODE || 'ask', env: process.env, strength: process.env._DSH_TIER || 'auto' }))))"
       if ($LASTEXITCODE -ne 0) { throw 'DSH task-tier planner failed.' }
       return [string]$planJson
     } finally {
-      Remove-Item Env:_DSH_TASK, Env:_DSH_MODE, Env:_DSH_TIER -ErrorAction SilentlyContinue
+      Remove-Item Env:_DSH_TASK, Env:_DSH_MODE, Env:_DSH_TIER, Env:_DSH_BRIDGE_URL -ErrorAction SilentlyContinue
       foreach ($vaultKey in $savedPlanEnv.Keys) {
         $prevVal = $savedPlanEnv[$vaultKey]
         if ([string]::IsNullOrWhiteSpace($prevVal)) {
