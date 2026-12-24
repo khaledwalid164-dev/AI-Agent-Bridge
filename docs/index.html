@@ -498,8 +498,9 @@
 
   <!-- Navigation -->
   <nav>
-    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.14.0</span></div>
+    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.15.0</span></div>
     <div class="nav-links">
+      <a href="#wave17">Wave 17</a>
       <a href="#wave16">Wave 16</a>
       <a href="#quickstart">Quickstart</a>
       <a href="#skills">Skills</a>
@@ -517,7 +518,7 @@
 
     <div class="ready-badge">
       <span class="tier">READY</span>
-      <span class="version">93.05 / 100 Tier A+ · v3.14.0</span>
+      <span class="version">93.05 / 100 Tier A+ · v3.15.0</span>
     </div>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 2rem; width: fit-content;">
@@ -528,9 +529,39 @@
     </div>
   </header>
 
+  <!-- Wave 17 Highlights -->
+  <section class="skills-section" id="wave17">
+    <h2>Wave 17 · v3.15.0 Release Highlights</h2>
+    <div class="skills-grid">
+      <div class="skill-card">
+        <h3>24/7 Cloud SQLite DB Memory</h3>
+        <p>Persistent <code>/profile</code> and <code>/remember</code> commands backed by Durable Object SQLite — your preferences and context stay online 24/7 even when your laptop is closed.</p>
+        <div class="skill-path">/profile · /remember · 24/7 Cloud SQLite DB</div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Interactive /dashboard Command Explorer</h3>
+        <p>One-click copy buttons for Telegram commands (<code>/council</code>, <code>/deep</code>, <code>/image</code>, <code>/voice</code>, <code>/profile</code>, <code>/remember</code>) and live read-only <code>curl</code> checks on <code>/dashboard</code>.</p>
+        <div class="skill-path"><a href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer">/dashboard</a></div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Clean Prose &amp; Egyptian Arabic NL Triggers</h3>
+        <p>Clean user-facing replies stripped of internal router tags, plus natural Egyptian Arabic media and voice triggers (<code>/image</code>, <code>/draw</code>, <code>/voice</code>, <code>/tts</code>).</p>
+        <div class="skill-path">Clean Prose · Egyptian Arabic NL Triggers</div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Security Patch: fastmcp&gt;=3.4.10</h3>
+        <p>Upgraded MCP dependency floor to <code>fastmcp&gt;=3.4.10</code> resolving <code>GHSA-7xgj-8392-5q4r</code> alongside strict CSP and zero secret exposure.</p>
+        <div class="skill-path">fastmcp&gt;=3.4.10 · GHSA-7xgj-8392-5q4r</div>
+      </div>
+    </div>
+  </section>
+
   <!-- Wave 16 Highlights -->
   <section class="skills-section" id="wave16">
-    <h2>Wave 16 · v3.14.0 Highlights</h2>
+    <h2>Wave 16 · v3.14.0 Foundation</h2>
     <div class="skills-grid">
       <div class="skill-card">
         <h3>$0 Live Edge Dashboard</h3>

@@ -1,9 +1,11 @@
 # AI-Agent-Bridge
 
+[![Version: v3.15.0](https://img.shields.io/badge/version-v3.15.0-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
 [![Offline Demo: Zero Keys](https://img.shields.io/badge/demo-zero%20API%20keys-brightgreen.svg)](examples/demo.mjs)
+[![Live Edge Dashboard](https://img.shields.io/badge/edge%20dashboard-%240%20live-0ea5e9.svg)](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
 [![Arabic Guide](https://img.shields.io/badge/lang-%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-0f766e.svg)](README.ar.md)
 [![Live Showcase](https://img.shields.io/badge/showcase-live%20EN%2FAR-7c3aed.svg)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
 [![Discussions](https://img.shields.io/badge/community-discussions-2563eb.svg)](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions)
@@ -14,9 +16,16 @@ AI-Agent-Bridge gives solo builders and small engineering teams one authenticate
 
 **Arabic companion guide:** [العربية — README.ar.md](README.ar.md) — a complete Arabic overview of the positioning, demo, skills, Telegram assistant, compatibility, privacy, and `$0` limits.
 
-**Quick Links:** [Live Interactive Showcase](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/) · [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · [Public Launch Kit](docs/LAUNCH-KIT.md) · [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+**Start Here:**
+- **Live `$0` Edge Dashboard:** [https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
+- **Live Showcase (GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
+- **60-Second Self-Host:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md))
+- **Zero-Key Demo:** `node examples/demo.mjs`
+- **Plugin SDK:** [docs/PLUGIN-SDK.md](docs/PLUGIN-SDK.md)
 
-> **Version & Deploy Transparency (v3.12.0 / `main`, history includes v3.11.0):** This OSS kit and its companion guides track **v3.12.0** on `main` (**24/7 Laptop-Off Cloud Continuity**, **60-Second Self-Host via `npm run init`**, **Interactive EN/AR Showcase**, and **hash-pinned CI**). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and their proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md); no test or deploy is claimed after the fact without command evidence.
+**Quick Links:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · [Public Launch Kit](docs/LAUNCH-KIT.md) · [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+
+> **Version & Deploy Transparency (v3.15.0 / `main`, history includes v3.12.0 & v3.11.0):** This OSS kit and its companion guides track **v3.15.0** on `main` (**24/7 Cloud SQLite DB `/profile` & `/remember`**, **Interactive `/dashboard` Command Explorer**, **Plugin SDK v1.0 (`docs/PLUGIN-SDK.md`)**, **24/7 Laptop-Off Cloud Continuity**, **60-Second Self-Host via `npm run init`**, **Interactive EN/AR Showcase**, and **hash-pinned CI**). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and their proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md); no test or deploy is claimed after the fact without command evidence.
 
 ---
 
@@ -122,6 +131,25 @@ Portable, audited skills (`< 150` lines each) following the agentskills.io / Ope
 ---
 
 ## Telegram Control Center & 21-Language Super-Assistant
+
+Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_by_owner`).
+
+### Telegram Super-Bot Commands
+
+| Command | Aliases | What It Does (24/7 Cloud Edge) |
+| :--- | :--- | :--- |
+| `/council` | — | Multi-model consensus synthesis across `$0` cloud models |
+| `/deep` | — | Deep multi-step reasoning & research synthesis on the edge |
+| `/image` | `/draw`, `/img` | Zero-cost Gemini / Flux image generation delivered in-chat |
+| `/voice` | `/tts`, `/say` | Expressive native TTS voice reply in detected language |
+| `/file` | `/doc` | Generate and send structured cloud files & documents |
+| `/profile` | — | View or manage your persistent 24/7 Cloud SQLite DB profile |
+| `/remember` | — | Save durable user preferences/facts in 24/7 Cloud SQLite DB |
+| `/agents` | — | Live bridge mesh & agent availability check |
+| `/remind` | `/reminders` | Scoped EN/AR reminders in DO SQLite (with ambiguous-time review) |
+| `/fx` | — | Keyless live foreign-exchange conversion |
+| `/weather` | — | Keyless live weather forecast |
+| `/paper` | — | Keyless scientific paper lookup & summary (OpenAlex / arXiv) |
 
 - **21 languages & scripts (`src/telegram-language.mjs`):** Zero-network, B25 guest-safe detection for `ar` (MSA + Egyptian/Gulf dialects), `en`, `fr`, `es`, `de`, `it`, `pt`, `ru`, `zh`, `ja`, `ko`, `tr`, `hi`, `ur`, `fa`, `he`, `el`, `th`, `id`, `nl`, `pl` with same-language response directives.
 - **Guided control center:** `/demo` runs a safe in-chat tour without sending private data or requiring keys; /help and command menus answer in the detected language.
