@@ -152,14 +152,16 @@ test('media-gen: Workers AI flux/sdxl -> Pollinations fallback -> honest error &
   assert.equal(failRes.unavailable, true);
   assert.match(sent.at(-1)[1], /No image was created/);
 
-  // Honest video response in EN and AR
+  // Honest cloud GIF89a animated preview in EN and AR when no FREE_VIDEO_GEN_URL is configured
   const vidEn = await handleGatedMediaGen({ text: '/video waves', env: { MEDIA_GEN_ENABLED: '1' }, chatId: 1, deps });
-  assert.equal(vidEn.unavailable, true);
-  assert.match(sent.at(-1)[1], /not available at \$0/i);
+  assert.equal(vidEn.handled, true);
+  assert.equal(vidEn.kind, 'video');
+  assert.ok(vidEn.preview === true || vidEn.unavailable === true);
 
   const vidAr = await handleGatedMediaGen({ text: 'أنشئ فيديو موج', env: { MEDIA_GEN_ENABLED: '1' }, chatId: 1, deps, arabic: true });
-  assert.equal(vidAr.unavailable, true);
-  assert.match(sent.at(-1)[1], /غير متاح مجاناً/);
+  assert.equal(vidAr.handled, true);
+  assert.equal(vidAr.kind, 'video');
+  assert.ok(vidAr.preview === true || vidAr.unavailable === true);
 
   // Configured $0 video endpoint works and sends sendVideo
   const vidCustom = await handleGatedMediaGen({

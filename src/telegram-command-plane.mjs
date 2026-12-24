@@ -129,6 +129,19 @@ const SYSTEM_COMMANDS = Object.freeze({
   tts: 'system:voice',
   say: 'system:voice',
   council: 'system:council',
+  gemini: 'system:gemini',
+  antigravity: 'system:antigravity',
+  chatgpt: 'system:chatgpt',
+  gpt: 'system:chatgpt',
+  groq: 'system:groq',
+  cohere: 'system:cohere',
+  zai: 'system:zai',
+  gif: 'system:gif',
+  animate: 'system:gif',
+  pdf: 'system:pdf',
+  html: 'system:html',
+  plans: 'system:plans',
+  study: 'system:study',
   profile: 'system:profile',
   remember: 'system:remember',
   memory: 'system:privacy_memory',
@@ -166,10 +179,43 @@ function commandLabelForRegistryAgent(entry) {
 }
 
 function computeGateInfo(name, entry, lane, env = {}) {
-  if (name === 'chatgpt') {
-    const on = env.CHATGPT_ENABLED === '1' && env.CHATGPT_CONSENSUS_ENABLED === '1';
-    return { gate: 'CHATGPT_ENABLED+CHATGPT_CONSENSUS_ENABLED', gate_on: on };
+  // Cloud targets: gemini, antigravity-cloud, multimodal are gate_on when
+  // GEMINI_API_KEY or AI is set
+  const cloudTargets = ['gemini', 'gemini-api', 'antigravity-cloud', 'multimodal'];
+  if (cloudTargets.includes(name)) {
+    const gate_on = Boolean(env.GEMINI_API_KEY?.trim() || env.AI);
+    const gate = gate_on ? 'GEMINI_API_KEY+AI' : 'no-gate';
+    return { gate, gate_on };
   }
+
+  // workers-ai is gate_on when AI binding is present
+  if (name === 'workers-ai') {
+    return { gate: 'AI_BINDING', gate_on: Boolean(env.AI) };
+  }
+
+  // auto and llm-mesh: gate_on when any cloud key or keyless flags are set
+  if (name === 'auto' || name === 'llm-mesh') {
+    const hasKey = Boolean(env.GEMINI_API_KEY || env.GROQ_API_KEY || env.COHERE_API_KEY || env.ZAI_API_KEY);
+    const hasAI = Boolean(env.AI);
+    const ovhEnabled = env.ENABLE_OVHCLOUD_KEYLESS === '1';
+    const llm7Enabled = env.ENABLE_LLM7_KEYLESS === '1';
+    const gate_on = hasKey || hasAI || ovhEnabled || llm7Enabled;
+    const gate = gate_on ? 'GEMINI_KEY+GROQ_KEY+COHERE_KEY+ZAI_KEY+AI+OVH_KEYLESS+LLM7_KEYLESS' : 'no-gate';
+    return { gate, gate_on };
+  }
+
+  // chatgpt: honest availability
+  // gate_on when GROQ_API_KEY or ENABLE_OVHCLOUD_KEYLESS === '1' (for live $0 openai/gpt-oss-120b fallback),
+  // or external consensus when CHATGPT_ENABLED === '1' && CHATGPT_CONSENSUS_ENABLED === '1'
+  if (name === 'chatgpt') {
+    const hasFallbackKey = Boolean(env.GROQ_API_KEY || env.ENABLE_OVHCLOUD_KEYLESS === '1');
+    const consensusOn = env.CHATGPT_ENABLED === '1' && env.CHATGPT_CONSENSUS_ENABLED === '1';
+    const gate_on = hasFallbackKey || consensusOn;
+    const gate = gate_on ? (hasFallbackKey ? 'GROQ_API_KEY+OVHCLOUD_KEYLESS' : 'CHATGPT_ENABLED+CHATGPT_CONSENSUS_ENABLED') : 'no-gate';
+    return { gate, gate_on };
+  }
+
+  // Default gate computation from entry/lane/env
   const gateEnv = entry?.enable_env ?? lane?.gate_env ?? null;
   const altGateEnv = entry?.alt_enable_env ?? null;
   const secrets = entry?.secret_env_names ?? [];
@@ -180,16 +226,10 @@ function computeGateInfo(name, entry, lane, env = {}) {
     if (secrets.length > 0) {
       return { gate: `${gateName}+${secrets.join('+')}`, gate_on: gateOn && hasSecret };
     }
-    if (name === 'workers-ai') {
-      return { gate: `${gateName}+AI_BINDING`, gate_on: gateOn && Boolean(env.AI) };
-    }
     return { gate: gateName, gate_on: gateOn };
   }
   if (secrets.length > 0) {
     return { gate: secrets.join('+'), gate_on: hasSecret };
-  }
-  if (name === 'workers-ai') {
-    return { gate: 'AI_BINDING', gate_on: Boolean(env.AI) };
   }
   return { gate: 'none', gate_on: false };
 }
@@ -267,19 +307,23 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
   if (!isOwner) {
     if (arabic) {
       return [
-        'ما يمكنك فعله هنا:',
-        '1. اسأل أي سؤال أو اطلب شرحاً أو مقارنة في أي موضوع.',
-        '2. أرسل رابط صفحة عامة لتلخيصها واستخراج النقاط الأساسية.',
-        '3. أدر خصوصيتك عبر /memory on أو /memory off أو /mydata export أو /mydata delete.',
-        'اكتب سؤالك مباشرة للبدء.',
+        'ما يمكنك فعله هنا (24/7 على السحابة):',
+        '• اسأل أي سؤال أو أرسل صوراً/فيديو/صوت/PDF/روابط لتحليلها.',
+        '• النماذج المباشرة: /gemini · /chatgpt · /council · /deep',
+        '• الإنشاء والوسائط: /draw · /sticker · /gif · /voice · /html · /pdf',
+        '• الذاكرة والدراسة والجدولة: /profile · /remember · /plans · /study · /remind · /reminders',
+        '• أدوات مجانية ($0): /weather · /fx · /define · /paper · /holiday · /nasa · /country · /demo',
+        '• الخصوصية: /memory on|off · /mydata export|delete',
       ].join('\n');
     }
     return [
-      'What you can do here:',
-      '1. Ask any question for a clear explanation, summary, or comparison.',
-      '2. Share a public link to summarize its key points.',
-      '3. Manage your privacy with /memory on, /memory off, /mydata export, or /mydata delete.',
-      'Just send your message to get started.',
+      'What you can do here (24/7 Cloud):',
+      '• Ask anything or send photos, videos, voice, PDFs, or public links to analyze.',
+      '• Direct models: /gemini · /chatgpt · /council · /deep',
+      '• Create & media: /draw · /sticker · /gif · /voice · /html · /pdf',
+      '• Memory, study & scheduling: /profile · /remember · /plans · /study · /remind · /reminders',
+      '• Free $0 tools: /weather · /fx · /define · /paper · /holiday · /nasa · /country · /demo',
+      '• Privacy: /memory on|off · /mydata export|delete',
     ].join('\n');
   }
   const fileLineAr = localEnabled
@@ -292,7 +336,7 @@ export function buildTelegramHelpReply({ arabic = false, isOwner = true, env = {
     return [
       'أوامر الـ bridge (Tier-0، للمالك بس):',
       '/help — المساعدة دي',
-      '/agents — ملخص كل الوكلاء (39 هدف مسجل + المسارات الخارجية)',
+      '/agents — ملخص كل الوكلاء (42 هدف مسجل + المسارات الخارجية)',
       '/agents all [page] — الجدول الكامل لكل الأهداف والـ gates',
       '/agent <name> — بطاقة الحقيقة لأي وكيل (يدعم alias: deepseek -> dsh)',
       '/enable status — أسماء الـ gates والحالة والترتيب المرحلي (أوامر الشات لا تفعّل الوكلاء)',
@@ -356,13 +400,21 @@ export function buildTelegramAgentsSummaryReply({ env = {}, doStatus = null, dae
   lines.push('Runtime truth:');
   lines.push(`- paused_by_owner (muse): ${museState}`);
   lines.push('- temp_mic_locked (hex): voice capture locked on local host');
-  lines.push('- cloud-ready $0: workers-ai, gemini, open-meteo, open.er-api.com, openalex, dictionaryapi, date.nager.at');
-  lines.push('- local boosts ($0): dsh, claude-code, codex (<= gpt-6-luna low), goose, opencode (opencode/deepseek-v4.1-flash-free), openbot, freefall (read-only)');
+  lines.push(`- cloud-ready $0: workers-ai, gemini, open-meteo, open.er-api.com, openalex, dictionaryapi, date.nager.at`);
+  const liveFleet = [];
+  if (env?.GEMINI_API_KEY) liveFleet.push('Gemini 3.x / Antigravity Cloud (/gemini)');
+  if (env?.GROQ_API_KEY || env?.ENABLE_OVHCLOUD_KEYLESS === '1') liveFleet.push('GPT-OSS-120B (/chatgpt)');
+  if (env?.GROQ_API_KEY) liveFleet.push('Groq (/groq)');
+  if (env?.COHERE_API_KEY) liveFleet.push('Cohere (/cohere)');
+  if (env?.ZAI_API_KEY) liveFleet.push('Z.AI (/zai)');
+  if (env?.AI) liveFleet.push('Workers AI');
+  lines.push(`- Live 24/7 Cloud Fleet: ${liveFleet.length ? liveFleet.join(', ') : 'configure cloud keys'}`);
+  lines.push('- local boosts ($0): dsh, claude-code, goose, opencode (opencode/deepseek-v4.1-flash-free), openbot, freefall (read-only)');
   const laptopOnlineLabel = connected === null ? 'unknown (no DO status)' : connected > 0 ? `yes (${connected} daemon${connected === 1 ? '' : 's'})` : 'no (cloud-only)';
   const mediaGenLabel = isMediaGenEnabled(env) ? 'on' : 'gated_off';
   const fileModeLabel = env?.LOCAL_AGENT_EXEC_ENABLED === '1' && connected > 0 ? 'local-daemon' : 'cloud-edge';
   lines.push(`- laptop-online: ${laptopOnlineLabel}`);
-  lines.push(`Capabilities: /deep, /research, /council | /image (/draw, /img) [${mediaGenLabel}] | /file (/doc) [${fileModeLabel}] | /voice (/tts, /say) | 19.5 MiB media analysis | laptop-online: ${laptopOnlineLabel}`);
+  lines.push(`Capabilities: /deep, /research, /council | /gemini, /chatgpt, /groq, /cohere, /zai | /image (/draw, /img) [${mediaGenLabel}] | /gif (/animate), /video | /html, /pdf, /file (/doc) [${fileModeLabel}] | /voice (/tts, /say) | /plans, /study, /profile, /remember | 19.5 MiB media analysis | laptop-online: ${laptopOnlineLabel}`);
   lines.push('Commands: /agents all [page] | /agent <name> | /enable status');
   return `Bridge agents:\n${lines.join('\n')}`;
 }
@@ -515,24 +567,47 @@ export function buildTelegramTimeReply({ now = Date.now(), arabic = false } = {}
 
 import { parseFileCreationRequest } from './telegram-artifacts.mjs';
 
+export const DIRECT_CLOUD_COMMANDS = Object.freeze({
+  gemini: Object.freeze({ targetAgent: 'antigravity-cloud', command: 'gemini' }),
+  antigravity: Object.freeze({ targetAgent: 'antigravity-cloud', command: 'antigravity' }),
+  chatgpt: Object.freeze({ targetAgent: 'chatgpt-cloud', command: 'chatgpt' }),
+  gpt: Object.freeze({ targetAgent: 'chatgpt-cloud', command: 'gpt' }),
+  groq: Object.freeze({ targetAgent: 'groq', command: 'groq' }),
+  cohere: Object.freeze({ targetAgent: 'cohere', command: 'cohere' }),
+  zai: Object.freeze({ targetAgent: 'zai', command: 'zai' }),
+});
+
+export function parseDirectCloudCommand(text, expectedBotUsername) {
+  const normalized = normalizeCmdText(text);
+  const match = normalized.match(/^\/([a-z0-9_-]+)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (!match || !commandSuffixAllowed(match[2], expectedBotUsername)) return null;
+  const cmd = match[1].toLowerCase();
+  const entry = DIRECT_CLOUD_COMMANDS[cmd];
+  if (!entry) return null;
+  return { ...entry, command: cmd, task: String(match[3] ?? '').trim() };
+}
+
 export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaType = 'text', isOwner = false, genResult = null, understood = {}, modeResolution = {}, isExplicitLocal = false, daemonsConnected = 0, allowOfflineCloudFallback = false } = {}) {
   const isMultimodal = mediaType !== 'text';
-  const localHarness = isOwner && !isMultimodal ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
-  const fileReq = isOwner && !isMultimodal && !localHarness ? parseFileCreationRequest(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const directCloud = !isMultimodal ? parseDirectCloudCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const localHarness = isOwner && !isMultimodal && !directCloud ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const fileReq = isOwner && !isMultimodal && !localHarness && !directCloud ? parseFileCreationRequest(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const isLocalVideo = Boolean(genResult?.routeToLocalVideo);
   const offlineLocalHarnessFallback = localHarness && daemonsConnected === 0 && allowOfflineCloudFallback === true
     ? localHarness.targetAgent
     : null;
-  const isExplicitLocalTask = Boolean((localHarness && !offlineLocalHarnessFallback) || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1' && daemonsConnected > 0) || (isExplicitLocal && !offlineLocalHarnessFallback));
+  const isExplicitLocalTask = Boolean(!directCloud && ((localHarness && !offlineLocalHarnessFallback) || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1' && daemonsConnected > 0) || (isExplicitLocal && !offlineLocalHarnessFallback)));
   const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
   const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
-  const targetAgent = offlineLocalHarnessFallback
-    ? 'llm-mesh'
-    : localHarness
-      ? localHarness.targetAgent
-      : (referenceQueuedForDaemon || isExplicitLocalTask)
-        ? 'auto'
-        : (isMultimodal ? 'multimodal' : 'llm-mesh');
+  const targetAgent = directCloud
+    ? directCloud.targetAgent
+    : offlineLocalHarnessFallback
+      ? 'llm-mesh'
+      : localHarness
+        ? localHarness.targetAgent
+        : (referenceQueuedForDaemon || isExplicitLocalTask)
+          ? 'auto'
+          : (isMultimodal ? 'multimodal' : 'llm-mesh');
   const smartRoute = planSmartTaskRoute({
     text: effectiveText,
     mediaType,
@@ -616,6 +691,25 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
       return { handled: true, command: 'agents_all', text: buildTelegramAgentsAllReply({ env, page: allMatch[1] ?? null }) };
     }
     return { handled: true, command: 'agents', text: buildTelegramAgentsSummaryReply({ env, arabic, doStatus }) };
+  }
+
+  if (Object.hasOwn(DIRECT_CLOUD_COMMANDS, cmd)) {
+    if (arg) return null; // Pass through to direct cloud dispatch.
+    const labels = {
+      gemini: ['الاستخدام: /gemini <سؤالك> — توجيه مباشر إلى Gemini 3.x / Antigravity Cloud.', 'Usage: /gemini <question> — direct route to Gemini 3.x / Antigravity Cloud.'],
+      antigravity: ['الاستخدام: /antigravity <سؤالك> — توجيه مباشر إلى Antigravity Cloud.', 'Usage: /antigravity <question> — direct route to Antigravity Cloud.'],
+      chatgpt: ['الاستخدام: /chatgpt <سؤالك> — توجيه مباشر إلى GPT-OSS-120B السحابي ($0).', 'Usage: /chatgpt <question> — direct route to cloud GPT-OSS-120B ($0).'],
+      gpt: ['الاستخدام: /gpt <سؤالك> — توجيه مباشر إلى GPT-OSS-120B السحابي ($0).', 'Usage: /gpt <question> — direct route to cloud GPT-OSS-120B ($0).'],
+      groq: ['الاستخدام: /groq <سؤالك> — توجيه مباشر إلى Groq السحابي.', 'Usage: /groq <question> — direct route to Groq cloud.'],
+      cohere: ['الاستخدام: /cohere <سؤالك> — توجيه مباشر إلى Cohere السحابي.', 'Usage: /cohere <question> — direct route to Cohere cloud.'],
+      zai: ['الاستخدام: /zai <سؤالك> — توجيه مباشر إلى Z.AI السحابي.', 'Usage: /zai <question> — direct route to Z.AI cloud.'],
+    };
+    const [ar, en] = labels[cmd];
+    return { handled: true, command: cmd, text: arabic ? ar : en };
+  }
+
+  if (cmd === 'gif' || cmd === 'animate' || cmd === 'pdf' || cmd === 'html' || cmd === 'plans' || cmd === 'study') {
+    return null; // Handled directly by media/file/planner handlers.
   }
 
   if (cmd === 'agent') {

@@ -4,7 +4,7 @@ import { boundedAuditDetail } from './worker-gates.mjs';
 import { verifyCompletionNoSubstitution } from './telegram-routing.mjs';
 import { cloudRetryDelayMs } from './cloud-executor.mjs';
 import { deliverViaOutbox, recordTelegramReplyDelivery, sendTelegramText } from './reply-delivery.mjs';
-import { scrubSensitiveUserContext } from './client-intelligence.mjs';
+import { sanitizeExtractedMemory, scrubSensitiveUserContext } from './client-intelligence.mjs';
 import { generateTailoredRecommendations } from './personalization.mjs';
 
 // DO-01: Transaction wrapper that keeps in-memory audit chain heads/counts
@@ -312,8 +312,19 @@ export async function executeClientAlarms(state, now = Date.now(), buildDigest) 
     if (state.controlMode() !== 'RUNNING') break;
     const interests = state.ctx.storage.sql.exec('SELECT topic,category,score FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY score DESC,last_seen_at DESC LIMIT 5', profile.user_id, profile.chat_id).toArray();
     if (!interests.length) { digestBackoff(profile); continue; }
-    const digest = buildDigest({ profile, topTopics: interests, preferredLang: profile.preferred_lang });
-    const text = typeof digest === 'string' ? digest : String(digest?.text ?? '');
+    const userLang = state.ctx.storage.sql.exec('SELECT language FROM user_preferences WHERE channel=? AND user_id=?', 'telegram', profile.user_id).toArray()[0]?.language ?? profile.preferred_lang ?? null;
+    let studyGoals = [];
+    try {
+      studyGoals = state.ctx.storage.sql.exec("SELECT content FROM client_memory_notes WHERE user_id=? AND chat_id=? AND content LIKE 'study_goal:%' AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC LIMIT 3", profile.user_id, profile.chat_id, now).toArray()
+        .map(r => sanitizeExtractedMemory(scrubSensitiveUserContext(String(r.content ?? '').replace(/^study_goal\s*:\s*/i, '')), 80))
+        .filter(Boolean);
+    } catch { studyGoals = []; }
+    const digest = buildDigest({ profile, topTopics: interests, preferredLang: userLang, studyGoals });
+    let text = typeof digest === 'string' ? digest : String(digest?.text ?? '');
+    if (studyGoals.length > 0 && !studyGoals.every(g => text.includes(g))) {
+      const isAr = (userLang === 'ar') || /[\u0600-\u06FF]/.test(`${text} ${studyGoals.join(' ')}`);
+      text = `${text}\n${isAr ? `🎯 أهدافك الدراسية: ${studyGoals.join('، ')}` : `🎯 Active study goals: ${studyGoals.join(', ')}`}`.trim();
+    }
     const id = `digest-${profile.user_id}-${profile.chat_id}-${now}`;
     if (!state.env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') { digestBackoff(profile); continue; }
     const digestOutcome = await sendTelegramText(state.env, {

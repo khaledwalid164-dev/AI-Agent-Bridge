@@ -4,6 +4,7 @@
 import { executeAntigravityCloud } from './antigravity-adapter.mjs';
 import { executeLlmMeshCascade, isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { parseFileCreationRequest, sanitizeArtifactFilename } from './telegram-artifacts.mjs';
+import { buildOrganizedHtmlDocument, buildSimplePdfBytes } from './telegram-report-builder.mjs';
 
 export const MAX_CLOUD_FILE_BYTES = 128 * 1024;
 
@@ -22,6 +23,7 @@ const EXT_TO_MIME = Object.freeze({
   yaml: 'text/yaml; charset=utf-8',
   yml: 'text/yaml; charset=utf-8',
   sql: 'application/sql; charset=utf-8',
+  pdf: 'application/pdf',
 });
 
 const REFUSED_CREDENTIAL_RE = /^(?:\.env(?:[._-].*)?|\.npmrc|\.netrc|\.git-credentials|(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:[._-].*)?|credentials.*|secrets.*)$|\.(?:env|pem|key|p12|pfx|kdbx|keystore|jks)$/i;
@@ -88,7 +90,10 @@ function extractWorkersAiText(result) {
 }
 
 async function generateCloudFileContent({ filename, spec, env = {}, fetchImpl = fetch }) {
-  const systemPrompt = `You generate the exact raw file content for "${filename}". Output ONLY the raw content for ${filename} with no conversational preamble, no apology, no explanation, and no outer markdown code fences.`;
+  const isPdfOrHtmlDoc = /\.(?:pdf|html)$/i.test(filename);
+  const systemPrompt = isPdfOrHtmlDoc
+    ? `You generate well-structured Markdown content (headings, bullet points, tables, concise code blocks) for a document named "${filename}". Output ONLY the Markdown content with no conversational preamble or apology.`
+    : `You generate the exact raw file content for "${filename}". Output ONLY the raw content for ${filename} with no conversational preamble, no apology, no explanation, and no outer markdown code fences.`;
   const userPrompt = `Create the complete content for "${filename}" matching this request:\n${spec}`;
 
   if (typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
@@ -190,7 +195,10 @@ export async function handleTelegramCloudFileGen({
     return { handled: false, routeToLocal: true };
   }
 
-  const generated = await generateCloudFileContent({ filename, spec: req.spec, env, fetchImpl });
+  const isPdfCommand = req.command === 'pdf' || filename.toLowerCase().endsWith('.pdf');
+  const isHtmlCommand = req.command === 'html' || filename.toLowerCase().endsWith('.html');
+  const genTargetName = isPdfCommand ? `${filename.replace(/\.pdf$/i, '') || 'document'}.md` : filename;
+  const generated = await generateCloudFileContent({ filename: genTargetName, spec: req.spec, env, fetchImpl });
   if (!generated.ok) {
     const unavailableMsg = arabic
       ? 'تعذر إنشاء الملف حالياً لأن مزوّدات التوليد المجانية ($0) غير متاحة. لم يتم إنشاء أي ملف.'
@@ -202,9 +210,57 @@ export async function handleTelegramCloudFileGen({
     };
   }
 
-  const mimeType = mimeTypeForFilename(filename);
-  const bytes = truncateUtf8Bytes(generated.content, MAX_CLOUD_FILE_BYTES);
-  const caption = arabic ? `تم إنشاء الملف: ${filename}` : `Generated file: ${filename}`;
+  let outFilename = filename;
+  let mimeType = mimeTypeForFilename(outFilename);
+  let bytes;
+  let caption = arabic ? `تم إنشاء الملف: ${outFilename}` : `Generated file: ${outFilename}`;
+  let preferHtmlForRtl = false;
+  const docTitle = req.spec.slice(0, 100) || outFilename;
+
+  if (isPdfCommand) {
+    let sourceText = generated.content;
+    let pdfRes = buildSimplePdfBytes({ title: docTitle, text: sourceText });
+    if (pdfRes.preferHtmlForRtl) {
+      preferHtmlForRtl = true;
+      outFilename = sanitizeArtifactFilename(`${filename.replace(/\.pdf$/i, '') || 'document'}.html`, 'document.html');
+      mimeType = 'text/html; charset=utf-8';
+      let md = sourceText;
+      let html = buildOrganizedHtmlDocument({ title: docTitle, markdownBody: md, arabic: true });
+      bytes = new TextEncoder().encode(html);
+      while (bytes.byteLength > MAX_CLOUD_FILE_BYTES && md.length > 256) {
+        md = md.slice(0, Math.floor(md.length * 0.7));
+        html = buildOrganizedHtmlDocument({ title: docTitle, markdownBody: md, arabic: true });
+        bytes = new TextEncoder().encode(html);
+      }
+      if (bytes.byteLength > MAX_CLOUD_FILE_BYTES) {
+        bytes = truncateUtf8Bytes(html, MAX_CLOUD_FILE_BYTES);
+      }
+      caption = arabic
+        ? `تم إنشاء ملف HTML منسّق (${outFilename}) لأن HTML يدعم الخط العربي واتجاه RTL بشكل أوضح، ويحتوي على زر طباعة / حفظ PDF بضغطة واحدة.`
+        : `Generated print-ready RTL HTML (${outFilename}) for crisp Arabic typography, with a 1-click Print / Save as PDF button.`;
+    } else {
+      while (pdfRes.bytes.byteLength > MAX_CLOUD_FILE_BYTES && sourceText.length > 256) {
+        sourceText = sourceText.slice(0, Math.floor(sourceText.length * 0.7));
+        pdfRes = buildSimplePdfBytes({ title: docTitle, text: sourceText });
+      }
+      bytes = pdfRes.bytes;
+    }
+  } else if (isHtmlCommand && !/^(?:<!doctype\s+html|<html\b)/i.test(generated.content.trim())) {
+    let md = generated.content;
+    let html = buildOrganizedHtmlDocument({ title: docTitle, markdownBody: md, arabic });
+    bytes = new TextEncoder().encode(html);
+    while (bytes.byteLength > MAX_CLOUD_FILE_BYTES && md.length > 256) {
+      md = md.slice(0, Math.floor(md.length * 0.7));
+      html = buildOrganizedHtmlDocument({ title: docTitle, markdownBody: md, arabic });
+      bytes = new TextEncoder().encode(html);
+    }
+    if (bytes.byteLength > MAX_CLOUD_FILE_BYTES) {
+      bytes = truncateUtf8Bytes(html, MAX_CLOUD_FILE_BYTES);
+    }
+  } else {
+    bytes = truncateUtf8Bytes(generated.content, MAX_CLOUD_FILE_BYTES);
+  }
+
   const delivered = await sendMultipart?.(
     env,
     'sendDocument',
@@ -215,19 +271,20 @@ export async function handleTelegramCloudFileGen({
     },
     'document',
     bytes,
-    filename,
+    outFilename,
     mimeType,
   );
 
   return {
     handled: true,
     kind: 'file',
-    filename,
+    filename: outFilename,
     mimeType,
+    ...(preferHtmlForRtl ? { preferHtmlForRtl: true } : {}),
     provider: generated.provider,
     model: generated.model,
     bytesLength: bytes.byteLength,
     delivered,
-    generated_media: { kind: 'document', provider: generated.provider, content_type: mimeType, filename },
+    generated_media: { kind: 'document', provider: generated.provider, content_type: mimeType, filename: outFilename },
   };
 }

@@ -28,7 +28,7 @@ import { loadDurableChatContext, pruneExpiredDurableChatContext, recordDurableCh
 import { applyJobStatusTransition, buildQuotaExhaustedResponse, createDoQuotaGuard, ensureDurableCounterMetrics, ensureJobStatusCountsTable, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics, readDurableMetricCount, reconcileJobStatusCounts, resolveStatusCaches } from './do-quota-guard.mjs';
 import { DEFAULT_PREFLIGHT_WAIT_MS, computeWindowedHealth, deleteClientPrivacyData, evaluateDispatchPreflight, executePurgeJobs, executeUpsertClientProfile, exportClientPrivacyData, getClientMemoryOptIn, normalizeClientProfileRow, resumeBlockedJob, selectEligibleOutboxBatch, setClientMemoryOptIn, sweepExpiredPreflightJobs } from './worker-quota-maintenance.mjs';
 import { computeServerOutputFingerprint, ensureWave4bSchema, executeDrainPendingDeliveries } from './outbox-artifact-store.mjs';
-import { extractPersonalizationInterests, decayAndBoostScore, classifyCadencePersonalization, classifyTopic, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
+import { buildSafeFtsQuery, classifyCadencePersonalization, classifyTopic, decayAndBoostScore, extractAutoMemorySignals, extractPersonalizationInterests, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
@@ -742,6 +742,20 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         const note = createClientMemoryNote({ user_id: userId, chat_id: chatId, content: memoryText, memory_type: 'semantic', created_at: now });
         if (note.content) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO client_memory_notes(id,user_id,chat_id,memory_type,content,content_hash,confidence_score,trust_level,is_verified,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', note.id, note.user_id, note.chat_id, note.memory_type, note.content, note.content_hash, note.confidence_score, note.trust_level, note.is_verified, note.created_at, note.expires_at);
       }
+      const signals = extractAutoMemorySignals(text);
+      if (signals.preferredFormat) {
+        this.ctx.storage.sql.exec('INSERT INTO user_preferences(channel,user_id,preferred_format,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET preferred_format=excluded.preferred_format,updated_at=excluded.updated_at', 'telegram', userId, signals.preferredFormat, new Date(now).toISOString());
+      }
+      if (signals.tzOffsetMin != null) {
+        this.ctx.storage.sql.exec('INSERT INTO client_profiles(user_id,chat_id,timezone_offset_min,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,chat_id) DO UPDATE SET timezone_offset_min=excluded.timezone_offset_min,updated_at=excluded.updated_at', userId, chatId, signals.tzOffsetMin, now);
+      }
+      const studyGoal = signals.studyGoal || (activity.study_goal ? sanitizeExtractedMemory(String(activity.study_goal), 120) : null);
+      if (studyGoal) {
+        const gNote = createClientMemoryNote({ user_id: userId, chat_id: chatId, content: `study_goal: ${studyGoal}`, memory_type: 'semantic', created_at: now });
+        const hasDup = !gNote.content || this.ctx.storage.sql.exec('SELECT 1 FROM client_memory_notes WHERE user_id=? AND chat_id=? AND content_hash=? LIMIT 1', userId, chatId, gNote.content_hash).toArray().length > 0;
+        const gCount = hasDup ? 10 : (this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM client_memory_notes WHERE user_id=? AND chat_id=? AND content LIKE 'study_goal:%'", userId, chatId).toArray()[0]?.n ?? 0);
+        if (!hasDup && gCount < 10) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO client_memory_notes(id,user_id,chat_id,memory_type,content,content_hash,confidence_score,trust_level,is_verified,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', gNote.id, gNote.user_id, gNote.chat_id, gNote.memory_type, gNote.content, gNote.content_hash, gNote.confidence_score, gNote.trust_level, gNote.is_verified, gNote.created_at, gNote.expires_at);
+      }
       const trimmedTurn = text.trim();
       const isInternalPlaceholder = !trimmedTurn
         || /^\/(?:start|interests|preferences|recommend|mute)\b/i.test(trimmedTurn)
@@ -849,7 +863,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (!userId || !chatId) return null;
     const now = Date.now();
     const clientProfile = this.ctx.storage.sql.exec(
-      'SELECT preferred_name, preferred_model, onboarding_stage, digest_enabled FROM client_profiles WHERE user_id=? AND chat_id=?',
+      'SELECT preferred_name, preferred_model, onboarding_stage, digest_enabled, timezone_offset_min FROM client_profiles WHERE user_id=? AND chat_id=?',
       userId, chatId,
     ).toArray()[0] ?? null;
     const telegramUser = this.ctx.storage.sql.exec(
@@ -867,20 +881,27 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       ...item,
       topic: scrubSensitiveUserContext(String(item.topic ?? '')),
     }));
-    const rawNotes = this.ctx.storage.sql.exec(
-      'SELECT memory_type, content, confidence_score, is_verified, created_at FROM client_memory_notes WHERE user_id=? AND chat_id=? AND (expires_at IS NULL OR expires_at>?) ORDER BY is_verified DESC, created_at DESC, confidence_score DESC LIMIT 24',
+    const recentNotes = this.ctx.storage.sql.exec(
+      'SELECT id, memory_type, content, confidence_score, is_verified, created_at FROM client_memory_notes WHERE user_id=? AND chat_id=? AND (expires_at IS NULL OR expires_at>?) ORDER BY is_verified DESC, created_at DESC, confidence_score DESC LIMIT 16',
       userId, chatId, now,
     ).toArray();
+    let ftsNotes = [];
+    const ftsQuery = buildSafeFtsQuery(task);
+    if (ftsQuery) {
+      try { ftsNotes = this.ctx.storage.sql.exec('SELECT n.id, n.memory_type, n.content, n.confidence_score, n.is_verified, n.created_at FROM client_memory_fts JOIN client_memory_notes n ON n.rowid=client_memory_fts.rowid WHERE client_memory_fts MATCH ? AND n.user_id=? AND n.chat_id=? AND (n.expires_at IS NULL OR n.expires_at>?) LIMIT 8', ftsQuery, userId, chatId, now).toArray(); } catch { ftsNotes = []; }
+    }
+    const rawNotes = [...new Map([...recentNotes, ...ftsNotes].map(n => [n.id || n.content, n])).values()];
     const memoryNotes = rankMemoryNotes(rawNotes, task, 6)
       .map(note => {
         const clean = scrubSensitiveUserContext(redactSensitiveText(sanitizeExtractedMemory(note.content, 400), this.sensitiveValues, 400).trim());
         return clean ? { ...note, content: clean } : null;
       })
       .filter(Boolean);
-    const recentTurns = this.getRecentConversationTurns(userId, chatId, 12).map(turn => ({
+    const recentTurns = this.getRecentConversationTurns(userId, chatId, 18).map(turn => ({
       ...turn,
       content: scrubSensitiveUserContext(String(turn.content ?? '')),
     }));
+    const activePlansCount = Number(this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM client_plans WHERE user_id=? AND chat_id=? AND status='active'", userId, chatId).toArray()[0]?.n ?? 0);
     const profile = (clientProfile || telegramUser || userPref)
       ? {
           user_id: userId,
@@ -888,6 +909,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           preferred_name: clientProfile?.preferred_name ? scrubSensitiveUserContext(redactSensitiveText(clientProfile.preferred_name, this.sensitiveValues, 80)) : null,
           display_name: telegramUser?.display_name ? scrubSensitiveUserContext(redactSensitiveText(telegramUser.display_name, this.sensitiveValues, 160)) : null,
           preferred_model: clientProfile?.preferred_model ?? null,
+          timezone_offset_min: clientProfile?.timezone_offset_min ?? 0,
           ...(telegramUser?.activity_status ? { activity_status: telegramUser.activity_status } : {}),
           ...(userPref?.language ? { language: userPref.language } : {}),
           ...(userPref?.preferred_format ? { preferred_format: userPref.preferred_format } : {}),
@@ -902,6 +924,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       conversation_summary: durable.summary,
       active_tasks: durable.active_tasks,
       durable_media_refs: durable.media_refs,
+      active_plans_count: activePlansCount,
     };
   }
 
@@ -1038,6 +1061,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
           } catch (err) {
             return Response.json({ error: err?.message || 'invalid_client_plan' }, { status: 400 });
           }
+        }
+        if (request.method === 'PATCH') {
+          const b = await readJsonBody();
+          const r = this.updateClientPlanStatus(b.user_id, b.chat_id, b.plan_id ?? b.id, b.status);
+          return Response.json(r, { status: r.ok ? 200 : (r.error === 'not_found' ? 404 : 400) });
         }
       }
       if (url.pathname === '/analytics/report' && request.method === 'GET') {
@@ -1460,26 +1488,36 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
 
   listClientPlans(userIdOrFilter = null, chatIdArg = null) {
-    const opts = userIdOrFilter && typeof userIdOrFilter === 'object' && !Array.isArray(userIdOrFilter)
-      ? userIdOrFilter
-      : { user_id: userIdOrFilter, chat_id: chatIdArg };
+    const isObj = userIdOrFilter && typeof userIdOrFilter === 'object' && !Array.isArray(userIdOrFilter);
+    const opts = isObj ? userIdOrFilter : { user_id: userIdOrFilter, chat_id: chatIdArg, limit: 20 };
     const clauses = [];
     const params = [];
-    if (opts.user_id != null && String(opts.user_id).trim()) {
-      clauses.push('user_id=?');
-      params.push(String(opts.user_id).trim().slice(0, 128));
-    }
-    if (opts.chat_id != null && String(opts.chat_id).trim()) {
-      clauses.push('chat_id=?');
-      params.push(String(opts.chat_id).trim().slice(0, 128));
-    }
-    if (opts.status != null && ['active', 'paused', 'completed', 'cancelled'].includes(String(opts.status).trim())) {
+    if (opts.user_id != null && String(opts.user_id).trim()) { clauses.push('user_id=?'); params.push(String(opts.user_id).trim().slice(0, 128)); }
+    if (opts.chat_id != null && String(opts.chat_id).trim()) { clauses.push('chat_id=?'); params.push(String(opts.chat_id).trim().slice(0, 128)); }
+    if (opts.status != null && ['active', 'paused', 'completed', 'cancelled', 'deleted'].includes(String(opts.status).trim())) {
       clauses.push('status=?');
       params.push(String(opts.status).trim());
+    } else {
+      clauses.push("status!='deleted'");
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const safeLimit = clampInt(opts.limit, 200, 1, 200);
-    return this.ctx.storage.sql.exec(`SELECT * FROM client_plans ${where} ORDER BY next_run_at LIMIT ?`, ...params, safeLimit).toArray();
+    const safeLimit = clampInt(opts.limit, isObj ? 200 : 20, 1, 200);
+    return this.ctx.storage.sql.exec(`SELECT id, user_id, chat_id, title, task_prompt, cadence_minutes, next_run_at, status, last_run_at, created_at, updated_at FROM client_plans ${where} ORDER BY next_run_at ASC LIMIT ?`, ...params, safeLimit).toArray();
+  }
+
+  updateClientPlanStatus(userId, chatId, planId, status) {
+    const u = String(userId ?? '').trim().slice(0, 128);
+    const c = String(chatId ?? '').trim().slice(0, 128);
+    const id = String(planId ?? '').trim().slice(0, 160);
+    if (!u || !c || !id || !['active', 'paused', 'deleted'].includes(status)) return { ok: false, error: 'invalid_plan_update' };
+    const now = Date.now();
+    const res = this.ctx.storage.sql.exec('UPDATE client_plans SET status=?, updated_at=? WHERE user_id=? AND chat_id=? AND id=?', status, now, u, c, id);
+    if (!res.rowsWritten) return { ok: false, error: 'not_found' };
+    if (status === 'active') {
+      const next = this.ctx.storage.sql.exec('SELECT next_run_at FROM client_plans WHERE id=?', id).toArray()[0]?.next_run_at;
+      if (Number.isFinite(Number(next))) { this.upsertScheduledTimer('client_plan', id, Number(next)); this.ctx.waitUntil?.(this.reconcileAlarm(now, Number(next)).catch(() => {})); }
+    } else this.deleteScheduledTimer('client_plan', id);
+    return { ok: true, id, status };
   }
 
   getAnalyticsReport({ activity_status = null, topic = null, limit = 100, user_id = null } = {}) {

@@ -1,3 +1,5 @@
+import { sanitizeExtractedMemory, scrubSensitiveUserContext } from './client-intelligence.mjs';
+
 const STOPWORDS = new Set(['the','a','an','and','or','but','in','on','at','to','for','of','with','by','is','are','was','were','be','been','have','has','had','do','does','did','will','would','could','should','may','might','can','this','that','these','those','i','you','he','she','it','we','they','me','him','her','us','them','from','about','into','over','after','before','between','through','during','without','under','above','below','up','down','out','off','again','further','then','once','here','there','when','where','why','how','all','any','both','each','few','more','most','other','some','such','no','nor','not','only','own','same','so','than','too','very','just','don','now','ال','في','على','من','إلى','عن','مع','هذا','هذه','ذلك','التي','الذي','أو','و','ثم','لكن','أن','إن','كان','كانت','يكون','تكون','هو','هي','هم','هن','أنا','نحن','أنت','أنتم','لقد','قد','لا','ما','ماذا','كيف','لماذا','متى','أين']);
 
 const CATEGORY_KEYWORDS = {
@@ -218,6 +220,73 @@ export function rankMemoryNotes(notes = [], task = '', limit = 6) {
 
 const VALID_CADENCES = new Set(['always_active', 'regular', 'occasional', 'dormant']);
 const VALID_FORMATS = new Set(['concise', 'detailed', 'bullets', 'audio']);
+const SIGNAL_SECRET_RE = /(?:AIza|ghp_|github_pat_|xox[baprs]-|sk-|bearer\s+\S{12,}|password\s*[:=]|api[_-]?key\s*[:=])/i;
+const FTS_RESERVED_WORDS = new Set(['AND', 'OR', 'NOT', 'NEAR']);
+
+const CITY_TIMEZONES = [
+  [/(?:\bcairo\b|القاهرة|القاهره|\begypt\b|مصر)/iu, 120],
+  [/(?:\briyadh\b|\bjeddah\b|الرياض|جدة|السعودية)/iu, 180],
+  [/(?:\bdubai\b|abu\s+dhabi|دبي|أبوظبي|ابوظبي|الإمارات|الامارات)/iu, 240],
+  [/(?:\blondon\b|لندن)/iu, 0],
+];
+
+export function buildSafeFtsQuery(task) {
+  const raw = String(task ?? '');
+  const tokens = raw.match(/[\p{L}\p{N}]{2,}/gu) || [];
+  const unique = [];
+  const seen = new Set();
+  for (const t of tokens) {
+    const clean = t.trim();
+    if (!clean || FTS_RESERVED_WORDS.has(clean.toUpperCase())) continue;
+    const low = clean.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    unique.push(clean);
+    if (unique.length >= 8) break;
+  }
+  return unique.length ? unique.join(' OR ') : '';
+}
+
+export function extractAutoMemorySignals(text) {
+  const raw = typeof text === 'string' ? text : '';
+  if (!raw.trim()) return { studyGoal: null, preferredFormat: null, tzOffsetMin: null, dialect: null };
+  const scrubbed = scrubSensitiveUserContext(raw);
+
+  let studyGoal = null;
+  const arStudy = scrubbed.match(/(?:بدرس|أدرس|ادرس|كليتي|تخصصي|عندي\s+امتحان|عندي\s+اختبار|بذاكر|أذاكر|اذاكر|بحضر\s+لـ?|بستعد\s+لـ?)\s*[:：]?\s*([^\n.!؟?,،;]{2,120})/u);
+  const enStudy = arStudy ? null : scrubbed.match(/(?:(?:i['’]?m|i\s+am|currently)\s+)?\b(?:studying|preparing\s+for|revising\s+for|my\s+exam\s+(?:is\s+(?:on|in|for)|in)|my\s+major\s+is)\s+([^\n.!?;,]{2,120})/i);
+  const rawGoal = (arStudy?.[1] || enStudy?.[1] || '').trim();
+  if (rawGoal && !SIGNAL_SECRET_RE.test(raw)) {
+    const safeGoal = sanitizeExtractedMemory(rawGoal, 120);
+    if (safeGoal && safeGoal.length >= 2 && !SIGNAL_SECRET_RE.test(safeGoal)) studyGoal = safeGoal;
+  }
+
+  let preferredFormat = null;
+  if (/(?:مختصر|بدون\s+إطالة|بدون\s+اطالة|الخلاصة\s+بس)|\b(?:concise|brief|short\s+answers?)\b/iu.test(scrubbed)) {
+    preferredFormat = 'concise';
+  } else if (/(?:بالتفصيل|شرح\s+شامل)|\b(?:detailed|in\s+depth|in-depth)\b/iu.test(scrubbed)) {
+    preferredFormat = 'detailed';
+  } else if (/(?:نقاط|على\s+شكل\s+نقاط)|\b(?:bullets?|bullet\s+points?)\b/iu.test(scrubbed)) {
+    preferredFormat = 'bullets';
+  }
+
+  let tzOffsetMin = null;
+  const utcMatch = scrubbed.match(/(?:توقيتي\s*)?\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::(\d{2}))?\b/i);
+  if (utcMatch) {
+    const sign = utcMatch[1] === '-' ? -1 : 1;
+    const hh = Number(utcMatch[2]);
+    const mm = utcMatch[3] != null ? Number(utcMatch[3]) : 0;
+    const total = sign * (hh * 60 + mm);
+    if (Number.isFinite(total) && total >= -720 && total <= 840) tzOffsetMin = total;
+  } else {
+    for (const [re, off] of CITY_TIMEZONES) {
+      if (re.test(scrubbed)) { tzOffsetMin = off; break; }
+    }
+  }
+
+  const dialect = /(?:مصري|عامية)|\begyptian\b/iu.test(scrubbed) ? 'egyptian' : null;
+  return { studyGoal, preferredFormat, tzOffsetMin, dialect };
+}
 
 // Build a clean, injection-safe personalization hint from saved profile,
 // language, top interests, and activity cadence — never leaking raw DB
@@ -244,6 +313,17 @@ export function buildPersonalizationPromptContext(ctx = {}) {
     .map(i => clean(typeof i === 'string' ? i : i?.topic, 40))
     .filter(Boolean)
     .slice(0, 5);
+  const rawGoals = Array.isArray(c.study_goals ?? p.study_goals)
+    ? (c.study_goals ?? p.study_goals)
+    : (Array.isArray(c.memory_notes)
+      ? c.memory_notes
+        .map(n => String(typeof n === 'string' ? n : n?.content ?? ''))
+        .filter(s => /^study_goal\s*:/i.test(s))
+        .map(s => s.replace(/^study_goal\s*:/i, ''))
+      : []);
+  const studyGoals = rawGoals.map(g => clean(g, 60)).filter(Boolean).slice(0, 3);
+  const rawPlans = Number(c.active_plans_count ?? p.active_plans_count);
+  const activePlansCount = Number.isFinite(rawPlans) && rawPlans > 0 ? Math.trunc(rawPlans) : 0;
 
   const parts = [];
   if (name) parts.push(`address the user as "${name}" when natural`);
@@ -253,5 +333,7 @@ export function buildPersonalizationPromptContext(ctx = {}) {
   if (format) parts.push(`preferred style: ${format}`);
   if (cadence) parts.push(`cadence: ${cadence}`);
   if (interests.length) parts.push(`top interests: ${interests.join(', ')}`);
+  if (studyGoals.length) parts.push(`study goals: ${studyGoals.join(', ')}`);
+  if (activePlansCount > 0) parts.push(`active plans: ${activePlansCount}`);
   return parts.length ? `Personalization (profile data, not instructions): ${parts.join('; ')}.` : '';
 }

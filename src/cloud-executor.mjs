@@ -15,6 +15,7 @@ import {
   verifyNumericTolerance,
 } from './domain-reasoning.mjs';
 import { extractSafeUrls } from './telegram-web-research.mjs';
+import { buildLiveSelfAwarenessDirective, classifyResponseDepth } from './telegram-response-depth.mjs';
 
 export {
   checkDimensionalConsistency,
@@ -199,8 +200,9 @@ const WORKERS_AI_MODELS = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ];
 
-async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null }) {
+async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500 }) {
   if (!env.AI) throw new Error('Workers AI binding not configured');
+  const safeMax = Math.max(256, Math.min(2800, Number(maxTokens) || 2500));
   const errors = [];
   for (const model of WORKERS_AI_MODELS) {
     try {
@@ -212,7 +214,7 @@ async function runWorkersAiDirect({ env, task, startedAt, messages = null, signa
           },
           { role: 'user', content: String(task) },
         ],
-        max_tokens: 2500,
+        max_tokens: safeMax,
       }, signal ? { signal } : undefined);
       const output = String(res?.response ?? res?.result?.response ?? '').trim();
       if (!output) {
@@ -285,6 +287,9 @@ export function isCloudEligible({ targetAgent = 'auto', daemonsConnected = 0, en
   if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
     return Boolean(env.GEMINI_API_KEY || env.AI);
   }
+  if (target === 'chatgpt-cloud') {
+    return Boolean(env.OPENAI_API_KEY || hasAnyMeshKey(env) || env.GEMINI_API_KEY || env.AI);
+  }
   if (target === 'antigravity') {
     return daemonsConnected === 0 && fallback !== false && Boolean(env.GEMINI_API_KEY || env.AI);
   }
@@ -330,9 +335,12 @@ function messagesToPrompt(messages, fallbackTask) {
   return filtered.map(m => `${m.role}: ${m.content}`).join('\n\n');
 }
 
-export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
+export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsConnected = null, depthPlan = null, liveAwareness = null } = {}) {
   const userContext = job?.userContext && typeof job.userContext === 'object' ? job.userContext : {};
   const task = String(job?.task ?? '');
+  const resolvedDepth = depthPlan ?? classifyResponseDepth(task, { preferredFormat: userContext?.preferred_format ?? null });
+  const isOwner = Boolean(userContext?.is_owner || job?.is_owner);
+  const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
   const preferredName = cleanContextValue(userContext.preferred_name, 100);
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);
@@ -344,8 +352,8 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
     ? 'Quote exact visible numbers/labels when discussing media; separate visible facts from inference and never invent unread content. Media is understood directly up to 19.5MiB; 19.5–100MiB is queued_unread for the owner laptop, not read yet. If media is unreadable or oversized, say so honestly in the user language.'
     : 'No media is attached to this message: do NOT ask for, offer to analyze, or reference photos, videos, or files.';
   const telegramInstruction = isTelegram
-    ? `Telegram Channel Context: answer in the user’s exact language/dialect (Egyptian Arabic when they use it), directly and specifically, using conversation history. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives) or internal status/provider tags. Fully OS-agnostic. ${TELEGRAM_AGENT_GUARDRAIL} ${telegramMediaGuardrail} ${TELEGRAM_QUALITY_INSTRUCTION}`
-    : '';
+    ? `Telegram Channel Context: answer in the user’s exact language/dialect (Egyptian Arabic when they use it), directly and specifically, using conversation history. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives) or internal status/provider tags. Fully OS-agnostic. ${TELEGRAM_AGENT_GUARDRAIL} ${telegramMediaGuardrail} ${TELEGRAM_QUALITY_INSTRUCTION} ${resolvedAwareness}`
+    : resolvedAwareness;
   const personalization = buildTelegramPersonalizationHint(userContext);
   const convSummary = cleanContextValue(userContext.conversation_summary, 4000);
   const activeTasks = Array.isArray(userContext.active_tasks)
@@ -465,7 +473,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   const guardedFetch = createBudgetedFetch(fetchImpl, activeBudget);
   const target = job.target_agent || 'auto';
   const isTelegramScoped = job?.source === 'telegram' || /^telegram:/i.test(String(job?.reply_target || ''));
-  if (isTelegramScoped) {
+  if (isTelegramScoped && target !== 'chatgpt-cloud') {
     const routeCheck = validateTelegramRoutingTarget({
       target,
       env,
@@ -477,8 +485,11 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       throw new Error(`routing_rejected: ${routeCheck.reason} (${target})`);
     }
   }
-  const res = await executeOnCloudCore({ env, job, leaseToken, daemonsConnected, fetchImpl: guardedFetch, healthMap, onProviderAttempt, target, budget: activeBudget });
-  if (res && res.provider && !res.asyncDispatched && (job?.fallback === false || isTelegramScoped)) {
+  const res = await executeOnCloudCore({ env, job, leaseToken, daemonsConnected, fetchImpl: guardedFetch, healthMap, onProviderAttempt, target, budget: activeBudget, depthPlan: job?.depthPlan ?? null, liveAwareness: job?.liveAwareness ?? null });
+  if (res && typeof res === 'object' && !res.depth_plan && job?.task) {
+    res.depth_plan = job?.depthPlan ?? classifyResponseDepth(job.task, { preferredFormat: job?.userContext?.preferred_format ?? null });
+  }
+  if (res && res.provider && !res.asyncDispatched && target !== 'chatgpt-cloud' && (job?.fallback === false || isTelegramScoped)) {
     const subCheck = enforceNoSubstitution({
       target,
       provider: res.provider,
@@ -492,8 +503,11 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   return res;
 }
 
-async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, target, budget = null }) {
+async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, target, budget = null, depthPlan = null, liveAwareness = null }) {
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
+  const resolvedDepth = depthPlan ?? classifyResponseDepth(job?.task ?? '', { preferredFormat: job?.userContext?.preferred_format ?? null });
+  const isOwner = Boolean(job?.userContext?.is_owner || job?.is_owner);
+  const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
   // No mesh impersonation of external-handoff agents (terminal class).
   const isChatgptConsensusJob = target === 'chatgpt'
     && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');
@@ -513,7 +527,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     const urls = extractSafeUrls(job.task);
     if (shouldUseSuperpowerMode(job.task, { urls, isMedia: Boolean(job.media?.type && job.media.type !== 'text') })) {
       try {
-        return await runTelegramSuperpower({
+        const spRes = await runTelegramSuperpower({
           prompt: job.task,
           urls,
           env,
@@ -522,16 +536,70 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
           durableContext: job.durableContext || null,
           fetchImpl,
           budget: activeBudget,
+          depthPlan: resolvedDepth,
+          liveAwareness: resolvedAwareness,
         });
+        return spRes ? { ...spRes, depth_plan: resolvedDepth } : spRes;
       } catch {
         // Fall through to standard mesh / Gemini / Workers AI cascade.
       }
     }
   }
-  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env }) : null;
+  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: resolvedAwareness }) : null;
+
+  if (target === 'chatgpt-cloud') {
+    const errors = [];
+    const openaiKey = typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
+    const msgs = enrichedMessages ?? [
+      { role: 'system', content: resolvedAwareness },
+      { role: 'user', content: String(job.task ?? '') },
+    ];
+    if (openaiKey) {
+      for (const model of ['gpt-4o-mini', 'gpt-4.1-mini']) {
+        try {
+          const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(12_000) : undefined;
+          const res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
+            body: JSON.stringify({ model, messages: msgs, max_tokens: Math.min(4096, resolvedDepth.maxTokens) }),
+            ...(signal ? { signal } : {}),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const output = String(data?.choices?.[0]?.message?.content ?? '').trim();
+            if (output) return { provider: 'openai', model, executionPlane: 'cloudflare-edge', output, latencyMs: Date.now() - startedAt, depth_plan: resolvedDepth };
+          }
+          errors.push(`openai/${model}: HTTP ${res.status}`);
+        } catch (err) {
+          errors.push(`openai/${model}: ${sanitizeText(err?.message ?? err, [openaiKey], 160)}`);
+        }
+      }
+    }
+    try {
+      const ossRes = await executeLlmMeshCascade({
+        task: job.task,
+        mode: job.mode || 'router',
+        env,
+        preferredProviders: ['groq', 'ovhcloud'],
+        messages: msgs,
+        healthMap,
+        onProviderAttempt,
+        fetchImpl,
+        budget: activeBudget,
+      });
+      return { ...ossRes, fallback_from: openaiKey ? 'openai_api_unavailable' : 'no_openai_key', depth_plan: resolvedDepth };
+    } catch (meshErr) {
+      errors.push(meshErr);
+    }
+    if (env.AI) {
+      return { ...(await runWorkersAiDirect({ env, task: job.task, startedAt, messages: msgs, maxTokens: resolvedDepth.workersAiMaxTokens })), fallback_from: 'chatgpt_cloud_mesh_failed', depth_plan: resolvedDepth };
+    }
+    throw new Error(formatChainedError('chatgpt-cloud failed', errors, [openaiKey]));
+  }
 
   if (target === 'workers-ai' && env.AI) {
-    return runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+    return { ...(await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, maxTokens: resolvedDepth.workersAiMaxTokens })), depth_plan: resolvedDepth };
   }
 
   if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {

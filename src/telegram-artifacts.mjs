@@ -2,6 +2,7 @@
 // Zero Node-only APIs so this module runs identically in Cloudflare Workers and Node tests.
 
 import { commandSuffixAllowed } from './telegram-agents.mjs';
+import { buildOrganizedHtmlDocument, shouldAutoDeliverDocument } from './telegram-report-builder.mjs';
 
 export const MAX_ARTIFACTS = 3;
 export const MAX_ARTIFACT_JSON_BYTES = 2 * 1024 * 1024; // 2 MiB raw per artifact in JSON
@@ -37,6 +38,7 @@ const EXT_TO_MIME = Object.freeze({
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
+  pdf: 'application/pdf',
 });
 
 function stripBidiControls(value) {
@@ -216,10 +218,11 @@ export function normalizeArtifacts(rawArtifacts, { maxFiles = MAX_ARTIFACTS, max
 
 export function extractRequestedFilename(spec = '') {
   const s = String(spec ?? '').normalize('NFC').trim();
-  const explicit = s.match(/(?:^|[\s:"'«`(\[,])([\p{L}\p{M}\p{N}_-]+\.(?:py|csv|md|html|json|txt|js|mjs|ts|yaml|yml|sql|svg))(?=$|[\s"'»`),\].,;:!?؟،؛])/iu);
+  const explicit = s.match(/(?:^|[\s:"'«`(\[,])([\p{L}\p{M}\p{N}_-]+\.(?:py|csv|md|html|json|txt|js|mjs|ts|yaml|yml|sql|svg|pdf))(?=$|[\s"'»`),\].,;:!?؟،؛])/iu);
   if (explicit) return sanitizeArtifactFilename(explicit[1]);
   if (/\b(?:python|py)\b|بايثون/i.test(s)) return 'script.py';
   if (/\bcsv\b/i.test(s)) return 'data.csv';
+  if (/\bpdf\b/i.test(s)) return 'document.pdf';
   if (/\bhtml\b/i.test(s)) return 'page.html';
   if (/\bjson\b|جسون/i.test(s)) return 'data.json';
   if (/\b(?:markdown|md)\b|ماركداون|تقرير/i.test(s)) return 'document.md';
@@ -234,15 +237,22 @@ export function parseFileCreationRequest(text, expectedBotUsername) {
     .replace(/^\uFF0F/, '/');
   if (!normalized) return null;
 
-  const cmd = normalized.match(/^\/(file|doc)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  const cmd = normalized.match(/^\/(file|doc|pdf|html)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
   if (cmd) {
     if (!commandSuffixAllowed(cmd[2], expectedBotUsername)) return null;
+    const command = cmd[1].toLowerCase();
     const spec = String(cmd[3] ?? '').trim();
+    let requestedFilename = extractRequestedFilename(spec);
+    if (command === 'pdf' && !requestedFilename.toLowerCase().endsWith('.pdf')) {
+      requestedFilename = 'document.pdf';
+    } else if (command === 'html' && !requestedFilename.toLowerCase().endsWith('.html')) {
+      requestedFilename = 'page.html';
+    }
     return {
       isCommand: true,
-      command: cmd[1].toLowerCase(),
+      command,
       spec,
-      requestedFilename: extractRequestedFilename(spec),
+      requestedFilename,
     };
   }
   if (normalized.startsWith('/')) return null;
@@ -268,21 +278,53 @@ export function parseFileCreationRequest(text, expectedBotUsername) {
   return null;
 }
 
-export function maybeBuildResearchReportArtifact(output, { prompt = '', filename = 'research-report.md' } = {}) {
+export function maybeBuildResearchReportArtifact(output, {
+  prompt = '',
+  filename = 'research-report.md',
+  depthMode = 'balanced',
+  sources = [],
+  images = [],
+  arabic = false,
+} = {}) {
   const text = String(output ?? '').trim();
   if (!text) return null;
+  if (depthMode === 'exact') return null;
   const p = String(prompt ?? '').trim();
   const isDeepOrResearch = /^\/(?:deep|research)\b/i.test(p);
+  const asksForMarkdown = /\.(?:md|markdown)\b|\bmarkdown\b/i.test(p);
+  const asksForHtmlOrPdf = /\b(?:pdf|html)\b|ملف\s*(?:pdf|html)/i.test(p);
   const asksForFile = /\b(?:report|file|markdown\s+file|doc(?:ument)?\s+file|export|attach|download)\b|\b(?:create|write|generate|make|build|save)\b[\s\S]{0,40}\b(?:md|markdown|doc(?:ument)?|file|report)\b|تقرير|ملف/i.test(p);
-  if (!isDeepOrResearch && !asksForFile) return null;
-  if (text.length <= 2500 && !asksForFile) return null;
-  if (text.length > MAX_ARTIFACT_JSON_BYTES) return null;
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.byteLength > MAX_ARTIFACT_JSON_BYTES) return null;
-  const base64 = encodeBytesToBase64(bytes);
-  return {
-    filename: sanitizeArtifactFilename(filename, 'research-report.md'),
-    mimeType: 'text/markdown; charset=utf-8',
-    base64,
-  };
+
+  if (isDeepOrResearch || (asksForFile && asksForMarkdown) || (asksForFile && !asksForHtmlOrPdf && text.length < 2800 && depthMode !== 'document')) {
+    if (text.length <= 2500 && !asksForFile && !isDeepOrResearch) return null;
+    if (text.length > MAX_ARTIFACT_JSON_BYTES) return null;
+    const bytes = new TextEncoder().encode(text);
+    if (bytes.byteLength > MAX_ARTIFACT_JSON_BYTES) return null;
+    return {
+      filename: sanitizeArtifactFilename(filename, 'research-report.md'),
+      mimeType: 'text/markdown; charset=utf-8',
+      base64: encodeBytesToBase64(bytes),
+    };
+  }
+
+  if (!asksForMarkdown && (asksForHtmlOrPdf || depthMode === 'document' || depthMode === 'deep' || text.length >= 6000) && shouldAutoDeliverDocument({ prompt: p, replyText: text, depthMode })) {
+    const htmlTitle = p.replace(/^\/\w+\s*/, '').trim().slice(0, 100) || (arabic ? 'تقرير منسق' : 'Organized Guide');
+    const html = buildOrganizedHtmlDocument({
+      title: htmlTitle,
+      markdownBody: text,
+      sources,
+      images,
+      arabic,
+    });
+    const bytes = new TextEncoder().encode(html);
+    if (bytes.byteLength > MAX_ARTIFACT_JSON_BYTES) return null;
+    const targetName = filename && filename !== 'research-report.md' ? filename : 'guide.html';
+    return {
+      filename: sanitizeArtifactFilename(targetName, 'guide.html'),
+      mimeType: 'text/html; charset=utf-8',
+      base64: encodeBytesToBase64(bytes),
+    };
+  }
+
+  return null;
 }

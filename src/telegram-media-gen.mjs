@@ -4,6 +4,7 @@
 // responds honestly in AR/EN that real video synthesis requires a dedicated GPU/API.
 
 import { assertPublicUrl, readBoundedJsonBody } from './security.mjs';
+import { buildAnimatedConceptGif } from './telegram-gif-encoder.mjs';
 
 const IMG_AR = /(?:ارسم(?:\s*لي)?(?:\s+صور[ةه])?|(?:[أا]نشئ|ول\u0651?د|صم\u0651?م|اعمل)(?:\s*لي|ي)?\s+صور[ةه]|(?:عايز|عاوز|هات(?:\s*لي)?)\s+صور[ةه]|صور[ةه]\s+(?:لـ|عن))\s*[:\uFF1A-]?\s*([\s\S]*)/;
 const IMG_EN = /\b(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|drawing)\s*(?:of|about|showing|for|:)?\s*([\s\S]*)/i;
@@ -20,7 +21,7 @@ const MAX_PROMPT = 500;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 18 * 1024 * 1024;
 const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 1024;
-const GEMINI_IMAGE_MODELS = Object.freeze(['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']);
+const GEMINI_IMAGE_MODELS = Object.freeze(['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image']);
 const GEMINI_IMAGE_RETRY_STATUSES = new Set([400, 404, 429, 500, 502, 503, 504]);
 
 async function readCappedBytes(res, maxBytes) {
@@ -73,11 +74,14 @@ export function isMediaGenEnabled(env = {}) {
 export function parseMediaGenRequest(text) {
   const s = String(text ?? '').trim();
   if (!s) return null;
-  const cmd = /^\/(image|draw|img|video)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(s);
+  const cmd = /^\/(image|draw|img|video|gif|animate)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(s);
   if (cmd) {
     const rawKind = cmd[1].toLowerCase();
+    const kind = (rawKind === 'gif' || rawKind === 'animate')
+      ? 'gif'
+      : (rawKind === 'draw' || rawKind === 'img' ? 'image' : rawKind);
     return {
-      kind: rawKind === 'draw' || rawKind === 'img' ? 'image' : rawKind,
+      kind,
       prompt: String(cmd[2] ?? '').trim().slice(0, MAX_PROMPT),
       command: true,
     };
@@ -215,8 +219,17 @@ function resolveFreeEndpoint(rawUrl, allowLoopback = false) {
   }
 }
 
-export async function generatePollinationsImage({ prompt, fetchImpl = fetch } = {}) {
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=768&height=768&nologo=true`;
+export async function generatePollinationsImage({ prompt, width = 768, height = 768, fetchImpl = fetch } = {}) {
+  const safeW = Math.max(256, Math.min(1536, Math.trunc(width) || 768));
+  const safeH = Math.max(256, Math.min(1536, Math.trunc(height) || 768));
+  const safePrompt = String(prompt ?? '').slice(0, MAX_PROMPT);
+  const rawUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(safePrompt)}?width=${safeW}&height=${safeH}&nologo=true`;
+  let url;
+  try {
+    url = assertPublicUrl(rawUrl);
+  } catch {
+    return { ok: false, provider: 'pollinations' };
+  }
   try {
     const res = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
     const type = res.headers?.get?.('content-type') || '';
@@ -319,13 +332,15 @@ export async function generateMediaVideo({ prompt, env = {}, fetchImpl = fetch }
 
 export function mediaGenReply(kind, { arabic = false, reason = 'unavailable' } = {}) {
   if (reason === 'empty') {
+    const noun = kind === 'video' ? 'الفيديو' : (kind === 'gif' ? 'الأنيميشن (GIF)' : 'الصورة');
     return arabic
-      ? `اكتب وصف ${kind === 'video' ? 'الفيديو' : 'الصورة'} بعد الأمر /${kind}.`
+      ? `اكتب وصف ${noun} بعد الأمر /${kind}.`
       : `Add a description after /${kind}.`;
   }
   if (reason === 'gate_off') {
+    const noun = kind === 'video' ? 'الفيديو' : (kind === 'gif' ? 'الأنيميشن (GIF)' : 'الصور');
     return arabic
-      ? `توليد ${kind === 'video' ? 'الفيديو' : 'الصور'} متوقف حالياً (بوابة MEDIA_GEN_ENABLED غير مفعّلة). لم يتم إرسال أي مهمة.`
+      ? `توليد ${noun} متوقف حالياً (بوابة MEDIA_GEN_ENABLED غير مفعّلة). لم يتم إرسال أي مهمة.`
       : `Media generation (/${kind}) is currently disabled (MEDIA_GEN_ENABLED gate is off). No task was dispatched.`;
   }
   if (kind === 'video') {
@@ -333,9 +348,18 @@ export function mediaGenReply(kind, { arabic = false, reason = 'unavailable' } =
       ? 'توليد الفيديو غير متاح مجاناً ($0) حالياً لأن إنشاء فيديو حقيقي يتطلب خادم GPU مخصص أو واجهة مدفوعة، ولا يوجد مزوّد فيديو مجاني مفعّل. لم يتم إنشاء أي فيديو. يمكنك استخدام /image لتوليد صور مجانية أو إرسال فيديو لتحليله وفهمه حتى 19.5 MiB.'
       : 'Video synthesis is not available at $0 right now: real video generation requires a dedicated GPU or paid video API and no active $0 video backend is configured. No video was created. You can use /image for free image generation, or send a video (up to 19.5 MiB) for analysis.';
   }
+  if (kind === 'gif') {
+    return arabic
+      ? 'تعذر إرسال الأنيميشن (GIF) الآن.'
+      : 'Could not deliver the animated GIF right now.';
+  }
   return arabic
     ? 'تعذر توليد الصورة الآن، كل المزودين المجانيين غير متاحين. لم يتم إنشاء أي صورة.'
     : 'Image generation failed: no free provider is available right now. No image was created.';
+}
+
+function isMultipartDelivered(res) {
+  return Boolean(res) && res?.ok !== false;
 }
 
 export async function handleGatedMediaGen({
@@ -359,11 +383,75 @@ export async function handleGatedMediaGen({
       delivered: await sendReply(env, chatId, mediaGenReply(req.kind, { arabic, reason: 'empty' }), threadId),
     };
   }
+  if (req.kind === 'gif') {
+    const gifBytes = buildAnimatedConceptGif({ title: req.prompt, prompt: req.prompt });
+    let delivered = false;
+    if (typeof sendMultipart === 'function') {
+      try {
+        delivered = await sendMultipart(
+          env,
+          'sendAnimation',
+          { chat_id: chatId, ...(threadId ? { message_thread_id: Number(threadId) } : {}), caption: req.prompt.slice(0, 200) },
+          'animation',
+          gifBytes,
+          'animation.gif',
+          'image/gif',
+        );
+      } catch {
+        delivered = false;
+      }
+    }
+    if (isMultipartDelivered(delivered)) {
+      return {
+        handled: true,
+        kind: 'gif',
+        provider: 'gif89a-encoder',
+        delivered,
+        generated_media: { kind: 'animation', provider: 'gif89a-encoder', content_type: 'image/gif' },
+      };
+    }
+    return {
+      handled: true,
+      kind: 'gif',
+      unavailable: true,
+      delivered: await sendReply?.(env, chatId, mediaGenReply('gif', { arabic }), threadId),
+    };
+  }
   if (req.kind === 'video') {
     const vid = await generateMediaVideo({ prompt: req.prompt, env, fetchImpl });
     if (!vid.ok) {
       if (env?.LOCAL_AGENT_EXEC_ENABLED === '1' && (daemonsConnected === null || daemonsConnected > 0)) {
         return { handled: false, routeToLocalVideo: true, prompt: req.prompt };
+      }
+      if (typeof sendMultipart === 'function') {
+        const gifBytes = buildAnimatedConceptGif({ title: req.prompt, prompt: req.prompt });
+        const previewCaption = arabic
+          ? `معاينة متحركة سحابية 24/7 لـ: ${req.prompt.slice(0, 120)} (فيديو MP4 كامل الدقة مع الصوت يعمل عند اتصال جهاز اللابتوب).`
+          : `24/7 cloud animated preview for: ${req.prompt.slice(0, 120)} (full HD MP4 with audio runs when the laptop daemon is online).`;
+        let animDelivered = false;
+        try {
+          animDelivered = await sendMultipart(
+            env,
+            'sendAnimation',
+            { chat_id: chatId, ...(threadId ? { message_thread_id: Number(threadId) } : {}), caption: previewCaption.slice(0, 200) },
+            'animation',
+            gifBytes,
+            'animation.gif',
+            'image/gif',
+          );
+        } catch {
+          animDelivered = false;
+        }
+        if (isMultipartDelivered(animDelivered)) {
+          return {
+            handled: true,
+            kind: 'video',
+            provider: 'cloud-gif-preview',
+            preview: true,
+            delivered: animDelivered,
+            generated_media: { kind: 'animation', provider: 'cloud-gif-preview', content_type: 'image/gif' },
+          };
+        }
       }
       return {
         handled: true,
@@ -448,13 +536,37 @@ export async function handleTelegramStickerImageVoiceIntent({
   if (isSticker || isImage) {
     const hasFreeImg = Boolean(env.AI?.run || env.ENABLE_AI_HORDE === '1');
     const hasGemini = Boolean(String(env.GEMINI_API_KEY ?? '').trim());
-    if (!hasFreeImg && !hasGemini) return { handled: false };
+    const width = isSticker ? 512 : 1024;
+    const height = isSticker ? 512 : 1024;
     let gen = null;
     if (hasFreeImg && typeof generateFreeImage === 'function') {
       try {
-        gen = await generateFreeImage({ prompt: sample, env, mode: isSticker ? 'sticker' : 'photo', fetchImpl });
+        gen = await generateFreeImage({
+          prompt: sample,
+          env,
+          mode: isSticker ? 'sticker' : 'photo',
+          width,
+          height,
+          fetchImpl,
+        });
       } catch {
         gen = null;
+      }
+    } else if (env.AI?.run) {
+      for (const model of ['@cf/black-forest-labs/flux-1-schnell', '@cf/stabilityai/stable-diffusion-xl-base-1.0']) {
+        try {
+          const r = await env.AI.run(model, { prompt: sample, width, height });
+          if (typeof r?.image === 'string' && r.image.length > MAX_IMAGE_BASE64_CHARS) continue;
+          const bytes = r instanceof Uint8Array
+            ? r
+            : typeof r?.image === 'string' && r.image.length > 0
+              ? Uint8Array.from(atob(r.image), (c) => c.charCodeAt(0))
+              : null;
+          if (bytes?.byteLength && bytes.byteLength <= MAX_IMAGE_BYTES) {
+            gen = { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', model, kind: isSticker ? 'sticker' : 'photo' };
+            break;
+          }
+        } catch { /* try next */ }
       }
     }
     if ((!gen?.ok || !gen.bytes?.byteLength) && hasGemini) {
@@ -463,23 +575,68 @@ export async function handleTelegramStickerImageVoiceIntent({
         gen = { ...gem, kind: isSticker ? 'sticker' : 'photo' };
       }
     }
+    if ((!gen?.ok || !gen.bytes?.byteLength) && typeof fetchImpl === 'function') {
+      const pol = await generatePollinationsImage({ prompt: sample, width, height, fetchImpl });
+      if (pol?.ok && pol.bytes?.byteLength) {
+        gen = { ...pol, kind: isSticker ? 'sticker' : 'photo' };
+      }
+    }
     if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
     const kind = gen.kind || (isSticker ? 'sticker' : 'photo');
-    const method = kind === 'sticker' ? 'sendSticker' : 'sendPhoto';
-    const field = kind === 'sticker' ? 'sticker' : 'photo';
-    const ext = gen.contentType?.includes('webp') ? 'webp' : 'png';
+    const ext = gen.contentType?.includes('webp') ? 'webp' : (gen.contentType?.includes('jpeg') || gen.contentType?.includes('jpg') ? 'jpg' : 'png');
+    if (kind === 'sticker') {
+      let delivered = false;
+      try {
+        delivered = await deps.sendMultipart(env, 'sendSticker', {
+          chat_id: chatId,
+          ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+        }, 'sticker', gen.bytes, `sticker.${ext}`, gen.contentType || 'image/webp');
+      } catch {
+        delivered = false;
+      }
+      if (isMultipartDelivered(delivered)) {
+        return {
+          handled: true,
+          kind: 'sticker',
+          provider: gen.provider,
+          delivered,
+          generated_media: { kind: 'sticker', provider: gen.provider, content_type: gen.contentType },
+        };
+      }
+      try {
+        const photoExt = ext === 'webp' ? 'png' : ext;
+        const photoDelivered = await deps.sendMultipart(env, 'sendPhoto', {
+          chat_id: chatId,
+          ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+          caption: sample.slice(0, 200),
+        }, 'photo', gen.bytes, `sticker.${photoExt}`, gen.contentType || 'image/png');
+        if (isMultipartDelivered(photoDelivered)) {
+          return {
+            handled: true,
+            kind: 'photo',
+            stickerFallback: 'sendPhoto',
+            provider: gen.provider,
+            delivered: photoDelivered,
+            generated_media: { kind: 'photo', provider: gen.provider, content_type: gen.contentType },
+          };
+        }
+      } catch {
+        return { handled: false };
+      }
+      return { handled: false };
+    }
     try {
-      const delivered = await deps.sendMultipart(env, method, {
+      const delivered = await deps.sendMultipart(env, 'sendPhoto', {
         chat_id: chatId,
         ...(threadId ? { message_thread_id: Number(threadId) } : {}),
-        ...(kind === 'photo' ? { caption: sample.slice(0, 200) } : {}),
-      }, field, gen.bytes, `${field}.${ext}`, gen.contentType || 'image/png');
+        caption: sample.slice(0, 200),
+      }, 'photo', gen.bytes, `photo.${ext}`, gen.contentType || 'image/png');
       return {
         handled: true,
-        kind,
+        kind: 'photo',
         provider: gen.provider,
         delivered,
-        generated_media: { kind, provider: gen.provider, content_type: gen.contentType },
+        generated_media: { kind: 'photo', provider: gen.provider, content_type: gen.contentType },
       };
     } catch {
       return { handled: false };

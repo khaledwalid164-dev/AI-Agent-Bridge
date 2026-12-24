@@ -254,7 +254,7 @@ test('ingress determinism: commands never reach LLM Mesh and make zero non-Teleg
     ['/enable muse', /Chat commands do NOT enable or disable agents/],
     ['/status', /v-phase1/],
     ['/unknown_xyz', /Unknown command "\/unknown_xyz".*No task was dispatched\./],
-    ['/chatgpt hi', /consensus-only.*No task was dispatched\./i],
+    ['/chatgpt', /Usage: \/chatgpt|GPT-OSS/i],
     ['/deepseek hi', /alias for dsh.*No task was dispatched\./i],
   ];
 

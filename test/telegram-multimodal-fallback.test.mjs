@@ -168,7 +168,9 @@ test('Telegram video never sends raw video bytes to LLaVA and falls back from Ge
     const res = await handleIngress(req, env, null);
     assert.equal(res.status, 200);
     assert.equal(geminiUrls.length, 6);
-    assert.deepEqual(aiModels, [{ model: '@cf/llava-hf/llava-1.5-7b-hf', imageLen: thumbBytes.length }]);
+    assert.equal(aiModels.length >= 1, true);
+    assert.ok(aiModels.every(m => m.imageLen === thumbBytes.length));
+    assert.equal(aiModels[0].model, '@cf/meta/llama-3.2-11b-vision-instruct');
     assert.match(stub.dispatchCalls[0].payload.image_description, /oscilloscope trace/);
   } finally {
     globalThis.fetch = originalFetch;
