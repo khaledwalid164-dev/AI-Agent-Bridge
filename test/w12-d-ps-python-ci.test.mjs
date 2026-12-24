@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -16,45 +16,116 @@ test('W12-D-01: GitHub workflow hygiene (SHA-pinned actions, persist-credentials
     .sort();
   assert.ok(workflowFiles.length >= 5, `Expected >= 5 workflow files, found ${workflowFiles.length}`);
 
-  const pyInspect = [
-    'import json, pathlib, re, sys, yaml',
-    'issues = []',
-    'sha_re = re.compile(r"^[^@\\s]+@[0-9a-f]{40}$")',
-    'for fp in sys.argv[1:]:',
-    '    doc = yaml.safe_load(pathlib.Path(fp).read_text(encoding="utf-8"))',
-    '    name = pathlib.Path(fp).name',
-    '    if not isinstance(doc, dict):',
-    '        issues.append(f"{name}: workflow root is not a mapping")',
-    '        continue',
-    '    if "permissions" not in doc:',
-    '        issues.append(f"{name}: missing top-level permissions")',
-    '    jobs = doc.get("jobs") or {}',
-    '    for job_id, job in jobs.items():',
-    '        if not isinstance(job, dict):',
-    '            continue',
-    '        if "timeout-minutes" not in job:',
-    '            issues.append(f"{name}:{job_id}: missing timeout-minutes")',
-    '        for idx, step in enumerate(job.get("steps") or []):',
-    '            if not isinstance(step, dict):',
-    '                continue',
-    '            uses = step.get("uses")',
-    '            if isinstance(uses, str) and not uses.startswith("./"):',
-    '                if not sha_re.match(uses):',
-    '                    issues.append(f"{name}:{job_id} step {idx}: unpinned action {uses}")',
-    '                if uses.startswith("actions/checkout@"):',
-    '                    with_cfg = step.get("with") or {}',
-    '                    if with_cfg.get("persist-credentials") is not False:',
-    '                        issues.append(f"{name}:{job_id} step {idx}: checkout missing persist-credentials: false")',
-    'print(json.dumps(issues))',
-  ].join('\n');
+  const shaRe = /^[^@\s]+@[0-9a-f]{40}$/;
+  const stripYamlValue = (raw) => {
+    const val = raw.trim();
+    if (!val) return '';
+    if (val[0] === '"' || val[0] === "'") {
+      const q = val[0];
+      const end = val.indexOf(q, 1);
+      return end > 0 ? val.slice(1, end).trim() : val.slice(1).trim();
+    }
+    const hashIdx = val.indexOf(' #');
+    return (hashIdx >= 0 ? val.slice(0, hashIdx) : val).trim();
+  };
 
-  const yamlRes = execFileSync(
-    'python',
-    ['-c', pyInspect, ...workflowFiles.map((f) => path.join(WORKFLOWS_DIR, f))],
-    { cwd: ROOT, encoding: 'utf8' },
-  );
-  const issues = JSON.parse(yamlRes.trim());
-  assert.deepEqual(issues, [], `Workflow hygiene issues: ${yamlRes}`);
+  const issues = [];
+  for (const name of workflowFiles) {
+    const content = readFileSync(path.join(WORKFLOWS_DIR, name), 'utf8').replace(/\r\n/g, '\n');
+    const lines = content.split('\n');
+    let hasTopPermissions = false;
+    let inJobs = false;
+    let currentJob = null;
+    let currentJobHasTimeout = false;
+    let inSteps = false;
+    let currentStep = null;
+    let blockScalarIndent = null;
+
+    const finalizeStep = () => {
+      if (currentStep && currentStep.isCheckout && !currentStep.hasPersistFalse) {
+        issues.push(`${name}:${currentStep.job} step ${currentStep.idx}: checkout missing persist-credentials: false`);
+      }
+      currentStep = null;
+    };
+
+    const finalizeJob = () => {
+      finalizeStep();
+      if (currentJob && !currentJobHasTimeout) {
+        issues.push(`${name}:${currentJob}: missing timeout-minutes`);
+      }
+      currentJob = null;
+      currentJobHasTimeout = false;
+      inSteps = false;
+    };
+
+    let stepIdx = -1;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const indent = line.length - line.trimStart().length;
+
+      if (blockScalarIndent !== null) {
+        if (indent > blockScalarIndent) continue;
+        blockScalarIndent = null;
+      }
+
+      if (indent === 0) {
+        finalizeJob();
+        if (/^permissions:/.test(line)) hasTopPermissions = true;
+        inJobs = /^jobs:\s*(?:#.*)?$/.test(line);
+      } else if (inJobs) {
+        const jobMatch = /^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line);
+        if (jobMatch) {
+          finalizeJob();
+          currentJob = jobMatch[1];
+          currentJobHasTimeout = false;
+          inSteps = false;
+          stepIdx = -1;
+        } else if (currentJob) {
+          if (/^    timeout-minutes:\s*\d+/.test(line)) {
+            currentJobHasTimeout = true;
+          } else if (/^    steps:\s*(?:#.*)?$/.test(line)) {
+            inSteps = true;
+          } else if (indent === 4 && /^[A-Za-z0-9_-]+:/.test(trimmed)) {
+            finalizeStep();
+            inSteps = false;
+          } else if (inSteps) {
+            if (/^      -\s/.test(line)) {
+              finalizeStep();
+              stepIdx += 1;
+              currentStep = { job: currentJob, idx: stepIdx, isCheckout: false, hasPersistFalse: false };
+            }
+            const usesMatch = /^      (?:-\s+|\s{2})uses:\s*(.+)$/.exec(line);
+            if (usesMatch && currentStep) {
+              const uses = stripYamlValue(usesMatch[1]);
+              if (uses && !uses.startsWith('./')) {
+                if (!shaRe.test(uses)) {
+                  issues.push(`${name}:${currentJob} step ${stepIdx}: unpinned action ${uses}`);
+                }
+                if (uses.startsWith('actions/checkout@')) {
+                  currentStep.isCheckout = true;
+                }
+              }
+            } else if (currentStep && currentStep.isCheckout && /^          persist-credentials:\s*false(?:\s*(?:#.*)?)?$/.test(line)) {
+              currentStep.hasPersistFalse = true;
+            }
+          }
+        }
+      }
+
+      // Track block scalar headers so embedded lines (e.g. `run: |` bodies) are skipped.
+      if (/:\s*[|>][+-]?\s*(?:#.*)?$/.test(line)) {
+        blockScalarIndent = indent;
+      }
+    }
+
+    finalizeJob();
+    if (!hasTopPermissions) {
+      issues.push(`${name}: missing top-level permissions`);
+    }
+  }
+
+  assert.deepEqual(issues, [], `Workflow hygiene issues: ${JSON.stringify(issues)}`);
 
   if (process.platform === 'win32' && existsSync(ACTIONLINT_EXE)) {
     const args = workflowFiles.map((f) => path.join(WORKFLOWS_DIR, f));
