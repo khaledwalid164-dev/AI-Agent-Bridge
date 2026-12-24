@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 
 try:
-    import pytest
     import hypothesis  # noqa: F401
     from hypothesis import given, settings
     from hypothesis import strategies as st

@@ -63,7 +63,9 @@ function command(name, args, timeout = 120_000) {
     maxBuffer: 3 * 1024 * 1024,
   });
   const ok = result.status === 0 && !result.error;
-  const detail = ok ? '' : sanitizeProviderError(result.stderr || result.error?.message || 'command_failed', [], 240).split(/\r?\n/)[0];
+  const rawErr = result.stderr || result.error?.message || '';
+  const failLine = ok ? '' : String(result.stdout || '').split(/\r?\n/).find((l) => /^✖ |^not ok /.test(l)) || '';
+  const detail = ok ? '' : sanitizeProviderError(rawErr || failLine || 'command_failed', [], 240).split(/\r?\n/)[0];
   return { ok, exit_code: result.status ?? null, detail };
 }
 
