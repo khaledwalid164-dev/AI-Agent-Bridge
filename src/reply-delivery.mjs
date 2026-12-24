@@ -60,6 +60,36 @@ function parseTelegramRetryAfterMs(res, json) {
   return Number.isFinite(sec) && sec >= 0 ? sec * 1000 : 500;
 }
 
+export function extractTelegramRetryAfterSec(response, data, now = Date.now()) {
+  const status = Number(response?.status);
+  if (status === 429 || (status >= 500 && status <= 599)) {
+    let bodySec = 0;
+    if (data?.parameters?.retry_after !== undefined && data.parameters.retry_after !== null) {
+      const sec = Number(data.parameters.retry_after);
+      if (Number.isFinite(sec) && sec > 0) {
+        bodySec = Math.ceil(sec);
+      }
+    }
+    let headerSec = 0;
+    const h = response?.headers?.get?.('retry-after');
+    if (h) {
+      const trimmed = String(h).trim();
+      if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+        const sec = Math.ceil(Number(trimmed));
+        if (sec > 0) headerSec = sec;
+      } else {
+        const ms = Date.parse(trimmed);
+        if (Number.isFinite(ms) && ms > now) {
+          headerSec = Math.max(1, Math.ceil((ms - now) / 1000));
+        }
+      }
+    }
+    const chosen = Math.max(bodySec, headerSec);
+    if (chosen > 0) return Math.min(3600, chosen);
+  }
+  return null;
+}
+
 function attachNonEnumerable(target, props) {
   for (const [key, value] of Object.entries(props)) {
     Object.defineProperty(target, key, { value, enumerable: false, configurable: true });
@@ -295,13 +325,12 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
         }
         const desc = String(data?.description || '');
         if (response.status === 429 && rateRetries < 1) {
-          const waitSec = Number(data?.parameters?.retry_after);
-          if (Number.isFinite(waitSec) && waitSec >= 0 && waitSec <= 5) {
+          const retryAfterSec = extractTelegramRetryAfterSec(response, data);
+          if (retryAfterSec !== null && retryAfterSec > 0 && retryAfterSec <= 5) {
             rateRetries += 1;
-            await new Promise(r => setTimeout(r, waitSec * 1000));
+            await new Promise(r => setTimeout(r, retryAfterSec * 1000));
             continue;
           }
-          const retryAfterSec = Number.isFinite(waitSec) && waitSec > 0 ? Math.ceil(waitSec) : null;
           return { ok: false, status: response.status, retryAfterSec, error: 'rate_limited', chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
         }
         if (currentPayload.parse_mode && isTelegramEntityParseError(response, data)) {
@@ -315,7 +344,7 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
         if (response.status === 400 && currentPayload.message_thread_id != null && /message thread not found|thread not found|topic_deleted/i.test(desc)) {
           delete currentPayload.message_thread_id; continue;
         }
-        const retryAfterSec = response.status === 429 && Number.isFinite(Number(data?.parameters?.retry_after)) && Number(data.parameters.retry_after) > 0 ? Math.ceil(Number(data.parameters.retry_after)) : null;
+        const retryAfterSec = extractTelegramRetryAfterSec(response, data);
         return { ok: false, status: response.status, retryAfterSec, permanent: response.status === 400 || response.status === 403, error: desc || `http_${response.status}`, chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
       }
     }
