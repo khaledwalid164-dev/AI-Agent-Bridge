@@ -209,6 +209,86 @@ function renderDashboardHtml(env) {
       flex-wrap: wrap;
       gap: 0.75rem;
     }
+    .arch-pills {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 1.5rem;
+    }
+    .arch-pill {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      padding: 0.8rem 0.95rem;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .arch-pill-title {
+      font-weight: 700;
+      font-size: 0.88rem;
+      color: var(--accent);
+    }
+    .arch-pill-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .explorer-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1rem;
+    }
+    .cmd-list, .curl-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-top: 0.5rem;
+    }
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding: 0.5rem 0.7rem;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .cmd-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .cmd-code {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      color: var(--accent);
+      word-break: break-word;
+    }
+    .cmd-desc {
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .copy-btn {
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+      border-radius: 6px;
+      padding: 0.28rem 0.6rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .copy-btn.copied {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #051410;
+    }
   </style>
 </head>
 <body>
@@ -227,6 +307,25 @@ function renderDashboardHtml(env) {
         </div>
       </div>
     </header>
+
+    <section class="arch-pills" aria-label="Architecture Highlights">
+      <div class="arch-pill">
+        <span class="arch-pill-title" data-en="24/7 Cloud SQLite DB" data-ar="قاعدة بيانات SQLite سحابية 24/7">24/7 Cloud SQLite DB</span>
+        <span class="arch-pill-sub" data-en="Durable Objects persist context &amp; memory even when laptop is closed" data-ar="تخزين دائم للسياق والذاكرة حتى عند إغلاق اللابتوب">Durable Objects persist context &amp; memory even when laptop is closed</span>
+      </div>
+      <div class="arch-pill">
+        <span class="arch-pill-title" data-en="$0 Free Tier" data-ar="الطبقة المجانية $0">$0 Free Tier</span>
+        <span class="arch-pill-sub" data-en="Workers Free + free-tier LLM routing with zero silent paid overages" data-ar="Cloudflare Workers المجاني وتوجيه نماذج مجانية بلا تكاليف خفية">Workers Free + free-tier LLM routing with zero silent paid overages</span>
+      </div>
+      <div class="arch-pill">
+        <span class="arch-pill-title" data-en="Zero Secret Exposure" data-ar="صفر تسريب للأسرار">Zero Secret Exposure</span>
+        <span class="arch-pill-sub" data-en="Strict CSP, zero PII/tokens in HTML, scoped per-purpose auth" data-ar="سياسة CSP صارمة، بلا مفاتيح أو بيانات شخصية في الواجهة">Strict CSP, zero PII/tokens in HTML, scoped per-purpose auth</span>
+      </div>
+      <div class="arch-pill">
+        <span class="arch-pill-title" data-en="Plugin SDK v1.0" data-ar="حزمة الإضافات SDK v1.0">Plugin SDK v1.0</span>
+        <span class="arch-pill-sub" data-en="Zero-dependency ESM SDK for EN/AR Telegram commands &amp; A2A skills" data-ar="حزمة ESM بدون اعتماديات لأوامر تيليجرام ومهارات A2A">Zero-dependency ESM SDK for EN/AR Telegram commands &amp; A2A skills</span>
+      </div>
+    </section>
 
     <section class="grid" aria-label="Live Telemetry">
       <article class="card">
@@ -288,9 +387,110 @@ node examples/custom-plugin-demo.mjs</pre>
       </article>
     </section>
 
+    <section class="card" style="margin-bottom: 1.5rem;" aria-label="Interactive Command and API Explorer">
+      <h2 data-en="Interactive Command &amp; API Explorer" data-ar="مستكشف الأوامر وواجهات API التفاعلي">Interactive Command &amp; API Explorer</h2>
+      <div class="explorer-grid">
+        <div>
+          <div class="status-meta" data-en="Telegram Super-Bot Commands (click Copy to copy command):" data-ar="أوامر بوت تيليجرام الخارق (اضغط نسخ لنسخ الأمر):">Telegram Super-Bot Commands (click Copy to copy command):</div>
+          <div class="cmd-list">
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/council &lt;topic&gt;</code>
+                <span class="cmd-desc" data-en="Multi-model consensus synthesis" data-ar="تركيب جماعي من عدة نماذج ذكاء اصطناعي">Multi-model consensus synthesis</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/council " data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/deep &lt;question&gt;</code>
+                <span class="cmd-desc" data-en="Deep multi-step cloud analysis" data-ar="تحليل سحابي عميق متعدد الخطوات">Deep multi-step cloud analysis</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/deep " data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/image &lt;prompt&gt; · /draw</code>
+                <span class="cmd-desc" data-en="Zero-cost Gemini / Flux image generation" data-ar="توليد صور مجاني عبر Gemini / Flux">Zero-cost Gemini / Flux image generation</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/image " data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/voice &lt;text&gt; · /tts</code>
+                <span class="cmd-desc" data-en="Expressive native TTS voice replies" data-ar="ردود صوتية طبيعية بتقنية TTS">Expressive native TTS voice replies</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/voice " data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/file · /doc &lt;spec&gt;</code>
+                <span class="cmd-desc" data-en="Generate downloadable edge files &amp; docs" data-ar="إنشاء وإرسال ملفات ومستندات من السحابة">Generate downloadable edge files &amp; docs</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/doc " data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/profile · /remember &lt;fact&gt;</code>
+                <span class="cmd-desc" data-en="24/7 Cloud SQLite DB user memory &amp; profile" data-ar="ملف المستخدم وذاكرة SQLite السحابية الدائمة">24/7 Cloud SQLite DB user memory &amp; profile</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/remember " data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/agents · /remind &lt;when&gt; &lt;msg&gt;</code>
+                <span class="cmd-desc" data-en="Live agent mesh status &amp; bilingual reminders" data-ar="حالة الوكلاء والتذكيرات ثنائية اللغة">Live agent mesh status &amp; bilingual reminders</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/agents" data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="status-meta" data-en="Live Public Read-Only curl Checks &amp; Protocol Notes:" data-ar="فحوص curl العامة للقراءة فقط وملاحظات البروتوكول:">Live Public Read-Only curl Checks &amp; Protocol Notes:</div>
+          <div class="curl-list">
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/health</code>
+                <span class="cmd-desc" data-en="Edge liveness, budget tier &amp; supported modes" data-ar="فحص جاهزية الحافة والأوضاع المدعومة">Edge liveness, budget tier &amp; supported modes</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/health" data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/status</code>
+                <span class="cmd-desc" data-en="Public worker version &amp; readiness probe" data-ar="إصدار العامل العام وحالة الاستعداد">Public worker version &amp; readiness probe</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/status" data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent-card.json</code>
+                <span class="cmd-desc" data-en="A2A v1.0 primary agent discovery card" data-ar="بطاقة اكتشاف وكيل A2A v1.0 الرئيسية">A2A v1.0 primary agent discovery card</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent-card.json" data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent.json</code>
+                <span class="cmd-desc" data-en="A2A alias discovery manifest" data-ar="بيان اكتشاف A2A البديل">A2A alias discovery manifest</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="curl -s https://ai-agent-bridge.khaledwalid164.workers.dev/.well-known/agent.json" data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+            <div class="cmd-row">
+              <div class="cmd-info">
+                <code class="cmd-code">/mcp &amp; /a2a</code>
+                <span class="cmd-desc" data-en="MCP OAuth 2.1 Streamable HTTP (/mcp) &amp; A2A JSON-RPC (/a2a) require scoped bearer auth" data-ar="نقطتا MCP (/mcp) وA2A (/a2a) تتطلبان رمز مصادقة مقيّد النطاق">MCP OAuth 2.1 Streamable HTTP (/mcp) &amp; A2A JSON-RPC (/a2a) require scoped bearer auth</span>
+              </div>
+              <button type="button" class="copy-btn" data-copy="/mcp" data-en="Copy" data-ar="نسخ">Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <footer class="footer-note">
       <span data-en="Strict read-only edge view · CSP locked · Zero PII or secrets" data-ar="عرض للقراءة فقط · سياسة أمان صارمة · بدون بيانات شخصية أو أسرار">Strict read-only edge view · CSP locked · Zero PII or secrets</span>
-      <span>AI-Agent-Bridge v3.14.0</span>
+      <span>AI-Agent-Bridge v3.15.0</span>
     </footer>
   </div>
 
@@ -314,6 +514,45 @@ node examples/custom-plugin-demo.mjs</pre>
       buttons.forEach(function (btn) {
         btn.addEventListener('click', function () {
           applyLang(btn.getAttribute('data-lang'));
+        });
+      });
+
+      function copyWithFallback(text) {
+        if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(text).catch(function () {
+            return legacyCopy(text);
+          });
+        }
+        return Promise.resolve(legacyCopy(text));
+      }
+
+      function legacyCopy(text) {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (_e) {
+          /* ignore clipboard fallback errors */
+        }
+      }
+
+      document.querySelectorAll('.copy-btn[data-copy]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var value = btn.getAttribute('data-copy') || '';
+          copyWithFallback(value).then(function () {
+            btn.classList.add('copied');
+            btn.textContent = currentLang === 'ar' ? 'تم النسخ' : 'Copied';
+            setTimeout(function () {
+              btn.classList.remove('copied');
+              btn.textContent = btn.getAttribute(currentLang === 'ar' ? 'data-ar' : 'data-en') || 'Copy';
+            }, 1400);
+          });
         });
       });
 
