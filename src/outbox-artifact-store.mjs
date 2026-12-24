@@ -318,7 +318,7 @@ export function ensureWave4bSchema(sql) {
       if (cols.length && !cols.some(c => c.name === col)) {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
       }
-    } catch {}
+    } catch { /* non-fatal: optional migration table or column absent in minimal test schema */ }
   };
   // B02: durable per-part outbox state
   addCol('delivery_outbox', 'artifacts_json', 'TEXT');
@@ -341,7 +341,7 @@ export function ensureWave4bSchema(sql) {
     'CREATE INDEX IF NOT EXISTS idx_client_memory_notes_expires ON client_memory_notes(expires_at)',
   ];
   for (const stmt of indexes) {
-    try { sql.exec(stmt); } catch {}
+    try { sql.exec(stmt); } catch { /* non-fatal: optional index target table absent in minimal test schema */ }
   }
 }
 

@@ -6,7 +6,14 @@ import { verifyPurposeToken } from './scoped-tokens.mjs';
 import { detectFalseSuccessOutput } from './output-classifier.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const bearer = request => /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
+const bearer = request => {
+  const auth = request.headers.get('authorization') || '';
+  const m = /^Bearer\s+/i.exec(auth);
+  if (!m) return '';
+  const rest = auth.slice(m[0].length);
+  if (rest) return /[\r\n]/.test(rest) ? rest.split(/[\r\n]/)[0] : rest;
+  return m[0].length > 7 ? ' ' : '';
+};
 export async function handleOpenClawChatCompletions(request, env = {}, ctx = null, state = null) {
   if (request.method !== 'POST') return json({ error: { message: 'Method not allowed', type: 'invalid_request_error' } }, 405);
   const token = bearer(request);
@@ -94,22 +101,31 @@ export function normalizeOpenClawFrame(frame, seq = 0) {
 }
 
 export function parseSkillFrontmatterGating(markdown) {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(markdown ?? ''));
+  const allLines = String(markdown ?? '').split(/\r?\n/);
   const output = { name: '', description: '', requires: { bins: [], env: [] } };
-  if (!match) return output;
-  const lines = match[1].split(/\r?\n/);
+  if (!/^---[ \t]*$/.test(allLines[0] ?? '')) return output;
+  const endIdx = allLines.findIndex((l, idx) => idx > 0 && l === '---');
+  if (endIdx === -1) return output;
+  const lines = allLines.slice(1, endIdx);
   let section = '';
   let subsection = '';
   for (const line of lines) {
-    const prop = /^\s{2}(bins|env):\s*(?:\[([^\]]*)\])?\s*$/.exec(line);
+    const prop = /^\s{2}(bins|env):(?:\s*\[([^\]]*)\])?$/.exec(line.trimEnd());
     if (prop && section === 'requires') {
       subsection = prop[1];
       if (prop[2]) output.requires[subsection].push(...prop[2].split(',').map(v => v.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean));
       continue;
     }
-    const item = /^\s{4}-\s*([^#]+?)\s*$/.exec(line);
-    if (item && section === 'requires' && subsection) { output.requires[subsection].push(item[1].trim().replace(/^['"]|['"]$/g, '')); continue; }
-    const field = /^(name|description|requires):\s*(.*)$/.exec(line);
+    const itemMatch = /^\s{4}-(.*)$/.exec(line);
+    if (itemMatch && section === 'requires' && subsection) {
+      const hashIdx = itemMatch[1].indexOf('#');
+      const cleaned = (hashIdx === -1 ? itemMatch[1] : itemMatch[1].slice(0, hashIdx)).trim();
+      if (cleaned) {
+        output.requires[subsection].push(cleaned.replace(/^['"]|['"]$/g, ''));
+        continue;
+      }
+    }
+    const field = /^(name|description|requires):(.*)$/.exec(line);
     if (field) {
       section = field[1]; subsection = '';
       if (field[1] === 'name' || field[1] === 'description') output[field[1]] = field[2].trim().replace(/^['"]|['"]$/g, '');

@@ -398,7 +398,7 @@ export async function flushDueTelegramAlbums(env, doState, now, dispatchUpdate) 
       const completed = await doState.completeTelegramAlbumFlush(row.album_key, row.lease_until ?? null);
       if (completed) flushed += 1;
     } catch (err) {
-      try { await doState.failTelegramAlbumFlush(row.album_key, err, Date.now(), row.lease_until ?? null); } catch {}
+      try { await doState.failTelegramAlbumFlush(row.album_key, err, Date.now(), row.lease_until ?? null); } catch { /* non-fatal: lease expiry recovers album row if fail update errors */ }
     }
   }
   return flushed;

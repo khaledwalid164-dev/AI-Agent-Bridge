@@ -454,7 +454,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
   if (/^(?:email|outlook|gmail):/i.test(replyTarget ?? '')) {
     const auditProvider = /outlook/i.test(replyTarget) ? 'outlook' : 'gmail';
     const record = delivered => {
-      try { state?.recordHopTelemetry?.(String(idempotencyKey || '').slice(0, 160), 'email_reply_delivery', { agent: auditProvider, status: delivered ? 'delivered' : 'failed', source: 'email', extra: { provider: auditProvider } }); } catch {}
+      try { state?.recordHopTelemetry?.(String(idempotencyKey || '').slice(0, 160), 'email_reply_delivery', { agent: auditProvider, status: delivered ? 'delivered' : 'failed', source: 'email', extra: { provider: auditProvider } }); } catch { /* non-fatal: email delivery telemetry failed */ }
     };
     if (!env.INSTINCT_EMAIL_WEBHOOK) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'unconfigured' }; }
     try {

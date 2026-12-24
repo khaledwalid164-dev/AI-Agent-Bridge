@@ -2,6 +2,55 @@ const enc = new TextEncoder();
 
 const PEM_KEY_RE = new RegExp(`-----B${'EGIN'} [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----E${'ND'} [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)`, 'g'); // round15 PGP PRIVATE KEY BLOCK
 
+function isSchemeChar(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+}
+function isSchemeAlpha(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+function isWordCode(code) {
+  return isSchemeAlpha(code) || (code >= 48 && code <= 57) || code === 95;
+}
+
+function redactUrlCredentialsLinear(text) {
+  let out = '';
+  let pos = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const sep = text.indexOf('://', searchFrom);
+    if (sep === -1) break;
+    let schemeStart = sep;
+    while (schemeStart > pos && isSchemeChar(text.charCodeAt(schemeStart - 1))) schemeStart -= 1;
+    if (schemeStart === sep || !isSchemeAlpha(text.charCodeAt(schemeStart))) {
+      searchFrom = sep + 3;
+      continue;
+    }
+    if (schemeStart > 0 && isWordCode(text.charCodeAt(schemeStart - 1))) {
+      searchFrom = sep + 3;
+      continue;
+    }
+    let i = sep + 3;
+    let colonIdx = -1;
+    let atIdx = -1;
+    while (i < text.length) {
+      const ch = text.charCodeAt(i);
+      if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 11 || ch === 47) break;
+      if (ch === 64) { atIdx = i; break; }
+      if (ch === 58 && colonIdx === -1) colonIdx = i;
+      i += 1;
+    }
+    if (atIdx !== -1 && colonIdx !== -1 && atIdx > colonIdx + 1) {
+      out += text.slice(pos, colonIdx + 1) + '[REDACTED]@';
+      pos = atIdx + 1;
+      searchFrom = pos;
+    } else {
+      searchFrom = sep + 3;
+    }
+  }
+  return pos === 0 ? text : out + text.slice(pos);
+}
+
 export function redactSensitiveText(value, secrets = [], maxLength = 500) {
   let text = String(value ?? '');
   for (const secret of secrets) {
@@ -29,8 +78,9 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\bhv[sb]\.[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Vault
     .replace(/\bdp\.(?:st|sa|ct|pt|scim)\.[A-Za-z0-9_-]{16,}\b/g, '[TOKEN_REDACTED]') // round8 Doppler; round15 dp.pt/dp.scim
     .replace(/\bAGE-SECRET-KEY-1[A-Z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 age
-    .replace(/\bEAACEdEose0cBA[A-Za-z0-9]{20,}\b/g, '[TOKEN_REDACTED]') // round8 Facebook
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:\/@]*):[^\s\/@]+@/gi, '$1:[REDACTED]@') // round7 URL credentials
+    .replace(/\bEAACEdEose0cBA[A-Za-z0-9]{20,}\b/g, '[TOKEN_REDACTED]'); // round8 facebook
+  text = redactUrlCredentialsLinear(text) // round7 URL credentials
+
     .replace(/\bpat_[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round8b PAT
     .replace(/\bpat[A-Za-z0-9]{14}\.[0-9a-f]{64}\b/g, '[TOKEN_REDACTED]') // round15 Airtable PAT (pat<id>.<64hex>, no underscore; before hex-secret rule)
     .replace(/\bGOCSPX-[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]') // round8b Google client secret
@@ -323,7 +373,9 @@ function isBlockedIpv4([a, b, c = 0]) {
 }
 
 function parseIpv6(host) {
-  const input = host.toLowerCase().replace(/%.*$/, '');
+  const lower = host.toLowerCase();
+  const pct = lower.indexOf('%');
+  const input = pct === -1 ? lower : lower.slice(0, pct);
   const dotted = input.match(/^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
   let normalized = input;
   if (dotted) {
@@ -371,7 +423,8 @@ export function assertPublicUrl(rawUrl) {
   if (url.protocol !== 'https:') throw new Error('SSRF_BLOCKED: https required');
   if (url.port && url.port !== '443') throw new Error('SSRF_BLOCKED: only port 443 is allowed');
   if (url.username || url.password) throw new Error('SSRF_BLOCKED: credentials in URL are not allowed');
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  let host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  while (host.endsWith('.')) host = host.slice(0, -1);
   if (!host || (!host.includes('.') && !host.includes(':')) || /\.(svc|corp|home|lan|intranet)$/.test(host) || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.arpa') ||
       /(?:^|\.)(?:nip\.io|sslip\.io|localtest\.me|lvh\.me|xip\.io)$/.test(host)) {
     throw new Error(`SSRF_BLOCKED: private hostname ${host}`);
