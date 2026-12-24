@@ -19,42 +19,49 @@
     },
     {
       "name": "@cloudflare/workerd-darwin-64",
-      "version": "1.20261127.1",
+      "version": "1.20261217.1",
       "license": "Apache-2.0",
       "repo": "https://www.npmjs.com/package/@cloudflare/workerd-darwin-64",
       "dev": true
     },
     {
       "name": "@cloudflare/workerd-darwin-arm64",
-      "version": "1.20261127.1",
+      "version": "1.20261217.1",
       "license": "Apache-2.0",
       "repo": "https://www.npmjs.com/package/@cloudflare/workerd-darwin-arm64",
       "dev": true
     },
     {
       "name": "@cloudflare/workerd-linux-64",
-      "version": "1.20261127.1",
+      "version": "1.20261217.1",
       "license": "Apache-2.0",
       "repo": "https://www.npmjs.com/package/@cloudflare/workerd-linux-64",
       "dev": true
     },
     {
       "name": "@cloudflare/workerd-linux-arm64",
-      "version": "1.20261127.1",
+      "version": "1.20261217.1",
       "license": "Apache-2.0",
       "repo": "https://www.npmjs.com/package/@cloudflare/workerd-linux-arm64",
       "dev": true
     },
     {
       "name": "@cloudflare/workerd-windows-64",
-      "version": "1.20261127.1",
+      "version": "1.20261217.1",
       "license": "Apache-2.0",
       "repo": "https://www.npmjs.com/package/@cloudflare/workerd-windows-64",
       "dev": true
     },
     {
+      "name": "@cloudflare/workers-types",
+      "version": "5.20261217.1",
+      "license": "MIT OR Apache-2.0",
+      "repo": "https://www.npmjs.com/package/@cloudflare/workers-types",
+      "dev": true
+    },
+    {
       "name": "@cloudflare/workers-utils",
-      "version": "0.59.0",
+      "version": "0.67.1",
       "license": "MIT OR Apache-2.0",
       "repo": "https://www.npmjs.com/package/@cloudflare/workers-utils",
       "dev": true
@@ -501,17 +508,17 @@
       "dev": true
     },
     {
-      "name": "@types/node-fetch",
-      "version": "2.6.13",
+      "name": "@types/node",
+      "version": "26.6.12",
       "license": "MIT",
-      "repo": "https://www.npmjs.com/package/@types/node-fetch",
+      "repo": "https://www.npmjs.com/package/@types/node",
       "dev": true
     },
     {
-      "name": "@types/node",
-      "version": "18.19.130",
+      "name": "@types/ws",
+      "version": "8.5.10",
       "license": "MIT",
-      "repo": "https://www.npmjs.com/package/@types/node",
+      "repo": "https://www.npmjs.com/package/@types/ws",
       "dev": true
     },
     {
@@ -529,34 +536,6 @@
       "dev": true
     },
     {
-      "name": "abort-controller",
-      "version": "3.0.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/abort-controller",
-      "dev": true
-    },
-    {
-      "name": "agentkeepalive",
-      "version": "4.6.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/agentkeepalive",
-      "dev": true
-    },
-    {
-      "name": "asynckit",
-      "version": "0.4.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/asynckit",
-      "dev": true
-    },
-    {
-      "name": "call-bind-apply-helpers",
-      "version": "1.0.2",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/call-bind-apply-helpers",
-      "dev": true
-    },
-    {
       "name": "chalk",
       "version": "5.3.0",
       "license": "MIT",
@@ -564,31 +543,10 @@
       "dev": true
     },
     {
-      "name": "cloudflare",
-      "version": "5.2.0",
-      "license": "Apache-2.0",
-      "repo": "https://www.npmjs.com/package/cloudflare",
-      "dev": true
-    },
-    {
-      "name": "combined-stream",
-      "version": "1.0.8",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/combined-stream",
-      "dev": true
-    },
-    {
       "name": "cookie",
       "version": "1.1.1",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/cookie",
-      "dev": true
-    },
-    {
-      "name": "delayed-stream",
-      "version": "1.0.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/delayed-stream",
       "dev": true
     },
     {
@@ -613,45 +571,10 @@
       "dev": true
     },
     {
-      "name": "dunder-proto",
-      "version": "1.0.1",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/dunder-proto",
-      "dev": true
-    },
-    {
       "name": "error-stack-parser-es",
       "version": "1.0.5",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/error-stack-parser-es",
-      "dev": true
-    },
-    {
-      "name": "es-define-property",
-      "version": "1.0.1",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/es-define-property",
-      "dev": true
-    },
-    {
-      "name": "es-errors",
-      "version": "1.3.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/es-errors",
-      "dev": true
-    },
-    {
-      "name": "es-object-atoms",
-      "version": "1.1.2",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/es-object-atoms",
-      "dev": true
-    },
-    {
-      "name": "es-set-tostringtag",
-      "version": "2.1.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/es-set-tostringtag",
       "dev": true
     },
     {
@@ -662,94 +585,10 @@
       "dev": true
     },
     {
-      "name": "event-target-shim",
-      "version": "5.0.1",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/event-target-shim",
-      "dev": true
-    },
-    {
-      "name": "form-data-encoder",
-      "version": "1.7.2",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/form-data-encoder",
-      "dev": true
-    },
-    {
-      "name": "form-data",
-      "version": "4.0.6",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/form-data",
-      "dev": true
-    },
-    {
-      "name": "formdata-node",
-      "version": "4.4.1",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/formdata-node",
-      "dev": true
-    },
-    {
       "name": "fsevents",
       "version": "2.3.3",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/fsevents",
-      "dev": true
-    },
-    {
-      "name": "function-bind",
-      "version": "1.1.2",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/function-bind",
-      "dev": true
-    },
-    {
-      "name": "get-intrinsic",
-      "version": "1.3.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/get-intrinsic",
-      "dev": true
-    },
-    {
-      "name": "get-proto",
-      "version": "1.0.1",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/get-proto",
-      "dev": true
-    },
-    {
-      "name": "gopd",
-      "version": "1.2.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/gopd",
-      "dev": true
-    },
-    {
-      "name": "has-symbols",
-      "version": "1.1.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/has-symbols",
-      "dev": true
-    },
-    {
-      "name": "has-tostringtag",
-      "version": "1.0.2",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/has-tostringtag",
-      "dev": true
-    },
-    {
-      "name": "hasown",
-      "version": "2.0.4",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/hasown",
-      "dev": true
-    },
-    {
-      "name": "humanize-ms",
-      "version": "1.2.1",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/humanize-ms",
       "dev": true
     },
     {
@@ -760,52 +599,10 @@
       "dev": true
     },
     {
-      "name": "math-intrinsics",
-      "version": "1.1.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/math-intrinsics",
-      "dev": true
-    },
-    {
-      "name": "mime-db",
-      "version": "1.52.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/mime-db",
-      "dev": true
-    },
-    {
-      "name": "mime-types",
-      "version": "2.1.35",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/mime-types",
-      "dev": true
-    },
-    {
       "name": "miniflare",
-      "version": "5.20261127.1-beta",
+      "version": "5.20261217.1",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/miniflare",
-      "dev": true
-    },
-    {
-      "name": "ms",
-      "version": "2.1.3",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/ms",
-      "dev": true
-    },
-    {
-      "name": "node-domexception",
-      "version": "1.0.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/node-domexception",
-      "dev": true
-    },
-    {
-      "name": "node-fetch",
-      "version": "2.7.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/node-fetch",
       "dev": true
     },
     {
@@ -844,13 +641,6 @@
       "dev": true
     },
     {
-      "name": "tr46",
-      "version": "0.0.3",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/tr46",
-      "dev": true
-    },
-    {
       "name": "tslib",
       "version": "2.9.1",
       "license": "0BSD",
@@ -859,14 +649,14 @@
     },
     {
       "name": "undici-types",
-      "version": "5.26.5",
+      "version": "8.9.0",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/undici-types",
       "dev": true
     },
     {
       "name": "undici",
-      "version": "7.30.2",
+      "version": "8.13.1",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/undici",
       "dev": true
@@ -879,36 +669,15 @@
       "dev": true
     },
     {
-      "name": "web-streams-polyfill",
-      "version": "4.0.0-beta.3",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/web-streams-polyfill",
-      "dev": true
-    },
-    {
-      "name": "webidl-conversions",
-      "version": "3.0.1",
-      "license": "BSD-2-Clause",
-      "repo": "https://www.npmjs.com/package/webidl-conversions",
-      "dev": true
-    },
-    {
-      "name": "whatwg-url",
-      "version": "5.0.0",
-      "license": "MIT",
-      "repo": "https://www.npmjs.com/package/whatwg-url",
-      "dev": true
-    },
-    {
       "name": "workerd",
-      "version": "1.20261127.1",
+      "version": "1.20261217.1",
       "license": "Apache-2.0",
       "repo": "https://www.npmjs.com/package/workerd",
       "dev": true
     },
     {
       "name": "wrangler",
-      "version": "4.169.1",
+      "version": "4.177.0",
       "license": "MIT OR Apache-2.0",
       "repo": "https://www.npmjs.com/package/wrangler",
       "dev": true
@@ -932,6 +701,13 @@
       "version": "4.1.0-beta.10",
       "license": "MIT",
       "repo": "https://www.npmjs.com/package/youch",
+      "dev": true
+    },
+    {
+      "name": "zod",
+      "version": "4.6.6",
+      "license": "MIT",
+      "repo": "https://www.npmjs.com/package/zod",
       "dev": true
     }
   ]
