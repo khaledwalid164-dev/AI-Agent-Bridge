@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Agent Bridge — Cloudflare Edge $0 Always-On</title>
+  <style>
+    :root {
+      --bg: #0a0a0f;
+      --bg-subtle: #12121a;
+      --fg: #e8e8f0;
+      --muted: #6b6b80;
+      --accent: #00d4aa;
+      --accent-hover: #00f5c4;
+      --card: #161620;
+      --border: #2a2a3a;
+      --radius: 12px;
+      --max-w: 960px;
+    }
+
+    [dir="rtl"] {
+      --side: right;
+      --side-ow: left;
+    }
+
+    [dir="ar"] {
+      --side: left;
+      --side-ow: right;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    a:hover {
+      color: var(--accent-hover);
+    }
+
+    /* ======================== Navigation ======================== */
+    nav {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: 1rem 2rem;
+      background: rgba(10, 10, 15, 0.8);
+      backdrop-filter: blur(8px);
+      z-index: 100;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .logo {
+      font-size: 1.2rem;
+      font-weight: 600;
+      letter-spacing: -0.5px;
+    }
+
+    .nav-links {
+      display: flex;
+      gap: 1.5rem;
+    }
+
+    .nav-links a {
+      color: var(--muted);
+      transition: color 0.2s;
+    }
+
+    .nav-links a:hover {
+      color: var(--fg);
+    }
+
+    /* ======================== Hero ======================== */
+    .hero {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 8rem 2rem 4rem;
+      position: relative;
+    }
+
+    .hero::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: radial-gradient(ellipse at 30% 20%, rgba(0, 212, 170, 0.12) 0%, transparent 50%),
+          radial-gradient(ellipse at 70% 80%, rgba(0, 212, 170, 0.08) 0%, transparent 50%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .hero > * {
+      position: relative;
+      z-index: 1;
+      max-width: var(--max-w);
+      width: 100%;
+    }
+
+    .hero h1 {
+      font-size: 2.5rem;
+      font-weight: 700;
+      letter-spacing: -1px;
+      margin-bottom: 1rem;
+      line-height: 1.2;
+    }
+
+    .hero p {
+      color: var(--muted);
+      font-size: 1.1rem;
+      margin-bottom: 2rem;
+    }
+
+    .ready-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 0.5rem 1rem;
+      border-radius: var(--radius);
+      font-size: 0.85rem;
+      margin-bottom: 2rem;
+    }
+
+    .ready-badge .tier {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .ready-badge .version {
+      color: var(--muted);
+      font-size: 0.75rem;
+    }
+
+    /* ======================== Buttons ======================== */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.75rem 1.5rem;
+      border-radius: var(--radius);
+      font-weight: 500;
+      transition: all 0.2s;
+      cursor: pointer;
+      border: none;
+      font-size: 0.95rem;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--bg);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: transparent;
+      color: var(--fg);
+      border: 1px solid var(--border);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--muted);
+    }
+
+    .btn-ghost:hover {
+      color: var(--fg);
+    }
+
+    /* ======================== Skills Gallery ======================== */
+    .skills-section {
+      padding: 4rem 2rem;
+      max-width: var(--max-w);
+      width: 100%;
+    }
+
+    .skills-section h2 {
+      font-size: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .skills-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1.5rem;
+    }
+
+    .skill-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      transition: border-color 0.2s;
+    }
+
+    .skill-card:hover {
+      border-color: var(--accent);
+    }
+
+    .skill-card h3 {
+      font-size: 1.1rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .skill-card p {
+      color: var(--muted);
+      font-size: 0.85rem;
+      line-height: 1.4;
+    }
+
+    .skill-path {
+      word-break: break-all;
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+      font-size: 0.75rem;
+      color: var(--muted);
+      background: var(--bg-subtle);
+      padding: 0.3rem 0.5rem;
+      border-radius: 4px;
+      margin-top: 0.5rem;
+      word-break: break-all;
+    }
+
+    /* ======================== Architecture Toggle ======================== */
+    .arch-section {
+      padding: 4rem 2rem;
+      max-width: var(--max-w);
+      width: 100%;
+    }
+
+    .arch-section h2 {
+      font-size: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .toggle-wrapper {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+    }
+
+    .toggle {
+      display: flex;
+      gap: 1rem;
+      align-items: center;
+    }
+
+    .toggle-label {
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .toggle-btn {
+      flex: 1;
+      padding: 0.75rem;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .toggle-btn.active {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: var(--accent);
+    }
+
+    .toggle-pane {
+      margin-top: 2rem;
+      padding: 1.5rem;
+      background: var(--bg-subtle);
+      border-radius: var(--radius);
+      display: none;
+    }
+
+    .toggle-pane.active {
+      display: block;
+    }
+
+    /* ======================== Telegram Simulator ======================== */
+    .telegram-section {
+      padding: 4rem 2rem;
+      max-width: var(--max-w);
+      width: 100%;
+    }
+
+    .telegram-section h2 {
+      font-size: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .telegram-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 1rem;
+    }
+
+    .telegram-btn {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+      cursor: pointer;
+      transition: all 0.2s;
+      text-align: left;
+    }
+
+    .telegram-btn:hover {
+      border-color: var(--accent);
+      background: var(--bg-subtle);
+    }
+
+    .telegram-btn .cmd {
+      color: var(--accent);
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+      font-size: 0.9rem;
+      margin-right: 0.5rem;
+    }
+
+    .telegram-btn .desc {
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    /* ======================== Quickstart ======================== */
+    .quickstart-section {
+      padding: 4rem 2rem;
+      max-width: var(--max-w);
+      width: 100%;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .quickstart-section h2 {
+      font-size: 1.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .quickstart-section p {
+      color: var(--muted);
+      margin-bottom: 1.5rem;
+    }
+
+    .quickstart-steps {
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    .quickstart-step {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem 1.25rem;
+      min-width: 180px;
+    }
+
+    .quickstep-number {
+      background: var(--accent);
+      color: var(--bg);
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-right: 0.75rem;
+    }
+
+    /* ======================== Security Strip ======================== */
+    .security-section {
+      padding: 2rem;
+      max-width: var(--max-w);
+      width: 100%;
+    }
+
+    .security-section h2 {
+      font-size: 1.2rem;
+      margin-bottom: 1rem;
+    }
+
+    .security-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 1rem;
+    }
+
+    .security-item {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.75rem;
+    }
+
+    .security-item .value {
+      color: var(--accent);
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+    }
+
+    /* ==================== Language Toggle ==================== */
+    .lang-toggle {
+      position: fixed;
+      top: 1rem;
+      right: 1rem;
+      z-index: 99;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 0.5rem 1rem;
+      border-radius: var(--radius);
+      font-size: 0.85rem;
+    }
+
+    .lang-toggle button {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font: inherit;
+      padding: 0.25rem;
+    }
+
+    .lang-toggle button.active {
+      color: var(--accent);
+    }
+
+    /* ==================== RTL Support ==================== */
+    [dir="ar"] {
+      direction: rtl;
+    }
+
+    [dir="ar"] .hero h1 {
+      text-align: right;
+    }
+
+    [dir="ar"] .nav-links {
+      flex-direction: row-reverse;
+    }
+
+    [dir="ar"] .lang-toggle {
+      left: 1rem;
+      right: auto;
+    }
+
+    [dir="ar"] .hero h1 {
+      text-align: right;
+    }
+
+    /* Reduced motion */
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Language Toggle -->
+  <div class="lang-toggle" id="langToggle">
+    <button class="active" data-lang="en">EN</button>
+    <button data-lang="ar">AR</button>
+  </div>
+
+  <!-- Navigation -->
+  <nav>
+    <div class="logo">AI Agent Bridge</div>
+    <div class="nav-links">
+      <a href="#quickstart">Quickstart</a>
+      <a href="#skills">Skills</a>
+      <a href="#arch">Arch</a>
+      <a href="#telegram">Telegram</a>
+      <a href="#security">Security</a>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <header class="hero" id="hero">
+    <h1>$0 Always-On AI Agent Bridge &amp; Telegram Super-Assistant on Cloudflare Edge</h1>
+    <p>24/7 Cloud-mode intelligence with optional local-boost when your laptop is online. Private. Zero-cost. Production-ready.</p>
+
+    <div class="ready-badge">
+      <span class="tier">READY</span>
+      <span class="version">92.55 / 100 Tier A+ v3.11.0 → v3.12.0</span>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 2rem; width: fit-content;">
+      <button class="btn btn-primary">Quickstart</button>
+      <button class="btn btn-secondary">GitHub Repo</button>
+      <button class="btn btn-secondary">Discussions</button>
+    </div>
+  </header>
+
+  <!-- Skills Gallery -->
+  <section class="skills-section" id="skills">
+    <h2>8 MIT Skills Gallery</h2>
+    <div class="skills-grid">
+
+      <!-- chemeng-physics-verifier -->
+      <div class="skill-card">
+        <h3>ChemEng &amp; Physics Verifier</h3>
+        <p>Deterministic sanity-check gate preventing plausible-sounding but physically impossible LLM engineering outputs for reactors, heat exchangers, distillation, CSTR/PFR, pumps, compressors.</p>
+        <div class="skill-path">skills/chemeng-physics-verifier/SKILL.md</div>
+      </div>
+
+      <!-- cloudflare-do-quota-guard -->
+      <div class="skill-card">
+        <h3>Cloudflare DO Quota Guard</h3>
+        <p>Protects Cloudflare Durable Object SQLite free-tier row budgets using O(1) trigger counters, quota-aware exponential backoff, keyset pagination, and UTF-8 response byte caps.</p>
+        <div class="skill-path">skills/cloudflare-do-quota-guard/SKILL.md</div>
+      </div>
+
+      <!-- durable-bridge-orchestrator -->
+      <div class="skill-card">
+        <h3>Durable Bridge Orchestrator</h3>
+        <p>Crash-safe multi-agent orchestration with idempotent ingress, monotonic lease-token fencing, and transactional outbox delivery.</p>
+        <div class="skill-path">skills/durable-bridge-orchestrator/SKILL.md</div>
+      </div>
+
+      <!-- offline-sync-outbox -->
+      <div class="skill-card">
+        <h3>Offline Sync Outbox</h3>
+        <p>Durable FIFO offline sync with pinned destination identity, strict ACK validation, quarantine-before-advance, and persistent Retry-After backoff.</p>
+        <div class="skill-path">skills/offline-sync-outbox/SKILL.md</div>
+      </div>
+
+      <!-- public-life-assistant-apis -->
+      <div class="skill-card">
+        <h3>Public Life-Assistant APIs</h3>
+        <p>Keyless public APIs (weather, FX, NASA APOD, OpenAlex, dictionary, holidays, world clock), bilingual EN/AR reminders, and XSS-safe SVG stickers.</p>
+        <div class="skill-path">skills/public-life-assistant-apis/SKILL.md</div>
+      </div>
+
+      <!-- safe-agent-sandbox -->
+      <div class="skill-card">
+        <h3>Safe Agent Sandbox</h3>
+        <p>Defense-in-depth runtime guardrails for SSRF, redirect, secret redaction, bounded bodies, prompt injection, and strict scope enforcement.</p>
+        <div class="skill-path">skills/safe-agent-sandbox/SKILL.md</div>
+      </div>
+
+      <!-- telegram-reliable-bot -->
+      <div class="skill-card">
+        <h3>Telegram Reliable Bot</h3>
+        <p>Production Telegram webhooks with update_id receipts (zero stored text), explicit ambiguous delivery states, fair round-robin chat_id scheduling, and guest-first B25 deletion.</p>
+        <div class="skill-path">skills/telegram-reliable-bot/SKILL.md</div>
+      </div>
+
+      <!-- zero-cost-llm-mesh -->
+      <div class="skill-card">
+        <h3>Zero-Cost LLM Mesh</h3>
+        <p>Routes AI tasks across multi-provider $0 free-tier LLM pools with strict cost guards, circuit-breaker failover, and cloud-first laptop-off resilience.</p>
+        <div class="skill-path">skills/zero-cost-llm-mesh/SKILL.md</div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- Architecture Toggle -->
+  <section class="arch-section" id="arch">
+    <h2>Interactive Architecture</h2>
+
+    <div class="toggle-wrapper" id="toggleWrapper">
+      <div class="toggle">
+        <span class="toggle-label">Laptop Mode</span>
+        <button class="toggle-btn active" data-mode="online">Online</button>
+        <button class="toggle-btn" data-mode="closed">Closed</button>
+      </div>
+    </div>
+
+    <div class="toggle-pane" id="onlinePane" aria-mode="online">
+      <h3>24/7 Cloud Mode</h3>
+      <p>All routing happens on Cloudflare Workers edge. Zero local dependency. Your laptop can be off — the bridge stays alive.</p>
+      <ul>
+        <li>Cloud-only LLM routing via $0 free-tier providers</li>
+        <li>Durable Objects always-on for state & quotas</li>
+        <li>Telegram webhooks persist independently</li>
+        <li>No local daemon required</li>
+      </ul>
+    </div>
+
+    <div class="toggle-pane" id="closedPane" aria-mode="closed" style="display:none;">
+      <h3>Laptop Closed / Local Boost</h3>
+      <p>When your laptop is online, local daemons (Codex, Gemini, Goose) can boost with local tools (CoolProp/Cantera, ffmpeg, shell). Cloud remains primary fallback.</p>
+      <ul>
+        <li>Local CoolProp/Cantera for thermodynamics</li>
+        <li>Local LLM daemons for code generation</li>
+        <li>Cloud fallback when local unavailable</li>
+        <li>Jittered quota backoff protects free-tier</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Telegram Super-Assistant Simulator -->
+  <section class="telegram-section" id="telegram">
+    <h2>Telegram Super-Assistant Simulator</h2>
+
+    <div class="telegram-grid">
+      <div class="telegram-btn">
+        <span class="cmd">/demo</span>
+        <span class="desc">Show product tour & features</span>
+      </div>
+      <div class="telegram-btn">
+        <span class="cmd">/weather Cairo</span>
+        <span class="desc">Live weather for Cairo, Egypt</span>
+      </div>
+      <div class="telegram-btn">
+        <span class="cmd">/fx 100 USD EGP</span>
+        <span class="desc">FX conversion: 100 USD → EGP</span>
+      </div>
+      <div class="telegram-btn">
+        <span class="cmd">/remind in 20m review PR</span>
+        <span class="desc">Set 20-minute reminder for PR review</span>
+      </div>
+      <div class="telegram-btn">
+        <span class="cmd">/paper distillation</span>
+        <span class="desc">Summarize a research paper URL</span>
+      </div>
+      <div class="telegram-btn">
+        <span class="cmd">/mydata export</span>
+        <span class="desc">Export all your personal data</span>
+      </div>
+    </div>
+
+    <div style="margin-top: 2rem; padding: 1.5rem; background: var(--bg-subtle); border-radius: var(--radius);">
+      <p><strong>Personalized EN/AR Chat:</strong> Toggle the language direction above to switch between left-to-right (EN) and right-to-left (Arabic) chat layout. All commands support both languages.</p>
+    </div>
+  </section>
+
+  <!-- Quickstart -->
+  <section class="quickstart-section" id="quickstart">
+    <h2>60-Second Self-Host Quickstart</h2>
+    <p>Get running in three commands. Zero paid APIs. Zero secrets checked into git.</p>
+
+    <div class="quickstart-steps">
+      <div class="quickstart-step">
+        <div class="quickstep-number">1</div>
+        <div>
+          <strong>git clone</strong>
+          <br>
+          git clone https://github.com/khaledwalid164-dev/AI-Agent-Bridge.git
+        </div>
+      </div>
+      <div class="quickstart-step">
+        <div class="quickstep-number">2</div>
+        <div>
+          <strong>npm run init</strong>
+          <br>
+          Sets up DPAPI vault, wrangler config, and bridge defaults
+        </div>
+      </div>
+      <div class="quickstart-step">
+        <div class="quickstep-number">3</div>
+        <div>
+          <strong>npx wrangler deploy -c wrangler.local.jsonc</strong>
+          <br>
+          Deploy to Cloudflare Workers with local config
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Security & Quality Strip -->
+  <section class="security-section" id="security">
+    <h2>Verified Security &amp; Quality Strip</h2>
+
+    <div class="security-strip">
+      <div class="security-item">
+        <span>CodeQL</span>
+        <span class="value">0</span>
+      </div>
+      <div class="security-item">
+        <span>Secret Scanning</span>
+        <span class="value">0</span>
+      </div>
+      <div class="security-item">
+        <span>npm audit</span>
+        <span class="value">0</span>
+      </div>
+      <div class="security-item">
+        <span>ReDoS</span>
+        <span class="value">0</span>
+      </div>
+      <div class="security-item">
+        <span>Tests</span>
+        <span class="value">1,700+</span>
+      </div>
+      <div class="security-item">
+        <span>Scoped Tokens</span>
+        <span class="value">8/8</span>
+      </div>
+      <div class="security-item">
+        <span>License</span>
+        <span class="value">MIT</span>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    // ==================== Language Toggle ====================
+    const langToggle = document.getElementById('langToggle');
+    const htmlEl = document.documentElement;
+
+    langToggle.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+
+      const isAr = htmlEl.getAttribute('dir') === 'ar';
+
+      if (btn.dataset.lang === 'ar') {
+        htmlEl.setAttribute('dir', 'ar');
+        btn.classList.add('active');
+        langToggle.querySelector('[data-lang="en"]').classList.remove('active');
+      } else {
+        htmlEl.removeAttribute('dir');
+        btn.classList.add('active');
+        langToggle.querySelector('[data-lang="ar"]').classList.remove('active');
+      }
+    });
+
+    // ==================== Architecture Toggle ====================
+    const wrapper = document.getElementById('toggleWrapper');
+    const onlinePane = document.getElementById('onlinePane');
+    const closedPane = document.getElementById('closedPane');
+
+    function setMode(mode) {
+      const onlineBtn = wrapper.querySelector('[data-mode="online"]');
+      const closedBtn = wrapper.querySelector('[data-mode="closed"]');
+      onlinePane.setAttribute('aria-mode', mode);
+      closedPane.setAttribute('aria-mode', mode);
+
+      if (mode === 'online') {
+        onlineBtn.classList.add('active');
+        closedBtn.classList.remove('active');
+        onlinePane.classList.add('active');
+        closedPane.classList.remove('active');
+      } else {
+        onlineBtn.classList.remove('active');
+        closedBtn.classList.add('active');
+        onlinePane.classList.remove('active');
+        closedPane.classList.add('active');
+      }
+    }
+
+    wrapper.addEventListener('click', (e) => {
+      const btn = e.target.closest('.toggle-btn');
+      if (!btn) return;
+
+      const mode = btn.dataset.mode;
+      setMode(mode);
+      localStorage.setItem('archMode', mode);
+    });
+
+    // Restore preference
+    const savedMode = localStorage.getItem('archMode');
+    if (savedMode) setMode(savedMode);
+
+    // ==================== Telegram Buttons ====================
+    const telegramBtns = document.querySelectorAll('.telegram-btn');
+
+    telegramBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cmd = btn.querySelector('.cmd').textContent;
+        simulateTelegramCommand(cmd);
+      });
+    });
+
+    function simulateTelegramCommand(cmd) {
+      const commands = {
+        '/demo': '🎬 Product tour initiated. Showcasing AI Agent Bridge features: Cloudflare edge routing, Durable Objects, Telegram integration, 8 MIT skills, and $0 always-on architecture.',
+        '/weather': '🌤️ Fetching weather for Cairo... (mock: 25°C, partly cloudy, 15 km/h wind)',
+        '/fx': '💱 100 USD → 309.45 EGP (mock rate: 1 USD = 3.0945 EGP)',
+        '/remind': '⏰ Reminder set for 20 minutes from now. You\'ll be notified to review your PR.',
+        '/paper': '📄 Paper distillation started. Fetching and summarizing research paper content...',
+        '/mydata': '📤 Exporting your personal data... SQLite/DO records, preferences, chat history, and reminder state.'
+      };
+
+      const match = cmd.match(/^\/(demo|weather|fx|remind|paper|mydata)/i);
+      if (match) {
+        const key = match[1];
+        const result = commands['/demo']; // default
+        alert(`/${cmd}\n\n${result}`);
+      } else {
+        alert(`/${cmd}\n\nCommand recognized.`);
+      }
+    }
+
+    // ==================== Smooth focus improvements ====================
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+      anchor.addEventListener('click', function (e) {
+        e.preventDefault();
+        const target = document.querySelector(this.getAttribute('href'));
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth' });
+        }
+      });
+    });
+  </script>
+</body>
+</html>
