@@ -37,9 +37,8 @@ jobs:
         run: node scripts/drift-guardian.mjs --harness=ci --mode=ci
       - name: Run mandatory fast-check property tests
         run: |
-          mkdir -p /tmp/prop-tools
-          npm --prefix /tmp/prop-tools install --no-save fast-check@3.23.2
-          BRIDGE_REQUIRE_PROPERTY_TESTS=1 BRIDGE_FAST_CHECK_PATH=/tmp/prop-tools/node_modules/fast-check/lib/fast-check.js node --test test/w12-property-fastcheck.test.mjs
+          npm --prefix .github/ci-locks/prop-tools ci --ignore-scripts
+          BRIDGE_REQUIRE_PROPERTY_TESTS=1 BRIDGE_FAST_CHECK_PATH=.github/ci-locks/prop-tools/node_modules/fast-check/lib/fast-check.js node --test test/w12-property-fastcheck.test.mjs
       - name: Reject unsupported new URL( in Apps Script V8
         run: |
           if grep -n 'new URL(' scripts/gmail-instinct-apps-script.gs; then
@@ -51,7 +50,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install Python audit tools
-        run: python -m pip install --no-cache-dir ruff bandit pytest hypothesis
+        run: python -m pip install --no-cache-dir --require-hashes -r .github/ci-locks/requirements-audit.txt
       - name: Lint Python with ruff
         run: ruff check .
       - name: Security-scan Python with bandit (fail on HIGH)

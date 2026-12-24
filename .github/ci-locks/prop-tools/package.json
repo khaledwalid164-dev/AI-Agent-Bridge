@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "fast-check": "3.23.2"
+  }
+}

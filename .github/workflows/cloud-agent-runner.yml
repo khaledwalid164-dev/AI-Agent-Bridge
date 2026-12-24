@@ -80,7 +80,7 @@ jobs:
 
       - name: Install CoolProp for ChemEng cloud jobs
         if: ${{ github.event.client_payload.target_agent == 'chemeng-cloud' || inputs.target_agent == 'chemeng-cloud' }}
-        run: pip install --no-cache-dir --retries 3 --timeout 60 CoolProp==8.1.0 thermo==0.6.1 chemicals==1.5.2
+        run: pip install --no-cache-dir --retries 3 --timeout 60 --require-hashes -r .github/ci-locks/requirements-chemeng-cloud.txt
 
       - name: Preflight ASCII header/token validation
         env:
