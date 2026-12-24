@@ -116,49 +116,49 @@ const CATEGORY_MODEL_RECOMMENDATIONS = Object.freeze({
     alternatives: ['gemini', 'ds-r1'],
   },
   'AI & Tech': {
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     route: 'gemini',
     specialty: 'ai-tech',
     alternatives: ['zai', 'groq'],
   },
   'Finance & Business': {
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     route: 'gemini',
     specialty: 'finance-analysis',
     alternatives: ['cohere', 'groq'],
   },
   'News & World': {
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     route: 'gemini',
     specialty: 'news-synthesis',
     alternatives: ['groq', 'cohere'],
   },
   'Education': {
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     route: 'gemini',
     specialty: 'education-tutoring',
     alternatives: ['zai', 'groq'],
   },
   'Creative & Media': {
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     route: 'gemini',
     specialty: 'creative-media',
     alternatives: ['zai', 'groq'], // N139 openrouter is excluded-provider policy
   },
   'Health & Lifestyle': {
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
     route: 'groq',
     specialty: 'fast-lifestyle',
     alternatives: ['workers-ai', 'gemini'],
   },
   'Productivity & Planning': {
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
     route: 'groq',
     specialty: 'fast-planning',
     alternatives: ['workers-ai', 'zai'],
   },
   'General': {
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
     route: 'groq',
     specialty: 'fast-general',
     alternatives: ['workers-ai', 'gemini'],
@@ -461,7 +461,7 @@ export function recommendModelForUser(profile = {}, categoryBreakdown = {}) {
   let selected = { ...baseRec };
   if (isArabic && (selected.route === 'groq' || selected.route === 'workers-ai')) {
     selected = {
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       route: 'gemini',
       specialty: 'multilingual-arabic',
       alternatives: ['zai', 'cohere'],

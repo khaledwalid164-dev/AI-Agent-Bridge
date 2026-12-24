@@ -347,7 +347,7 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
     ? `Telegram Channel Context: answer in the user’s exact language/dialect (Egyptian Arabic when they use it), directly and specifically, using conversation history. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives) or internal status/provider tags. Fully OS-agnostic. ${TELEGRAM_AGENT_GUARDRAIL} ${telegramMediaGuardrail} ${TELEGRAM_QUALITY_INSTRUCTION}`
     : '';
   const personalization = buildTelegramPersonalizationHint(userContext);
-  const convSummary = cleanContextValue(userContext.conversation_summary, 1800);
+  const convSummary = cleanContextValue(userContext.conversation_summary, 4000);
   const activeTasks = Array.isArray(userContext.active_tasks)
     ? userContext.active_tasks.map(t => cleanContextValue(typeof t === 'string' ? t : t?.task, 240)).filter(Boolean).slice(-4)
     : [];
@@ -359,7 +359,7 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {} } = {}) {
     telegramInstruction,
   ].filter(Boolean).join(' ');
   const systemContent = buildCacheStablePrompt({ staticSystem });
-  const rawTurns = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-12);
+  const rawTurns = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-20);
   if (rawTurns.length && rawTurns[rawTurns.length - 1].role === 'user' && task.includes(String(rawTurns[rawTurns.length - 1].content ?? '').slice(0, 120)) && String(rawTurns[rawTurns.length - 1].content ?? '').length >= 8) rawTurns.pop();
   let history = rawTurns.flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];

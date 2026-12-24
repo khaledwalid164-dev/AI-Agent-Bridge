@@ -8,7 +8,7 @@ import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram
 const NAMED_AGENT_RE = /^(?:\/(?:muse|instinct|dot|chatgpt|both|dual|trio|quad)\b|\[(?:Muse|Instinct|dot|ChatGPT)\])/i;
 const TIER0_CMD_RE = /^\/(?:help|agents|agent|enable|status|time|start|interests|preferences|recommend|mute|plan|schedule|image|video|مساعدة)\b/i;
 const SHORT_GREETING_RE = /^(?:hi|hello|hey|yo|ping|ok|okay|thanks|thank you|thx|status|سلام|السلام عليكم|مرحبا|اهلا|أهلا|أهلاً|شكرا|شكراً|تمام|الحالة)[!.,؟?\s]*$/i;
-const SUPERPOWER_CMD_RE = /^\/(?:deep|research|code)\b/i;
+const SUPERPOWER_CMD_RE = /^\/(?:deep|research|code|council)\b/i;
 const ANALYTICAL_HINT_RE = /\b(?:explain|compare|analy[sz]e|summari[sz]e|debug|fix|build|implement|architect|how|why|what is|latest|news|research|verify|review|benchmark)\b|[?؟]|اشرح|قارن|حلل|لخص|ما هو|كيف|لماذا|ابحث|أحدث/i;
 const LIVE_SEARCH_HINT_RE = /^\/(?:deep|research)\b|\b(?:latest|today|current|news|price|release|version|2025|2026|search|web|online|compare|benchmark|docs|documentation)\b|أحدث|اليوم|اخبار|أخبار|سعر|بحث|ابحث/i;
 
@@ -36,8 +36,9 @@ export function shouldUseSuperpowerMode(text, { urls = [], isMedia = false, isCo
   return sample.length >= 24 && (wordCount >= 4 || ANALYTICAL_HINT_RE.test(sample));
 }
 
-function cleanOutput(text) {
+export function cleanOutput(text) {
   return String(text || '')
+    .replace(/^\s*(?:\[(?:Bridge succeeded[^\]]*|LLM\s+Mesh|Cloud fallback:[^\]]*)\]\s*[:\-]?\s*)+/gi, '')
     .replace(/\[Bridge succeeded[^\]]*\]\s*/gi, '')
     .trim();
 }
@@ -56,6 +57,7 @@ const SUPERPOWER_CONTEXT_ALLOWLIST = new Set([
   'muted_topics',
   'memory_notes',
   'conversation_summary',
+  'recent_turns',
   'active_tasks',
   'preferred_format',
   'timezone',
@@ -75,7 +77,7 @@ function sanitizeContextScalar(value, maxLength = 300) {
   return '';
 }
 
-function formatSafeUserContext(userContext, maxLength = 2400) {
+export function formatSafeUserContext(userContext, maxLength = 4800) {
   if (!userContext) return '';
   if (typeof userContext === 'string') {
     const clean = sanitizeContextScalar(userContext, maxLength);
@@ -85,6 +87,18 @@ function formatSafeUserContext(userContext, maxLength = 2400) {
   const lines = [];
   for (const [key, rawVal] of Object.entries(userContext)) {
     if (!SUPERPOWER_CONTEXT_ALLOWLIST.has(key)) continue;
+    if (key === 'recent_turns' && Array.isArray(rawVal)) {
+      const turns = rawVal
+        .filter(item => item && typeof item === 'object' && (item.role === 'user' || item.role === 'assistant'))
+        .slice(-10)
+        .map(item => {
+          const content = sanitizeContextScalar(String(item.content ?? ''), 300);
+          return content ? `${item.role === 'assistant' ? 'assistant' : 'user'}: ${content}` : '';
+        })
+        .filter(Boolean);
+      if (turns.length > 0) lines.push(`recent_turns:\n${turns.join('\n')}`);
+      continue;
+    }
     if (Array.isArray(rawVal)) {
       const items = rawVal
         .filter(item => typeof item === 'string')

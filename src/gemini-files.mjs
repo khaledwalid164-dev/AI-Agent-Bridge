@@ -33,6 +33,14 @@ export const GEMINI_INLINE_MAX_BYTES = 14 * 1024 * 1024;
 // API itself accepts far more, but this leg must not become a way to
 // analyze bytes the bridge never agreed to download.
 export const GEMINI_FILES_MAX_BYTES = Math.floor(19.5 * 1024 * 1024);
+export const LIVE_GEMINI_VISION_MODELS = Object.freeze([
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3-flash-preview',
+]);
 const API_BASE = 'https://generativelanguage.googleapis.com';
 const FILE_NAME_RE = /^files\/[A-Za-z0-9._-]{1,128}$/;
 
@@ -160,13 +168,13 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       }
     }
 
-    // 4) generateContent referencing the uploaded file; same model
-    // fallback contract as the inline path (400/404 -> next model).
+    // 4) generateContent referencing the uploaded file; model
+    // fallback contract (400/404/429/503 -> next model).
     const configured = typeof env.GEMINI_VISION_MODEL === 'string'
       && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
       ? env.GEMINI_VISION_MODEL.trim() : null;
     const models = [...new Set((opts.models?.length ? opts.models
-      : [configured, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']).filter(Boolean))];
+      : [configured, ...LIVE_GEMINI_VISION_MODELS]).filter(Boolean))];
     let lastReason = 'request_failed';
     for (const model of models) {
       const genSig = stepSignal();
@@ -186,7 +194,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
         lastReason = res ? `http_${res.status}` : (remainingMs() <= 0 ? 'timeout' : 'network_error');
         try { await res?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
         if (!res && remainingMs() <= 0) return fail('failed', 'timeout', { model });
-        if (res && [400, 404].includes(res.status)) continue;
+        if (res && [400, 404, 429].includes(res.status)) continue;
         return fail('failed', lastReason, { model });
       }
       const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);

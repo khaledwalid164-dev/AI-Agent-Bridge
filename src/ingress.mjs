@@ -5,7 +5,9 @@ import { approvalFingerprintInput, approvalScopeCardLines, approvalScopeIsValid,
 import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { answerTelegramCallback, completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, sendTelegramChatAction, sendTelegramText, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
-import { handleGatedMediaGen } from './telegram-media-gen.mjs';
+import { handleGatedMediaGen, handleTelegramStickerImageVoiceIntent } from './telegram-media-gen.mjs';
+import { handleTelegramCloudFileGen } from './telegram-file-gen.mjs';
+import { handleEdgeDashboardRequest } from './edge-dashboard.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
 import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExtractedMemory } from './client-intelligence.mjs';
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
@@ -13,7 +15,7 @@ import { AUTHOR_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgent
 import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
 import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
-import { callGeminiFilesDetailed, isGeminiFilesApiEnabled } from './gemini-files.mjs';
+import { LIVE_GEMINI_VISION_MODELS, callGeminiFilesDetailed, isGeminiFilesApiEnabled } from './gemini-files.mjs';
 import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegram-inbox.mjs';
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId, resolveConsensusCommandRoster } from './dual-consensus.mjs';
@@ -143,7 +145,7 @@ export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
   }
   const configured = typeof env.GEMINI_VISION_MODEL === 'string' && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
     ? env.GEMINI_VISION_MODEL.trim() : null;
-  const models = [...new Set([configured, 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-3.1-flash-lite-preview', 'gemini-2.0-flash'].filter(Boolean))];
+  const models = [...new Set([configured, ...LIVE_GEMINI_VISION_MODELS].filter(Boolean))];
   let lastReason = 'request_failed';
   for (const model of models) {
     try {
@@ -159,7 +161,7 @@ export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
       if (!res.ok || res.status >= 300) {
         lastReason = `http_${res.status}`;
         try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
-        if ([400, 404].includes(res.status)) continue;
+        if ([400, 404, 429].includes(res.status)) continue;
         return { text: null, provider: 'gemini', model, status: 'failed', reason: lastReason };
       }
       const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
@@ -735,11 +737,15 @@ async function extractTelegramUrlExcerpts(text, env, isOwner = true, entities = 
   return excerpts;
 }
 
-export async function handleTelegramGenerationIntent({ text, media = { type: 'text' }, env = {}, doState = {}, userId = '', chatId = '', threadId = null, from = {}, displayName = '' } = {}) {
+export async function handleTelegramGenerationIntent({ text, media = { type: 'text' }, env = {}, doState = {}, userId = '', chatId = '', threadId = null, from = {}, displayName = '', isOwner = false } = {}) {
   const sample = String(text || '').trim();
   if (!sample || (media?.type && media.type !== 'text')) return { handled: false };
   const arabic = isArabicTelegramUser(from, `${displayName} ${sample}`);
-  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, deps: { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart } }); if (g.handled || g.routeToLocalVideo) return g; }
+  const st = (await Promise.resolve().then(() => doState?.status?.()).catch(() => null)) ?? null;
+  const daemonsConnected = typeof st?.daemons_connected === 'number' ? st.daemons_connected : null;
+  const deps = { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart };
+  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps }); if (g.handled || g.routeToLocalVideo) return g; }
+  { const f = await handleTelegramCloudFileGen({ text: sample, env, chatId, threadId, arabic, isOwner, daemonsConnected: daemonsConnected ?? 0, expectedBotUsername: env.TELEGRAM_BOT_USERNAME, deps }); if (f.handled) return f; }
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
     try {
@@ -776,48 +782,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
     }
   }
 
-  const isSticker = /(?:صمم\s+ستيكر|اصنع\s+ستيكر|ستيكر\s+لـ?|make\s+(?:a\s+)?sticker|generate\s+(?:a\s+)?sticker|create\s+(?:a\s+)?sticker)/i.test(sample);
-  const isImage = !isSticker && /(?:ارسم\s+صورة|ارسم\s+لي|أنشئ\s+صورة|انشئ\s+صورة|ولد\s+صورة|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image)/i.test(sample);
-  if (isSticker || isImage) {
-    if (!env.AI?.run && env.ENABLE_AI_HORDE !== '1') return { handled: false };
-    try {
-      const gen = await generateFreeImage({ prompt: sample, env, mode: isSticker ? 'sticker' : 'photo' });
-      if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
-      const method = gen.kind === 'sticker' ? 'sendSticker' : 'sendPhoto';
-      const field = gen.kind === 'sticker' ? 'sticker' : 'photo';
-      const ext = gen.contentType?.includes('webp') ? 'webp' : 'png';
-      const delivered = await sendTelegramMultipart(env, method, {
-        chat_id: chatId,
-        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
-        ...(gen.kind === 'photo' ? { caption: sample.slice(0, 200) } : {}),
-      }, field, gen.bytes, `${field}.${ext}`, gen.contentType || 'image/png');
-      return { handled: true, kind: gen.kind, provider: gen.provider, delivered, generated_media: { kind: gen.kind, provider: gen.provider, content_type: gen.contentType } };
-    } catch {
-      return { handled: false };
-    }
-  }
-
-  const isVoice = /(?:بصوت|رسالة\s+صوتية|اقرأ\s+بصوت|حول\s+لصوت|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)/i.test(sample);
-  if (isVoice) {
-    if (!env.AI?.run && !env.GROQ_API_KEY) return { handled: false };
-    try {
-      const cleanSpeech = sample
-        .replace(/^(?:اقرأ\s+بصوت|حول\s+لصوت|بصوت|رسالة\s+صوتية|voice\s+note|speak\s+this|read\s+aloud|text\s+to\s+speech|\btts\b)\s*[:：-]?\s*/i, '')
-        .trim() || sample;
-      const gen = await generateFreeSpeech({ text: cleanSpeech, lang: arabic ? 'ar' : 'en', env });
-      if (!gen?.ok || !gen.bytes?.byteLength) return { handled: false };
-      const ext = gen.contentType?.includes('wav') ? 'wav' : 'mp3';
-      const delivered = await sendTelegramMultipart(env, 'sendVoice', {
-        chat_id: chatId,
-        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
-      }, 'voice', gen.bytes, `voice.${ext}`, gen.contentType || 'audio/mpeg');
-      return { handled: true, kind: 'voice', provider: gen.provider, delivered, generated_media: { kind: 'voice', provider: gen.provider, content_type: gen.contentType } };
-    } catch {
-      return { handled: false };
-    }
-  }
-
-  return { handled: false };
+  return handleTelegramStickerImageVoiceIntent({ text: sample, env, chatId, threadId, arabic, deps, generateFreeImage, generateFreeSpeech });
 }
 
 
@@ -1218,7 +1183,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
     if (agentsCommand) {
       resetMediaCtx();
-      await dReply('agents', resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }).text);
+      const doStatus = (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null;
+      await dReply('agents', resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser, doStatus }).text);
       return;
     }
     if (dualCommand) {
@@ -1395,6 +1361,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     threadId,
     from: message.from ?? {},
     displayName,
+    isOwner,
   });
   if (genResult.handled && genResult.delivered) {
     typingHeartbeat?.stop();
@@ -1877,6 +1844,7 @@ export async function handleIngress(request, env, ctx = null) {
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
   if (oauthResponse) return oauthResponse;
 
+  if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
     return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });

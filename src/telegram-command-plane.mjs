@@ -346,7 +346,11 @@ export function buildTelegramAgentsSummaryReply({ env = {}, doStatus = null, dae
   lines.push('- temp_mic_locked (hex): voice capture locked on local host');
   lines.push('- cloud-ready $0: workers-ai, gemini, open-meteo, open.er-api.com, openalex, dictionaryapi, date.nager.at');
   lines.push('- local boosts ($0): dsh, claude-code, codex (<= gpt-6-luna low), goose, opencode (opencode/deepseek-v4.1-flash-free), openbot, freefall (read-only)');
-  lines.push(`- laptop-online: ${connected === null ? 'unknown (no DO status)' : connected > 0 ? `yes (${connected} daemon${connected === 1 ? '' : 's'})` : 'no (cloud-only)'}`);
+  const laptopOnlineLabel = connected === null ? 'unknown (no DO status)' : connected > 0 ? `yes (${connected} daemon${connected === 1 ? '' : 's'})` : 'no (cloud-only)';
+  const mediaGenLabel = isMediaGenEnabled(env) ? 'on' : 'gated_off';
+  const fileModeLabel = env?.LOCAL_AGENT_EXEC_ENABLED === '1' && connected > 0 ? 'local-daemon' : 'cloud-edge';
+  lines.push(`- laptop-online: ${laptopOnlineLabel}`);
+  lines.push(`Capabilities: /deep, /research, /council | /image (/draw, /img) [${mediaGenLabel}] | /file (/doc) [${fileModeLabel}] | /voice (/tts, /say) | 19.5 MiB media analysis | laptop-online: ${laptopOnlineLabel}`);
   lines.push('Commands: /agents all [page] | /agent <name> | /enable status');
   return `Bridge agents:\n${lines.join('\n')}`;
 }
