@@ -7,9 +7,9 @@ import { createStandaloneMcpA2aHandler } from '../src/antigravity-adapter.mjs';
 const ROOT = resolve(import.meta.dirname, '..');
 const read = rel => readFileSync(resolve(ROOT, rel), 'utf8');
 
-test('package.json contains OSS metadata and preserves version 3.14.0', () => {
+test('package.json contains OSS metadata and preserves version 3.15.0', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '3.14.0');
+  assert.equal(pkg.version, '3.15.0');
   assert.equal(pkg.license, 'MIT');
   assert.deepEqual(pkg.repository, {
     type: 'git',

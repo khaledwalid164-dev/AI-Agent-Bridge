@@ -6,6 +6,7 @@ import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { answerTelegramCallback, completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, sendTelegramChatAction, sendTelegramText, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { handleGatedMediaGen, handleTelegramStickerImageVoiceIntent } from './telegram-media-gen.mjs';
+import { handleTelegramDbCommand } from './telegram-db-commands.mjs';
 import { handleTelegramCloudFileGen } from './telegram-file-gen.mjs';
 import { handleEdgeDashboardRequest } from './edge-dashboard.mjs';
 import { fetchSafeUrlContent, generateFreeImage, generateFreeSpeech } from './llm-mesh.mjs';
@@ -20,7 +21,7 @@ import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegra
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId, resolveConsensusCommandRoster } from './dual-consensus.mjs';
 import { buildTelegramFastPathReply, classifyTelegramFastPath } from './telegram-fast-path.mjs';
-import { resolveTelegramCommandPlane, resolveTelegramDispatchRoute } from './telegram-command-plane.mjs';
+import { parseLocalHarnessCommand, resolveTelegramCommandPlane, resolveTelegramDispatchRoute } from './telegram-command-plane.mjs';
 import { classifyDeterministicRoutingIntent, formatDisabledAgentRefusal, isExplicitTelegramLocalTask, validateTelegramRoutingTarget, verifyCompletionNoSubstitution } from './telegram-routing.mjs';
 import { applyTelegramChatContext, assessTelegramMediaHonesty, buildTelegramDispatchUserText, buildTelegramVoicePrompt, formatTelegramChatContextMedia, resolveTelegramMessageLanguage } from './telegram-context.mjs';
 import { formatTelegramErrorReply } from './telegram-renderer.mjs';
@@ -1160,7 +1161,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       resetMediaCtx();
       await auditFastPath('handled');
       await recAct({ media_type: 'text', text: '' });
-      const doStatus = fastPath.intent === 'status' ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
+      const doStatus = (fastPath.intent === 'status' || fastPath.intent === 'agents') ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
       await dReply(fastPath.intent, buildTelegramFastPathReply(fastPath.intent, { env, arabic: arabicUser, doStatus }));
       return;
     }
@@ -1351,6 +1352,24 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
   }
 
+  const dbCmdResult = await handleTelegramDbCommand({
+    text: effectiveText,
+    env,
+    doState,
+    userId,
+    chatId,
+    threadId,
+    arabic: arabicUser,
+    isOwner,
+    expectedBotUsername: env.TELEGRAM_BOT_USERNAME,
+    sendReply: sendTelegramReply,
+  });
+  if (dbCmdResult.handled) {
+    typingHeartbeat?.stop();
+    await recAct({ media_type: media.type, text: effectiveText });
+    return;
+  }
+
   const genResult = await handleTelegramGenerationIntent({
     text: effectiveText,
     media,
@@ -1419,9 +1438,15 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const languageCode = typeof message.from?.language_code === 'string' && message.from.language_code.trim() ? message.from.language_code.trim().slice(0, 16) : null;
   const isMultimodal = media.type !== 'text';
   const isExplicitBase = isExplicitTelegramLocalTask(effectiveText, modeResolution, prefix, { isMultimodal, isOwner });
-  const { fileReq, isExplicitLocalTask, referenceQueuedForDaemon, executionPlane, targetAgent, mode: dispatchMode, fallback: dispatchFallback, smartRoute, policyAllowed, policyReason } = resolveTelegramDispatchRoute({
-    effectiveText, env, mediaType: media.type, isOwner, genResult, understood, modeResolution, isExplicitLocal: isExplicitBase,
+  const localHarnessMatch = isOwner && !isMultimodal ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
+  const routeDoStatus = localHarnessMatch ? (await Promise.resolve().then(() => doState.status?.()).catch(() => null)) ?? null : null;
+  const routeDaemonsConnected = typeof routeDoStatus?.daemons_connected === 'number' ? routeDoStatus.daemons_connected : 0;
+  const { fileReq, isExplicitLocalTask, referenceQueuedForDaemon, executionPlane, targetAgent, mode: dispatchMode, fallback: dispatchFallback, offlineLocalHarnessFallback, smartRoute, policyAllowed, policyReason } = resolveTelegramDispatchRoute({
+    effectiveText, env, mediaType: media.type, isOwner, genResult, understood, modeResolution, isExplicitLocal: isExplicitBase, daemonsConnected: routeDaemonsConnected, allowOfflineCloudFallback: true,
   });
+  const effectiveDispatchTask = offlineLocalHarnessFallback
+    ? truncateUtf8(`[Cloud fallback: laptop was offline so local ${offlineLocalHarnessFallback} could not run; answer directly on Cloudflare Edge without claiming to be ${offlineLocalHarnessFallback}.]\n\n${task}`, maxBytes)
+    : task;
   if (policyAllowed === false || smartRoute?.task_taxonomy?.policy_allowed === false) {
     typingHeartbeat?.stop();
     await sendTelegramReply(env, chatId, formatTelegramErrorReply({ blocker: `Routing blocked (${policyReason || smartRoute?.reason || 'policy_denied'})`, nextStep: 'Use /agents all or /enable status.', arabic: arabicUser }), message.message_thread_id);
@@ -1476,7 +1501,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const decision = {
     mode: dispatchMode,
     source: 'telegram',
-    task,
+    task: effectiveDispatchTask,
     untrusted_source: !isOwner,
     fallback: dispatchFallback,
     target_agent: targetAgent,
@@ -1495,7 +1520,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     eventId,
     'telegram',
     {
-      task,
+      task: effectiveDispatchTask,
       chat_id: chatId,
       user_id: userId,
       message_id: message.message_id,
