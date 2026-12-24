@@ -91,7 +91,7 @@ export function stripInternalTelegramTags(text) {
   // - Analysis strips ONLY when followed by an explicit Answer/Final answer delimiter so technical openings survive.
   out = out.replace(/^\s*(?:internal reasoning|chain[- ]of[- ]thought)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:|$)/i, '');
   out = out.replace(/^\s*(?:reasoning|thinking)\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n\s*\n(?=\s*\S)|\n\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)/i, '');
-  out = out.replace(/^\s*analysis\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n(?:\s*\n)*\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)/i, '');
+  out = out.replace(/^\s*analysis\s*:[^\n]*(?:\n(?!\s*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)[^\n]*)*?(?=\n(?:[ \t]*\n)*[ \t]*(?:answer|final answer|\u0627\u0644\u0625\u062c\u0627\u0628\u0629)\s*:)/i, '');
   out = out.replace(/^\s*(?:answer|final answer)\s*:\s*/i, '');
   out = out.replace(/\u0005(\d+)\u0006/g, (_, i) => protectedSpans[Number(i)]);
   return collapseDegenerateRepetition(out).replace(/\n{3,}/g, '\n\n').trim();

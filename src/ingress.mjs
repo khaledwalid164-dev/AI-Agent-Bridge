@@ -157,7 +157,7 @@ export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
       });
       if (!res.ok || res.status >= 300) {
         lastReason = `http_${res.status}`;
-        try { await res.body?.cancel?.(); } catch {}
+        try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
         if ([400, 404].includes(res.status)) continue;
         return { text: null, provider: 'gemini', model, status: 'failed', reason: lastReason };
       }
@@ -218,7 +218,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
         if (text && !weakFallback) weakFallback = text;
       } else {
         attempts?.push(mediaAttempt('zai', 'failed', `http_${res.status}`));
-        try { await res.body?.cancel?.(); } catch {}
+        try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
       }
     } catch (error) { attempts?.push(mediaAttempt('zai', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
   } else if (canUseImageVision) attempts?.push(mediaAttempt('zai', env.ZAI_API_KEY ? 'unsupported' : 'not_configured', env.ZAI_API_KEY ? (bytes.byteLength > 14 * 1024 * 1024 ? 'provider_too_large' : 'unsupported_mime') : 'ZAI_API_KEY_missing'));
@@ -267,7 +267,7 @@ async function getTelegramMediaBytes(mediaOrFileId, env) {
     try { metaResponse = await fetch(metaUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }); }
     catch { if (attempt === 0) continue; return null; }
     if (![429, 500, 502, 503, 504].includes(metaResponse.status) || attempt === 1) break;
-    try { await metaResponse.body?.cancel?.(); } catch {}
+    try { await metaResponse.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
   }
   const meta = metaResponse.ok && metaResponse.status < 300 ? await readBoundedJsonBody(metaResponse).catch(() => null) : null;
   const filePath = meta?.result?.file_path;
@@ -282,7 +282,7 @@ async function getTelegramMediaBytes(mediaOrFileId, env) {
     response = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     const location = response.headers.get('location');
-    try { await response.body?.cancel?.(); } catch {}
+    try { await response.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
     if (!location || hop === 3) return null;
     try {
       currentUrl = assertPublicUrl(new URL(location, currentUrl).toString());
@@ -347,7 +347,7 @@ async function transcribeAudioBytes(bytes, media, env, userPrompt = null, from =
         if (transcript) return transcript;
       } else {
         attempts?.push(mediaAttempt('groq-whisper', 'failed', `http_${res.status}`));
-        try { await res.body?.cancel?.(); } catch {}
+        try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
       }
     } catch (error) { attempts?.push(mediaAttempt('groq-whisper', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
   } else attempts?.push(mediaAttempt('groq-whisper', 'not_configured', 'GROQ_API_KEY_missing'));
@@ -507,7 +507,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
           };
           walk(JSON.parse(json), 0);
           if (texts.length) visionDesc = `animated sticker text: ${[...new Set(texts)].join(' | ')}`.slice(0, 2000);
-        } catch {}
+        } catch { /* non-fatal: ignore malformed TGS JSON */ }
       }
     } else if (!media.mime_type || /webp|png|jpeg|jpg|gif/i.test(media.mime_type)) {
       visionDesc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt);
@@ -971,7 +971,7 @@ async function processTelegramUpdate(update, env, ctx, state) {
     // retry (webhook answers 503) reprocesses instead of deduping the
     // update away. On success the claim stays and retries dedupe.
     if (claimedEventId && typeof doState.releaseEvent === 'function') {
-      try { await doState.releaseEvent(claimedEventId, 'telegram-update'); } catch {}
+      try { await doState.releaseEvent(claimedEventId, 'telegram-update'); } catch { /* non-fatal: claim TTL expires */ }
     }
     throw err;
   }
@@ -2697,7 +2697,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (!isEmail && !env.NOTION_WEBHOOK_SECRET) {
       if (env.NOTION_ALLOW_VERIFICATION === 'true' && (!env.NOTION_VERIFICATION_WINDOW_END || Date.now() <= Number(env.NOTION_VERIFICATION_WINDOW_END))) { // N145 owner-opened window
         let p = null;
-        try { p = JSON.parse(rawBody); } catch {}
+        try { p = JSON.parse(rawBody); } catch { /* non-fatal: invalid JSON skips verification check */ }
         if (p && typeof p === 'object' && !Array.isArray(p) && Object.hasOwn(p, 'verification_token')) {
           const tok = typeof p.verification_token === 'string' ? p.verification_token.trim() : '';
           if (!tok || tok.length > 512 || /[\u0000-\u001F\u007F]/.test(tok)) {
@@ -2767,7 +2767,7 @@ export async function handleIngress(request, env, ctx = null) {
               hydratedText = (titleProp?.title || []).map(rt => rt?.plain_text || '').join('').trim().slice(0, 1000);
             }
           }
-        } catch {}
+        } catch { /* non-fatal: hydration fallback uses webhook summary */ }
       }
       const notionSummary = [payload.task, payload.text, hydratedText, payload.type && notionEntityId ? `${payload.type} (${notionEntityId})` : payload.type]
         .find(value => typeof value === 'string' && value.trim()) ?? `Notion webhook ${eventId}`;
