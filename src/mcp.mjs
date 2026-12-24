@@ -186,18 +186,29 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
       userContext = null;
     }
 
+    const recentTurns = Array.isArray(userContext?.recent_turns) ? userContext.recent_turns : [];
+    const fallbackSummary = !userContext?.conversation_summary && recentTurns.length > 0
+      ? recentTurns.slice(-4).map(t => `${t?.role === 'assistant' ? 'assistant' : 'user'}: ${String(t?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)}`).filter(Boolean).join(' | ').slice(0, 400)
+      : null;
     const normalizedUserContext = userContext && typeof userContext === 'object'
       ? {
           ...userContext,
           preferred_name: userContext.preferred_name ?? userContext.profile?.preferred_name ?? userContext.profile?.display_name ?? null,
           preferred_model: userContext.preferred_model ?? userContext.profile?.preferred_model ?? null,
+          language: userContext.language ?? userContext.profile?.language ?? claimedPayload?.language_code ?? null,
+          preferred_format: userContext.preferred_format ?? userContext.profile?.preferred_format ?? null,
+          channel: tgContextMatch ? 'telegram' : (userContext.channel ?? null),
+          conversation_summary: userContext.conversation_summary ?? fallbackSummary ?? null,
+          active_tasks: Array.isArray(userContext.active_tasks)
+            ? userContext.active_tasks.map(t => (typeof t === 'string' ? t : t?.title ?? t?.task ?? t?.id ?? '')).map(s => String(s).trim().slice(0, 120)).filter(Boolean).slice(0, 6)
+            : [],
           interests: Array.isArray(userContext.interests)
             ? userContext.interests.map(item => (typeof item === 'string' ? item : item?.topic ? `${item.topic}${item.category ? ` (${item.category})` : ''}` : '')).filter(Boolean)
             : userContext.interests ?? [],
           memory_notes: Array.isArray(userContext.memory_notes)
             ? userContext.memory_notes.map(item => (typeof item === 'string' ? item : item?.content ?? '')).filter(Boolean)
             : userContext.memory_notes ?? [],
-          recent_turns: Array.isArray(userContext.recent_turns) ? userContext.recent_turns : [],
+          recent_turns: recentTurns,
         }
       : null;
 

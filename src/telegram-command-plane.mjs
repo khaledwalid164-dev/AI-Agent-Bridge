@@ -344,7 +344,7 @@ export function buildTelegramAgentsSummaryReply({ env = {}, doStatus = null, dae
   lines.push('Runtime truth:');
   lines.push(`- paused_by_owner (muse): ${museState}`);
   lines.push('- temp_mic_locked (hex): voice capture locked on local host');
-  lines.push('- cloud-ready $0: workers-ai, gemini, open-meteo, frankfurter, openalex, dictionaryapi, date.nager.at');
+  lines.push('- cloud-ready $0: workers-ai, gemini, open-meteo, open.er-api.com, openalex, dictionaryapi, date.nager.at');
   lines.push('- local boosts ($0): dsh, claude-code, codex (<= gpt-6-luna low), goose, opencode (opencode/deepseek-v4.1-flash-free), openbot, freefall (read-only)');
   lines.push(`- laptop-online: ${connected === null ? 'unknown (no DO status)' : connected > 0 ? `yes (${connected} daemon${connected === 1 ? '' : 's'})` : 'no (cloud-only)'}`);
   lines.push('Commands: /agents all [page] | /agent <name> | /enable status');
@@ -504,7 +504,7 @@ export function resolveTelegramDispatchRoute({ effectiveText, env = {}, mediaTyp
   const localHarness = isOwner && !isMultimodal ? parseLocalHarnessCommand(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const fileReq = isOwner && !isMultimodal && !localHarness ? parseFileCreationRequest(effectiveText, env.TELEGRAM_BOT_USERNAME) : null;
   const isLocalVideo = Boolean(genResult?.routeToLocalVideo);
-  const isExplicitLocalTask = Boolean(localHarness || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1') || isExplicitLocal);
+  const isExplicitLocalTask = Boolean(localHarness || isLocalVideo || (fileReq && env.LOCAL_AGENT_EXEC_ENABLED === '1' && daemonsConnected > 0) || isExplicitLocal);
   const referenceQueuedForDaemon = Boolean(isOwner && understood.media_reference_queued && understood.media_oversized);
   const executionPlane = (isExplicitLocalTask || referenceQueuedForDaemon) ? 'local-daemon' : 'cloudflare-edge';
   const targetAgent = localHarness ? localHarness.targetAgent : (referenceQueuedForDaemon || isExplicitLocalTask) ? 'auto' : (isMultimodal ? 'multimodal' : 'llm-mesh');
@@ -561,6 +561,7 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
         '3) أدوات حياة عامة ($0): /fx · /weather · /define · /paper · /holiday · /nasa · /country · /sticker',
         '4) خصوصية افتراضية للضيف (B25): لا حفظ تلقائي؛ تحكم كامل عبر /memory و/mydata export و/mydata delete',
         '5) تسليم المهام بين الوكلاء: ابدأ على أداة، انقطع عن الإنترنت، واستكمل بالترتيب بدون فقد أو تكرار.',
+        '6) عمل 24/7 بدون لابتوب + تخصيص اختياري: يستمر عبر Cloudflare Edge حتى عند إغلاق جهازك، مع تخصيص اختياري عبر /interests و/preferences و/recommend و/mydata.',
       ].join('\n')
       : [
         'Zero-account interactive walkthrough (AI-Agent-Bridge /demo):',
@@ -569,6 +570,7 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
         '3) Free public-API life tools ($0): /fx · /weather · /define · /paper · /holiday · /nasa · /country · /sticker',
         '4) Guest-first B25 privacy: zero auto-save by default; full control via /memory, /mydata export, and /mydata delete',
         '5) Multi-agent handoff: Hand off a task between AI tools. Go offline. Catch up in order.',
+        '6) 24/7 laptop-off cloud + opt-in personalization: keeps running on Cloudflare Edge even when your laptop is closed; customize anytime via /interests, /preferences, /recommend, and /mydata.',
       ].join('\n');
     return { handled: true, command: 'demo', ok: true, text: demoText };
   }
