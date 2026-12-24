@@ -7,7 +7,7 @@ gateway (127.0.0.1:3131) with credentials loaded strictly in-memory from Windows
 param(
   [string]$Prompt,
   [ValidateSet('read-only', 'workspace-write')][string]$PermissionMode = 'read-only',
-  [ValidateSet('auto', 'claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-opus-4-5', 'fusion')][string]$Model = 'claude-haiku-4-5',
+  [ValidateSet('auto', 'qwen3.8-flash-next', 'deepseek-v4.1-flash-1017', 'claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-opus-4-5', 'fusion')][string]$Model = 'auto',
   [string]$BridgeRepo,
   [switch]$SelfCheckOnly,
   [switch]$AllowSubagents
@@ -92,7 +92,7 @@ $syncStart = Invoke-DshAgentSync -ScriptPath $syncScript -Mode 'session-start' -
 if ($syncStart.Succeeded) { Write-Output $syncStart.Message } else { Write-Warning $syncStart.Message }
 
 $interactiveLaunch = (-not $Prompt) -and (-not [Console]::IsInputRedirected)
-$selectedModel = if ($Model -eq 'auto') { $(if ($PermissionMode -eq 'read-only') { 'claude-haiku-4-5' } else { 'claude-sonnet-4-5' }) } else { $Model }
+$selectedModel = if ($Model -eq 'auto') { 'auto' } else { $Model }
 $permFlag = if ($PermissionMode -eq 'read-only') { 'plan' } else { 'acceptEdits' }
 $cliArgs = if ($interactiveLaunch) {
   @('--permission-mode', $permFlag, '--model', $selectedModel)
