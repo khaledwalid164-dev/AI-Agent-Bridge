@@ -325,8 +325,9 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
         }
         const desc = String(data?.description || '');
         if (response.status === 429 && rateRetries < 1) {
-          const retryAfterSec = extractTelegramRetryAfterSec(response, data);
-          if (retryAfterSec !== null && retryAfterSec > 0 && retryAfterSec <= 5) {
+          const rawZero = data?.parameters?.retry_after === 0 || data?.parameters?.retry_after === '0';
+          const retryAfterSec = rawZero ? 0 : extractTelegramRetryAfterSec(response, data);
+          if (retryAfterSec !== null && retryAfterSec >= 0 && retryAfterSec <= 5) {
             rateRetries += 1;
             await new Promise(r => setTimeout(r, retryAfterSec * 1000));
             continue;

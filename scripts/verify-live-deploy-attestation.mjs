@@ -248,7 +248,7 @@ export function verifyAttestationMatch({ expected = {}, actual = {} } = {}) {
   const checks = {};
   const mismatches = [];
 
-  const expectedVersionId = expected.expected_version_id ?? expected.version_id ?? null;
+  const expectedVersionId = expected.expected_version_id ?? expected.version_id ?? expected.live_version_id ?? null;
   if (expectedVersionId !== null && expectedVersionId !== undefined && expectedVersionId !== '') {
     const actualVersionId = actual.live_version_id ?? actual.version_id ?? null;
     const ok = typeof actualVersionId === 'string' && actualVersionId === String(expectedVersionId);
@@ -296,7 +296,8 @@ export function verifyAttestationMatch({ expected = {}, actual = {} } = {}) {
 
 export async function buildReleaseAttestation({
   version,
-  repoDir = process.cwd(),
+  repoDir = null,
+  repo = null,
   bundleDir = null,
   excludeMaps = false,
   deployedCommit = null,
@@ -308,7 +309,7 @@ export async function buildReleaseAttestation({
   fetchImpl = globalThis.fetch,
   generatedAt = new Date().toISOString(),
 } = {}) {
-  const root = path.resolve(repoDir);
+  const root = path.resolve(repo || repoDir || process.cwd());
   const checks = {};
 
   const gitCommit = resolveGitCommit(root, 'HEAD');

@@ -171,6 +171,7 @@ test('X01: deleted reminder in prefetched batch is skipped atomically before sen
   const flushing = flushDueTelegramReminders({
     doState: db,
     now: now + 5000,
+    perChatPaceMs: 0,
     sendReply: async (_env, _chat, text) => {
       if (sent.length === 0) {
         firstStarted();
@@ -207,8 +208,8 @@ test('X01: two concurrent flushDueTelegramReminders consumers send each reminder
     return true;
   };
   const [a, b] = await Promise.all([
-    flushDueTelegramReminders({ doState: db, now: now + 5000, sendReply: sender }),
-    flushDueTelegramReminders({ doState: db, now: now + 5000, sendReply: sender }),
+    flushDueTelegramReminders({ doState: db, now: now + 5000, perChatPaceMs: 0, sendReply: sender }),
+    flushDueTelegramReminders({ doState: db, now: now + 5000, perChatPaceMs: 0, sendReply: sender }),
   ]);
   assert.equal(sent.length, 20);
   assert.equal(new Set(sent).size, 20);
@@ -229,6 +230,7 @@ test('X02: sync throw and false returns keep reminders pending with backoff unti
     doState: db,
     now: t0 + 5000,
     baseBackoffMs: 10_000,
+    perChatPaceMs: 0,
     sendReply: () => { throw new Error('sync boom'); },
   });
   assert.equal(firstThrow.fired, 0);
@@ -245,6 +247,7 @@ test('X02: sync throw and false returns keep reminders pending with backoff unti
     doState: db,
     now: t0 + 5001,
     baseBackoffMs: 10_000,
+    perChatPaceMs: 0,
     sendReply: async () => { attempts += 1; return true; },
   });
   assert.equal(attempts, 0);
@@ -255,6 +258,7 @@ test('X02: sync throw and false returns keep reminders pending with backoff unti
     doState: db,
     now: t0 + 20_000,
     baseBackoffMs: 10_000,
+    perChatPaceMs: 0,
     sendReply: async () => true,
   });
   assert.equal(recovered.fired, 20);

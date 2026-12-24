@@ -11,6 +11,7 @@ import {
   recordTelegramEffectReceipt,
 } from './telegram-receipts.mjs';
 import {
+  DEFAULT_REMINDER_PER_CHAT_PACE_MS,
   MAX_REMINDER_RETRIES,
   REMINDER_RETRY_BASE_MS,
   REMINDER_STUCK_SENDING_MS,
@@ -18,7 +19,6 @@ import {
   countReminders,
   createReminder,
   deleteReminder,
-  fairPickRemindersByChat,
   listAmbiguousReminders,
   listDuePendingReminders,
   listReminders,
@@ -26,6 +26,7 @@ import {
   markReminderSendFailed,
   parseTelegramReminderCommand,
   resolveAmbiguousReminder,
+  selectAndPaceRemindersForFlush,
   sweepStuckSendingReminders,
 } from './telegram-reminders.mjs';
 import { detectUserLanguage, getLocalizedCopy } from './telegram-language.mjs';
@@ -927,15 +928,19 @@ export async function flushDueTelegramReminders({
   maxRetries = MAX_REMINDER_RETRIES,
   baseBackoffMs = REMINDER_RETRY_BASE_MS,
   staleMs = REMINDER_STUCK_SENDING_MS,
+  perChatPaceMs = DEFAULT_REMINDER_PER_CHAT_PACE_MS,
 } = {}) {
   const sql = resolveDoSql(doState);
   if (!sql || typeof sendReply !== 'function') return { fired: 0, skipped: 'unavailable' };
   // Zero idle rowsWritten: never touch schema or write when no reminders table exists.
   if (!sqlHasRemindersTable(sql)) return { fired: 0, skipped: 'no_table' };
   const recovered = sweepStuckSendingReminders(sql, { now, staleMs });
-  // Pull a wider window and fair-pick round-robin across chats so one heavy user never starves others (FIX-10).
+  // Pull a wider window and fair-pick/pace across chats so one heavy user never starves or bursts (FIX-10).
   const candidateDue = listDuePendingReminders(sql, { now, limit: Math.min(200, Math.max(limit * 4, 50)) });
-  const due = fairPickRemindersByChat(candidateDue, limit);
+  const { picked: due, deferred: pacedDeferred, nextWakeMs: pacedWakeMs } = selectAndPaceRemindersForFlush(sql, candidateDue, { now, limit, perChatPaceMs });
+  if (pacedWakeMs != null) {
+    try { await Promise.resolve(doState?.reconcileAlarm?.(now, pacedWakeMs) ?? doState?.scheduleNextAlarm?.(now)); } catch { /* non-fatal: alarm reconciled on next wake */ }
+  }
   if (!due.length) return { fired: 0, delivered: 0, ...(recovered.ambiguous ? { ambiguous: recovered.ambiguous } : {}) };
   let firedCount = 0;
   let sentCount = 0;
@@ -998,6 +1003,7 @@ export async function flushDueTelegramReminders({
   return {
     fired: firedCount,
     delivered: sentCount,
+    ...(pacedDeferred ? { paced_deferred: pacedDeferred } : {}),
     ...(retriedCount ? { retried: retriedCount } : {}),
     ...(failedCount ? { failed: failedCount } : {}),
     ...(skippedCount ? { skipped: skippedCount } : {}),

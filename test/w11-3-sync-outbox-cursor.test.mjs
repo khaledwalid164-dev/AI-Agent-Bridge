@@ -428,7 +428,7 @@ test('FND-03, FND-10, FND-22: gap_detected/history_truncated warning, missing/em
   });
   assert.equal(afterEmpty.warning, 'cursor_empty_restored');
 
-  // FND-03 & FND-22: Out-of-order page with history gap (cursor=2, server starts at seq=5 with [6, 5]).
+  // FND-03 & FND-22: Out-of-order page with explicit server-reported truncation (cursor=2, pruned_floor_seq=4, [6, 5]).
   const gapRes = await readLiveChatMessages(repo, 10, {
     env,
     harness: 'goose',
@@ -440,6 +440,9 @@ test('FND-03, FND-10, FND-22: gap_detected/history_truncated warning, missing/em
       stream_epoch: 'e1',
       has_more: false,
       next_since_seq: 6,
+      gap_detected: true,
+      history_truncated: true,
+      pruned_floor_seq: 4,
     }),
   });
   assert.equal(gapRes.gap_detected, true);
@@ -464,14 +467,25 @@ test('FND-03, FND-10, FND-22: gap_detected/history_truncated warning, missing/em
   assert.equal(stalled.error, 'incomplete_catchup_page');
   assert.match(stalled.warning, /catchup_incomplete_page/);
 
-  // Shared src/sync-catchup.mjs ordering & gap signaling.
+  // Shared src/sync-catchup.mjs ordering & explicit-floor gap signaling (FIX-04).
   const q = parseCatchupQuery(new URLSearchParams('mode=catchup&since_seq=2&limit=10'));
-  const norm = normalizeCatchupResponse({
+  const noGap = normalizeCatchupResponse({
     messages: [{ seq: 6, message: 'b' }, { seq: 5, message: 'a' }],
     next_since_seq: 6,
     stream_epoch: 'e1',
   }, q);
+  assert.deepEqual(noGap.messages.map(m => m.seq), [5, 6]);
+  assert.equal(noGap.gap_detected, undefined);
+  assert.equal(noGap.history_truncated, undefined);
+
+  const norm = normalizeCatchupResponse({
+    messages: [{ seq: 6, message: 'b' }, { seq: 5, message: 'a' }],
+    next_since_seq: 6,
+    stream_epoch: 'e1',
+    pruned_floor_seq: 4,
+  }, q);
   assert.deepEqual(norm.messages.map(m => m.seq), [5, 6]);
   assert.equal(norm.gap_detected, true);
   assert.equal(norm.history_truncated, true);
+  assert.equal(norm.pruned_floor_seq, 4);
 });
