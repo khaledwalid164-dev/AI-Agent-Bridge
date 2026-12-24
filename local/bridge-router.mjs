@@ -215,10 +215,23 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
   const isReadOnly = READ_ONLY_MODES.has(String(mode ?? '').trim().toLowerCase());
   if (!provider || provider === 'auto' || provider === 'default') {
     const failures = [];
+    const autoEnv = options.env ?? process.env;
+    const VALID_AUTO_PROVIDERS = new Set([
+      'chatgpt', 'codex', 'goose', 'dsh', 'deepseek-harness', 'claude-code', 'claude',
+      'freellmapi', 'muse', 'gemini', 'gemini-api', 'agy', 'antigravity', 'antigravity-cloud',
+      'local-llm', 'ollama', 'workers-ai',
+    ]);
+    const configuredAutoProviders = String(autoEnv.BRIDGE_AUTO_PROVIDERS ?? '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(name => VALID_AUTO_PROVIDERS.has(name));
     const useTelegramCascade = mode !== 'builder-reviewer' && (options.source === 'telegram' || !isReadOnly);
-    const autoCandidates = useTelegramCascade
+    const disableCodex = autoEnv.BRIDGE_AUTO_DISABLE_CODEX === '1';
+    const defaultAutoCandidates = useTelegramCascade
       ? ['claude-code', 'dsh', 'goose', 'freellmapi']
-      : ['chatgpt', 'goose', 'dsh'];
+      : (disableCodex ? ['dsh', 'goose', 'freellmapi'] : ['chatgpt', 'goose', 'dsh']);
+    const autoCandidates = (configuredAutoProviders.length > 0 ? configuredAutoProviders : defaultAutoCandidates)
+      .filter(name => !(disableCodex && (name === 'chatgpt' || name === 'codex')));
     for (const candidate of autoCandidates) {
       try {
         const result = executeProvider
@@ -227,9 +240,9 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         if (result.status === 'succeeded') return result;
         if (result.status === 'blocked' && mode !== 'builder-reviewer') return result;
         if (result.status === 'blocked' && (candidate === 'chatgpt' || candidate === 'codex')) return result;
-        failures.push(`${candidate}: ${result.error ?? result.reason ?? 'failed'}`);
+        failures.push(`${candidate}: ${String(result.error ?? result.reason ?? 'failed').slice(0, 300)}`);
       } catch (error) {
-        failures.push(`${candidate}: ${error.message}`);
+        failures.push(`${candidate}: ${String(error?.message ?? error ?? 'failed').slice(0, 300)}`);
       }
     }
     if (mode !== 'builder-reviewer') {
@@ -241,12 +254,12 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
             ? await runWithinBudget(remainingMs => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingMs }), fallback)
             : await runWithinBudget(remainingMs => runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: remainingMs }), fallback);
           if (result?.status === 'succeeded') return result;
-          failures.push(`${fallback}: ${result?.error ?? result?.reason ?? 'failed'}`);
+          failures.push(`${fallback}: ${String(result?.error ?? result?.reason ?? 'failed').slice(0, 300)}`);
         } catch (error) {
-          failures.push(`${fallback}: ${sanitizeProviderError(error?.message ?? error, [
+          failures.push(`${fallback}: ${String(sanitizeProviderError(error?.message ?? error, [
             options.env?.BRIDGE_SECRET, options.env?.BRIDGE_MASTER_TOKEN, options.env?.FREELLMAPI_UNIFIED_KEY, options.env?.GEMINI_API_KEY, options.env?.ZAI_API_KEY, options.env?.GROQ_API_KEY,
             process.env.BRIDGE_SECRET, process.env.BRIDGE_MASTER_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.GROQ_API_KEY,
-          ])}`);
+          ])).slice(0, 300)}`);
         }
       }
     }
@@ -397,6 +410,10 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
         : {};
       if (String(vaultKeys.FREELLMAPI_UNIFIED_KEY ?? '').trim()) {
         extraProviderEnv.FREELLMAPI_UNIFIED_KEY = String(vaultKeys.FREELLMAPI_UNIFIED_KEY).trim();
+      }
+      const freeLlmKey = String(baseEnv.FREELLMAPI_UNIFIED_KEY ?? extraProviderEnv.FREELLMAPI_UNIFIED_KEY ?? '').trim();
+      if (freeLlmKey && !String(baseEnv.GOOSE_MODEL ?? '').trim() && !String(extraProviderEnv.GOOSE_MODEL ?? '').trim()) {
+        extraProviderEnv.GOOSE_MODEL = 'auto';
       }
     }
     const readOnlyEnv = isReadOnly
