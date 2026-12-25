@@ -1,4 +1,5 @@
 """Zero-cost Chemical & Process Engineering MCP server (SI units, mass/energy closure < 1e-6)."""
+
 from __future__ import annotations
 
 import hashlib
@@ -44,14 +45,16 @@ RUNS_DIR = _default_runs_dir()
 CLOSURE_TOLERANCE = 1e-6
 MAX_REACTOR_STEPS = 100_000
 
-ALLOWED_CANTERA_MECHANISMS: frozenset[str] = frozenset({
-    "h2o2.yaml",
-    "gri30.yaml",
-    "air.yaml",
-    "methane.yaml",
-    "nDodecane_Reitz.yaml",
-    "nasa_gas.yaml",
-})
+ALLOWED_CANTERA_MECHANISMS: frozenset[str] = frozenset(
+    {
+        "h2o2.yaml",
+        "gri30.yaml",
+        "air.yaml",
+        "methane.yaml",
+        "nDodecane_Reitz.yaml",
+        "nasa_gas.yaml",
+    }
+)
 
 
 def _finite_number(value: Any, name: str) -> float:
@@ -84,7 +87,8 @@ def _validate_mechanism_name(mechanism: Any) -> str:
         raise ValueError(f"Invalid mechanism name (path traversal rejected): {mechanism!r}")
     if clean not in ALLOWED_CANTERA_MECHANISMS:
         raise ValueError(
-            f"Mechanism {clean!r} is not in ALLOWED_CANTERA_MECHANISMS: {sorted(ALLOWED_CANTERA_MECHANISMS)}"
+            f"Mechanism {clean!r} is not in ALLOWED_CANTERA_MECHANISMS: "
+            f"{sorted(ALLOWED_CANTERA_MECHANISMS)}"
         )
     return clean
 
@@ -102,7 +106,9 @@ def _verify_mechanism_path_confined(clean_mechanism: str, cantera_mod: Any) -> N
             logger.debug("Ignoring Cantera get_data_directories error: %s", exc)
     ct_file = getattr(cantera_mod, "__file__", None)
     if isinstance(ct_file, (str, os.PathLike)):
-        allowed_dirs.append((Path(ct_file).resolve(strict=False).parent / "data").resolve(strict=False))
+        allowed_dirs.append(
+            (Path(ct_file).resolve(strict=False).parent / "data").resolve(strict=False)
+        )
 
     if not allowed_dirs:
         return
@@ -142,12 +148,15 @@ def _validate_composition_fractions(
         values.append(val)
     total = math.fsum(values)
     if abs(total - 1.0) > CLOSURE_TOLERANCE:
-        raise ValueError(f"{field_name} must sum to 1.0 within {CLOSURE_TOLERANCE:.1e} (got {total:.9f})")
+        raise ValueError(
+            f"{field_name} must sum to 1.0 within {CLOSURE_TOLERANCE:.1e} (got {total:.9f})"
+        )
     return parsed
 
 
-def _reproducibility_record(kind: str, inputs: dict[str, Any], started: float,
-                            backend: str, library_version: Any = None) -> dict[str, Any]:
+def _reproducibility_record(
+    kind: str, inputs: dict[str, Any], started: float, backend: str, library_version: Any = None
+) -> dict[str, Any]:
     """C18: every result carries its reproducibility record — canonical
     inputs + input hash, backend library version (honest 'unknown'
     when the library exposes none), and wall duration."""
@@ -183,9 +192,12 @@ def verify_mass_energy_balance(
     work_power_w: float = 0.0,
     allowed_species: list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
-    """Check steady-state mass (kg/s), species, and enthalpy/energy (W) closure strictly within < 1e-6 relative error."""
+    """Check steady-state mass (kg/s), species, and enthalpy/energy (W) closure
+    strictly within < 1e-6 relative error."""
     _started = time.perf_counter()
-    if not isinstance(inlet_streams, (list, tuple)) or not isinstance(outlet_streams, (list, tuple)):
+    if not isinstance(inlet_streams, (list, tuple)) or not isinstance(
+        outlet_streams, (list, tuple)
+    ):
         raise ValueError("inlet_streams and outlet_streams must be lists of stream mappings")
     if not inlet_streams or not outlet_streams:
         raise ValueError("Both inlet_streams and outlet_streams must be non-empty")
@@ -196,7 +208,9 @@ def verify_mass_energy_balance(
     if allowed_species is not None:
         if not isinstance(allowed_species, (list, tuple, set, frozenset)) or not allowed_species:
             raise ValueError("allowed_species must be a non-empty collection of species names")
-        species_allowset = frozenset(str(s).strip() for s in allowed_species if isinstance(s, str) and s.strip())
+        species_allowset = frozenset(
+            str(s).strip() for s in allowed_species if isinstance(s, str) and s.strip()
+        )
         if len(species_allowset) != len(allowed_species):
             raise ValueError("allowed_species entries must be non-empty strings")
 
@@ -208,29 +222,43 @@ def verify_mass_energy_balance(
     any_mass_fractions = False
 
     for s in inlet_streams:
-        m = _finite_number(s.get("mass_flow_kg_s") if isinstance(s, dict) else None, "mass_flow_kg_s")
+        m = _finite_number(
+            s.get("mass_flow_kg_s") if isinstance(s, dict) else None, "mass_flow_kg_s"
+        )
         h = _finite_number(s.get("enthalpy_j_kg") if isinstance(s, dict) else None, "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
         mf = None
         if s.get("mass_fractions") is not None:
-            mf = _validate_composition_fractions(s["mass_fractions"], "mass_fractions", species_allowset)
+            mf = _validate_composition_fractions(
+                s["mass_fractions"], "mass_fractions", species_allowset
+            )
             any_mass_fractions = True
         if s.get("mole_fractions") is not None:
-            raise ValueError("mole_fractions are not closure-verified without molar masses; provide mass_fractions")
+            raise ValueError(
+                "mole_fractions are not closure-verified without molar masses; "
+                "provide mass_fractions"
+            )
         parsed_inlets.append((m, h, mf))
 
     for s in outlet_streams:
-        m = _finite_number(s.get("mass_flow_kg_s") if isinstance(s, dict) else None, "mass_flow_kg_s")
+        m = _finite_number(
+            s.get("mass_flow_kg_s") if isinstance(s, dict) else None, "mass_flow_kg_s"
+        )
         h = _finite_number(s.get("enthalpy_j_kg") if isinstance(s, dict) else None, "enthalpy_j_kg")
         if m < 0:
             raise ValueError("mass_flow_kg_s must be non-negative")
         mf = None
         if s.get("mass_fractions") is not None:
-            mf = _validate_composition_fractions(s["mass_fractions"], "mass_fractions", species_allowset)
+            mf = _validate_composition_fractions(
+                s["mass_fractions"], "mass_fractions", species_allowset
+            )
             any_mass_fractions = True
         if s.get("mole_fractions") is not None:
-            raise ValueError("mole_fractions are not closure-verified without molar masses; provide mass_fractions")
+            raise ValueError(
+                "mole_fractions are not closure-verified without molar masses; "
+                "provide mass_fractions"
+            )
         parsed_outlets.append((m, h, mf))
 
     m_in = math.fsum(m for m, _, _ in parsed_inlets)
@@ -238,7 +266,9 @@ def verify_mass_energy_balance(
     if not (math.isfinite(m_in) and math.isfinite(m_out)):
         raise ValueError("Total mass flow overflowed finite range")
     if m_in <= 0 or m_out <= 0:
-        raise ValueError("Total inlet and outlet mass flow must be positive (zero-flow closure is degenerate)")
+        raise ValueError(
+            "Total inlet and outlet mass flow must be positive (zero-flow closure is degenerate)"
+        )
 
     mass_residual = abs(m_in - m_out)
     mass_rel = mass_residual / max(abs(m_in), abs(m_out), 1e-12)
@@ -247,7 +277,9 @@ def verify_mass_energy_balance(
     if any_mass_fractions:
         for m, _, mf in parsed_inlets + parsed_outlets:
             if m > 0.0 and mf is None:
-                raise ValueError("All positive-flow streams must provide mass_fractions for species closure")
+                raise ValueError(
+                    "All positive-flow streams must provide mass_fractions for species closure"
+                )
         all_species: set[str] = set()
         for _, _, mf in parsed_inlets + parsed_outlets:
             if mf:
@@ -260,7 +292,8 @@ def verify_mass_energy_balance(
                 species_max_rel = sp_rel
             if sp_rel >= CLOSURE_TOLERANCE:
                 raise ValueError(
-                    f"Species mass closure failed for {sp!r}: species_rel={sp_rel:.3e} (limit {CLOSURE_TOLERANCE:.1e})"
+                    f"Species mass closure failed for {sp!r}: species_rel={sp_rel:.3e} "
+                    f"(limit {CLOSURE_TOLERANCE:.1e})"
                 )
 
     # Shift all enthalpies by the outlet-mean datum computed around a local anchor
@@ -276,13 +309,17 @@ def verify_mass_energy_balance(
 
     in_shifted_terms = [m * (h - datum) for m, h, _ in parsed_inlets]
     out_shifted_terms = [m * (h - datum) for m, h, _ in parsed_outlets]
-    if not (all(math.isfinite(x) for x in in_shifted_terms) and all(math.isfinite(x) for x in out_shifted_terms)):
+    if not (
+        all(math.isfinite(x) for x in in_shifted_terms)
+        and all(math.isfinite(x) for x in out_shifted_terms)
+    ):
         raise ValueError("Shifted enthalpy terms overflowed finite range")
 
     h_in_shifted = math.fsum(in_shifted_terms)
     h_out_shifted = math.fsum(out_shifted_terms)
 
-    # First Law steady-state open system: sum(m_in * (h_in - datum)) + Q_in - W_out = sum(m_out * (h_out - datum))
+    # First Law steady-state open system:
+    # sum(m_in * (h_in - datum)) + Q_in - W_out = sum(m_out * (h_out - datum))
     energy_in_shifted = math.fsum((h_in_shifted, heat_val, -work_val))
     energy_residual = abs(energy_in_shifted - h_out_shifted)
 
@@ -297,8 +334,12 @@ def verify_mass_energy_balance(
 
     raw_in_terms = [m * h for m, h, _ in parsed_inlets]
     raw_out_terms = [m * h for m, h, _ in parsed_outlets]
-    h_in_raw = math.fsum(raw_in_terms) if all(math.isfinite(x) for x in raw_in_terms) else float("nan")
-    h_out_raw = math.fsum(raw_out_terms) if all(math.isfinite(x) for x in raw_out_terms) else float("nan")
+    h_in_raw = (
+        math.fsum(raw_in_terms) if all(math.isfinite(x) for x in raw_in_terms) else float("nan")
+    )
+    h_out_raw = (
+        math.fsum(raw_out_terms) if all(math.isfinite(x) for x in raw_out_terms) else float("nan")
+    )
     energy_in_reported = (
         math.fsum((h_in_raw, heat_val, -work_val)) if math.isfinite(h_in_raw) else None
     )
@@ -321,13 +362,20 @@ def verify_mass_energy_balance(
         "closed": closed,
         "reproducibility": _reproducibility_record(
             "balance",
-            {"inlet_streams": inlet_streams, "outlet_streams": outlet_streams,
-             "heat_duty_w": heat_val, "work_power_w": work_val},
-            _started, "analytic"),
+            {
+                "inlet_streams": inlet_streams,
+                "outlet_streams": outlet_streams,
+                "heat_duty_w": heat_val,
+                "work_power_w": work_val,
+            },
+            _started,
+            "analytic",
+        ),
     }
     if not closed:
         raise ValueError(
-            f"Mass/energy closure failed: mass_rel={mass_rel:.3e}, energy_rel={energy_rel:.3e} (limit {CLOSURE_TOLERANCE:.1e})"
+            f"Mass/energy closure failed: mass_rel={mass_rel:.3e}, energy_rel={energy_rel:.3e} "
+            f"(limit {CLOSURE_TOLERANCE:.1e})"
         )
     result["artifact_path"] = _write_run_artifact("balance", result)
     return result
@@ -341,7 +389,12 @@ def thermo_flash(
 ) -> dict[str, Any]:
     """Compute SI thermodynamic state via CoolProp (single-phase T,P or two-phase P,Q / T,Q)."""
     _started = time.perf_counter()
-    if not isinstance(fluid, str) or not fluid.strip() or _has_control_chars(fluid) or len(fluid.strip()) > 128:
+    if (
+        not isinstance(fluid, str)
+        or not fluid.strip()
+        or _has_control_chars(fluid)
+        or len(fluid.strip()) > 128
+    ):
         raise ValueError("fluid must be a clean non-empty string (<= 128 chars)")
     t_val = _finite_number(temp_k, "temp_k") if temp_k is not None else None
     p_val = _finite_number(pressure_pa, "pressure_pa") if pressure_pa is not None else None
@@ -353,10 +406,14 @@ def thermo_flash(
     if q_val is not None and (q_val < 0.0 or q_val > 1.0):
         raise ValueError("Vapor quality must be in [0, 1]")
     if q_val is not None and t_val is not None and p_val is not None:
-        raise ValueError("Over-specified flash: provide (temp_k, pressure_pa) or (quality with one of them)")
+        raise ValueError(
+            "Over-specified flash: provide (temp_k, pressure_pa) or (quality with one of them)"
+        )
     if q_val is None:
         if t_val is None or p_val is None:
-            raise ValueError("Provide temp_k and pressure_pa (or supply quality in [0, 1] with either)")
+            raise ValueError(
+                "Provide temp_k and pressure_pa (or supply quality in [0, 1] with either)"
+            )
         in1_name, in1_val, in2_name, in2_val = "T", t_val, "P", p_val
     elif p_val is not None:
         in1_name, in1_val, in2_name, in2_val = "P", p_val, "Q", q_val
@@ -369,9 +426,13 @@ def thermo_flash(
         from CoolProp.CoolProp import PropsSI  # type: ignore
 
         if q_val is not None and p_val is not None:
-            t_val = _finite_number(PropsSI("T", in1_name, in1_val, in2_name, in2_val, fluid), "temp_k")
+            t_val = _finite_number(
+                PropsSI("T", in1_name, in1_val, in2_name, in2_val, fluid), "temp_k"
+            )
         elif q_val is not None and t_val is not None:
-            p_val = _finite_number(PropsSI("P", in1_name, in1_val, in2_name, in2_val, fluid), "pressure_pa")
+            p_val = _finite_number(
+                PropsSI("P", in1_name, in1_val, in2_name, in2_val, fluid), "pressure_pa"
+            )
 
         phase_idx: float | None = None
         try:
@@ -380,12 +441,16 @@ def thermo_flash(
             phase_idx = None
         twophase_idx = getattr(CoolProp, "iphase_twophase", 6)
         is_two_phase = (q_val is not None) or (
-            phase_idx is not None and math.isfinite(phase_idx) and int(round(phase_idx)) == int(twophase_idx)
+            phase_idx is not None
+            and math.isfinite(phase_idx)
+            and int(round(phase_idx)) == int(twophase_idx)
         )
 
         cp_val: float | None = None
         try:
-            cp_val = _finite_number(PropsSI("C", in1_name, in1_val, in2_name, in2_val, fluid), "cp_j_kg_k")
+            cp_val = _finite_number(
+                PropsSI("C", in1_name, in1_val, in2_name, in2_val, fluid), "cp_j_kg_k"
+            )
         except Exception as cp_exc:
             if not is_two_phase:
                 raise cp_exc
@@ -399,7 +464,9 @@ def thermo_flash(
             except Exception as exc:
                 logger.debug("Unable to query two-phase quality for %s: %s", fluid, exc)
 
-        density_val = _finite_number(PropsSI("D", in1_name, in1_val, in2_name, in2_val, fluid), "density_kg_m3")
+        density_val = _finite_number(
+            PropsSI("D", in1_name, in1_val, in2_name, in2_val, fluid), "density_kg_m3"
+        )
         if density_val <= 0.0:
             raise ValueError("Computed density_kg_m3 must be strictly positive")
         result = {
@@ -410,16 +477,30 @@ def thermo_flash(
             "two_phase": is_two_phase,
             **({"quality": flash_quality} if flash_quality is not None else {}),
             "density_kg_m3": density_val,
-            "enthalpy_j_kg": _finite_number(PropsSI("H", in1_name, in1_val, in2_name, in2_val, fluid), "enthalpy_j_kg"),
-            "entropy_j_kg_k": _finite_number(PropsSI("S", in1_name, in1_val, in2_name, in2_val, fluid), "entropy_j_kg_k"),
+            "enthalpy_j_kg": _finite_number(
+                PropsSI("H", in1_name, in1_val, in2_name, in2_val, fluid), "enthalpy_j_kg"
+            ),
+            "entropy_j_kg_k": _finite_number(
+                PropsSI("S", in1_name, in1_val, in2_name, in2_val, fluid), "entropy_j_kg_k"
+            ),
             "cp_j_kg_k": cp_val,
             "reproducibility": _reproducibility_record(
                 "flash",
-                {"fluid": fluid, "temp_k": t_val, "pressure_pa": p_val, **({"quality": q_val} if q_val is not None else {})},
-                _started, "CoolProp", getattr(CoolProp, "__version__", None)),
+                {
+                    "fluid": fluid,
+                    "temp_k": t_val,
+                    "pressure_pa": p_val,
+                    **({"quality": q_val} if q_val is not None else {}),
+                },
+                _started,
+                "CoolProp",
+                getattr(CoolProp, "__version__", None),
+            ),
         }
     except ImportError as exc:
-        raise RuntimeError("CoolProp is required for live thermo_flash calculations; install requirements.txt") from exc
+        raise RuntimeError(
+            "CoolProp is required for live thermo_flash calculations; install requirements.txt"
+        ) from exc
     except Exception as exc:
         raise RuntimeError(f"[FLASH_FAILED] {exc}") from exc
     result["artifact_path"] = _write_run_artifact("flash", result)
@@ -451,7 +532,9 @@ def reactor_ignition_delay(
     try:
         import cantera as ct  # type: ignore
     except ImportError as exc:
-        raise RuntimeError("Cantera is required for reactor_ignition_delay; install requirements.txt") from exc
+        raise RuntimeError(
+            "Cantera is required for reactor_ignition_delay; install requirements.txt"
+        ) from exc
 
     _verify_mechanism_path_confined(clean_mechanism, ct)
     gas = ct.Solution(clean_mechanism)
@@ -471,10 +554,14 @@ def reactor_ignition_delay(
     while _finite_number(float(sim.time), "sim_time_s") < end_t:
         steps += 1
         if steps > MAX_REACTOR_STEPS:
-            raise RuntimeError(f"[REACTOR_STALLED] Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps")
+            raise RuntimeError(
+                f"[REACTOR_STALLED] Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps"
+            )
         t_now = _finite_number(sim.step(), "sim_time_s")
         if t_now <= prev_time + min_progress:
-            raise RuntimeError("[REACTOR_STALLED] Reactor integrator failed to advance simulation time")
+            raise RuntimeError(
+                "[REACTOR_STALLED] Reactor integrator failed to advance simulation time"
+            )
         dt = t_now - prev_time
         reactor_temp = _finite_number(float(reactor.phase.T), "reactor_temp_k")
         if reactor_temp <= 0.0:
@@ -511,11 +598,21 @@ def reactor_ignition_delay(
         "max_dtemp_dt_k_s": float(max_dtemp_dt),
         "reproducibility": _reproducibility_record(
             "reactor",
-            {"mechanism": clean_mechanism, "composition": composition,
-             "temp_k": t_val, "pressure_pa": p_val, "end_time_s": end_t,
-             "mechanism_name_sha256": hashlib.sha256(clean_mechanism.encode("utf-8")).hexdigest(),
-             "integration_steps": steps},
-            _started, "Cantera", getattr(ct, "__version__", None)),
+            {
+                "mechanism": clean_mechanism,
+                "composition": composition,
+                "temp_k": t_val,
+                "pressure_pa": p_val,
+                "end_time_s": end_t,
+                "mechanism_name_sha256": hashlib.sha256(
+                    clean_mechanism.encode("utf-8")
+                ).hexdigest(),
+                "integration_steps": steps,
+            },
+            _started,
+            "Cantera",
+            getattr(ct, "__version__", None),
+        ),
     }
     result["artifact_path"] = _write_run_artifact("reactor", result)
     return result
@@ -524,7 +621,12 @@ def reactor_ignition_delay(
 def chemical_identifiers(query: str) -> dict[str, Any]:
     """Lookup CAS, MW (kg/mol), boiling point (K), and critical constants via chemicals/thermo."""
     _started = time.perf_counter()
-    if not isinstance(query, str) or not query.strip() or _has_control_chars(query) or len(query.strip()) > 256:
+    if (
+        not isinstance(query, str)
+        or not query.strip()
+        or _has_control_chars(query)
+        or len(query.strip()) > 256
+    ):
         raise ValueError("query must be a clean non-empty string (<= 256 chars)")
     try:
         import chemicals as _chemicals  # type: ignore
@@ -553,8 +655,12 @@ def chemical_identifiers(query: str) -> dict[str, Any]:
         "critical_temp_k": _opt_finite(Tc(cas)),
         "critical_pressure_pa": _opt_finite(Pc(cas)),
         "reproducibility": _reproducibility_record(
-            "chemical", {"query": clean_query, "cas": cas},
-            _started, "chemicals", getattr(_chemicals, "__version__", None)),
+            "chemical",
+            {"query": clean_query, "cas": cas},
+            _started,
+            "chemicals",
+            getattr(_chemicals, "__version__", None),
+        ),
     }
     result["artifact_path"] = _write_run_artifact("chemical", result)
     return result
@@ -572,7 +678,8 @@ def verify_heat_exchanger_2nd_law(
     tolerance: float = CLOSURE_TOLERANCE,
     entropy_tolerance_w_k: float = CLOSURE_TOLERANCE,
 ) -> dict[str, Any]:
-    """Verify a steady-state heat exchanger against First-Law, temperature-cross, and Second-Law entropy bounds.
+    """Verify a steady-state heat exchanger against First-Law, temperature-cross,
+    and Second-Law entropy bounds.
 
     Uses the incompressible / isobaric approximation (m * cp * ln(T_out / T_in)) by default
     when explicit entropy_j_kg_k values are absent, or includes the compressible ideal-gas
@@ -620,7 +727,8 @@ def verify_carnot_bound(
     mode: str = "engine",
     tolerance: float = CLOSURE_TOLERANCE,
 ) -> dict[str, Any]:
-    """Verify heat-engine thermal efficiency or refrigerator/heat-pump COP against the Carnot bound."""
+    """Verify heat-engine thermal efficiency or refrigerator/heat-pump COP
+    against the Carnot bound."""
     _started = time.perf_counter()
     checked = _PHYSICS_GRADER.verify_carnot_bound(
         t_hot_k=t_hot_k,

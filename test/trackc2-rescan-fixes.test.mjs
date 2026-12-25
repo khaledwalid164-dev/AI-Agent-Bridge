@@ -116,9 +116,9 @@ test('F11: telemetry metrics floor batched (1 write / 32 events), total_ever exa
   assert.equal(f.state.listAudits({ limit: 1 }).total_ever, 64);
   assert.equal(f.state.status().audit_window.total_ever, 64);
   assert.equal(f.db.prepare("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").get().value, 64);
-  // Reconstruction reconciles exactness from MAX(seq) even when the
-  // floor lags: add 5 more (floor stays 64), rebuild, total is 69.
+  // Reconstruction reconciles exactness from MAX(seq) on schema upgrade (DO-01 skips MAX(seq) on warm wakes).
   for (let i = 0; i < 5; i += 1) f.state.recordHopTelemetry(null, `tc2x_${i}`, { status: 'ok' });
+  f.db.exec("DELETE FROM bridge_meta WHERE key='schema_version'");
   const state2 = new BridgeState(f.ctx, f.env);
   assert.equal(state2.listAudits({ limit: 1 }).total_ever, 69);
   assert.equal(f.db.prepare("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").get().value, 69);

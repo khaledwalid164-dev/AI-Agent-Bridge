@@ -50,7 +50,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 4096,
       workersAiMaxTokens: 2800,
       wantAutoDoc: true,
-      directive: 'RESPONSE DEPTH: DEEP. Lead with the direct verdict/answer first, then deliver a structured deep dive with crisp headings, concise bullets or tables when helpful, concrete examples, tradeoffs, and verified clickable inline [S#] source URLs when provided (never fabricate links). Zero meta-talk ("Thinking Process", "As an AI") or boilerplate filler; Egyptian Arabic stays warm, natural Egyptian Arabic with zero English scratchpad.',
+      directive: 'RESPONSE DEPTH: DEEP. Lead with the direct verdict/answer first, then deliver a structured deep dive with crisp headings, concise bullets or tables when helpful, concrete examples, tradeoffs, and verified clickable source URLs (inline [S#] when provided; never fabricate links). Zero meta-talk ("Thinking Process", "As an AI") or boilerplate filler; Egyptian Arabic stays warm, natural Egyptian Arabic with zero English scratchpad.',
     };
   }
 
