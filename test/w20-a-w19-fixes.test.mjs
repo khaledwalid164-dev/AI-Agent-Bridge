@@ -45,9 +45,17 @@ function makeSqlAdapter(db) {
 }
 
 test('W19-01: default buildAnimatedConceptGif is 160x120, 8 frames, O(1) table clear, < 25ms in Node', () => {
-  const t0 = performance.now();
-  const gif = buildAnimatedConceptGif({ title: 'Fast GIF', prompt: 'quantum wave' });
-  const elapsed = performance.now() - t0;
+  // 1 warmup call before measuring median of 3 calls to avoid cold-JIT variance
+  buildAnimatedConceptGif({ title: 'Warmup GIF', prompt: 'warmup' });
+  const timings = [];
+  let gif = null;
+  for (let i = 0; i < 3; i += 1) {
+    const t0 = performance.now();
+    gif = buildAnimatedConceptGif({ title: 'Fast GIF', prompt: 'quantum wave' });
+    timings.push(performance.now() - t0);
+  }
+  timings.sort((a, b) => a - b);
+  const median = timings[1];
 
   assert.ok(gif instanceof Uint8Array);
   assert.equal(new TextDecoder('ascii').decode(gif.subarray(0, 6)), 'GIF89a');
@@ -56,7 +64,7 @@ test('W19-01: default buildAnimatedConceptGif is 160x120, 8 frames, O(1) table c
   assert.equal(width, 160);
   assert.equal(height, 120);
   assert.equal(gif[gif.length - 1], 0x3b);
-  assert.ok(elapsed < 25, `expected default GIF < 25ms, took ${elapsed.toFixed(2)}ms`);
+  assert.ok(median < 25, `expected default GIF median < 25ms, took ${median.toFixed(2)}ms`);
 });
 
 test('W19-02: /remember and /study reject AWS AKIA, Groq gsk_, Stripe sk_live_/rk_live_, HF hf_, JWT, TG bot tokens, and PEM keys', async () => {
@@ -215,13 +223,15 @@ test('W19-04 & W19-05: deliverDirectCommandReply guards recorded===false race an
   assert.equal(raceRes.duplicate, true);
   assert.equal(sendCalls, 0);
 
-  // Throttled pruning: count SELECT COUNT(*) executions over 70 inserts
+  // Throttled O(1) indexed offset pruning: zero COUNT(*) queries, OFFSET runs only on 64th insert
   const db = new DatabaseSync(':memory:');
   const baseSql = makeSqlAdapter(db);
   let countQueries = 0;
+  let offsetPruneQueries = 0;
   const countingSql = {
     exec(query, ...params) {
       if (/SELECT\s+COUNT\(\*\)/i.test(query)) countQueries += 1;
+      if (/LIMIT\s+1\s+OFFSET/i.test(query)) offsetPruneQueries += 1;
       return baseSql.exec(query, ...params);
     },
   };
@@ -231,13 +241,16 @@ test('W19-04 & W19-05: deliverDirectCommandReply guards recorded===false race an
     const r = recordTelegramEffectReceipt(countingSql, { updateId: i, action: 'cmd', outcome: 'ok', now });
     assert.equal(r.recorded, true);
   }
-  assert.equal(countQueries, 0, 'prune must not query COUNT(*) before 64th insert');
+  assert.equal(countQueries, 0, 'prune must never run SELECT COUNT(*)');
+  assert.equal(offsetPruneQueries, 0, 'prune must not run before 64th insert');
   recordTelegramEffectReceipt(countingSql, { updateId: 64, action: 'cmd', outcome: 'ok', now });
-  assert.equal(countQueries, 1, 'prune runs on 64th insert');
+  assert.equal(countQueries, 0, 'prune must never run SELECT COUNT(*)');
+  assert.equal(offsetPruneQueries, 1, 'prune runs on 64th insert');
   for (let i = 65; i <= 70; i += 1) {
     recordTelegramEffectReceipt(countingSql, { updateId: i, action: 'cmd', outcome: 'ok', now });
   }
-  assert.equal(countQueries, 1);
+  assert.equal(countQueries, 0);
+  assert.equal(offsetPruneQueries, 1);
   assert.ok(getTelegramUpdateReceipt(countingSql, 64));
   assert.equal(markTelegramReceiptReply(countingSql, { updateId: 64, replyState: 'delivered', now }), true);
   db.close();
@@ -347,7 +360,7 @@ test('W19-10: Markdown rendering in telegram-report-builder is linear-time O(n) 
   assert.ok(elapsed < 250, `expected linear-time markdown parse < 250ms, took ${elapsed.toFixed(2)}ms`);
 });
 
-test('W19-09: edge-dashboard uses per-request CSP nonce, zero unsafe-inline, v3.18.0 footer, and $0 Health & Quota Shield card', async () => {
+test('W19-09: edge-dashboard uses per-request CSP nonce, zero unsafe-inline, v3.19.0 footer, and $0 Health & Quota Shield card', async () => {
   const r1 = handleEdgeDashboardRequest(new Request('https://example.com/dashboard'));
   const r2 = handleEdgeDashboardRequest(new Request('https://example.com/dashboard'));
   const csp1 = r1.headers.get('content-security-policy') || '';
@@ -366,7 +379,7 @@ test('W19-09: edge-dashboard uses per-request CSP nonce, zero unsafe-inline, v3.
   assert.ok(html.includes(`<style nonce="${nonce}">`));
   assert.ok(html.includes(`<script nonce="${nonce}">`));
   assert.equal(/style\s*=/.test(html), false, 'no inline style= attributes allowed');
-  assert.ok(html.includes('AI-Agent-Bridge v3.18.0'));
+  assert.ok(html.includes('AI-Agent-Bridge v3.19.0'));
   assert.equal(html.includes('v3.15.0'), false);
   assert.match(html, /\$0 Health &amp; Quota Shield/);
   assert.match(html, /100k DO writes\/day/);

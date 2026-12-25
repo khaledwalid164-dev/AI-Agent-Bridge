@@ -99,7 +99,7 @@ test('CLAIMS sweep: current wave counts pinned, stale 811/800 gone', () => {
     assert.doesNotMatch(doc, /Current `main` is `0a99960`/, p);
   }
   // Production honesty must survive every docs refresh.
-  assert.match(claims, /014b835/);
+  assert.match(claims, /v3\.19\.0/);
   assert.match(read('docs/khaled-actions.md'), /DOT-3 UNVERIFIED/);
   assert.match(read('docs/khaled-actions.md'), /Notion Resume HOLD/);
 });

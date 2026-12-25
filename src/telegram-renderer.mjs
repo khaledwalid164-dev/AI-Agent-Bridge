@@ -61,6 +61,145 @@ const INTERNAL_UNTAGGED_PROVIDERS = new Set([
   'cloud-council',
 ]);
 
+const REASONING_TAG_CLOSED_RE = /<(think|thought|reasoning|thinking|analysis|internal|chain_of_thought)>[\s\S]*?<\/\1>/gi;
+const REASONING_TAG_OPEN_RE = /<(?:think|thought|reasoning|thinking|analysis|internal|chain_of_thought)>[\s\S]*$/i;
+const COT_OPENER_RE = /^\s*(?:(?:\*\*|__)?(?:thinking\s+process|thinking|thought|reasoning|internal\s+reasoning|chain[- ]of[- ]thought|scratchpad)(?:\*\*|__)?\s*:|let'?s\s+(?:analyze|think|break\s+down|understand|check|respond)|1[.)]\s*(?:\*\*|__)?(?:analyze|understand|identify|determine)\b|step\s+1\s*:\s*(?:understand|analyze|identify)\b|wait,\s+the\s+user\s+is\s+asking|okay,\s+let'?s\s+(?:respond|answer|see|think)|ok,\s+let'?s\s+(?:respond|answer|see|think)|first,\s+let'?s\b|the\s+user\s+is\s+asking\b)/i;
+const COT_STEP_LINE_RE = /^\s*(?:(?:\*\*|__)?(?:thinking\s+process|thinking|thought|reasoning|internal\s+reasoning|chain[- ]of[- ]thought|scratchpad|step\s+\d+|note|draft(?:ing)?(?:\s+response)?)(?:\*\*|__)?\s*:|(?:\d+[.)]|[-*+•])\s+(?:\*\*|__)?(?:analyze|understand|identify|determine|formulate|draft|check|goal|user|language|dialect|tone|constraints?|context|response)\b|let'?s\s+|wait,\s+|okay,\s+|ok,\s+|first,\s+|the\s+user\s+(?:is\s+asking|wants|asked)\b|need\s+to\s+respond\b|respond\s+in\b)/i;
+const EXPLICIT_ANSWER_MARKER_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(?:final\s+answer|answer|response|output|reply|الإجابة|الرد)(?:\*\*|__)?\s*:\s*(.*)$/i;
+const ENGLISH_META_REASONING_RE = /\b(?:analyze\s+the\s+(?:user(?:'s)?\s+)?request|respond\s+in\s+(?:egyptian\s+)?arabic|egyptian\s+arabic\s+dialect|draft(?:ing)?\s+(?:the\s+)?response|formulate\s+(?:the\s+)?(?:answer|response)|thinking\s+process|user\s+is\s+asking\s+(?:me|for|about)|step\s+1\s*:\s*understand)\b/i;
+
+function maskCodeSpans(text) {
+  const spans = [];
+  const rawLines = String(text ?? '').replace(/\r\n?/g, '\n').replace(/[\u0005\u0006]/g, '').split('\n');
+  const maskedLines = [];
+  let inFence = false;
+  let fenceBuf = [];
+  for (const line of rawLines) {
+    if (/^\s*```/.test(line)) {
+      if (!inFence) {
+        inFence = true;
+        fenceBuf = [line];
+      } else {
+        fenceBuf.push(line);
+        const idx = spans.push(fenceBuf.join('\n')) - 1;
+        maskedLines.push(`\u0005${idx}\u0006`);
+        fenceBuf = [];
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) {
+      fenceBuf.push(line);
+    } else {
+      maskedLines.push(line.replace(/`[^`\n]+`/g, (m) => {
+        const idx = spans.push(m) - 1;
+        return `\u0005${idx}\u0006`;
+      }));
+    }
+  }
+  if (inFence && fenceBuf.length) {
+    const idx = spans.push(fenceBuf.join('\n')) - 1;
+    maskedLines.push(`\u0005${idx}\u0006`);
+  }
+  return { masked: maskedLines.join('\n'), spans };
+}
+
+function unmaskCodeSpans(text, spans) {
+  return String(text ?? '').replace(/\u0005(\d+)\u0006/g, (_, i) => spans[Number(i)] ?? '');
+}
+
+function stripLeadingCotScratchpad(masked, { userLang = null } = {}) {
+  const trimmed = masked.trimStart();
+  if (!COT_OPENER_RE.test(trimmed)) return masked;
+
+  const lines = trimmed.split('\n');
+
+  // 1. Explicit answer delimiter (e.g. "Answer:", "Final Answer:", "الإجابة:")
+  let answerMarkerIdx = -1;
+  let answerMarkerRest = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(EXPLICIT_ANSWER_MARKER_RE);
+    if (m) {
+      const rest = (m[1] ?? '').trim();
+      const tail = lines.slice(i + 1).join('\n').trim();
+      if (rest || tail) {
+        answerMarkerIdx = i;
+        answerMarkerRest = rest;
+      }
+    }
+  }
+  if (answerMarkerIdx !== -1) {
+    const after = [answerMarkerRest, ...lines.slice(answerMarkerIdx + 1)].filter((l, idx) => idx > 0 || l).join('\n').trim();
+    if (after) return after;
+  }
+
+  // 2. Arabic answer starting after English CoT scratchpad (works for explicit userLang='ar' or clear Arabic prose transition)
+  const wantArabicFirst = String(userLang || '').toLowerCase().startsWith('ar') || /[\u0600-\u06FF]/.test(trimmed);
+  if (wantArabicFirst) {
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      if (COT_STEP_LINE_RE.test(line)) continue;
+      // Line begins directly with Arabic (ignoring optional markdown heading/bullet/bold punctuation)
+      if (/^[#>*\-•\d.)_`"'\s]*[\u0600-\u06FF]/u.test(line) && !ENGLISH_META_REASONING_RE.test(line)) {
+        const candidate = lines.slice(i).join('\n').trim();
+        if (candidate) return candidate;
+      }
+    }
+  }
+
+  // 3. Paragraph-boundary fallback for English answers following CoT scratchpad paragraphs
+  const paragraphs = trimmed.split(/\n\s*\n/);
+  if (paragraphs.length >= 2) {
+    let firstAnswerPara = -1;
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      const pLines = paragraphs[i].split('\n').map((l) => l.trim()).filter(Boolean);
+      if (pLines.length === 0) continue;
+      const isCotPara = COT_OPENER_RE.test(pLines[0]) || pLines.every((l) => COT_STEP_LINE_RE.test(l) || /^\s*(?:\d+[.)]|[-*+•])\s+/.test(l));
+      if (!isCotPara) {
+        firstAnswerPara = i;
+        break;
+      }
+    }
+    if (firstAnswerPara > 0) {
+      const candidate = paragraphs.slice(firstAnswerPara).join('\n\n').trim();
+      if (candidate) return candidate;
+    }
+  }
+
+  return masked;
+}
+
+export function stripReasoningLeak(text, { userLang = null } = {}) {
+  const { masked, spans } = maskCodeSpans(text);
+  let out = masked
+    .replace(REASONING_TAG_CLOSED_RE, '')
+    .replace(REASONING_TAG_OPEN_RE, '');
+  out = stripLeadingCotScratchpad(out, { userLang });
+  return unmaskCodeSpans(out, spans).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function isCorruptedReasoningOutput(text, userLang = 'en') {
+  const cleaned = stripReasoningLeak(text, { userLang }).trim();
+  if (!cleaned) return true;
+  const { masked } = maskCodeSpans(cleaned);
+  const proseOnly = masked.replace(/\u0005\d+\u0006/g, ' ').trim();
+  if (COT_OPENER_RE.test(proseOnly) || /<(?:think|thought|reasoning|thinking|analysis|internal|chain_of_thought)\b/i.test(proseOnly)) {
+    return true;
+  }
+  if (String(userLang || 'en').toLowerCase().startsWith('ar')) {
+    const hasArabic = /[\u0600-\u06FF]/.test(proseOnly);
+    const englishWords = proseOnly.replace(/https?:\/\/\S+/gi, ' ').match(/\b[A-Za-z]{2,}\b/g) || [];
+    if (ENGLISH_META_REASONING_RE.test(proseOnly) && (!hasArabic || englishWords.length > 6)) {
+      return true;
+    }
+    if (!hasArabic && englishWords.length >= 5) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null, provider = null } = {}) {
   const norm = (v) => String(v ?? '').trim().toLowerCase();
   if (consensusLaneParticipants(author) || consensusLaneParticipants(targetAgent) || (!author && !targetAgent && consensusLaneParticipants(provider))) {
@@ -86,7 +225,7 @@ export function resolveTruthfulAuthorDisplay({ author = null, targetAgent = null
   return null;
 }
 
-export function sanitizeTelegramText(text, { authorDisplay = null, trustedAuthors = null } = {}) {
+export function sanitizeTelegramText(text, { authorDisplay = null, trustedAuthors = null, userLang = null } = {}) {
   let out = stripInternalTelegramTags(text);
   out = out
     .split('\n')
@@ -102,6 +241,13 @@ export function sanitizeTelegramText(text, { authorDisplay = null, trustedAuthor
   out = stripForeignAuthorTags(out, allowedTags);
   if (authorDisplay === 'Bridge') {
     out = out.replace(/^(?:\s*\[Bridge\]\s*)+/i, '[Bridge] ');
+  }
+  if (authorDisplay && (out.startsWith(`[${authorDisplay}] `) || out.startsWith(`[${authorDisplay}]\n`))) {
+    const tag = `[${authorDisplay}]`;
+    const body = stripReasoningLeak(out.slice(tag.length), { userLang });
+    out = body ? `${tag}\n${body}` : tag;
+  } else {
+    out = stripReasoningLeak(out, { userLang });
   }
   return collapseDegenerateRepetition(out).replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -156,6 +302,7 @@ export function renderTelegramReply(text, {
   author = null,
   targetAgent = null,
   provider = null,
+  userLang = null,
   maxChars = 3500,
   maxChunks = 6,
   repeatAuthorOnChunks = true,
@@ -168,7 +315,7 @@ export function renderTelegramReply(text, {
     : null;
   const trustedAuthors = hasExplicitConsensus ? consensusAllowedAuthorTags(laneSource) : null;
   const authorDisplay = resolveTruthfulAuthorDisplay({ author, targetAgent, provider });
-  let clean = sanitizeTelegramText(text, { authorDisplay, trustedAuthors }) || '(no text output)';
+  let clean = sanitizeTelegramText(text, { authorDisplay, trustedAuthors, userLang }) || '(no text output)';
   const hasLeadingAllowed = trustedAuthors
     ? trustedAuthors.some(t => clean === `[${t}]` || clean.startsWith(`[${t}] `) || clean.startsWith(`[${t}]\n`))
     : Boolean(authorDisplay && (clean === `[${authorDisplay}]` || clean.startsWith(`[${authorDisplay}] `) || clean.startsWith(`[${authorDisplay}]\n`)));

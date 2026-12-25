@@ -298,6 +298,8 @@ test('P0 stamped repair: missing trigger reinstalled atomically; foreign trigger
     new BridgeState(rig1.ctx, rig1.env);
     rig1.db.exec('DROP TRIGGER trg_no_false_success_update_72');
     rig1.db.exec("CREATE TRIGGER trg_no_false_success_update_evil BEFORE UPDATE OF status ON jobs WHEN NEW.status='succeeded' AND 1=0 BEGIN SELECT RAISE(ABORT,'x'); END;");
+    // DO-01: warm wakes skip trigger DDL; trigger repair runs on schema upgrade.
+    rig1.db.exec("DELETE FROM bridge_meta WHERE key='schema_version'");
     const rig2 = makeRig(rig1.db);
     new BridgeState(rig2.ctx, rig2.env);
     const names = rig1.db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_no_false_success_update%'").all().map(r => r.name);

@@ -75,11 +75,23 @@ class ChemEngClosureTests(unittest.TestCase):
         # Closed species balance succeeds
         res = SERVER.verify_mass_energy_balance(
             inlet_streams=[
-                {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.4}},
-                {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.2, "B": 0.8}},
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 1000.0,
+                    "mass_fractions": {"A": 0.6, "B": 0.4},
+                },
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 1000.0,
+                    "mass_fractions": {"A": 0.2, "B": 0.8},
+                },
             ],
             outlet_streams=[
-                {"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.4, "B": 0.6}},
+                {
+                    "mass_flow_kg_s": 2.0,
+                    "enthalpy_j_kg": 1000.0,
+                    "mass_fractions": {"A": 0.4, "B": 0.6},
+                },
             ],
         )
         self.assertTrue(res["closed"])
@@ -87,20 +99,50 @@ class ChemEngClosureTests(unittest.TestCase):
         # Fractions not summing to 1.0 rejected
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
-                inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.3}}],
-                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.4}}],
+                inlet_streams=[
+                    {
+                        "mass_flow_kg_s": 1.0,
+                        "enthalpy_j_kg": 1000.0,
+                        "mass_fractions": {"A": 0.6, "B": 0.3},
+                    }
+                ],
+                outlet_streams=[
+                    {
+                        "mass_flow_kg_s": 1.0,
+                        "enthalpy_j_kg": 1000.0,
+                        "mass_fractions": {"A": 0.6, "B": 0.4},
+                    }
+                ],
             )
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
-                inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0, "mole_fractions": {"A": 0.7, "B": 0.5}}],
+                inlet_streams=[
+                    {
+                        "mass_flow_kg_s": 1.0,
+                        "enthalpy_j_kg": 1000.0,
+                        "mole_fractions": {"A": 0.7, "B": 0.5},
+                    }
+                ],
                 outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1000.0}],
             )
 
         # Unclosed species mass balance rejected even when total mass closes
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
-                inlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.5, "B": 0.5}}],
-                outlet_streams=[{"mass_flow_kg_s": 2.0, "enthalpy_j_kg": 1000.0, "mass_fractions": {"A": 0.6, "B": 0.4}}],
+                inlet_streams=[
+                    {
+                        "mass_flow_kg_s": 2.0,
+                        "enthalpy_j_kg": 1000.0,
+                        "mass_fractions": {"A": 0.5, "B": 0.5},
+                    }
+                ],
+                outlet_streams=[
+                    {
+                        "mass_flow_kg_s": 2.0,
+                        "enthalpy_j_kg": 1000.0,
+                        "mass_fractions": {"A": 0.6, "B": 0.4},
+                    }
+                ],
             )
 
     def test_degenerate_and_unverifiable_inputs_rejected(self):
@@ -108,12 +150,16 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
                 inlet_streams=[{"mass_flow_kg_s": 0.0, "enthalpy_j_kg": 9999.0}],
-                outlet_streams=[{"mass_flow_kg_s": 0.0, "enthalpy_j_kg": -9999.0}])
+                outlet_streams=[{"mass_flow_kg_s": 0.0, "enthalpy_j_kg": -9999.0}],
+            )
         # Mole fractions cannot be closure-verified without molar masses.
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
-                inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0, "mole_fractions": {"A": 1.0}}],
-                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}])
+                inlet_streams=[
+                    {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0, "mole_fractions": {"A": 1.0}}
+                ],
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}],
+            )
         # Duplicate species after stripping, string numbers, missing keys.
         for bad in ({"H2": 0.5, " H2 ": 0.5},):
             with self.assertRaises(ValueError):
@@ -124,7 +170,8 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
                 inlet_streams=[{"enthalpy_j_kg": 1.0}],
-                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}])
+                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 1.0}],
+            )
 
     def test_thermo_flash_rejects_non_positive_si(self):
         with self.assertRaises(ValueError):
@@ -139,7 +186,14 @@ class ChemEngClosureTests(unittest.TestCase):
                 SERVER.thermo_flash(fluid, 300.0, 101325.0)
 
     def test_reactor_rejects_path_traversal_and_unlisted_mechanisms(self):
-        for bad in ("../etc/passwd", "/etc/passwd", r"..\secret.yaml", "custom_unlisted.yaml", "", "   "):
+        for bad in (
+            "../etc/passwd",
+            "/etc/passwd",
+            r"..\secret.yaml",
+            "custom_unlisted.yaml",
+            "",
+            "   ",
+        ):
             with self.subTest(mechanism=bad), self.assertRaises(ValueError):
                 SERVER.reactor_ignition_delay(bad, "H2:2, O2:1", 1200.0, 101325.0)
 
@@ -147,8 +201,16 @@ class ChemEngClosureTests(unittest.TestCase):
         for value in (float("nan"), float("inf")):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", value, 101325.0)
-        for mechanism, composition in (("", "H2:2"), ("   ", "H2:2"), ("h2o2.yaml", ""), ("h2o2.yaml", "   ")):
-            with self.subTest(mechanism=mechanism, composition=composition), self.assertRaises(ValueError):
+        for mechanism, composition in (
+            ("", "H2:2"),
+            ("   ", "H2:2"),
+            ("h2o2.yaml", ""),
+            ("h2o2.yaml", "   "),
+        ):
+            with (
+                self.subTest(mechanism=mechanism, composition=composition),
+                self.assertRaises(ValueError),
+            ):
                 SERVER.reactor_ignition_delay(mechanism, composition, 1200.0, 101325.0)
 
     def test_reactor_sub_picosecond_dt_and_end_time_interpolation(self):
@@ -176,8 +238,10 @@ class ChemEngClosureTests(unittest.TestCase):
             def __init__(self, reactors):
                 self.reactor = reactors[0]
                 self.time = 0.0
-                # Step 1: sub-picosecond step (1e-15 s) with +1e-10 K -> dT/dt = 1e5 K/s (would be 100 K/s if clamped to 1e-12)
-                # Step 2: overshoot end_time_s=0.005 to t=0.010 with T rising linearly from 1000.0 to 2000.0
+                # Step 1: sub-picosecond step (1e-15 s) with +1e-10 K -> dT/dt = 1e5 K/s
+                # (would be 100 K/s if clamped to 1e-12)
+                # Step 2: overshoot end_time_s=0.005 to t=0.010 with T rising
+                # linearly from 1000.0 to 2000.0
                 self._steps = [
                     (1e-15, 1000.0 + 1e-10),
                     (0.010, 2000.0),
@@ -207,7 +271,8 @@ class ChemEngClosureTests(unittest.TestCase):
 
         # Without 1e-12 clamp, step 1 dT/dt is ~1e5 K/s; step 2 dT/dt is ~1e5 K/s
         self.assertGreater(res["max_dtemp_dt_k_s"], 5e4)
-        # Linear interpolation at end_time_s=0.005 between (1e-15, 1000) and (0.010, 2000) -> ~1500 K
+        # Linear interpolation at end_time_s=0.005 between (1e-15, 1000) and
+        # (0.010, 2000) -> ~1500 K
         self.assertAlmostEqual(res["final_temp_k"], 1500.0, places=2)
         self.assertLessEqual(res["ignition_delay_s"], 0.005)
 
@@ -240,7 +305,9 @@ class ChemEngClosureTests(unittest.TestCase):
             if SERVER.os.name == "nt" and expected_legacy.exists():
                 self.assertEqual(SERVER._default_runs_dir(), expected_legacy)
             else:
-                self.assertEqual(SERVER._default_runs_dir(), Path.home() / ".chemeng-core-mcp" / "runs")
+                self.assertEqual(
+                    SERVER._default_runs_dir(), Path.home() / ".chemeng-core-mcp" / "runs"
+                )
         finally:
             if prev is None:
                 SERVER.os.environ.pop("CHEMENG_RUNS_DIR", None)
@@ -335,23 +402,45 @@ class ChemEngClosureTests(unittest.TestCase):
     def test_balance_result_carries_reproducibility_record(self):
         # C18: composition/inputs, input hash, backend, duration recorded.
         res = SERVER.verify_mass_energy_balance(
-            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
-                            "mass_fractions": {"H2": 0.5, "O2": 0.5}}],
-            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
-                             "mass_fractions": {"H2": 0.5, "O2": 0.5}}],
+            inlet_streams=[
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 100.0,
+                    "mass_fractions": {"H2": 0.5, "O2": 0.5},
+                }
+            ],
+            outlet_streams=[
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 100.0,
+                    "mass_fractions": {"H2": 0.5, "O2": 0.5},
+                }
+            ],
         )
         rec = res["reproducibility"]
         self.assertEqual(rec["kind"], "balance")
         self.assertEqual(rec["backend"], "analytic")
         self.assertEqual(len(rec["input_sha256"]), 64)
         self.assertGreaterEqual(rec["duration_s"], 0.0)
-        self.assertEqual(rec["inputs"]["inlet_streams"][0]["mass_fractions"], {"H2": 0.5, "O2": 0.5})
+        self.assertEqual(
+            rec["inputs"]["inlet_streams"][0]["mass_fractions"], {"H2": 0.5, "O2": 0.5}
+        )
         # Different composition -> different input hash.
         res2 = SERVER.verify_mass_energy_balance(
-            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
-                            "mass_fractions": {"H2": 0.25, "O2": 0.75}}],
-            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0,
-                             "mass_fractions": {"H2": 0.25, "O2": 0.75}}],
+            inlet_streams=[
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 100.0,
+                    "mass_fractions": {"H2": 0.25, "O2": 0.75},
+                }
+            ],
+            outlet_streams=[
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 100.0,
+                    "mass_fractions": {"H2": 0.25, "O2": 0.75},
+                }
+            ],
         )
         self.assertNotEqual(rec["input_sha256"], res2["reproducibility"]["input_sha256"])
 
@@ -406,15 +495,31 @@ class ChemEngClosureTests(unittest.TestCase):
 
     def test_allowed_species_and_case_sensitivity(self):
         res = SERVER.verify_mass_energy_balance(
-            inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"CO": 0.5, "Co": 0.5}}],
-            outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"CO": 0.5, "Co": 0.5}}],
+            inlet_streams=[
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 100.0,
+                    "mass_fractions": {"CO": 0.5, "Co": 0.5},
+                }
+            ],
+            outlet_streams=[
+                {
+                    "mass_flow_kg_s": 1.0,
+                    "enthalpy_j_kg": 100.0,
+                    "mass_fractions": {"CO": 0.5, "Co": 0.5},
+                }
+            ],
             allowed_species=["CO", "Co"],
         )
         self.assertTrue(res["closed"])
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(
-                inlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"H2": 1.0}}],
-                outlet_streams=[{"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"H2": 1.0}}],
+                inlet_streams=[
+                    {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"H2": 1.0}}
+                ],
+                outlet_streams=[
+                    {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": {"H2": 1.0}}
+                ],
                 allowed_species=["N2", "O2"],
             )
 
@@ -463,7 +568,9 @@ class ChemEngClosureTests(unittest.TestCase):
             prev = sys.modules.get("cantera")
             sys.modules["cantera"] = fake_ct
             try:
-                return SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, end_t)
+                return SERVER.reactor_ignition_delay(
+                    "h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, end_t
+                )
             finally:
                 if prev is None:
                     sys.modules.pop("cantera", None)
@@ -486,10 +593,30 @@ class ChemEngClosureTests(unittest.TestCase):
     def test_heat_exchanger_2nd_law_valid_and_adversarial(self):
         # Balanced counter-current HX with equal terminal delta-T = 20 K (LMTD limit check).
         ok = SERVER.verify_heat_exchanger_2nd_law(
-            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 4000.0, "pressure_pa": 200000.0},
-            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "cp_j_kg_k": 4000.0, "pressure_pa": 190000.0},
-            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 320.0, "cp_j_kg_k": 4000.0, "pressure_pa": 200000.0},
-            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 380.0, "cp_j_kg_k": 4000.0, "pressure_pa": 195000.0},
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_pa": 200000.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 340.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_pa": 190000.0,
+            },
+            cold_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 320.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_pa": 200000.0,
+            },
+            cold_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 380.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_pa": 195000.0,
+            },
             arrangement="counter-current",
             min_approach_k=10.0,
         )
@@ -512,18 +639,48 @@ class ChemEngClosureTests(unittest.TestCase):
 
         # Second-law negative entropy generation via explicit entropies fails.
         neg_s = SERVER.verify_heat_exchanger_2nd_law(
-            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "enthalpy_j_kg": 400000.0, "entropy_j_kg_k": 2000.0},
-            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 360.0, "enthalpy_j_kg": 360000.0, "entropy_j_kg_k": 1800.0},
-            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "enthalpy_j_kg": 300000.0, "entropy_j_kg_k": 1000.0},
-            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "enthalpy_j_kg": 340000.0, "entropy_j_kg_k": 1100.0},
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "enthalpy_j_kg": 400000.0,
+                "entropy_j_kg_k": 2000.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 360.0,
+                "enthalpy_j_kg": 360000.0,
+                "entropy_j_kg_k": 1800.0,
+            },
+            cold_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 300.0,
+                "enthalpy_j_kg": 300000.0,
+                "entropy_j_kg_k": 1000.0,
+            },
+            cold_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 340.0,
+                "enthalpy_j_kg": 340000.0,
+                "entropy_j_kg_k": 1100.0,
+            },
         )
         self.assertFalse(neg_s["valid"])
         self.assertFalse(neg_s["checks"]["second_law_entropy"])
 
         # Passive pressure gain fails.
         pg = SERVER.verify_heat_exchanger_2nd_law(
-            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 4000.0, "pressure_pa": 100000.0},
-            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 350.0, "cp_j_kg_k": 4000.0, "pressure_pa": 150000.0},
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_pa": 100000.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 350.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_pa": 150000.0,
+            },
             cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 4000.0},
             cold_out={"mass_flow_kg_s": 1.0, "temp_k": 350.0, "cp_j_kg_k": 4000.0},
         )
@@ -563,10 +720,30 @@ class ChemEngClosureTests(unittest.TestCase):
 
         # Verify entropy_tolerance_w_k is forwarded cleanly through verify_heat_exchanger_2nd_law.
         hx_res = SERVER.verify_heat_exchanger_2nd_law(
-            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "enthalpy_j_kg": 400000.0, "entropy_j_kg_k": 2000.0},
-            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 360.0, "enthalpy_j_kg": 360000.0, "entropy_j_kg_k": 1800.0},
-            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "enthalpy_j_kg": 300000.0, "entropy_j_kg_k": 1000.0},
-            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "enthalpy_j_kg": 340000.0, "entropy_j_kg_k": 1199.5},
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "enthalpy_j_kg": 400000.0,
+                "entropy_j_kg_k": 2000.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 360.0,
+                "enthalpy_j_kg": 360000.0,
+                "entropy_j_kg_k": 1800.0,
+            },
+            cold_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 300.0,
+                "enthalpy_j_kg": 300000.0,
+                "entropy_j_kg_k": 1000.0,
+            },
+            cold_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 340.0,
+                "enthalpy_j_kg": 340000.0,
+                "entropy_j_kg_k": 1199.5,
+            },
             entropy_tolerance_w_k=1.0,
         )
         self.assertTrue(hx_res["valid"])
@@ -585,6 +762,7 @@ class ChemEngClosureTests(unittest.TestCase):
                 def decorator(fn):
                     registered.append(fn.__name__)
                     return fn
+
                 return decorator
 
         fake_fm.FastMCP = FakeFastMCP
@@ -605,10 +783,21 @@ class ChemEngClosureTests(unittest.TestCase):
         import math
 
         grader = SERVER._PHYSICS_GRADER
-        # Default (no r_specific_j_kg_k) stays incompressible cp * ln(T_out / T_in) even with pressures.
+        # Default (no r_specific_j_kg_k) stays incompressible cp * ln(T_out / T_in)
+        # even with pressures.
         incomp = grader.verify_heat_exchanger_2nd_law(
-            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 500.0, "cp_j_kg_k": 1005.0, "pressure_pa": 200000.0},
-            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0, "pressure_pa": 100000.0},
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 500.0,
+                "cp_j_kg_k": 1005.0,
+                "pressure_pa": 200000.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "cp_j_kg_k": 1005.0,
+                "pressure_pa": 100000.0,
+            },
             cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 1005.0},
             cold_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
         )
@@ -617,8 +806,20 @@ class ChemEngClosureTests(unittest.TestCase):
 
         # Supplying r_specific_j_kg_k adds -m * R_s * ln(P_out / P_in) = +m * 287 * ln(2).
         comp = grader.verify_heat_exchanger_2nd_law(
-            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 500.0, "cp_j_kg_k": 1005.0, "pressure_pa": 200000.0, "r_specific_j_kg_k": 287.0},
-            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0, "pressure_pa": 100000.0, "r_specific_j_kg_k": 287.0},
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 500.0,
+                "cp_j_kg_k": 1005.0,
+                "pressure_pa": 200000.0,
+                "r_specific_j_kg_k": 287.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "cp_j_kg_k": 1005.0,
+                "pressure_pa": 100000.0,
+                "r_specific_j_kg_k": 287.0,
+            },
             cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 1005.0},
             cold_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
         )
@@ -633,21 +834,47 @@ class ChemEngClosureTests(unittest.TestCase):
 
         # Direct _side_entropy_rate call with pressure_in_pa, pressure_out_pa, r_specific_j_kg_k.
         rate, method = grader._side_entropy_rate(
-            {"m": 2.0, "t": 400.0, "cp": 1000.0, "s": None, "p": None, "p_in": None, "p_out": None, "r_s": None},
-            {"m": 2.0, "t": 300.0, "cp": 1000.0, "s": None, "p": None, "p_in": None, "p_out": None, "r_s": None},
+            {
+                "m": 2.0,
+                "t": 400.0,
+                "cp": 1000.0,
+                "s": None,
+                "p": None,
+                "p_in": None,
+                "p_out": None,
+                "r_s": None,
+            },
+            {
+                "m": 2.0,
+                "t": 300.0,
+                "cp": 1000.0,
+                "s": None,
+                "p": None,
+                "p_in": None,
+                "p_out": None,
+                "r_s": None,
+            },
             "hot_side",
             pressure_in_pa=200000.0,
             pressure_out_pa=100000.0,
             r_specific_j_kg_k=287.0,
         )
         self.assertEqual(method, "cp_ln_t_ideal_gas")
-        expected_rate = 2.0 * 1000.0 * math.log(300.0 / 400.0) - 2.0 * 287.0 * math.log(100000.0 / 200000.0)
+        expected_rate = 2.0 * 1000.0 * math.log(300.0 / 400.0) - 2.0 * 287.0 * math.log(
+            100000.0 / 200000.0
+        )
         self.assertAlmostEqual(rate, expected_rate, places=6)
 
         # Incomplete pressure pair with r_specific_j_kg_k fails closed.
         with self.assertRaises(ValueError):
             grader.verify_heat_exchanger_2nd_law(
-                hot_in={"mass_flow_kg_s": 1.0, "temp_k": 500.0, "cp_j_kg_k": 1005.0, "pressure_pa": 200000.0, "r_specific_j_kg_k": 287.0},
+                hot_in={
+                    "mass_flow_kg_s": 1.0,
+                    "temp_k": 500.0,
+                    "cp_j_kg_k": 1005.0,
+                    "pressure_pa": 200000.0,
+                    "r_specific_j_kg_k": 287.0,
+                },
                 hot_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
                 cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 1005.0},
                 cold_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},

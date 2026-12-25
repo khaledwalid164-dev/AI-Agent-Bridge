@@ -53,7 +53,7 @@ export function withConsensusSweep(Base) {
       const handoffPlaceholders = handoffAgents.map(() => '?').join(',');
       const expired = handoffAgents.length
         ? this.ctx.storage.sql.exec(
-            `SELECT idempotency_key,target_agent,status FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=?`,
+            `SELECT idempotency_key,target_agent,status FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL AND handoff_expires_at<=? LIMIT 100`,
             ...handoffAgents, now,
           ).toArray()
         : [];
@@ -68,7 +68,7 @@ export function withConsensusSweep(Base) {
       }
       const legacy = handoffAgents.length
         ? this.ctx.storage.sql.exec(
-            `SELECT idempotency_key,target_agent,status FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL`,
+            `SELECT idempotency_key,target_agent,status FROM jobs WHERE (target_agent IN (${handoffPlaceholders}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NULL LIMIT 100`,
             ...handoffAgents,
           ).toArray()
         : [];

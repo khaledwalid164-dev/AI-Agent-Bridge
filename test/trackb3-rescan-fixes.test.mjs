@@ -116,6 +116,8 @@ test('SQL trigger track-B round3: stringified parity + reconstruction no DDL/dro
 test('quota: legacy jobs_blocked_notice index dropped exactly once', () => {
   const f = fixture();
   f.db.exec('CREATE INDEX jobs_blocked_notice ON jobs (status)');
+  // DO-01: warm wakes skip legacy index DDL; cleanup runs on schema upgrade.
+  f.db.exec("DELETE FROM bridge_meta WHERE key='schema_version'");
   const before = f.writes.dropIndex;
   new BridgeState(f.ctx, f.env);
   assert.equal(f.writes.dropIndex, before + 1);

@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS telegram_update_receipts (
 );
 CREATE INDEX IF NOT EXISTS idx_telegram_update_receipts_updated
   ON telegram_update_receipts (updated_at);
+CREATE INDEX IF NOT EXISTS idx_tg_receipts_updated
+  ON telegram_update_receipts (updated_at DESC, update_id DESC);
 `;
 
 export function sqlExec(sql, query, params = []) {
@@ -120,22 +122,30 @@ export function isCompletedTelegramUpdate(sql, updateId) {
   return Boolean(getTelegramUpdateReceipt(sql, updateId));
 }
 
-function pruneTelegramReceipts(sql, nowMs) {
+export function pruneTelegramReceipts(sql, nowMs = Date.now(), maxRows = TELEGRAM_RECEIPT_MAX_ROWS) {
   const cutoff = nowMs - TELEGRAM_RECEIPT_RETENTION_MS;
   sqlExec(sql, `DELETE FROM telegram_update_receipts WHERE updated_at < ?`, [cutoff]);
-  const countRows = sqlExec(sql, `SELECT COUNT(*) AS n FROM telegram_update_receipts`);
-  const count = Number(countRows?.[0]?.n ?? 0) || 0;
-  if (count > TELEGRAM_RECEIPT_MAX_ROWS) {
-    // Keep the newest rows; update_id is the deterministic tie-breaker.
+  const cap = Math.max(1, Math.trunc(Number(maxRows) || TELEGRAM_RECEIPT_MAX_ROWS));
+  const cutoffRows = sqlExec(
+    sql,
+    `SELECT updated_at, update_id
+     FROM telegram_update_receipts
+     ORDER BY updated_at DESC, update_id DESC
+     LIMIT 1 OFFSET ?`,
+    [cap],
+  );
+  const cutoffRow = Array.isArray(cutoffRows) && cutoffRows.length ? cutoffRows[0] : null;
+  if (cutoffRow) {
+    // Keep the newest `cap` rows (indices 0..cap-1); OFFSET `cap` is the first row to prune.
     sqlExec(
       sql,
       `DELETE FROM telegram_update_receipts
-       WHERE update_id NOT IN (
-         SELECT update_id FROM telegram_update_receipts
-         ORDER BY updated_at DESC, update_id DESC
-         LIMIT ?
+       WHERE rowid IN (
+         SELECT rowid FROM telegram_update_receipts
+         WHERE updated_at < ? OR (updated_at = ? AND update_id <= ?)
+         LIMIT 200
        )`,
-      [TELEGRAM_RECEIPT_MAX_ROWS],
+      [cutoffRow.updated_at, cutoffRow.updated_at, cutoffRow.update_id],
     );
   }
 }

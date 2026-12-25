@@ -16,6 +16,7 @@ Entropy model assumption:
   compressible ideal-gas pressure-change entropy term
   ``-m * R_s * ln(P_out / P_in)`` is added.
 """
+
 from __future__ import annotations
 
 import math
@@ -65,7 +66,17 @@ def _parse_hx_stream(stream: Any, label: str) -> dict[str, float | None]:
     r_s = _optional_finite(stream.get("r_specific_j_kg_k"), f"{label}.r_specific_j_kg_k")
     if r_s is not None and r_s <= 0.0:
         raise ValueError(f"{label}.r_specific_j_kg_k must be strictly positive (J/(kg*K))")
-    return {"m": m, "t": t, "h": h, "s": s, "cp": cp, "p": p, "p_in": p_in, "p_out": p_out, "r_s": r_s}
+    return {
+        "m": m,
+        "t": t,
+        "h": h,
+        "s": s,
+        "cp": cp,
+        "p": p,
+        "p_in": p_in,
+        "p_out": p_out,
+        "r_s": r_s,
+    }
 
 
 def _side_duty(
@@ -173,7 +184,8 @@ def _side_entropy_rate(
 
         if r_s is not None and (p_in is not None) != (p_out is not None):
             raise ValueError(
-                f"{side_label} requires both pressure_in_pa and pressure_out_pa when r_specific_j_kg_k is supplied"
+                f"{side_label} requires both pressure_in_pa and pressure_out_pa "
+                "when r_specific_j_kg_k is supplied"
             )
 
         rate = m * cp * math.log(t_out / t_in)
@@ -186,7 +198,8 @@ def _side_entropy_rate(
         return rate, method
 
     raise ValueError(
-        f"{side_label} requires either entropy_j_kg_k on both inlet/outlet or cp_j_kg_k for Second-Law check"
+        f"{side_label} requires either entropy_j_kg_k on both inlet/outlet "
+        "or cp_j_kg_k for Second-Law check"
     )
 
 
@@ -288,14 +301,22 @@ def verify_heat_exchanger_2nd_law(
         raise ValueError("lmtd_k overflowed finite range")
 
     # Second-Law entropy generation rate (incompressible cp*ln(T_out/T_in) by default,
-    # or compressible ideal-gas cp*ln(T_out/T_in) - R_s*ln(P_out/P_in) when r_specific_j_kg_k + pressures are provided).
+    # or compressible ideal-gas cp*ln(T_out/T_in) - R_s*ln(P_out/P_in)
+    # when r_specific_j_kg_k + pressures are provided).
     s_rate_hot, s_method_hot = _side_entropy_rate(hi, ho, "hot_side")
     s_rate_cold, s_method_cold = _side_entropy_rate(ci, co, "cold_side")
     s_rate_amb = q_loss / t_amb
     s_gen = math.fsum((s_rate_hot, s_rate_cold, s_rate_amb))
     s_scale = math.fsum((abs(s_rate_hot), abs(s_rate_cold), abs(s_rate_amb)))
     eff_s_tol = max(s_tol_abs, tol * s_scale)
-    if not (math.isfinite(dt_end1) and math.isfinite(dt_end2) and math.isfinite(s_rate_amb) and math.isfinite(s_gen) and math.isfinite(s_scale) and math.isfinite(eff_s_tol)):
+    if not (
+        math.isfinite(dt_end1)
+        and math.isfinite(dt_end2)
+        and math.isfinite(s_rate_amb)
+        and math.isfinite(s_gen)
+        and math.isfinite(s_scale)
+        and math.isfinite(eff_s_tol)
+    ):
         raise ValueError("heat exchanger calculation produced non-finite value")
     if s_gen < -eff_s_tol:
         violations.append(f"second_law_negative_entropy_generation:{s_gen:.6e}W/K")

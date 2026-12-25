@@ -1,4 +1,5 @@
 """Hypothesis property-based fuzz tests for chemeng_physics_grader.py."""
+
 from __future__ import annotations
 
 import math
@@ -10,17 +11,18 @@ try:
     import hypothesis  # noqa: F401
     from hypothesis import given, settings
     from hypothesis import strategies as st
+
     _HAS_HYPOTHESIS = True
 except ImportError:
     _HAS_HYPOTHESIS = False
 
 if not _HAS_HYPOTHESIS:
+
     class TestHypothesisPhysicsSkipped(unittest.TestCase):
         @unittest.skip("optional dependency 'pytest'/'hypothesis' not installed")
         def test_hypothesis_physics_unavailable(self) -> None:
             pass
 else:
-
     PKG_DIR = Path(__file__).resolve().parents[1]
     if str(PKG_DIR) not in sys.path:
         sys.path.insert(0, str(PKG_DIR))
@@ -36,7 +38,6 @@ else:
     _CP_VAL = st.floats(min_value=200.0, max_value=8000.0, allow_nan=False, allow_infinity=False)
     _PRESS_PA = st.floats(min_value=1e4, max_value=5e6, allow_nan=False, allow_infinity=False)
 
-
     def _assert_all_floats_finite(obj: object) -> None:
         if isinstance(obj, float):
             assert math.isfinite(obj), f"non-finite float observed: {obj}"
@@ -46,7 +47,6 @@ else:
         elif isinstance(obj, (list, tuple)):
             for v in obj:
                 _assert_all_floats_finite(v)
-
 
     @settings(max_examples=80, deadline=None)
     @given(
@@ -79,8 +79,18 @@ else:
     ) -> None:
         t_hot_out = max(10.0, t_hot_in - dt_hot)
         t_cold_out = t_cold_in + dt_cold
-        hot_in = {"mass_flow_kg_s": m_hot, "temp_k": t_hot_in, "cp_j_kg_k": cp_hot, "pressure_pa": p_hot_in}
-        hot_out = {"mass_flow_kg_s": m_hot, "temp_k": t_hot_out, "cp_j_kg_k": cp_hot, "pressure_pa": p_hot_out}
+        hot_in = {
+            "mass_flow_kg_s": m_hot,
+            "temp_k": t_hot_in,
+            "cp_j_kg_k": cp_hot,
+            "pressure_pa": p_hot_in,
+        }
+        hot_out = {
+            "mass_flow_kg_s": m_hot,
+            "temp_k": t_hot_out,
+            "cp_j_kg_k": cp_hot,
+            "pressure_pa": p_hot_out,
+        }
         cold_in = {"mass_flow_kg_s": m_cold, "temp_k": t_cold_in, "cp_j_kg_k": cp_cold}
         cold_out = {"mass_flow_kg_s": m_cold, "temp_k": t_cold_out, "cp_j_kg_k": cp_cold}
 
@@ -110,13 +120,14 @@ else:
         _assert_all_floats_finite(graded)
         assert 0.0 <= graded["score"] <= 1.0
 
-
     @settings(max_examples=80, deadline=None)
     @given(
         m_hot=_POS_FLOW,
         t_hot_in=st.floats(min_value=450.0, max_value=900.0, allow_nan=False, allow_infinity=False),
         q_frac=st.floats(min_value=0.05, max_value=0.45, allow_nan=False, allow_infinity=False),
-        t_cold_in=st.floats(min_value=250.0, max_value=360.0, allow_nan=False, allow_infinity=False),
+        t_cold_in=st.floats(
+            min_value=250.0, max_value=360.0, allow_nan=False, allow_infinity=False
+        ),
         cp=_CP_VAL,
         c_ratio=st.floats(min_value=0.5, max_value=2.0, allow_nan=False, allow_infinity=False),
     )
@@ -137,12 +148,13 @@ else:
         cold_in = {"mass_flow_kg_s": m_cold, "temp_k": t_cold_in, "cp_j_kg_k": cp}
         cold_out = {"mass_flow_kg_s": m_cold, "temp_k": t_cold_out, "cp_j_kg_k": cp}
 
-        res = verify_heat_exchanger_2nd_law(hot_in, hot_out, cold_in, cold_out, arrangement="counter-current")
+        res = verify_heat_exchanger_2nd_law(
+            hot_in, hot_out, cold_in, cold_out, arrangement="counter-current"
+        )
         _assert_all_floats_finite(res)
         assert res["first_law_rel_error"] < 1e-6
         if res["min_approach_actual_k"] > 0.0:
             assert res["entropy_generation_w_k"] >= -res["entropy_tolerance_w_k"]
-
 
     @settings(max_examples=80, deadline=None)
     @given(

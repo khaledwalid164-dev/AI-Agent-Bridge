@@ -1,6 +1,6 @@
 # Architecture Status: Unwired Modules & A2A Alias Inventory
 
-**Updated:** 2026-12-25 (UTC) | **Wave:** W20-D (`v3.18.0`, synced with `main`)
+**Updated:** 2026-12-25 (UTC) | **Wave:** W21-D (`v3.19.0`, synced with `main`)
 
 This document tracks modules in `src/` that intentionally have **zero production importers** (tests only), pinned by the dead-module ratchet in [`test/expand-0243-wave.test.mjs`](../test/expand-0243-wave.test.mjs). None of these modules are deleted or moved so the exact inventory remains green and deliberate.
 
@@ -28,3 +28,15 @@ There is no `src/a2a.mjs` or `src/index.mjs` in this repository. The A2A `/.well
 |---|---|---|
 | [`src/antigravity-adapter.mjs:167`](../src/antigravity-adapter.mjs#L167) | `createStandaloneMcpA2aHandler` | **Supported (`HTTP 200` alias)** — serves identical JSON for both `GET /.well-known/agent-card.json` and `GET /.well-known/agent.json`. |
 | [`src/ingress.mjs:1822`](../src/ingress.mjs#L1822) | Main Cloudflare Worker `handleIngress` | **Supported (`HTTP 200` alias)** — `path === '/.well-known/agent-card.json' \|\| path === '/.well-known/agent.json'` returns the same signed/unsigned A2A v1.0 Agent Card JSON (verified by `npm run verify-a2a`). |
+
+---
+
+## 3. Test-Only & Reference Library Modules (Tree-Shaken from Production Bundle)
+
+The following `5` modules live in `src/` as pure, zero-runtime-overhead reference/validation libraries imported **only by `test/`** (never imported by `src/worker.mjs` or `src/ingress.mjs`), so Wrangler/esbuild tree-shakes them cleanly out of the production Worker bundle (`0 B` bundle impact):
+
+1. `src/agent-mesh.mjs` — Pure Worker-safe decentralized all-to-all mesh protocol core (`CODE_ONLY_DEFAULT_OFF`, test-only).
+2. `src/registry.mjs` — Pure fail-closed validator & access-matrix engine for `registry/agents.json` and `registry/access-matrix.json` (`VERIFIED_UNIT_LIBRARY`, test-only).
+3. `src/protocol.mjs` — Pure task-envelope schema and state-machine transition guard (`VERIFIED_UNIT_LIBRARY`, test-only).
+4. `src/skill-patterns.mjs` — Zero-import offline ports of local skill patterns (`CODE_ONLY_DEFAULT_OFF`, test-only).
+5. `src/providers.mjs` — Disabled placeholder contract (`futureAdapters`) for future managed providers (`CODE_ONLY_DISABLED_STUB`, test-only).
