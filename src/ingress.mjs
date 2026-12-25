@@ -1599,11 +1599,11 @@ export async function handleIngress(request, rawEnv, ctx = null) {
   if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, version: '3.19.0', budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
+    return Response.json({ ok: true, version: '3.19.1', budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
   }
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/version') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, version: '3.19.0', worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
+    return Response.json({ ok: true, version: '3.19.1', worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
   }
   if (request.method === 'GET' && path === '/ws/daemon') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
