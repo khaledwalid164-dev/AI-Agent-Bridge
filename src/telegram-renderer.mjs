@@ -141,7 +141,7 @@ function stripLeadingCotScratchpad(masked, { userLang = null } = {}) {
       if (!line) continue;
       if (COT_STEP_LINE_RE.test(line)) continue;
       // Line begins directly with Arabic (ignoring optional markdown heading/bullet/bold punctuation)
-      if (/^(?:[#>*\-•\d.)_`"'\s]|(?:\*\*|__))*[\u0600-\u06FF]/u.test(line) && !ENGLISH_META_REASONING_RE.test(line)) {
+      if (/^[#>*\-•\d.)_`"'\s]*[\u0600-\u06FF]/u.test(line) && !ENGLISH_META_REASONING_RE.test(line)) {
         const candidate = lines.slice(i).join('\n').trim();
         if (candidate) return candidate;
       }
