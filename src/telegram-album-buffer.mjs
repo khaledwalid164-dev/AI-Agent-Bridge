@@ -186,20 +186,78 @@ export function telegramAlbumPayloadBytes(items) {
   return new TextEncoder().encode(JSON.stringify(items)).length;
 }
 
+function albumItemChronoKey(item) {
+  const msgId = Number(item?.message?.message_id);
+  if (Number.isFinite(msgId)) return msgId;
+  const recv = Number(item?.received_at ?? item?.message?.date);
+  return Number.isFinite(recv) ? recv : 0;
+}
+
+function sortAlbumItemsChronologically(items = []) {
+  return items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const diff = albumItemChronoKey(a.item) - albumItemChronoKey(b.item);
+      return diff !== 0 ? diff : a.idx - b.idx;
+    })
+    .map(entry => entry.item);
+}
+
+function hasAlbumCaption(item) {
+  const msg = item?.message ?? item;
+  return Boolean(cleanStr(msg?.caption ?? msg?.text, 4000));
+}
+
+function retainAlbumItemsWithCaption(sortedItems, maxItems = TELEGRAM_ALBUM_MAX_ITEMS) {
+  if (sortedItems.length <= maxItems) return sortedItems;
+  const retained = [...sortedItems];
+  while (retained.length > maxItems) {
+    const dropIdx = retained.findIndex(it => !hasAlbumCaption(it));
+    retained.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+  }
+  return retained;
+}
+
 // Build the synthetic aggregated update both flush paths dispatch.
 // update_id is the FIRST item's claimed update (already deduped by
 // claimEvent at ingress); the synthetic dispatch must not re-claim.
 export function buildAggregatedAlbumUpdate(items = []) {
-  const messages = (Array.isArray(items) ? items : [])
-    .map(item => item?.message).filter(m => m && typeof m === 'object');
-  if (!messages.length) return null;
-  const album = aggregateTelegramAlbum(messages, { maxItems: TELEGRAM_ALBUM_MAX_ITEMS });
-  if (!album) return null;
-  const first = messages[0];
+  const validItems = (Array.isArray(items) ? items : [])
+    .filter(item => item?.message && typeof item.message === 'object');
+  if (!validItems.length) return null;
+  const sortedItems = sortAlbumItemsChronologically(validItems);
+  const allMessages = sortedItems.map(item => item.message);
+  const fullAlbum = aggregateTelegramAlbum(allMessages, { maxItems: TELEGRAM_ALBUM_MAX_ITEMS });
+  if (!fullAlbum) return null;
+  let album = fullAlbum;
+  let firstItem = sortedItems[0];
+  if (sortedItems.length > TELEGRAM_ALBUM_MAX_ITEMS) {
+    const retainedItems = retainAlbumItemsWithCaption(sortedItems, TELEGRAM_ALBUM_MAX_ITEMS);
+    const retainedAlbum = aggregateTelegramAlbum(
+      retainedItems.map(item => item.message),
+      { maxItems: TELEGRAM_ALBUM_MAX_ITEMS },
+    );
+    if (retainedAlbum) {
+      const allCaptions = [...new Set(
+        allMessages.map(m => cleanStr(m?.caption ?? m?.text, 4000)).filter(Boolean),
+      )];
+      album = {
+        ...retainedAlbum,
+        item_count: fullAlbum.item_count,
+        overflow_count: fullAlbum.overflow_count,
+        truncated: fullAlbum.truncated,
+        message_ids: fullAlbum.message_ids,
+        captions: allCaptions,
+        caption: allCaptions.join('\n') || null,
+      };
+      firstItem = retainedItems[0];
+    }
+  }
+  const first = firstItem.message;
   return {
     album,
     update: {
-      update_id: items[0]?.update_id ?? null,
+      update_id: firstItem?.update_id ?? null,
       message: {
         ...first,
         caption: album.caption ?? first.caption ?? null,
@@ -244,7 +302,7 @@ export function withTelegramAlbumBuffer(Base) {
     const key = telegramAlbumKey(message);
     if (!key) return { status: 'not_album' };
     const sanitized = sanitizeTelegramAlbumMessage(message);
-    const item = { update_id: updateId ?? null, message: sanitized };
+    const item = { update_id: updateId ?? null, received_at: now, message: sanitized };
     if (telegramAlbumPayloadBytes([item]) > TELEGRAM_ALBUM_PAYLOAD_MAX_BYTES) {
       return { status: 'overflow', key, reason: 'payload_cap' };
     }
@@ -266,12 +324,15 @@ export function withTelegramAlbumBuffer(Base) {
       }
       const buffered = rows.find(r => r.status === 'buffered');
       if (buffered) {
-        const items = [...safeJsonParse(buffered.payload_json, []), item];
+        let items = sortAlbumItemsChronologically([...safeJsonParse(buffered.payload_json, []), item]);
+        if (items.length > TELEGRAM_ALBUM_MAX_ITEMS) {
+          if (!hasAlbumCaption(item) || !items.some(it => !hasAlbumCaption(it))) {
+            return { status: 'overflow', key: buffered.album_key, reason: 'max_items' };
+          }
+          items = retainAlbumItemsWithCaption(items, TELEGRAM_ALBUM_MAX_ITEMS);
+        }
         if (telegramAlbumPayloadBytes(items) > TELEGRAM_ALBUM_PAYLOAD_MAX_BYTES) {
           return { status: 'overflow', key: buffered.album_key, reason: 'payload_cap' };
-        }
-        if (items.length > TELEGRAM_ALBUM_MAX_ITEMS) {
-          return { status: 'overflow', key: buffered.album_key, reason: 'max_items' };
         }
         const flushAt = items.length >= TELEGRAM_ALBUM_MAX_ITEMS
           ? Math.min(buffered.flush_at ?? now, now) : buffered.flush_at;

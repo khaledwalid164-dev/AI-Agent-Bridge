@@ -1,5 +1,5 @@
 import { verifySlackEvent } from './slack-ingress.mjs';
-import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
+import { hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { approvalFingerprintInput, approvalScopeCardLines, approvalScopeIsValid, approvalScopeRecord } from './approval-fingerprint.mjs';
 import { handleMcpRequest, sanitizePublicJob, scheduleCloudExecutionIfEligible } from './mcp.mjs';
@@ -25,9 +25,20 @@ import { renderClientAnalyticsReport, renderPersonalAnalyticsReport, sanitizeExt
 import { CLOUD_ONLY_TARGET_AGENTS } from './cloud-executor.mjs';
 import { AUTHOR_AGENTS, TELEGRAM_AGENTS, isExternalHandoffAgent, isTelegramAgentEnabled, labelAgentReply, commandSuffixAllowed, parseTelegramAgentCommand, parseTelegramAgentsCommand } from './telegram-agents.mjs';
 import { aggregateTelegramAlbum, buildTelegramLinkQueueEntry, buildTelegramMediaQueueEntry, classifyTelegramMediaSize, createTelegramAlbumAggregator, extractTelegramReplyContext, formatTelegramAlbumContext, formatTelegramReplyContext, isCredentialFileName, parseTelegramMedia, telegramMediaCapBytes, telegramMediaReference, TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
-import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, uint8ToBase64, xmlToPlainText } from './telegram-archive.mjs';
+import { decompressDeflateRaw, extractArchiveSummary, extractLegacyDocumentStrings, extractOfficeDocumentText, xmlToPlainText } from './telegram-archive.mjs';
 import { buildAggregatedAlbumUpdate, flushDueTelegramAlbums as flushDueTelegramAlbumsShared, isTelegramAlbumDoBufferEnabled, telegramAlbumWindowMs } from './telegram-album-buffer.mjs';
-import { LIVE_GEMINI_VISION_MODELS, callGeminiFilesDetailed, isGeminiFilesApiEnabled } from './gemini-files.mjs';
+import {
+  LLAVA_MAX_IMAGE_BYTES,
+  callGeminiInline,
+  callGeminiInlineDetailed,
+  describeMediaWithFreeVision,
+  extractPdfTextFromBytes,
+  formatStickerDescription,
+  getTelegramMediaBytes,
+  mediaAttempt,
+  transcribeAudioBytes,
+} from './telegram-media-extract.mjs';
+export { LLAVA_MAX_IMAGE_BYTES, callGeminiInline, callGeminiInlineDetailed };
 import { drainTelegramInboxRows, isTelegramDurableInboxEnabled } from './telegram-inbox.mjs';
 import { analyzeTelegramAlbumItems, isTelegramAlbumAllMediaEnabled } from './telegram-album-analysis.mjs';
 import { CONSENSUS_MODES, buildConsensusTask, consensusDisplayName, consensusJobId, consensusParticipants, isConsensusModeEnabled, isDualConsensusEnabled, parseConsensusCommand, parseConsensusJobId, resolveConsensusCommandRoster } from './dual-consensus.mjs';
@@ -133,205 +144,6 @@ async function sendTelegramMultipart(env, method, fields = {}, fileField, bytes,
   }
 }
 
-function mediaAttempt(provider, status, reason = null) {
-  return { provider, status, ...(reason ? { reason: String(reason).slice(0, 80) } : {}) };
-}
-function weakMediaText(text) {
-  const clean = String(text ?? '').trim();
-  return clean.length < 40 || /^(a|an|the)?\s*(image|photo|picture|screenshot|video|file)( shows| contains| depicts)?\.?$/i.test(clean);
-}
-
-export async function callGeminiInlineDetailed(env, bytes, mimeType, prompt) {
-  if (!env.GEMINI_API_KEY) return { text: null, provider: 'gemini', status: 'not_configured', reason: 'GEMINI_API_KEY_missing' };
-  if (!bytes?.byteLength || typeof fetch !== 'function') return { text: null, provider: 'gemini', status: 'failed', reason: 'empty_bytes' };
-  const cleanMime = normalizeGeminiMimeType(mimeType);
-  if (!cleanMime) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'unsupported_mime' };
-  if (bytes.byteLength > 14 * 1024 * 1024) {
-    // 14-19.5MiB gap (expand-2102): Files API leg only behind the
-    // exact-'1' GEMINI_FILES_API_ENABLED gate; gate off keeps the
-    // previous provider_too_large verdict byte-for-byte. This choke
-    // point covers vision/audio/video/pdf/sticker callers alike.
-    if (!isGeminiFilesApiEnabled(env)) return { text: null, provider: 'gemini', status: 'unsupported', reason: 'provider_too_large' };
-    const files = await callGeminiFilesDetailed(env, bytes, cleanMime, prompt);
-    return files.text
-      ? { ...files, text: redactSensitiveText(files.text, envSecrets(env), 12000) }
-      : files;
-  }
-  const configured = typeof env.GEMINI_VISION_MODEL === 'string' && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
-    ? env.GEMINI_VISION_MODEL.trim() : null;
-  const models = [...new Set([configured, ...LIVE_GEMINI_VISION_MODELS].filter(Boolean))];
-  let lastReason = 'request_failed';
-  for (const model of models) {
-    try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: 'POST', redirect: 'manual',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: cleanMime, data: uint8ToBase64(bytes) } }] }],
-          generationConfig: { temperature: 0, maxOutputTokens: 4096 },
-        }),
-        signal: AbortSignal.timeout(45000),
-      });
-      if (!res.ok || res.status >= 300) {
-        lastReason = `http_${res.status}`;
-        try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
-        if ([400, 404, 429].includes(res.status)) continue;
-        return { text: null, provider: 'gemini', model, status: 'failed', reason: lastReason };
-      }
-      const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
-      const text = String(json?.candidates?.[0]?.content?.parts?.map(part => part?.text).filter(Boolean).join('\n') ?? '').trim().slice(0, 12000);
-      if (text) return { text: redactSensitiveText(text, envSecrets(env), 12000), provider: 'gemini', model, status: 'succeeded' };
-      lastReason = json?.promptFeedback?.blockReason ? 'blocked' : 'empty_output';
-    } catch (error) {
-      lastReason = error?.name === 'TimeoutError' ? 'timeout' : 'network_error';
-    }
-  }
-  return { text: null, provider: 'gemini', status: 'failed', reason: lastReason };
-}
-
-export async function callGeminiInline(env, bytes, mimeType, prompt) {
-  return (await callGeminiInlineDetailed(env, bytes, mimeType, prompt)).text;
-}
-
-export const LLAVA_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-async function describeMediaWithFreeVision(bytes, media, env, prompt = null, attempts = null) {
-  const canUseImageVision = media.type === 'photo' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
-  const defaultPrompt = !prompt ? buildTelegramMediaExtractionPrompt(media) : (prompt.includes('Read the attached media exactly') || prompt.includes('precise media-understanding')) ? prompt : `${prompt}
-
-${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
-  if (!bytes?.byteLength || typeof fetch !== 'function') return '';
-  const sniffed = sniffTelegramMediaMime(bytes);
-  const declared = String(media.mime_type ?? '').split(';')[0].trim().toLowerCase();
-  const mimeType = sniffed || (declared && declared !== 'application/octet-stream' ? declared
-    : (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' || media.type === 'animation' ? 'video/mp4' : 'image/jpeg'));
-  const geminiMime = normalizeGeminiMimeType(mimeType, media.type);
-  let weakFallback = '';
-  // Strong OCR/video provider first. Previously weak LLaVA won merely by
-  // returning any vague sentence, so Gemini/ZAI were never consulted.
-  if (geminiMime) {
-    const gemini = await callGeminiInlineDetailed(env, bytes, geminiMime, defaultPrompt);
-    attempts?.push(mediaAttempt('gemini', gemini.status, gemini.reason));
-    if (gemini.text && !weakMediaText(gemini.text)) return gemini.text.slice(0, 12000);
-    if (gemini.text) weakFallback = gemini.text;
-  } else attempts?.push(mediaAttempt('gemini', 'unsupported', 'unsupported_mime'));
-  if (env.ZAI_API_KEY && canUseImageVision && geminiMime?.startsWith('image/') && bytes.byteLength <= 14 * 1024 * 1024) {
-    try {
-      const res = await fetch('https://api.z.ai/api/paas/v4/chat/completions', {
-        method: 'POST', redirect: 'manual',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${env.ZAI_API_KEY}` },
-        body: JSON.stringify({
-          model: typeof env.ZAI_VISION_MODEL === 'string' && env.ZAI_VISION_MODEL.trim() ? env.ZAI_VISION_MODEL.trim() : 'glm-4.6v-flash',
-          messages: [{ role: 'user', content: [{ type: 'text', text: defaultPrompt }, { type: 'image_url', image_url: { url: `data:${geminiMime};base64,${uint8ToBase64(bytes)}` } }] }],
-          temperature: 0, max_tokens: 2048,
-        }),
-        signal: AbortSignal.timeout(45000),
-      });
-      if (res.ok) {
-        const data = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
-        const rawContent = data?.choices?.[0]?.message?.content;
-        const text = (typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent) ? rawContent.map(part => typeof part?.text === 'string' ? part.text : '').join('') : '').trim();
-        attempts?.push(mediaAttempt('zai', text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
-        if (text && !weakMediaText(text)) return text.slice(0, 12000);
-        if (text && !weakFallback) weakFallback = text;
-      } else {
-        attempts?.push(mediaAttempt('zai', 'failed', `http_${res.status}`));
-        try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
-      }
-    } catch (error) { attempts?.push(mediaAttempt('zai', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
-  } else if (canUseImageVision) attempts?.push(mediaAttempt('zai', env.ZAI_API_KEY ? 'unsupported' : 'not_configured', env.ZAI_API_KEY ? (bytes.byteLength > 14 * 1024 * 1024 ? 'provider_too_large' : 'unsupported_mime') : 'ZAI_API_KEY_missing'));
-  if (env.AI?.run && canUseImageVision && bytes.byteLength <= LLAVA_MAX_IMAGE_BYTES) {
-    for (const vModel of ['@cf/meta/llama-3.2-11b-vision-instruct', '@cf/llava-hf/llava-1.5-7b-hf']) {
-      try {
-        const vision = await env.AI.run(vModel, { image: Array.from(bytes), prompt: defaultPrompt });
-        const text = String(vision?.description ?? vision?.response ?? '').trim();
-        const label = vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava';
-        attempts?.push(mediaAttempt(label, text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
-        if (text && !weakMediaText(text)) return text.slice(0, 12000);
-        if (text && !weakFallback) weakFallback = text;
-      } catch { attempts?.push(mediaAttempt(vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava', 'failed', 'provider_error')); }
-    }
-  } else if (canUseImageVision) attempts?.push(mediaAttempt('workers-ai-llava', env.AI?.run ? 'unsupported' : 'not_configured', env.AI?.run ? 'over_4MiB' : 'AI_binding_missing'));
-  return weakFallback.slice(0, 12000);
-}
-
-async function readBoundedBytes(response, limit) {
-  if (!response.ok || response.status >= 300) return null;
-  const declared = Number(response.headers.get('content-length') ?? 0);
-  if (declared > limit) return null;
-  const reader = response.body?.getReader();
-  if (!reader) return null;
-  const parts = []; let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) { await reader.cancel(); return null; }
-      parts.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const bytes = new Uint8Array(size); let offset = 0;
-  for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
-  return bytes;
-}
-
-async function getTelegramMediaBytes(mediaOrFileId, env) {
-  const isMediaObject = mediaOrFileId && typeof mediaOrFileId === 'object';
-  const fileId = isMediaObject ? mediaOrFileId.file_id : mediaOrFileId;
-  if (!fileId || !env.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return null;
-  const token = String(env.TELEGRAM_BOT_TOKEN);
-  const metaUrl = new URL(`https://api.telegram.org/bot${token}/getFile`);
-  metaUrl.searchParams.set('file_id', fileId);
-  let metaResponse = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try { metaResponse = await fetch(metaUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) }); }
-    catch { if (attempt === 0) continue; return null; }
-    if (![429, 500, 502, 503, 504].includes(metaResponse.status) || attempt === 1) break;
-    try { await metaResponse.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
-  }
-  const meta = metaResponse.ok && metaResponse.status < 300 ? await readBoundedJsonBody(metaResponse).catch(() => null) : null;
-  const filePath = meta?.result?.file_path;
-  const size = Number(meta?.result?.file_size ?? 0);
-  const cap = (isMediaObject && TELEGRAM_MEDIA_CAPS[mediaOrFileId.type]) || TELEGRAM_MAX_MEDIA_BYTES;
-  if (typeof filePath !== 'string' || !/^[A-Za-z0-9_./-]{1,256}$/.test(filePath) || filePath.includes('..') || size > cap) return null;
-  const fileUrl = new URL(`https://api.telegram.org/file/bot${token}/${filePath}`);
-  if (fileUrl.origin !== 'https://api.telegram.org') return null;
-  let currentUrl = fileUrl.toString();
-  let response = null;
-  for (let hop = 0; hop <= 3; hop += 1) {
-    response = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
-    if (![301, 302, 303, 307, 308].includes(response.status)) break;
-    const location = response.headers.get('location');
-    try { await response.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
-    if (!location || hop === 3) return null;
-    try {
-      currentUrl = assertPublicUrl(new URL(location, currentUrl).toString());
-    } catch {
-      return null;
-    }
-  }
-  if (!response) return null;
-  const downloaded = await readBoundedBytes(response, cap);
-  return downloaded?.byteLength ? downloaded : null;
-}
-
-function formatStickerDescription(media) {
-  const parts = ['Sticker'];
-  if (media.emoji) parts.push(`(${media.emoji})`);
-  if (media.set_name) parts.push(`from set "${media.set_name}"`);
-  if (media.is_animated) parts.push('[animated]');
-  else if (media.is_video) parts.push('[video]');
-  if (media.sticker_type && media.sticker_type !== 'regular') parts.push(`[${media.sticker_type}]`);
-  if (media.custom_emoji_id) parts.push(`custom_emoji_id=${media.custom_emoji_id}`);
-  if (media.premium_animation_file_id) parts.push('[premium_animation]');
-  return parts.join(' ');
-}
-
-// Every type is accepted up to the cloud Bot API ceiling: getFile
-// downloads max 20MB (core.telegram.org/bots/api), so 19.5MB is the
-// safe cap for ALL types. 100MB is impossible via the cloud Bot API
-// (a local Bot API server would be required) and would also exceed
-// the 128MB Workers isolate once base64-encoded.
 export const TELEGRAM_BOT_API_DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024;
 // TELEGRAM_MEDIA_CAPS / telegramMediaCapBytes: single source in
 // telegram-media.mjs (the ingress-local copy missed paid_media and
@@ -341,54 +153,6 @@ function markMediaUnreadable(result, reason) {
   result.media_unreadable = true;
   result.media_unreadable_reason = reason;
   return result;
-}
-function audioFileName(media = {}) {
-  if (media.file_name && /\.(mp3|mp4|mpeg|mpga|m4a|wav|webm|ogg|oga|opus|flac)$/i.test(media.file_name)) return media.file_name;
-  const mime = String(media.mime_type ?? '').toLowerCase();
-  const ext = mime.includes('ogg') || mime.includes('opus') || media.type === 'voice' ? 'ogg'
-    : mime.includes('mpeg') ? 'mp3' : mime.includes('wav') ? 'wav'
-    : mime.includes('mp4') ? 'm4a' : mime.includes('webm') ? 'webm' : mime.includes('flac') ? 'flac' : 'ogg';
-  return `${media.type || 'audio'}.${ext}`;
-}
-async function transcribeAudioBytes(bytes, media, env, userPrompt = null, from = null, attempts = null) {
-  const arabic = isArabicTelegramUser(from ?? {}, userPrompt || '');
-  if (env.GROQ_API_KEY) {
-    try {
-      const form = new FormData();
-      form.append('file', new Blob([bytes], { type: media.mime_type || 'audio/ogg' }), audioFileName(media));
-      form.append('model', 'whisper-large-v3-turbo');
-      form.append('language', arabic ? 'ar' : 'en');
-      form.append('response_format', 'json');
-      form.append('prompt', arabic ? 'فرّغ الكلام العربي بدقة مع الحفاظ على الأسماء والأرقام والمصطلحات التقنية.' : 'Transcribe accurately, preserving names, numbers, and technical terms.');
-      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form, signal: AbortSignal.timeout(45000) });
-      if (res.ok && res.status < 300) {
-        const transcript = String((await readBoundedJsonBody(res, 262144).catch(() => ({}))).text ?? '').trim().slice(0, 12000);
-        attempts?.push(mediaAttempt('groq-whisper', transcript ? 'succeeded' : 'failed', transcript ? null : 'empty_output'));
-        if (transcript) return transcript;
-      } else {
-        attempts?.push(mediaAttempt('groq-whisper', 'failed', `http_${res.status}`));
-        try { await res.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
-      }
-    } catch (error) { attempts?.push(mediaAttempt('groq-whisper', 'failed', error?.name === 'TimeoutError' ? 'timeout' : 'network_error')); }
-  } else attempts?.push(mediaAttempt('groq-whisper', 'not_configured', 'GROQ_API_KEY_missing'));
-  if (env.GEMINI_API_KEY) {
-    const audioMime = normalizeGeminiMimeType(sniffTelegramMediaMime(bytes) || media.mime_type, media.type === 'document' ? 'audio' : media.type);
-    const audioPrompt = arabic
-      ? 'فرّغ هذا الصوت حرفيًا بالعربية مع الحفاظ على الأسماء والأرقام، ثم اذكر طلب المستخدم إن وجد. لا تخترع كلامًا غير مسموع.'
-      : 'Transcribe this audio verbatim, preserving names and numbers, then state the user request if any. Do not invent inaudible speech.';
-    const gemini = audioMime ? await callGeminiInlineDetailed(env, bytes, audioMime, audioPrompt) : { text: null, status: 'unsupported', reason: 'unsupported_mime' };
-    attempts?.push(mediaAttempt('gemini-audio', gemini.status, gemini.reason));
-    if (gemini.text) return gemini.text.slice(0, 12000);
-  } else attempts?.push(mediaAttempt('gemini-audio', 'not_configured', 'GEMINI_API_KEY_missing'));
-  if (env.AI?.run && bytes.byteLength <= 10 * 1024 * 1024) {
-    try {
-      const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: Array.from(bytes) });
-      const transcript = typeof transcription?.text === 'string' ? transcription.text.trim().slice(0, 12000) : '';
-      attempts?.push(mediaAttempt('workers-ai-whisper', transcript ? 'succeeded' : 'failed', transcript ? null : 'empty_output'));
-      if (transcript) return transcript;
-    } catch { attempts?.push(mediaAttempt('workers-ai-whisper', 'failed', 'provider_error')); }
-  } else attempts?.push(mediaAttempt('workers-ai-whisper', env.AI?.run ? 'unsupported' : 'not_configured', env.AI?.run ? 'over_10MiB' : 'AI_binding_missing'));
-  return null;
 }
 
 export async function processTelegramMedia(media, env, userPrompt = null, from = null) {
@@ -566,9 +330,8 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       const geminiText = env.GEMINI_API_KEY ? await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt) : null;
       if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       if (!result.document_excerpt) {
-        const raw = new TextDecoder('latin1').decode(bytes);
-        const strings = [...raw.matchAll(/\(((?:\\.|[^\\()])*)\)\s*(?:Tj|')/g)].map(match => match[1].replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'));
-        if (strings.length) result.document_excerpt = redactSensitiveText(strings.join(' ').slice(0, 12000), envSecrets(env), 12000);
+        const pdfText = extractPdfTextFromBytes(bytes, 12000);
+        if (pdfText) result.document_excerpt = redactSensitiveText(pdfText, envSecrets(env), 12000);
       }
     } else if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp|epub)$/i.test(fileName) || /wordprocessingml|spreadsheetml|presentationml|opendocument|epub/i.test(type)) {
       const officeText = await extractOfficeDocumentText(bytes, fileName, type, env, effectivePrompt);
@@ -836,6 +599,7 @@ export function drainTelegramInbox(rawEnv, doState, now = Date.now()) {
 }
 
 async function processTelegramUpdate(update, env, ctx, state) {
+  if (!update?.message && !update?.callback_query) return;
   const doState = state();
   // N137: claim update_id before any side effect (Telegram retry dedup).
   let claimedEventId = null;
@@ -859,7 +623,19 @@ async function processTelegramUpdate(update, env, ctx, state) {
 
 async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const callback = update?.callback_query;
+  const message = update?.message;
   const allowlist = parseTelegramAllowlist(env);
+  const rateChatId = String(callback?.message?.chat?.id ?? message?.chat?.id ?? '');
+  const rateUserId = String(callback?.from?.id ?? message?.from?.id ?? 'unknown');
+  const rateIsOwner = isTelegramOwner(rateUserId, rateChatId, allowlist);
+  // N137 / DO-04: enforce per-user rate limit for non-owners before callback/message dispatch.
+  if (!rateIsOwner && rateUserId !== 'unknown' && typeof doState.checkTelegramRate === 'function') {
+    const rate = await doState.checkTelegramRate(rateUserId);
+    if (rate && !rate.allowed) {
+      if (callback?.id) await answerTelegramCallback(env, callback.id, 'Rate limited; please wait.').catch(() => {});
+      return;
+    }
+  }
   if (callback) {
     const callbackChatId = String(callback.message?.chat?.id ?? '');
     const userId = String(callback.from?.id ?? 'unknown');
@@ -899,17 +675,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     await sendTelegramReply(env, callbackChatId, confirmation, threadId);
     return;
   }
-  const message = update?.message;
   const chatId = String(message?.chat?.id ?? '');
   const userId = String(message?.from?.id ?? 'unknown');
   const isOwner = isTelegramOwner(userId, chatId, allowlist);
   const authorized = chatId && (isOwner || (env.TELEGRAM_ALLOW_PUBLIC_USERS === '1' && userId !== 'unknown'));
   if (!message || !chatId || !authorized) return;
-  // N137: per-user rate limit for non-owner public users.
-  if (!isOwner && typeof doState.checkTelegramRate === 'function') {
-    const rate = await doState.checkTelegramRate(userId);
-    if (rate && !rate.allowed) return;
-  }
   // DO-backed buffer (both exact-'1' gates): durable in SQLite, no
   // waitUntil needed, isolate eviction cannot lose the album.
   // Overflow / DO error falls through to per-item dispatch below —
@@ -1171,7 +941,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
 
-  const cmdPlane = media.type === 'text' ? resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }) : null;
+  const cmdPlaneStatusNeeded = isOwner && media.type === 'text' && /^\/(?:route|agents|status)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
+  const cmdPlaneDoStatus = cmdPlaneStatusNeeded
+    ? (await Promise.resolve().then(() => doState.status?.() ?? doState.getStatus?.()).catch(() => null)) ?? null
+    : null;
+  const cmdPlane = media.type === 'text' ? resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser, doStatus: cmdPlaneDoStatus }) : null;
   const pluginMatch = media.type === 'text' && (!cmdPlane?.handled || cmdPlane.command === 'unknown')
     ? text.match(/^\/([a-z][a-z0-9_-]{1,23})(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i)
     : null;
@@ -1825,7 +1599,11 @@ export async function handleIngress(request, rawEnv, ctx = null) {
   if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
+    return Response.json({ ok: true, version: '3.19.0', budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/version') {
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
+    return Response.json({ ok: true, version: '3.19.0', worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
   }
   if (request.method === 'GET' && path === '/ws/daemon') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
@@ -2407,6 +2185,9 @@ export async function handleIngress(request, rawEnv, ctx = null) {
     }
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: parsed.status });
+    if (!parsed.data?.message && !parsed.data?.callback_query) {
+      return Response.json({ ok: true, ignored: true });
+    }
     // Track C ack-fast, exact-'1' TELEGRAM_DURABLE_INBOX only:
     // store the sanitized update durably, ack, drain via waitUntil
     // (+ DO alarm). Store failure answers 503 so Telegram retries;
