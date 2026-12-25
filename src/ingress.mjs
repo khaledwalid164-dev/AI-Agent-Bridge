@@ -2,7 +2,7 @@ import { verifySlackEvent } from './slack-ingress.mjs';
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch, signAgentCard, timingSafeEqual, verifyBridgeHmac, verifyNotionSignature, verifySlackSignature } from './security.mjs';
 import { buildWwwAuthenticateHeader, EXPOSE_HEADERS, handleOAuthRequest, hasRequiredScope, sha256Hex, verifyBearerOrOAuthToken } from './oauth-mcp.mjs';
 import { approvalFingerprintInput, approvalScopeCardLines, approvalScopeIsValid, approvalScopeRecord } from './approval-fingerprint.mjs';
-import { handleMcpRequest, scheduleCloudExecutionIfEligible } from './mcp.mjs';
+import { handleMcpRequest, sanitizePublicJob, scheduleCloudExecutionIfEligible } from './mcp.mjs';
 import { answerTelegramCallback, completionReplySummary, deliverReplyTarget, deliverViaOutbox, envSecrets, recordTelegramReplyDelivery, sendTelegramChatAction, sendTelegramText, splitTelegramReply, validateReplyTarget, workerVersionMetadata } from './reply-delivery.mjs';
 import { handleOpenClawChatCompletions, handleOpenClawHookAgent } from './openclaw-adapter.mjs';
 import { handleGatedMediaGen, handleTelegramStickerImageVoiceIntent } from './telegram-media-gen.mjs';
@@ -48,7 +48,9 @@ import { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION, maskTe
 export { TELEGRAM_CHANNEL_INSTRUCTION, TELEGRAM_TEXT_CHANNEL_INSTRUCTION };
 const telegramMedia = parseTelegramMedia; // expand-2051 A: alias stays with its ingress callers
 import { authMisconfiguredResponse, completionArtifactsMaxBytes, completionMaxBytes, doProxyHeader, escapeSlackMrkdwn, extractCommandPrefix, getWebhookHmacSecret, hasMuseBacking, isEmailSenderAuthorized, maxBytes, readBoundedBody, readJsonBounded, readRawBodySafely, resolveUntrustedMode, resolveValidMode, truncateUtf8, validateTargetAgent, validateTaskSize } from './ingress-helpers.mjs';
-import { normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
+import { checkWorkspaceBinding, normalizeCatchupResponse, parseCatchupQuery, resolveWorkspaceDoName } from './sync-catchup.mjs';
+import { withConsolidatedFlags } from './feature-flags.mjs';
+import { dispatchRegisteredPluginCommand } from '../sdk/plugin-sdk.mjs';
 import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './telegram-privacy-commands.mjs';
 import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-life-handlers.mjs';
 import { deliverDirectCommandReply } from './telegram-receipts.mjs';
@@ -809,7 +811,8 @@ const telegramAlbumAggregator = createTelegramAlbumAggregator({
 // DO-backed album flush: shared claim/dispatch loop lives in
 // telegram-album-buffer.mjs; ingress supplies the claimed-update
 // dispatcher (eviction-proof: buffer is SQLite, not isolate RAM).
-export function flushDueTelegramAlbums(env, doState, now = Date.now()) {
+export function flushDueTelegramAlbums(rawEnv, doState, now = Date.now()) {
+  const env = withConsolidatedFlags(rawEnv);
   return flushDueTelegramAlbumsShared(env, doState, now, async update => {
     const waits = [];
     const ctx = { waitUntil: promise => waits.push(Promise.resolve(promise).catch(() => {})) };
@@ -822,7 +825,8 @@ export function flushDueTelegramAlbums(env, doState, now = Date.now()) {
 // telegram-inbox.mjs; ingress supplies processTelegramUpdate (dedup
 // claim + F8 release semantics unchanged). Runs regardless of the
 // TELEGRAM_DURABLE_INBOX gate so stored rows survive a flip off.
-export function drainTelegramInbox(env, doState, now = Date.now()) {
+export function drainTelegramInbox(rawEnv, doState, now = Date.now()) {
+  const env = withConsolidatedFlags(rawEnv);
   return drainTelegramInboxRows(doState, now, async update => {
     const waits = [];
     const ctx = { waitUntil: promise => waits.push(Promise.resolve(promise).catch(() => {})) };
@@ -1168,6 +1172,21 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 
   const cmdPlane = media.type === 'text' ? resolveTelegramCommandPlane(text, { env, isOwner, arabic: arabicUser }) : null;
+  const pluginMatch = media.type === 'text' && (!cmdPlane?.handled || cmdPlane.command === 'unknown')
+    ? text.match(/^\/([a-z][a-z0-9_-]{1,23})(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i)
+    : null;
+  if (pluginMatch && commandSuffixAllowed(pluginMatch[2], env.TELEGRAM_BOT_USERNAME)) {
+    const pluginRes = await dispatchRegisteredPluginCommand(pluginMatch[1].toLowerCase(), String(pluginMatch[3] ?? '').trim(), {
+      env, doState, userId, chatId, threadId, isOwner, arabic: arabicUser, registry: env.__pluginRegistry,
+    });
+    if (pluginRes?.handled) {
+      typingHeartbeat?.stop();
+      resetMediaCtx();
+      await recAct({ media_type: media.type, text });
+      if (pluginRes.text) await dReply(pluginMatch[1].toLowerCase(), String(pluginRes.text));
+      return;
+    }
+  }
   if (cmdPlane?.handled) {
     typingHeartbeat?.stop();
     resetMediaCtx();
@@ -1494,7 +1513,8 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
 }
 
-export async function handleIngress(request, env, ctx = null) {
+export async function handleIngress(request, rawEnv, ctx = null) {
+  const env = withConsolidatedFlags(rawEnv ?? {});
   const url = new URL(request.url);
   const path = url.pathname;
   const state = () => env.BRIDGE_STATE.getByName(resolveWorkspaceDoName(env, request));
@@ -1923,17 +1943,25 @@ export async function handleIngress(request, env, ctx = null) {
   if (request.method === 'POST' && path === '/a2a') {
     const a2aAudience = `${env.OAUTH_ISSUER || url.origin}/a2a`;
     const auth = await verifyBearerOrOAuthToken(request, env, oauthState(), a2aAudience, state());
+    if (auth.error === 'workspace_mismatch') return Response.json({ error: 'workspace_mismatch' }, { status: 403 });
     if (!auth.authorized) {
       return new Response('Unauthorized', {
         status: 401,
         headers: { 'www-authenticate': buildWwwAuthenticateHeader(env.OAUTH_ISSUER || url.origin, { resourceMetadataPath: '/.well-known/oauth-protected-resource/a2a' }) },
       });
     }
+    const wsCheck = checkWorkspaceBinding(env, request, auth.workspace ?? null);
+    if (!wsCheck.ok) return Response.json({ error: wsCheck.error }, { status: 403 });
     const parsed = await readJsonBounded(request);
     if (!parsed.ok) return Response.json({ jsonrpc: '2.0', id: null, error: { code: parsed.status === 413 ? -32600 : -32700, message: parsed.error } }, { status: parsed.status });
     const body = parsed.data;
     if (body?.jsonrpc !== '2.0' || typeof body.method !== 'string') {
       return Response.json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } }, { status: 400 });
+    }
+    const sideEffectA2a = ['tasks/send', 'message/send', 'SendMessage', 'tasks/cancel', 'CancelTask'].includes(body.method);
+    const validRpcId = typeof body.id === 'string' || (typeof body.id === 'number' && Number.isFinite(body.id));
+    if (sideEffectA2a && !validRpcId) {
+      return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: side-effecting A2A method requires a string or finite number id' } }, { status: 400 });
     }
     // A2A 1.0 JSON-RPC names (SendMessage/GetTask) + legacy 0.3 aliases.
     if (['tasks/send', 'message/send', 'SendMessage'].includes(body.method)) {
@@ -2005,7 +2033,7 @@ export async function handleIngress(request, env, ctx = null) {
       if (typeof key !== 'string' || !key) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32602, message: 'id is required' } }, { status: 400 });
       const job = await state().jobStatus(key);
       if (!job) return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Task not found' } }, { status: 404 });
-      const { lease_token: _omittedLease, ...safeJob } = job;
+      const safeJob = sanitizePublicJob(job, envSecrets(env));
       if (body.method === 'GetTask') {
         const a2aState = { queued: 'submitted', running: 'working', retry_wait: 'working', succeeded: 'completed', dead_letter: 'failed', blocked: 'input-required' }[safeJob.status] ?? safeJob.status;
         const rawOutput = safeJob.result !== undefined && safeJob.result !== null
@@ -2330,7 +2358,7 @@ export async function handleIngress(request, env, ctx = null) {
     if (!env.SLACK_TEAM_ID || actionPayload?.team?.id !== env.SLACK_TEAM_ID) {
       return new Response('Forbidden team', { status: 403 }); // N145 fail closed
     }
-    if (env.SLACK_CHANNEL_ID && actionPayload?.channel?.id && !String(env.SLACK_CHANNEL_ID).split(',').map(x=>x.trim()).includes(actionPayload.channel.id)) {
+    if (env.SLACK_CHANNEL_ID && (!actionPayload?.channel?.id || !String(env.SLACK_CHANNEL_ID).split(',').map(x => x.trim()).includes(actionPayload.channel.id))) {
       return new Response('Forbidden channel', { status: 403 });
     }
     const act = actionPayload?.actions?.[0];

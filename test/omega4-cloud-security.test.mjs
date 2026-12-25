@@ -53,12 +53,9 @@ const HMAC_SECRET = 'omega4-independent-hmac-secret-value';
 const MASTER_SECRET = 'omega4-master-fixture'; // N134 admin surface
 const OWNER_PIN = 'omega4-dedicated-owner-pin';
 
-function createRealDurableObjectEnv(extraEnv = {}) {
-  const db = new DatabaseSync(':memory:');
+function makeRealSqlCtx(db, waitUntilTasks) {
   let alarmAt = null;
   let txDepth = 0;
-  const waitUntilTasks = [];
-
   const execSql = (query, ...params) => {
     const trimmed = String(query).trim();
     const firstWord = trimmed.split(/\s+/)[0]?.toUpperCase() || '';
@@ -82,35 +79,41 @@ function createRealDurableObjectEnv(extraEnv = {}) {
       toArray: () => [],
     };
   };
-
-  const ctx = {
-    waitUntil: promise => { if (promise && typeof promise.then === 'function') waitUntilTasks.push(promise); },
-    getWebSockets: () => [],
-    storage: {
-      sql: { exec: execSql },
-      transactionSync(fn) {
-        if (txDepth > 0) return fn();
-        txDepth += 1;
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const out = fn();
-          db.exec('COMMIT');
-          return out;
-        } catch (err) {
-          try { db.exec('ROLLBACK'); } catch {}
-          throw err;
-        } finally {
-          txDepth -= 1;
-        }
-      },
-      async getAlarm() {
-        return alarmAt;
-      },
-      async setAlarm(ts) {
-        alarmAt = ts;
+  return {
+    getAlarm: () => alarmAt,
+    ctx: {
+      waitUntil: promise => { if (promise && typeof promise.then === 'function') waitUntilTasks.push(promise); },
+      getWebSockets: () => [],
+      storage: {
+        sql: { exec: execSql },
+        transactionSync(fn) {
+          if (txDepth > 0) return fn();
+          txDepth += 1;
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            const out = fn();
+            db.exec('COMMIT');
+            return out;
+          } catch (err) {
+            try { db.exec('ROLLBACK'); } catch {}
+            throw err;
+          } finally {
+            txDepth -= 1;
+          }
+        },
+        async getAlarm() { return alarmAt; },
+        async setAlarm(ts) { alarmAt = ts; },
       },
     },
   };
+}
+
+function createRealDurableObjectEnv(extraEnv = {}) {
+  const db = new DatabaseSync(':memory:');
+  const oauthDb = new DatabaseSync(':memory:');
+  const waitUntilTasks = [];
+  const main = makeRealSqlCtx(db, waitUntilTasks);
+  const oauthCtxHolder = makeRealSqlCtx(oauthDb, waitUntilTasks);
 
   const env = {
     CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET,
@@ -119,8 +122,10 @@ function createRealDurableObjectEnv(extraEnv = {}) {
     CF_OAUTH_OWNER_PIN: OWNER_PIN,
     ...extraEnv,
   };
-  const doInstance = new BridgeState(ctx, env);
+  const doInstance = new BridgeState(main.ctx, env);
+  const oauthInstance = new OAuthState(oauthCtxHolder.ctx, env);
   env.BRIDGE_STATE = { getByName: () => doInstance };
+  if (!Object.hasOwn(extraEnv, 'OAUTH_STATE')) env.OAUTH_STATE = { getByName: () => oauthInstance };
 
   const call = (path, init = {}) => handleIngress(
     new Request(/^https?:\/\//.test(path) ? path : `${ORIGIN}${path}`, init),
@@ -132,7 +137,7 @@ function createRealDurableObjectEnv(extraEnv = {}) {
     body: JSON.stringify(body),
   });
 
-  return { db, env, doInstance, call, postJson, waitUntilTasks, getAlarm: () => alarmAt, close: () => db.close() };
+  return { db, oauthDb, env, doInstance, oauthInstance, call, postJson, waitUntilTasks, getAlarm: main.getAlarm, close: () => { db.close(); oauthDb.close(); } };
 }
 
 function hmacHeaders(body, secret = HMAC_SECRET) {
@@ -514,7 +519,7 @@ test('B1, B2, B3: untrusted webhooks/email downgrade privileged modes, allowlist
     const { approval_id: approvalId } = await hitlReq.json();
 
     const ts = String(Math.floor(Date.now() / 1000));
-    const wrongUserForm = new URLSearchParams({ payload: JSON.stringify({ team: { id: 'T1' }, user: { username: 'mallory' }, actions: [{ action_id: 'bridge_hitl_approve', value: approvalId }] }) }).toString();
+    const wrongUserForm = new URLSearchParams({ payload: JSON.stringify({ team: { id: 'T1' }, channel: { id: 'C1' }, user: { username: 'mallory' }, actions: [{ action_id: 'bridge_hitl_approve', value: approvalId }] }) }).toString();
     const wrongUserSig = `v0=${createHmac('sha256', 'slack-sec').update(`v0:${ts}:${wrongUserForm}`).digest('hex')}`;
     const wrongUserRes = await rig.call('/webhooks/slack/actions', {
       method: 'POST',
@@ -523,7 +528,7 @@ test('B1, B2, B3: untrusted webhooks/email downgrade privileged modes, allowlist
     });
     assert.equal(wrongUserRes.status, 403);
 
-    const goodUserForm = new URLSearchParams({ payload: JSON.stringify({ team: { id: 'T1' }, user: { username: 'khaled' }, actions: [{ action_id: 'bridge_hitl_approve', value: approvalId }] }) }).toString();
+    const goodUserForm = new URLSearchParams({ payload: JSON.stringify({ team: { id: 'T1' }, channel: { id: 'C1' }, user: { username: 'khaled' }, actions: [{ action_id: 'bridge_hitl_approve', value: approvalId }] }) }).toString();
     const goodUserSig = `v0=${createHmac('sha256', 'slack-sec').update(`v0:${ts}:${goodUserForm}`).digest('hex')}`;
     const goodUserRes = await rig.call('/webhooks/slack/actions', {
       method: 'POST',
@@ -1048,7 +1053,7 @@ test('OAuthState DO isolates OAuth storage from BridgeState, /status redacts pub
     const { client_id: cid } = await reg.json();
 
     assert.equal(oauthRig.db.prepare('SELECT COUNT(*) AS c FROM oauth_clients').get().c, 1);
-    assert.equal(bridgeRig.db.prepare('SELECT COUNT(*) AS c FROM oauth_clients').get().c, 0);
+    assert.equal(bridgeRig.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='oauth_clients'").get(), undefined);
 
     const badScope = await callIsolated(`/oauth/authorize?${new URLSearchParams({
       response_type: 'code', client_id: cid, redirect_uri: REDIRECT_URI, code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read bogus:scope',

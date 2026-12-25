@@ -6,9 +6,8 @@ import importlib.util
 import json
 import logging
 import math
-import time
 import os
-import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,12 +30,17 @@ _PHYSICS_GRADER = _load_physics_grader()
 
 
 def _default_runs_dir() -> Path:
+    env_dir = os.environ.get("CHEMENG_RUNS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
     if os.name == "nt":
-        return Path(r"E:\AI-Workspace\chemeng-runs")
-    return Path(tempfile.gettempdir()) / "chemeng-runs"
+        legacy = Path(r"E:\AI-Workspace\chemeng-runs")
+        if legacy.exists():
+            return legacy
+    return Path.home() / ".chemeng-core-mcp" / "runs"
 
 
-RUNS_DIR = Path(os.environ["CHEMENG_RUNS_DIR"]) if os.environ.get("CHEMENG_RUNS_DIR") else _default_runs_dir()
+RUNS_DIR = _default_runs_dir()
 CLOSURE_TOLERANCE = 1e-6
 MAX_REACTOR_STEPS = 100_000
 
@@ -566,8 +570,15 @@ def verify_heat_exchanger_2nd_law(
     heat_loss_w: float = 0.0,
     ambient_temp_k: float = 298.15,
     tolerance: float = CLOSURE_TOLERANCE,
+    entropy_tolerance_w_k: float = CLOSURE_TOLERANCE,
 ) -> dict[str, Any]:
-    """Verify a steady-state heat exchanger against First-Law, temperature-cross, and Second-Law entropy bounds."""
+    """Verify a steady-state heat exchanger against First-Law, temperature-cross, and Second-Law entropy bounds.
+
+    Uses the incompressible / isobaric approximation (m * cp * ln(T_out / T_in)) by default
+    when explicit entropy_j_kg_k values are absent, or includes the compressible ideal-gas
+    pressure-change term (-m * R_s * ln(P_out / P_in)) when r_specific_j_kg_k and inlet/outlet
+    pressures are provided on a stream.
+    """
     _started = time.perf_counter()
     checked = _PHYSICS_GRADER.grade_heat_exchanger_physics(
         hot_in=hot_in,
@@ -579,6 +590,7 @@ def verify_heat_exchanger_2nd_law(
         heat_loss_w=heat_loss_w,
         ambient_temp_k=ambient_temp_k,
         tolerance=tolerance,
+        entropy_tolerance_w_k=entropy_tolerance_w_k,
     )
     checked["reproducibility"] = _reproducibility_record(
         "heat_exchanger_2nd_law",
@@ -592,11 +604,44 @@ def verify_heat_exchanger_2nd_law(
             "heat_loss_w": heat_loss_w,
             "ambient_temp_k": ambient_temp_k,
             "tolerance": tolerance,
+            "entropy_tolerance_w_k": entropy_tolerance_w_k,
         },
         _started,
         "analytic-2nd-law",
     )
     checked["artifact_path"] = _write_run_artifact("hx2ndlaw", checked)
+    return checked
+
+
+def verify_carnot_bound(
+    t_hot_k: float,
+    t_cold_k: float,
+    actual: float,
+    mode: str = "engine",
+    tolerance: float = CLOSURE_TOLERANCE,
+) -> dict[str, Any]:
+    """Verify heat-engine thermal efficiency or refrigerator/heat-pump COP against the Carnot bound."""
+    _started = time.perf_counter()
+    checked = _PHYSICS_GRADER.verify_carnot_bound(
+        t_hot_k=t_hot_k,
+        t_cold_k=t_cold_k,
+        actual=actual,
+        mode=mode,
+        tolerance=tolerance,
+    )
+    checked["reproducibility"] = _reproducibility_record(
+        "carnot_bound",
+        {
+            "t_hot_k": t_hot_k,
+            "t_cold_k": t_cold_k,
+            "actual": actual,
+            "mode": mode,
+            "tolerance": tolerance,
+        },
+        _started,
+        "analytic-carnot",
+    )
+    checked["artifact_path"] = _write_run_artifact("carnot", checked)
     return checked
 
 
@@ -609,6 +654,7 @@ def build_mcp_server():
     mcp.tool()(chemical_identifiers)
     mcp.tool()(verify_mass_energy_balance)
     mcp.tool()(verify_heat_exchanger_2nd_law)
+    mcp.tool()(verify_carnot_bound)
     return mcp
 
 

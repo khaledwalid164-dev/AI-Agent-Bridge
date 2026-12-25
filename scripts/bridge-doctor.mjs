@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { access, copyFile, mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
@@ -23,8 +24,19 @@ export const MAX_SKILL_MD_BYTES = 32_768;
 export const MAX_SKILLS_TOTAL_BYTES = 1_750_000;
 export const MAX_SKILLS_TOTAL_FILES = 220;
 
+function resolvePortableWorkspaceRoot(env = process.env, platform = process.platform, exists = existsSync) {
+  const configured = String(env?.AI_BRIDGE_WORKSPACE || env?.BRIDGE_WORKSPACE_ROOT || '').trim();
+  if (configured) return path.resolve(configured);
+  if (platform === 'win32') {
+    return exists('E:\\AI-Workspace')
+      ? 'E:\\AI-Workspace'
+      : path.join(env?.LOCALAPPDATA || os.homedir(), 'AI-Bridge-Workspace');
+  }
+  return path.join(os.homedir(), 'ai-workspace');
+}
+
 const base = String(process.env.BRIDGE_WORKER_URL || process.env.BRIDGE_URL || '').trim().replace(/\/+$/, '');
-const workspaceRoot = process.env.AI_BRIDGE_WORKSPACE ?? (process.platform === 'win32' ? 'E:\\AI-Workspace' : path.join(os.tmpdir(), 'ai-agent-bridge'));
+const workspaceRoot = resolvePortableWorkspaceRoot();
 const gooseExecutable = process.platform === 'win32' ? 'goose.exe' : 'goose';
 const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs']
   .map(dir => path.join(workspaceRoot, dir));
@@ -286,26 +298,38 @@ function command(name, cmdArgs = ['--version']) {
 }
 
 function gooseCommand() {
+  const optionalDownloadsGoose = process.platform === 'win32'
+    ? path.join('E:\\Downloads\\Goose\\resources\\bin', gooseExecutable)
+    : null;
   const candidates = [
     process.env.GOOSE_EXE,
     process.env.GOOSE_BIN_DIR ? path.join(process.env.GOOSE_BIN_DIR, gooseExecutable) : null,
-    process.platform === 'win32' ? path.join('E:\\Downloads\\Goose\\resources\\bin', gooseExecutable) : null,
+    optionalDownloadsGoose && existsSync(optionalDownloadsGoose) ? optionalDownloadsGoose : null,
     path.join(process.env.USERPROFILE ?? os.homedir(), '.local', 'bin', gooseExecutable),
   ].filter(Boolean);
   for (const candidate of candidates) {
+    if (path.isAbsolute(candidate) && !existsSync(candidate)) continue;
     const r = spawnSync(candidate, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
     if (r.status === 0) return (r.stdout || r.stderr).trim().split(/\r?\n/)[0];
   }
   return command('goose');
 }
 
-async function backupAndFixWrangler() {
-  const wranglerPath = path.join(repoRoot, 'wrangler.jsonc');
+async function resolveWranglerPath(doctorRoot = repoRoot) {
+  const localWrangler = path.join(doctorRoot, 'wrangler.local.jsonc');
+  if (await access(localWrangler).then(() => true).catch(() => false)) {
+    return localWrangler;
+  }
+  return path.join(doctorRoot, 'wrangler.jsonc');
+}
+
+async function backupAndFixWrangler(doctorRoot = repoRoot) {
+  const wranglerPath = await resolveWranglerPath(doctorRoot);
   const content = await readFile(wranglerPath, 'utf8');
   const backupDir = path.join(workspaceRoot, 'backups', 'doctor-bak');
   await mkdir(backupDir, { recursive: true });
-  await copyFile(wranglerPath, path.join(backupDir, `wrangler.jsonc.${Date.now()}.bak`));
-  return { backedUp: true, bytes: content.length };
+  await copyFile(wranglerPath, path.join(backupDir, `${path.basename(wranglerPath)}.${Date.now()}.bak`));
+  return { backedUp: true, file: path.basename(wranglerPath), bytes: content.length };
 }
 
 function formatSkillsSummary(skillsReport) {
@@ -374,14 +398,16 @@ export function checkWranglerZeroCostGuardrails(wrangler) {
 export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}) {
   const doctorRoot = options.repoRoot ? path.resolve(options.repoRoot) : repoRoot;
   const args = new Set(argv);
+  const demoMode = args.has('--demo');
   const lintMode = args.has('--lint');
   const skillsMode = args.has('--skills');
   const jsonMode = args.has('--json');
   const fixMode = args.has('--fix');
   const publicReachMode = args.has('--public-reach');
-  const liveMode = args.has('--live') || (!lintMode && !skillsMode && !publicReachMode && !args.has('--offline'));
+  const liveMode = !demoMode && (args.has('--live') || (!lintMode && !skillsMode && !publicReachMode && !args.has('--offline')));
 
-  const wranglerRaw = await readFile(path.join(doctorRoot, 'wrangler.jsonc'), 'utf8').catch(() => '');
+  const wranglerPath = await resolveWranglerPath(doctorRoot);
+  const wranglerRaw = await readFile(wranglerPath, 'utf8').catch(() => '');
   const manifestRaw = await readFile(path.join(doctorRoot, 'local/slack/manifest.json'), 'utf8').catch(() => '');
   let wranglerGuard = { ok: false, tracesDisabled: false, invocationLogsDisabled: false, noKvNamespaces: false };
   try {
@@ -392,13 +418,15 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
     slackSocketModeDisabled = JSON.parse(manifestRaw)?.settings?.socket_mode_enabled === false;
   } catch {}
   const checks = {
-    mode: publicReachMode ? 'public-reach' : (skillsMode && !lintMode ? 'skills' : (lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline')))),
+    mode: demoMode ? 'demo' : (publicReachMode ? 'public-reach' : (skillsMode && !lintMode ? 'skills' : (lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline'))))),
+    wranglerConfig: path.basename(wranglerPath),
     wranglerTracesDisabled: wranglerGuard.tracesDisabled,
     wranglerInvocationLogsDisabled: wranglerGuard.invocationLogsDisabled,
     wranglerNoKvNamespaces: wranglerGuard.noKvNamespaces,
     wranglerZeroCostGuardrails: wranglerGuard.ok,
     slackSocketModeDisabled,
     workspaceDirs: {},
+    ...(demoMode ? { demo: { ok: true, workspaceRoot, keysRequired: false, liveProbesSkipped: true } } : {}),
   };
 
   if (!skillsMode || lintMode || fixMode) {
@@ -413,7 +441,7 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
   }
 
   if (fixMode) {
-    checks.wranglerBackup = await backupAndFixWrangler();
+    checks.wranglerBackup = await backupAndFixWrangler(doctorRoot);
   }
 
   if (liveMode) {
@@ -436,7 +464,7 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
     checks.publicReach = await publicReachDoctor({ env: process.env });
   }
 
-  if (!lintMode && !skillsMode && !publicReachMode) {
+  if (!lintMode && !skillsMode && !publicReachMode && !demoMode) {
     checks.goose = gooseCommand();
     checks.ccConnect = command('cc-connect');
     checks.a2abridge = command('a2abridge');
@@ -445,7 +473,7 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
     }
   }
 
-  if (jsonMode || publicReachMode || (!lintMode && !skillsMode)) {
+  if (jsonMode || publicReachMode || demoMode || (!lintMode && !skillsMode)) {
     console.log(JSON.stringify(checks, null, 2));
   } else if (skillsMode && !lintMode) {
     console.log(formatSkillsSummary(checks.skills));
@@ -454,14 +482,15 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
     console.log(skillsMode ? `${baseLine}\n${formatSkillsSummary(checks.skills)}` : baseLine);
   }
 
-  const enforceLint = !skillsMode || lintMode || liveMode || fixMode;
+  const enforceLint = !demoMode && (!skillsMode || lintMode || liveMode || fixMode);
   const lintFailed = enforceLint && (!checks.wranglerZeroCostGuardrails || !checks.slackSocketModeDisabled);
+  const demoFailed = demoMode && (!checks.wranglerZeroCostGuardrails || !checks.slackSocketModeDisabled);
   const liveFailed = liveMode && (!checks.health?.ok || !checks.agentCard?.ok);
   const skillsFailed = skillsMode && !checks.skills?.ok;
   // Disabled is the honest default state, not a doctor failure;
   // enabled-but-unhealthy is.
   const publicReachFailed = publicReachMode && checks.publicReach?.enabled && !checks.publicReach?.healthy;
-  return { checks, exitCode: (lintFailed || liveFailed || skillsFailed || publicReachFailed) ? 1 : 0 };
+  return { checks, exitCode: (lintFailed || demoFailed || liveFailed || skillsFailed || publicReachFailed) ? 1 : 0 };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

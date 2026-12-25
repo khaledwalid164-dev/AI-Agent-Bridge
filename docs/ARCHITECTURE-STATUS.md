@@ -1,6 +1,6 @@
 # Architecture Status: Unwired Modules & A2A Alias Inventory
 
-**Updated:** 2026-12-23 (UTC) | **Wave:** W9-D (`feat/w9d-a2a-oss-dx`, branched from `81be4b90`)
+**Updated:** 2026-12-25 (UTC) | **Wave:** W20-D (`v3.18.0`, synced with `main`)
 
 This document tracks modules in `src/` that intentionally have **zero production importers** (tests only), pinned by the dead-module ratchet in [`test/expand-0243-wave.test.mjs`](../test/expand-0243-wave.test.mjs). None of these modules are deleted or moved so the exact inventory remains green and deliberate.
 
@@ -26,5 +26,5 @@ There is no `src/a2a.mjs` or `src/index.mjs` in this repository. The A2A `/.well
 
 | File & Line | Handler | `/.well-known/agent.json` Alias Status |
 |---|---|---|
-| [`src/antigravity-adapter.mjs:160`](../src/antigravity-adapter.mjs#L160) | `createStandaloneMcpA2aHandler` | **Added in W9-D** — accepts both `GET /.well-known/agent-card.json` and `GET /.well-known/agent.json`. |
-| [`src/ingress.mjs:1862`](../src/ingress.mjs#L1862) | Main Cloudflare Worker `handleIngress` | **Deferred (not edited in W9-D)** — `src/ingress.mjs` is frozen for W9-D to avoid merge conflicts with W9-A. Follow-up PR after W9-A merges should change `path === '/.well-known/agent-card.json'` to accept `'/.well-known/agent.json'` as well (and add a Worker ingress test). |
+| [`src/antigravity-adapter.mjs:167`](../src/antigravity-adapter.mjs#L167) | `createStandaloneMcpA2aHandler` | **Supported (`HTTP 200` alias)** — serves identical JSON for both `GET /.well-known/agent-card.json` and `GET /.well-known/agent.json`. |
+| [`src/ingress.mjs:1822`](../src/ingress.mjs#L1822) | Main Cloudflare Worker `handleIngress` | **Supported (`HTTP 200` alias)** — `path === '/.well-known/agent-card.json' \|\| path === '/.well-known/agent.json'` returns the same signed/unsigned A2A v1.0 Agent Card JSON (verified by `npm run verify-a2a`). |

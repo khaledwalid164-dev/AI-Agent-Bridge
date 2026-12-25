@@ -1,10 +1,18 @@
-import { spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSanitizedChildEnv, runProvider } from '../../scripts/bridge-router.mjs';
 import { readVaultSecrets } from '../../scripts/lib/vault-secret.mjs';
-import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
+import {
+  buildDiagnosticErrorDetails,
+  createCmdSpawnWrapper,
+  formatCmdExeCommandLine,
+  isHelperFailureOutput,
+  notifyLiveSyncAsync,
+  resolveWindowsCmdInvocation,
+  sanitizeProviderError,
+} from '../lib/resilience.mjs';
 
 export const CLAUDE_BYOK_KEYS = Object.freeze(['FREELLMAPI_UNIFIED_KEY']);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -22,26 +30,28 @@ const READ_ONLY_MODES = new Set(['ask', 'plan', 'review', 'council', 'solo', 'ro
 const DEFAULT_BASE_URL = 'http://127.0.0.1:3131';
 
 function syncClaudeWorkspace(mode, repo = REPO_ROOT, env = process.env) {
-  if ((env?.BRIDGE_SKIP_SYNC_HOOK ?? process.env.BRIDGE_SKIP_SYNC_HOOK) === '1') return;
-  if (!existsSync(LIVE_SYNC_SCRIPT)) return;
-  try {
-    spawnSync(process.execPath, [LIVE_SYNC_SCRIPT, '--harness=claude-code', `--mode=${mode}`, '--repo', repo], {
-      shell: false,
-      windowsHide: true,
-      stdio: 'ignore',
-      timeout: 8000,
-    });
-  } catch {}
+  return notifyLiveSyncAsync(LIVE_SYNC_SCRIPT, 'claude-code', mode, repo, env);
 }
 
-/** Resolve isolated Claude Code executable preferring native binary on E:\AI-Workspace. */
-export function resolveClaudeInvocation(env = process.env, exists = existsSync) {
+/** Resolve isolated Claude Code executable; wraps .cmd safely on Windows Node 24+ (CVE-2024-27980). */
+export function resolveClaudeInvocation(env = process.env, exists = existsSync, platform = process.platform) {
   const configured = env.CLAUDE_BIN;
-  if (configured && exists(configured)) return { command: configured, prefixArgs: [] };
-  if (process.platform === 'win32' && exists(DEFAULT_CLAUDE_EXE)) {
-    return { command: DEFAULT_CLAUDE_EXE, prefixArgs: [] };
+  if (configured && exists(configured)) {
+    return resolveWindowsCmdInvocation(configured, { env, platform, exists });
   }
-  return { command: 'claude', prefixArgs: [] };
+  if (platform === 'win32' && exists(DEFAULT_CLAUDE_EXE)) {
+    return { command: DEFAULT_CLAUDE_EXE, prefixArgs: [], isCmdWrapper: false };
+  }
+  if (platform === 'win32') {
+    const pathDirs = String(env.PATH ?? env.Path ?? '').split(path.win32.delimiter).filter(Boolean);
+    for (const dir of pathDirs) {
+      const exeCandidate = path.win32.join(dir, 'claude.exe');
+      if (exists(exeCandidate)) return { command: exeCandidate, prefixArgs: [], isCmdWrapper: false };
+      const cmdCandidate = path.win32.join(dir, 'claude.cmd');
+      if (exists(cmdCandidate)) return resolveWindowsCmdInvocation(cmdCandidate, { env, platform, exists });
+    }
+  }
+  return { command: 'claude', prefixArgs: [], isCmdWrapper: false };
 }
 
 /** Build non-interactive CLI flags for Claude Code via FreeLLMAPI ($0 Free). */
@@ -128,7 +138,7 @@ export async function runClaudeCode(task, {
 } = {}) {
   if (typeof task !== 'string' || !task.trim()) throw new Error('task is required');
   const readOnly = READ_ONLY_MODES.has(String(mode || '').toLowerCase()) || baseEnv.BRIDGE_ALLOW_WRITE !== '1';
-  const { command, prefixArgs } = resolveClaudeInvocation(baseEnv, exists);
+  const invocation = resolveClaudeInvocation(baseEnv, exists, platform);
   const vaultKeys = useVault ? readVaultSecrets(CLAUDE_BYOK_KEYS, { env: { ...baseEnv, ...extraEnv }, platform }) : {};
   const mergedExtra = { ...vaultKeys, ...extraEnv };
   const childEnv = buildClaudeChildEnv({ baseEnv, extraEnv: mergedExtra, readOnly, platform });
@@ -150,12 +160,18 @@ export async function runClaudeCode(task, {
   const syncRepo = safeCwd && exists(path.join(safeCwd, '.git')) ? safeCwd : (platform === 'win32' ? safeCwd : REPO_ROOT);
   if (syncLive) syncClaudeWorkspace('session-start', syncRepo, { ...baseEnv, ...mergedExtra });
 
+  const claudeArgs = buildClaudeArgs({ readOnly, model: chosenModel, mcpConfigPath });
   const providerSpec = {
     name: 'claude-code',
-    command,
-    args: () => [...prefixArgs, ...buildClaudeArgs({ readOnly, model: chosenModel, mcpConfigPath })],
+    command: invocation.command,
+    args: () => (invocation.isCmdWrapper
+      ? [...invocation.prefixArgs, formatCmdExeCommandLine(invocation.cmdTarget, claudeArgs)]
+      : [...invocation.prefixArgs, ...claudeArgs]),
     stdinMode: 'pipe',
   };
+  const effectiveSpawn = invocation.isCmdWrapper
+    ? createCmdSpawnWrapper(spawn ?? nodeSpawn, invocation.command)
+    : spawn;
 
   try {
     const output = await runner(providerSpec, task, {
@@ -167,7 +183,7 @@ export async function runClaudeCode(task, {
       platform,
       env: childEnv,
       ...(exists ? { exists } : {}),
-      ...(spawn ? { spawn } : {}),
+      ...(effectiveSpawn ? { spawn: effectiveSpawn } : {}),
     });
     if (isHelperFailureOutput(output)) {
       throw new Error(String(output ?? '').trim() || 'claude-code returned empty or helper-failure output');

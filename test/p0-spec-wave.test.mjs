@@ -35,7 +35,7 @@ test('SPEC-6 R-10: verified rate-limit matrix doc cites enforcing code + gaps', 
   for (const needle of ['checkOAuthPinRateLimit', 'registerOAuthClient', 'checkOAuthAuthorizeRate', 'CIMD', 'gap']) {
     assert.ok(doc.includes(needle), needle);
   }
-  const worker = read('src/worker.mjs');
+  const worker = read('src/oauth-state-do.mjs');
   for (const needle of ['OAUTH_REG_BUCKET_LIMIT = 20', 'OAUTH_REG_GLOBAL_LIMIT = 60', 'MAX_OAUTH_CLIENTS = 100']) {
     assert.ok(worker.includes(needle), needle);
   }

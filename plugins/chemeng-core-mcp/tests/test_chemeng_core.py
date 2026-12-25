@@ -230,10 +230,22 @@ class ChemEngClosureTests(unittest.TestCase):
         self.assertEqual(list(self.tmp.glob("*.tmp")), [])
 
     def test_default_runs_dir_is_platform_appropriate(self):
-        if SERVER.os.name == "nt":
-            self.assertEqual(SERVER._default_runs_dir(), Path(r"E:\AI-Workspace\chemeng-runs"))
-        else:
-            self.assertEqual(SERVER._default_runs_dir(), Path(tempfile.gettempdir()) / "chemeng-runs")
+        prev = SERVER.os.environ.get("CHEMENG_RUNS_DIR")
+        try:
+            SERVER.os.environ["CHEMENG_RUNS_DIR"] = str(self.tmp / "custom-runs")
+            self.assertEqual(SERVER._default_runs_dir(), self.tmp / "custom-runs")
+
+            SERVER.os.environ.pop("CHEMENG_RUNS_DIR", None)
+            expected_legacy = Path(r"E:\AI-Workspace\chemeng-runs")
+            if SERVER.os.name == "nt" and expected_legacy.exists():
+                self.assertEqual(SERVER._default_runs_dir(), expected_legacy)
+            else:
+                self.assertEqual(SERVER._default_runs_dir(), Path.home() / ".chemeng-core-mcp" / "runs")
+        finally:
+            if prev is None:
+                SERVER.os.environ.pop("CHEMENG_RUNS_DIR", None)
+            else:
+                SERVER.os.environ["CHEMENG_RUNS_DIR"] = prev
 
     def test_live_coolprop_when_installed(self):
         if not importlib.util.find_spec("CoolProp"):
@@ -541,6 +553,105 @@ class ChemEngClosureTests(unittest.TestCase):
             grader.verify_carnot_bound(300.0, 400.0, 0.2)
         with self.assertRaises(ValueError):
             grader.verify_carnot_bound(True, 300.0, 0.2)
+
+    def test_server_registers_verify_carnot_bound_and_forwards_entropy_tolerance(self):
+        # Verify server.verify_carnot_bound produces reproducibility + artifact_path.
+        carnot_res = SERVER.verify_carnot_bound(600.0, 300.0, 0.4, mode="engine")
+        self.assertTrue(carnot_res["valid"])
+        self.assertEqual(carnot_res["reproducibility"]["kind"], "carnot_bound")
+        self.assertTrue(Path(carnot_res["artifact_path"]).exists())
+
+        # Verify entropy_tolerance_w_k is forwarded cleanly through verify_heat_exchanger_2nd_law.
+        hx_res = SERVER.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "enthalpy_j_kg": 400000.0, "entropy_j_kg_k": 2000.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 360.0, "enthalpy_j_kg": 360000.0, "entropy_j_kg_k": 1800.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "enthalpy_j_kg": 300000.0, "entropy_j_kg_k": 1000.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 340.0, "enthalpy_j_kg": 340000.0, "entropy_j_kg_k": 1199.5},
+            entropy_tolerance_w_k=1.0,
+        )
+        self.assertTrue(hx_res["valid"])
+        self.assertGreaterEqual(hx_res["entropy_tolerance_w_k"], 1.0)
+        self.assertEqual(hx_res["reproducibility"]["inputs"]["entropy_tolerance_w_k"], 1.0)
+
+        # Verify build_mcp_server registers verify_carnot_bound (works with real or mocked fastmcp).
+        registered = []
+        fake_fm = types.ModuleType("fastmcp")
+
+        class FakeFastMCP:
+            def __init__(self, name):
+                self.name = name
+
+            def tool(self):
+                def decorator(fn):
+                    registered.append(fn.__name__)
+                    return fn
+                return decorator
+
+        fake_fm.FastMCP = FakeFastMCP
+        prev_fm = sys.modules.get("fastmcp")
+        sys.modules["fastmcp"] = fake_fm
+        try:
+            mcp = SERVER.build_mcp_server()
+            self.assertEqual(mcp.name, "chemeng-core-mcp")
+        finally:
+            if prev_fm is None:
+                sys.modules.pop("fastmcp", None)
+            else:
+                sys.modules["fastmcp"] = prev_fm
+        self.assertIn("verify_carnot_bound", registered)
+        self.assertIn("verify_heat_exchanger_2nd_law", registered)
+
+    def test_compressible_ideal_gas_pressure_entropy_term(self):
+        import math
+
+        grader = SERVER._PHYSICS_GRADER
+        # Default (no r_specific_j_kg_k) stays incompressible cp * ln(T_out / T_in) even with pressures.
+        incomp = grader.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 500.0, "cp_j_kg_k": 1005.0, "pressure_pa": 200000.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0, "pressure_pa": 100000.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 1005.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
+        )
+        self.assertEqual(incomp["entropy_methods"]["hot"], "cp_ln_t")
+        self.assertEqual(incomp["entropy_assumption"], "incompressible_cp_ln_t")
+
+        # Supplying r_specific_j_kg_k adds -m * R_s * ln(P_out / P_in) = +m * 287 * ln(2).
+        comp = grader.verify_heat_exchanger_2nd_law(
+            hot_in={"mass_flow_kg_s": 1.0, "temp_k": 500.0, "cp_j_kg_k": 1005.0, "pressure_pa": 200000.0, "r_specific_j_kg_k": 287.0},
+            hot_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0, "pressure_pa": 100000.0, "r_specific_j_kg_k": 287.0},
+            cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 1005.0},
+            cold_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
+        )
+        self.assertEqual(comp["entropy_methods"]["hot"], "cp_ln_t_ideal_gas")
+        self.assertEqual(comp["entropy_assumption"], "ideal_gas_compressible")
+        expected_delta = 1.0 * 287.0 * math.log(2.0)
+        self.assertAlmostEqual(
+            comp["entropy_generation_w_k"] - incomp["entropy_generation_w_k"],
+            expected_delta,
+            places=6,
+        )
+
+        # Direct _side_entropy_rate call with pressure_in_pa, pressure_out_pa, r_specific_j_kg_k.
+        rate, method = grader._side_entropy_rate(
+            {"m": 2.0, "t": 400.0, "cp": 1000.0, "s": None, "p": None, "p_in": None, "p_out": None, "r_s": None},
+            {"m": 2.0, "t": 300.0, "cp": 1000.0, "s": None, "p": None, "p_in": None, "p_out": None, "r_s": None},
+            "hot_side",
+            pressure_in_pa=200000.0,
+            pressure_out_pa=100000.0,
+            r_specific_j_kg_k=287.0,
+        )
+        self.assertEqual(method, "cp_ln_t_ideal_gas")
+        expected_rate = 2.0 * 1000.0 * math.log(300.0 / 400.0) - 2.0 * 287.0 * math.log(100000.0 / 200000.0)
+        self.assertAlmostEqual(rate, expected_rate, places=6)
+
+        # Incomplete pressure pair with r_specific_j_kg_k fails closed.
+        with self.assertRaises(ValueError):
+            grader.verify_heat_exchanger_2nd_law(
+                hot_in={"mass_flow_kg_s": 1.0, "temp_k": 500.0, "cp_j_kg_k": 1005.0, "pressure_pa": 200000.0, "r_specific_j_kg_k": 287.0},
+                hot_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
+                cold_in={"mass_flow_kg_s": 1.0, "temp_k": 300.0, "cp_j_kg_k": 1005.0},
+                cold_out={"mass_flow_kg_s": 1.0, "temp_k": 400.0, "cp_j_kg_k": 1005.0},
+            )
 
 
 if __name__ == "__main__":

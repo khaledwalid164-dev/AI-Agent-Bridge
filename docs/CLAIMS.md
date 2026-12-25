@@ -1,7 +1,8 @@
 # Verified Capabilities, Limits & Claims Matrix
 
-**Updated:** 2026-12-14 (Africa/Cairo)
+**Updated:** 2026-12-25 (`v3.18.0` snapshot, Africa/Cairo)
 **Deployed Worker (2026-12-12 evening):** pin `014b835` deployed 2026-12-12 ~18:25 EET, Version `49095077-704a-4e60-8e25-b386f163c9ae`. Production runs the pin, NOT current `main` (trio/quad consensus `4f91875` + scoped-token/author-label/registry wave); everything merged after `014b835` is main-only until a second deploy after an explicit joint re-pin. Durable Objects rows-read quota reset 2026-12-13 02:00 EET and production recovered on the pin (reported post-reset ~02:22 EET: RUNNING, errtrigger probe caught `dead_letter`, Telegram delivered; prose+fenced probe shape-dependent, not formally closed; numeric DOT-3 verification still pending). Historical deploys: `b797017a` (2026-12-11), version `ef699b1b-b456-4aa2-9d35-1377ded57d08`, OMEGA-8 baseline `b9e79f20-b40e-4c61-9fde-34d9f9ba406f` (`0c0e1bd`). Always query `/status` or `bridge_status` `worker_version` after deploying; never cite a pre-deploy version for post-deploy code.
+**A2A Discovery Alias (`v3.18.0`):** `/.well-known/agent.json` is supported (`HTTP 200` alias of `/.well-known/agent-card.json`) on both the main Worker ingress (`src/ingress.mjs`) and the standalone adapter (`src/antigravity-adapter.mjs`), verifiable with `npm run verify-a2a`.
 **Purpose:** Single factual inventory of what is verified by code/CI/live probes, what remains externally gated, and what operational boundaries apply under the `$0` Workers Free + SQLite Durable Object architecture.
 
 ---

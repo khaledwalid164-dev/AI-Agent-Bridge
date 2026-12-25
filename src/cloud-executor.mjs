@@ -1,6 +1,6 @@
 import { dispatchGitHubCloudRunner, executeAntigravityCloud } from './antigravity-adapter.mjs';
 import { MAX_EDGE_SUBREQUESTS, buildCacheStablePrompt, classifyTaskRoute, createBudgetedFetch, createSubrequestBudget, executeLlmMeshCascade, fetchOpenAlexContext, isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
-import { redactSensitiveText } from './security.mjs';
+import { readBoundedJsonBody, redactSensitiveText } from './security.mjs';
 import { isExternalHandoffAgent } from './telegram-agents.mjs';
 import { TELEGRAM_QUALITY_INSTRUCTION } from './telegram-format.mjs';
 import { TELEGRAM_AGENT_GUARDRAIL, buildTelegramPersonalizationHint } from './telegram-identity.mjs';
@@ -566,8 +566,17 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
             ...(signal ? { signal } : {}),
           });
           if (res.ok) {
-            const data = await res.json();
-            const output = String(data?.choices?.[0]?.message?.content ?? '').trim();
+            const data = await readBoundedJsonBody(res, 1_048_576).catch(() => null);
+            const choice = data?.choices?.[0] ?? {};
+            const envelopeError = !data || data?.success === false
+              || (data?.error && (typeof data.error !== 'object' || Object.keys(data.error).length))
+              || choice?.message?.refusal
+              || (choice?.finish_reason && choice.finish_reason !== 'stop');
+            if (envelopeError) {
+              errors.push(`openai/${model}: envelope_error (${choice?.finish_reason ?? 'refusal_or_error'})`);
+              continue;
+            }
+            const output = String(choice?.message?.content ?? '').trim();
             if (output) return { provider: 'openai', model, executionPlane: 'cloudflare-edge', output, latencyMs: Date.now() - startedAt, depth_plan: resolvedDepth };
           }
           errors.push(`openai/${model}: HTTP ${res.status}`);

@@ -308,11 +308,31 @@ test('/remember saves EN & AR facts, enables opt-in for guests, deduplicates, me
     },
   };
 
-  // Seed guest profile with memory_opt_in: false and existing note
+  // Seed guest profile with explicit memory_opt_in: false -> /remember refuses without flipping opt-in
+  store.set('guest_optout:chat1', {
+    user_id: 'guest_optout',
+    chat_id: 'chat1',
+    memory_opt_in: false,
+    memory_notes: 'Existing note',
+  });
+  const optOutReplies = [];
+  const resOptOut = await handleTelegramDbCommand({
+    text: '/remember Do not overwrite opt-out',
+    doState,
+    userId: 'guest_optout',
+    chatId: 'chat1',
+    isOwner: false,
+    arabic: false,
+    sendReply: async (_e, _c, t) => { optOutReplies.push(t); return true; },
+  });
+  assert.deepEqual(resOptOut, { handled: true, command: 'remember', saved: false, optedOut: true, delivered: true });
+  assert.equal(store.get('guest_optout:chat1').memory_opt_in, false);
+  assert.match(optOutReplies[0], /\/memory on/);
+
+  // Seed guest profile without explicit opt-out -> enables opt-in & merges
   store.set('guest1:chat1', {
     user_id: 'guest1',
     chat_id: 'chat1',
-    memory_opt_in: false,
     memory_notes: 'First note\nSecond note',
   });
 

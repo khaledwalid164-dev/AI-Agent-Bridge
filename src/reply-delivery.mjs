@@ -285,6 +285,9 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget, subreques
 // boolean wrapper; worker digests use this directly.
 export async function sendTelegramText(env, { chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null, shouldContinue = null } = {}) {
   if (!env?.TELEGRAM_BOT_TOKEN || typeof fetch !== 'function') return { ok: false, chunks_sent: 0, total_chunks: 0, sent_message_ids: [] };
+  let chunksSent = 0;
+  let totalChunks = 0;
+  const sent_message_ids = [];
   try {
     let markup = replyMarkup;
     let mode = parseMode;
@@ -293,8 +296,8 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
       mode = replyMarkup.parse_mode ?? parseMode;
     }
     const chunks = mode ? splitTelegramReply(sanitizeTelegramText(text)) : renderTelegramReply(text).htmlChunks;
+    totalChunks = chunks.length;
     if (!mode) mode = 'HTML';
-    const sent_message_ids = [];
     for (let index = 0; index < chunks.length; index += 1) {
       if (shouldContinue && !shouldContinue()) {
         return { ok: false, error: 'stopped', chunks_sent: index, total_chunks: chunks.length, sent_message_ids };
@@ -320,6 +323,7 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
         const response = await fetchTelegramSendMessage(env, currentPayload);
         const data = await readBoundedJsonBody(response).catch(() => ({}));
         if (response.ok && data?.ok === true) {
+          chunksSent += 1;
           if (data?.result?.message_id != null) sent_message_ids.push(data.result.message_id);
           break;
         }
@@ -350,7 +354,7 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
       }
     }
     return { ok: true, chunks_sent: chunks.length, total_chunks: chunks.length, sent_message_ids };
-  } catch { return { ok: false, chunks_sent: 0, total_chunks: 0, sent_message_ids: [] }; }
+  } catch { return { ok: false, chunks_sent: chunksSent, total_chunks: totalChunks, sent_message_ids }; }
 }
 
 // Shared JSON Bot API call for non-message methods. Method allowlist
@@ -551,6 +555,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     const messageId = messagePart || null;
     const threadId = threadPart || null;
     if (!chatId || !/^-?\d+$/.test(chatId)) return { delivered: false, channel: 'telegram', error: 'invalid_chat_id' };
+    let chunksSent = Number.isInteger(body?.chunks_sent) && body.chunks_sent >= 0 ? body.chunks_sent : 0;
+    let totalChunks = 1;
+    let artifactsSent = 0;
+    const sent_message_ids = Array.isArray(body?.sent_message_ids) ? [...body.sent_message_ids] : [];
     try {
       const consensusLane = consensusLaneParticipants(trustedAuthorAgent) ? trustedAuthorAgent
         : (!trustedAuthorAgent && consensusLaneParticipants(provider)) ? provider : null;
@@ -583,7 +591,6 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           artifact_rejection: body.artifact_rejection,
         };
       }
-      let artifactsSent = 0;
       const artifactStates = [];
       let failedRequiredArtifacts = 0;
       let ambiguousRequiredArtifacts = 0;
@@ -748,16 +755,15 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
         : renderTelegramReply(safeSummary, { author: consensusLane ? 'Consensus' : authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
       const total_chunks = chunks.length;
-      const sent_message_ids = [...priorSentMessageIds];
-      const priorChunksRaw = Number.isInteger(body?.chunks_sent) && body.chunks_sent >= 0 ? body.chunks_sent : 0;
-      const priorChunksSent = Math.min(total_chunks, Math.max(priorChunksRaw, priorSentMessageIds.length));
+      totalChunks = total_chunks;
+      const priorChunksSent = Math.min(total_chunks, Math.max(chunksSent, sent_message_ids.length));
       const alreadyTextSent = priorTextSent || priorChunksSent >= total_chunks;
-      let chunks_sent = alreadyTextSent ? total_chunks : priorChunksSent;
+      chunksSent = alreadyTextSent ? total_chunks : priorChunksSent;
       let effectiveThreadId = threadId;
       const initialParseMode = body?.parse_mode || body?.options?.parse_mode || 'HTML';
       const budget = { remainingMs: TELEGRAM_RETRY_BUDGET_MS };
 
-      if (!alreadyTextSent) for (let index = chunks_sent; index < total_chunks; index++) {
+      if (!alreadyTextSent) for (let index = chunksSent; index < total_chunks; index++) {
         const basePayload = {
           chat_id: chatId,
           text: chunks[index],
@@ -773,7 +779,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         const outcome = await sendTelegramChunkWithFallback(env, basePayload, budget, subrequestBudget);
         if (outcome.ok) {
           if (outcome.threadRemoved) effectiveThreadId = null;
-          chunks_sent += 1;
+          chunksSent += 1;
           if (outcome.messageId != null) sent_message_ids.push(outcome.messageId);
           continue;
         }
@@ -782,9 +788,9 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           return attachNonEnumerable({
             delivered: false,
             channel: 'telegram',
-            chunks_sent,
+            chunks_sent: chunksSent,
             total_chunks,
-            partial: chunks_sent > 0 || artifactsSent > 0,
+            partial: chunksSent > 0 || artifactsSent > 0,
             sent_message_ids,
             unknown_ambiguous_index: index,
             ...(artifactStates.length ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
@@ -793,10 +799,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         }
 
         let recovery_notice_sent;
-        if (chunks_sent > 0) {
+        if (chunksSent > 0) {
           recovery_notice_sent = false;
           try {
-            const noticeText = `⚠️ وصل ${chunks_sent}/${total_chunks} أجزاء من الرد، والباقي فشل في الإرسال. ابعت «كمّل» وأكمل من حيث وقفنا.`;
+            const noticeText = `⚠️ وصل ${chunksSent}/${total_chunks} أجزاء من الرد، والباقي فشل في الإرسال. ابعت «كمّل» وأكمل من حيث وقفنا.`;
             const noticePayload = {
               chat_id: chatId,
               text: noticeText,
@@ -814,9 +820,9 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         return attachNonEnumerable({
           delivered: false,
           channel: 'telegram',
-          chunks_sent,
+          chunks_sent: chunksSent,
           total_chunks,
-          partial: chunks_sent > 0 || artifactsSent > 0,
+          partial: chunksSent > 0 || artifactsSent > 0,
           sent_message_ids,
           unknown_ambiguous_index: null,
           ...(artifactStates.length ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
@@ -825,7 +831,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         }, { text_sent: false });
       }
 
-      const textSentDone = alreadyTextSent || chunks_sent === total_chunks;
+      const textSentDone = alreadyTextSent || chunksSent === total_chunks;
       // B02: Never report delivered=true or outbox='sent' when any required artifact failed or is ambiguous.
       if (failedRequiredArtifacts > 0 || ambiguousRequiredArtifacts > 0) {
         const hasAmbiguous = ambiguousRequiredArtifacts > 0;
@@ -834,7 +840,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           delivered: false,
           channel: 'telegram',
           ambiguous: hasAmbiguous,
-          partial: artifactsSent > 0 || textSentDone || chunks_sent > 0,
+          partial: artifactsSent > 0 || textSentDone || chunksSent > 0,
           text_delivered: textSentDone,
           artifacts_sent: artifactsSent,
           artifacts_total: artifactStates.length,
@@ -843,7 +849,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         };
         attachNonEnumerable(result, { text_sent: textSentDone });
         return attachTelegramDeliveryMeta(result, {
-          chunks_sent,
+          chunks_sent: chunksSent,
           total_chunks,
           partial: result.partial,
           sent_message_ids,
@@ -858,7 +864,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
           ...(artifactsSent > 0 ? { artifacts_sent: artifactsSent, artifacts_total: artifactStates.length, artifact_states: artifactStates } : {}),
         },
         {
-          chunks_sent,
+          chunks_sent: chunksSent,
           total_chunks,
           partial: false,
           sent_message_ids,
@@ -866,16 +872,16 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         }
       ), { text_sent: textSentDone });
     } catch {
-      return {
+      return attachNonEnumerable({
         delivered: false,
         channel: 'telegram',
-        chunks_sent: 0,
-        total_chunks: 1,
-        partial: false,
-        sent_message_ids: [],
-        unknown_ambiguous_index: 0,
+        chunks_sent: chunksSent,
+        total_chunks: totalChunks,
+        partial: chunksSent > 0 || artifactsSent > 0,
+        sent_message_ids,
+        unknown_ambiguous_index: chunksSent < totalChunks ? chunksSent : null,
         error: 'delivery_failed',
-      };
+      }, { text_sent: false });
     }
   }
   const isExplicitSlack = /^slack:/i.test(trimmedTarget) || /^\d+\.\d+$/.test(trimmedTarget);

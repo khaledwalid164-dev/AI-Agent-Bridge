@@ -63,7 +63,7 @@ test('new preference tools are registered, route correctly, and enforce read/wri
   assert.equal(readDenied.response.status, 403);
 });
 
-test('OAuth refresh omission is bound to the MCP resource audience', async () => {
+test('OAuth refresh omission preserves null audience so OAuthState keeps stored resource', async () => {
   let received;
   const state = {
     rotateOAuthRefreshToken: async args => { received = args; return { ok: false }; },
@@ -71,7 +71,7 @@ test('OAuth refresh omission is bound to the MCP resource audience', async () =>
   const env = { BRIDGE_STATE: { getByName: () => state } };
   const response = await handleIngress(new Request('https://bridge.test/oauth/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: 'refresh', client_id: 'client' }) }), env);
   assert.equal(response.status, 400);
-  assert.equal(received.audience, 'https://bridge.test/mcp');
+  assert.equal(received.audience, null);
 });
 
 test('gateway catalog and allowlist include all requested Bridge tools', async () => {

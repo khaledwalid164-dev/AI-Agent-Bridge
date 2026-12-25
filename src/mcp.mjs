@@ -103,10 +103,10 @@ function redactPublicValue(value, secrets = []) {
   return value;
 }
 
-function sanitizePublicJob(job, secrets = []) {
+export function sanitizePublicJob(job, secrets = []) {
   if (!job || typeof job !== 'object') return job;
   const { lease_token: _omittedLeaseToken, ...rest } = job;
-  for (const field of ['output', 'error', 'error_details', 'payload_json', 'decision_json']) {
+  for (const field of ['output', 'result', 'result_json', 'error', 'error_details', 'payload_json', 'decision_json']) {
     if (rest[field] !== undefined && rest[field] !== null) {
       rest[field] = redactPublicValue(rest[field], secrets);
     }
@@ -557,7 +557,7 @@ export async function handleMcpRequest({
   if (body.method === 'initialize') {
     const supported = ['2026-07-28', '2025-03-26'];
     const protocolVersion = supported.includes(body.params?.protocolVersion) ? body.params.protocolVersion : '2025-03-26';
-    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.17.0' } };
+    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.18.0' } };
   } else if (body.method === 'tools/list') {
     result = {
       tools: [

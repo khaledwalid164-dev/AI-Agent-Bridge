@@ -26,7 +26,11 @@ test('W17-D Edge Dashboard: includes Command Explorer, copy handlers, 24/7 Cloud
   const res = handleEdgeDashboardRequest(req, canaryEnv);
 
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('content-security-policy'), EDGE_DASHBOARD_CSP);
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.equal(csp.includes('unsafe-inline'), false);
+  assert.match(csp, /script-src 'nonce-[A-Za-z0-9_-]+'/);
+  assert.match(csp, /style-src 'nonce-[A-Za-z0-9_-]+'/);
+  assert.equal(EDGE_DASHBOARD_CSP.includes('unsafe-inline'), false);
 
   const html = await res.text();
 
@@ -65,12 +69,12 @@ test('W17-D Edge Dashboard: includes Command Explorer, copy handlers, 24/7 Cloud
   }
 });
 
-test('W17-D README.md & README.ar.md: contain v3.15.0, live /dashboard, Pages URL, PLUGIN-SDK.md, and Telegram command table', () => {
+test('W17-D README.md & README.ar.md: contain v3.18.0, live /dashboard, Pages URL, PLUGIN-SDK.md, and Telegram command table', () => {
   const readmeEn = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   const readmeAr = readFileSync(path.join(ROOT, 'README.ar.md'), 'utf8');
 
   for (const [name, content] of [['README.md', readmeEn], ['README.ar.md', readmeAr]]) {
-    assert.ok(content.includes('v3.15.0'), `${name} missing v3.15.0`);
+    assert.ok(content.includes('v3.18.0'), `${name} missing v3.18.0`);
     assert.ok(content.includes('https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard'), `${name} missing live /dashboard URL`);
     assert.ok(content.includes('https://khaledwalid164-dev.github.io/AI-Agent-Bridge/'), `${name} missing Pages URL`);
     assert.ok(content.includes('docs/PLUGIN-SDK.md'), `${name} missing docs/PLUGIN-SDK.md`);
@@ -84,9 +88,9 @@ test('W17-D README.md & README.ar.md: contain v3.15.0, live /dashboard, Pages UR
   }
 });
 
-test('W17-D docs/index.html: updated to v3.16.0 with /profile, /remember, /dashboard, and fastmcp>=3.4.10', () => {
+test('W17-D docs/index.html: updated to v3.18.0 with /profile, /remember, /dashboard, and fastmcp>=3.4.10', () => {
   const html = readFileSync(path.join(ROOT, 'docs', 'index.html'), 'utf8');
-  assert.match(html, /v3\.17\.0/);
+  assert.match(html, /v3\.18\.0/);
   assert.ok(html.includes('/profile'), 'docs/index.html missing /profile');
   assert.ok(html.includes('/remember'), 'docs/index.html missing /remember');
   assert.ok(html.includes('/dashboard'), 'docs/index.html missing /dashboard');

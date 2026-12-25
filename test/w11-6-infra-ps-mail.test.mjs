@@ -436,12 +436,12 @@ test('OPS-08: bridge-doctor parses wrangler.jsonc as JSONC (ignoring comments) a
   }
 });
 
-test('Package version bumped to 3.17.0 with ws >= 8.23.0 and pillow-clip.py passes 88-char line length', () => {
+test('Package version bumped to 3.18.0 with ws >= 8.23.0 and pillow-clip.py passes 88-char line length', () => {
   const pkg = JSON.parse(readRepo('package.json'));
   const lock = JSON.parse(readRepo('package-lock.json'));
-  assert.equal(pkg.version, '3.17.0');
-  assert.equal(lock.version, '3.17.0');
-  assert.equal(lock.packages[''].version, '3.17.0');
+  assert.equal(pkg.version, '3.18.0');
+  assert.equal(lock.version, '3.18.0');
+  assert.equal(lock.packages[''].version, '3.18.0');
   const wsVer = lock.packages['node_modules/ws']?.version ?? '';
   assert.match(wsVer, /^8\.(2[3-9]|[3-9]\d)\./);
   const clipLines = readRepo('local/lib/pillow-clip.py').split(/\r?\n/);

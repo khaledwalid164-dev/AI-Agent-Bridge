@@ -1,13 +1,17 @@
 // Per-job isolated sandbox for local-daemon execution.
-// Every job runs inside E:\AI-Workspace\jobs\<sanitized-job-id>\ on Windows
-// (never C:\ or C:\Users\khale\AI-Agent-Bridge). Write access is granted only
-// for explicit write modes; read-only modes keep read-only sandbox semantics.
+// Every job runs inside <workspace-root>/jobs/<sanitized-job-id>/
+// (never OS system directories or the repository root itself). Write access is
+// granted only for explicit write modes; read-only modes keep read-only sandbox semantics.
 
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const WINDOWS_JOBS_SANDBOX_ROOT = 'E:\\AI-Workspace\\jobs';
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const MAX_SANDBOX_ARTIFACTS = 3;
 export const MAX_SANDBOX_ARTIFACT_BYTES = 2 * 1024 * 1024; // 2 MiB
 
@@ -63,53 +67,104 @@ function assertNotWindowsDevicePath(raw, resolved, label) {
   }
 }
 
-export function resolveWorkspaceRoot(configured, { platform = process.platform, env = process.env } = {}) {
-  const paths = platform === 'win32' ? path.win32 : path;
-  const fallback = platform === 'win32'
-    ? 'E:\\AI-Workspace'
-    : path.join(env?.HOME ?? '/tmp', 'ai-workspace');
-  const raw = String(configured ?? env?.AI_BRIDGE_WORKSPACE ?? '').trim().normalize('NFC');
-  if (!raw) return fallback;
-  const resolved = paths.resolve(raw);
+function isSameOrSubpath(baseDir, candidate, paths, caseInsensitive = false) {
+  const b = caseInsensitive ? baseDir.toLowerCase() : baseDir;
+  const c = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const rel = paths.relative(b, c);
+  return rel === '' || (!rel.startsWith(`..${paths.sep}`) && rel !== '..' && !paths.isAbsolute(rel));
+}
+
+function pickPaths(platform, sample = '') {
+  if (platform === 'win32') return path.win32;
+  if (String(sample).startsWith('/')) return path.posix;
+  return path;
+}
+
+function assertNotSystemOrRepoPath(raw, resolved, { platform = process.platform, env = process.env, repoRoot = DEFAULT_REPO_ROOT, label = 'workspace root' } = {}) {
+  const paths = pickPaths(platform, resolved);
+  const caseInsensitive = platform === 'win32';
+  const lower = resolved.toLowerCase();
+
   if (platform === 'win32') {
-    assertNotWindowsDevicePath(raw, resolved, 'workspace root');
-    const lower = resolved.toLowerCase();
-    if (lower.startsWith('c:\\') || lower.includes('ai-agent-bridge')) {
-      throw new Error(`Unsafe workspace root rejected: ${resolved}`);
+    assertNotWindowsDevicePath(raw, resolved, label);
+    // Reject bare drive roots (e.g. C:\, D:\) while allowing user/dev directories on C:\.
+    if (/^[a-z]:\\$/i.test(resolved)) {
+      throw new Error(`Unsafe ${label} rejected (drive root): ${resolved}`);
+    }
+    const winSystemDirs = [
+      'C:\\Windows',
+      'C:\\Program Files',
+      'C:\\Program Files (x86)',
+      'C:\\ProgramData',
+      env?.SystemRoot,
+      env?.WINDIR,
+      env?.ProgramFiles,
+      env?.['ProgramFiles(x86)'],
+      env?.ProgramData,
+    ].filter(Boolean);
+    for (const sysDir of winSystemDirs) {
+      if (isSameOrSubpath(paths.resolve(sysDir), resolved, paths, true)) {
+        throw new Error(`Unsafe ${label} rejected (system directory): ${resolved}`);
+      }
+    }
+  } else {
+    if (resolved === '/') {
+      throw new Error(`Unsafe ${label} rejected (filesystem root): ${resolved}`);
+    }
+    for (const sysDir of ['/etc', '/usr', '/System']) {
+      if (isSameOrSubpath(sysDir, resolved, paths, sysDir === '/System')) {
+        throw new Error(`Unsafe ${label} rejected (system directory): ${resolved}`);
+      }
     }
   }
+
+  // Block the repository root itself (and any path inside it) as well as legacy repo folder names.
+  if (repoRoot) {
+    const resolvedRepo = paths.resolve(repoRoot);
+    if (isSameOrSubpath(resolvedRepo, resolved, paths, caseInsensitive)) {
+      throw new Error(`Unsafe ${label} rejected (repository root): ${resolved}`);
+    }
+  }
+  if (lower.includes('ai-agent-bridge')) {
+    throw new Error(`Unsafe ${label} rejected: ${resolved}`);
+  }
+}
+
+export function resolveWorkspaceRoot(configured, { platform = process.platform, env = process.env, exists = existsSync, repoRoot = DEFAULT_REPO_ROOT } = {}) {
+  let fallback;
+  if (platform === 'win32') {
+    fallback = exists('E:\\AI-Workspace')
+      ? 'E:\\AI-Workspace'
+      : path.win32.join(env?.LOCALAPPDATA || os.homedir(), 'AI-Bridge-Workspace');
+  } else {
+    const home = env?.HOME || os.homedir();
+    fallback = pickPaths(platform, home).join(home, 'ai-workspace');
+  }
+  const raw = String(configured ?? env?.AI_BRIDGE_WORKSPACE ?? env?.BRIDGE_WORKSPACE_ROOT ?? '').trim().normalize('NFC');
+  const candidate = raw || fallback;
+  const paths = pickPaths(platform, candidate);
+  const resolved = paths.resolve(candidate);
+  assertNotSystemOrRepoPath(candidate, resolved, { platform, env, repoRoot, label: 'workspace root' });
   return resolved;
 }
 
 export function assertSafeSandboxRoot(rootPath, platform = process.platform, opts = {}) {
-  const paths = platform === 'win32' ? path.win32 : path;
   const env = opts?.env ?? process.env;
+  const repoRoot = opts?.repoRoot ?? DEFAULT_REPO_ROOT;
+  const exists = opts?.exists ?? existsSync;
   const rawInput = String(rootPath ?? '').trim().normalize('NFC');
-  const defaultJobsRoot = platform === 'win32' ? WINDOWS_JOBS_SANDBOX_ROOT : '/tmp/ai-workspace-jobs';
-  const configuredWs = String(opts?.workspaceRoot ?? env?.AI_BRIDGE_WORKSPACE ?? '').trim().normalize('NFC');
-  const resolved = paths.resolve(rawInput || (configuredWs ? paths.join(configuredWs, 'jobs') : defaultJobsRoot));
-  if (platform === 'win32') {
-    assertNotWindowsDevicePath(rawInput, resolved, 'sandbox root');
-    const normalized = resolved.toLowerCase();
-    if (normalized.startsWith('c:\\') || normalized.includes('ai-agent-bridge')) {
-      throw new Error(`Unsafe sandbox root rejected: ${resolved}`);
-    }
-    const allowedRoots = [WINDOWS_JOBS_SANDBOX_ROOT];
-    if (opts?.allowedRoot) allowedRoots.push(paths.resolve(String(opts.allowedRoot).normalize('NFC')));
-    if (configuredWs) {
-      const wsResolved = paths.resolve(configuredWs);
-      const wsLower = wsResolved.toLowerCase();
-      if (!wsLower.startsWith('c:\\') && !wsLower.includes('ai-agent-bridge')) {
-        allowedRoots.push(wsResolved);
-        allowedRoots.push(paths.join(wsResolved, 'jobs'));
-      }
-    }
-    const permitted = allowedRoots.some(base => {
-      const rel = paths.relative(base, resolved);
-      return rel === '' || (!rel.startsWith(`..${paths.sep}`) && rel !== '..' && !paths.isAbsolute(rel));
-    });
-    if (!permitted) {
-      throw new Error(`Sandbox root must live under ${WINDOWS_JOBS_SANDBOX_ROOT} or configured AI_BRIDGE_WORKSPACE`);
+  const configuredWs = String(opts?.workspaceRoot ?? env?.AI_BRIDGE_WORKSPACE ?? env?.BRIDGE_WORKSPACE_ROOT ?? '').trim().normalize('NFC');
+  const defaultWs = resolveWorkspaceRoot(configuredWs || undefined, { platform, env, exists, repoRoot });
+  const defaultPaths = pickPaths(platform, defaultWs);
+  const defaultJobsRoot = defaultPaths.join(defaultWs, 'jobs');
+  const candidate = rawInput || defaultJobsRoot;
+  const paths = pickPaths(platform, candidate);
+  const resolved = paths.resolve(candidate);
+  assertNotSystemOrRepoPath(candidate, resolved, { platform, env, repoRoot, label: 'sandbox root' });
+  if (opts?.allowedRoot) {
+    const allowed = paths.resolve(String(opts.allowedRoot).normalize('NFC'));
+    if (!isSameOrSubpath(allowed, resolved, paths, platform === 'win32')) {
+      throw new Error(`Sandbox root must live under ${allowed}`);
     }
   }
   return resolved;

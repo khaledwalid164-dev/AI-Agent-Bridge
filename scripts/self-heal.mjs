@@ -19,9 +19,21 @@ import { sanitizeProviderError } from '../local/lib/resilience.mjs';
 import { readDaemonSecret, readVaultSecret } from './lib/vault-secret.mjs';
 import { withFileMutex } from './lib/live-sync-mutex.mjs';
 
+import { resolveWorkspaceRoot } from '../local/lib/job-sandbox.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WINDOWS_ROOT = 'E:\\AI-Workspace';
-const workspaceRoot = path.resolve(process.env.AI_BRIDGE_WORKSPACE || (process.platform === 'win32' ? WINDOWS_ROOT : path.join(os.tmpdir(), 'ai-agent-bridge')));
+const LEGACY_WINDOWS_ROOT = 'E:\\AI-Workspace';
+function resolveSafeWorkspaceRoot(env = process.env) {
+  return resolveWorkspaceRoot(undefined, { platform: process.platform, env, repoRoot });
+}
+let workspaceRoot;
+try {
+  workspaceRoot = resolveSafeWorkspaceRoot(process.env);
+} catch {
+  workspaceRoot = process.platform === 'win32'
+    ? path.join(process.env.LOCALAPPDATA || os.homedir(), 'AI-Bridge-Workspace')
+    : path.join(os.homedir(), 'ai-workspace');
+}
 const requiredDirs = ['logs', 'state', 'tmp', 'worktrees', 'backups', 'models', 'chemeng-runs', 'outputs'];
 const taskName = 'AI-Agent-Bridge-Daemon';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -396,7 +408,7 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
     let gitleaksExists = true;
     if (process.platform === 'win32') {
       const workspaceGitleaks = path.join(workspaceRoot, 'bin', 'gitleaks.exe');
-      const fallbackGitleaks = path.join(WINDOWS_ROOT, 'bin', 'gitleaks.exe');
+      const fallbackGitleaks = path.join(LEGACY_WINDOWS_ROOT, 'bin', 'gitleaks.exe');
       if (await access(workspaceGitleaks).then(() => true).catch(() => false)) {
         gitleaksPath = workspaceGitleaks;
       } else if (await access(fallbackGitleaks).then(() => true).catch(() => false)) {
@@ -488,14 +500,7 @@ export async function runSelfHealCommand({ mode = 'check', json = false, ci = pr
     process.stdout.write('Usage: node scripts/self-heal.mjs [--mode=check|repair] [--json] [--ci]\n');
     return { status: 'help', failures: [], actions: [] };
   }
-  if (process.platform === 'win32') {
-    const resolved = path.resolve(workspaceRoot).toLowerCase();
-    const root = path.resolve(WINDOWS_ROOT).toLowerCase();
-    const relative = path.relative(root, resolved);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      throw new Error('Windows self-heal workspace must be under E:\\AI-Workspace');
-    }
-  }
+  workspaceRoot = resolveSafeWorkspaceRoot(process.env);
   await mkdir(path.join(workspaceRoot, 'logs', 'self-heal'), { recursive: true });
   await mkdir(path.join(workspaceRoot, 'tmp'), { recursive: true });
   const result = await runSelfHeal({

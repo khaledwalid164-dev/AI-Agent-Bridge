@@ -31,7 +31,7 @@ const dc = await import('../src/dual-consensus.mjs');
 const verdict = await import('../src/verdict.mjs');
 const { verifyBearerOrOAuthToken } = await import('../src/oauth-mcp.mjs');
 const { executeLlmMeshCascade } = await import('../src/llm-mesh.mjs');
-const { BridgeState } = await import('../src/worker.mjs');
+const { BridgeState, OAuthState } = await import('../src/worker.mjs');
 
 function fixture(envExtra = {}) {
   const db = new DatabaseSync(':memory:');
@@ -63,6 +63,38 @@ function fixture(envExtra = {}) {
   };
   const env = { CF_WEBHOOK_SHARED_SECRET: 'fixture-shared', TELEGRAM_BOT_TOKEN: 'fixture-telegram', ...envExtra };
   return { db, ctx, env, state: new BridgeState(ctx, env) };
+}
+
+function oauthFixture(envExtra = {}) {
+  const db = new DatabaseSync(':memory:');
+  let alarmAt = null; let txDepth = 0;
+  const exec = (query, ...params) => {
+    const sql = String(query).trim();
+    if (sql.includes(';') && sql.split(';').filter(x => x.trim()).length > 1 && params.length === 0) {
+      db.exec(sql); return { rowsWritten: 0, toArray: () => [] };
+    }
+    const stmt = db.prepare(sql);
+    if (/^(SELECT|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql)) {
+      const rows = stmt.all(...params); return { rowsWritten: rows.length, toArray: () => rows };
+    }
+    const result = stmt.run(...params); return { rowsWritten: Number(result.changes ?? 0), toArray: () => [] };
+  };
+  const ctx = {
+    waitUntil() {}, getWebSockets: () => [],
+    storage: {
+      sql: { exec },
+      transactionSync(fn) {
+        if (txDepth) return fn();
+        txDepth++; db.exec('BEGIN IMMEDIATE');
+        try { const out = fn(); db.exec('COMMIT'); return out; }
+        catch (err) { db.exec('ROLLBACK'); throw err; } finally { txDepth--; }
+      },
+      async getAlarm() { return alarmAt; },
+      async setAlarm(v) { alarmAt = v; },
+    },
+  };
+  const env = { CF_WEBHOOK_SHARED_SECRET: 'fixture-shared', TELEGRAM_BOT_TOKEN: 'fixture-telegram', ...envExtra };
+  return { db, ctx, env, state: new OAuthState(ctx, env) };
 }
 
 test('admission: control requires explicit approvalConsumed, mode string alone is task', () => {
@@ -139,7 +171,7 @@ test('oauth: master token colliding with daemon purpose token fails closed (dist
 });
 
 test('worker oauth: invalid_scope refresh does not burn token; wrong hint still revokes; PIN multi-bucket', () => {
-  const f = fixture();
+  const f = oauthFixture();
   const now = Date.now();
   f.state.storeOAuthToken({
     tokenHash: 'at1', clientId: 'c1', scope: 'mcp:read', audience: 'https://example.invalid/mcp',

@@ -1,31 +1,36 @@
 # AI-Agent-Bridge
 
-[![Version: v3.17.0](https://img.shields.io/badge/version-v3.17.0-00d4aa.svg)](CHANGELOG.md)
+[![Version: v3.18.0](https://img.shields.io/badge/version-v3.18.0-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
-[![Offline Demo: Zero Keys](https://img.shields.io/badge/demo-zero%20API%20keys-brightgreen.svg)](examples/demo.mjs)
+[![Zero Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-16a34a.svg)](package.json)
 [![Live Edge Dashboard](https://img.shields.io/badge/edge%20dashboard-%240%20live-0ea5e9.svg)](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
-[![Arabic Guide](https://img.shields.io/badge/lang-%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9-0f766e.svg)](README.ar.md)
 [![Live Showcase](https://img.shields.io/badge/showcase-live%20EN%2FAR-7c3aed.svg)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
 [![Discussions](https://img.shields.io/badge/community-discussions-2563eb.svg)](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions)
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/khaledwalid164-dev/AI-Agent-Bridge)
+
+> **Zero-dependency, `$0`-hosted Multi-Agent Control Plane on Cloudflare Workers Free Tier + Durable Objects SQLite — bridge Telegram, MCP, A2A v1.0, and local daemons.**
+>
 > **Hand off a task between AI tools. Go offline. Catch up in order.**
 
-AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (`Antigravity`, `Codex`, `Claude Code`, DeepSeek Harness `dsh`, `Goose`, `OpenCode`, `OpenBot`, read-only `Freefall`), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (`Telegram`, `Slack`, `Notion`, `Linear`, `GitHub`, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, enforces machine-readable task policies (`src/task-taxonomy.mjs`), keeps delivery intents durable across crashes, survives offline gaps with ordered catch-up, and targets `$0` operation on eligible free tiers.
-
-**Arabic companion guide:** [العربية — README.ar.md](README.ar.md) — a complete Arabic overview of the positioning, demo, skills, Telegram assistant, compatibility, privacy, and `$0` limits.
+AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (`Antigravity`, `Codex`, `Claude Code`, DeepSeek Harness `dsh`, `Goose`, `OpenCode`, `OpenBot`, read-only `Freefall`), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (`Telegram`, `Slack`, `Notion`, `Linear`, `GitHub`, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, enforces machine-readable task policies (`src/task-taxonomy.mjs`), keeps delivery intents durable across crashes, survives offline gaps with ordered catch-up, and runs at `$0` on eligible free tiers.
 
 **Start Here:**
 - **Live `$0` Edge Dashboard:** [https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
 - **Live Showcase (GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
-- **60-Second Self-Host:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md))
-- **Zero-Key Demo:** `node examples/demo.mjs`
-- **Plugin SDK:** [docs/PLUGIN-SDK.md](docs/PLUGIN-SDK.md)
+- **60-Second Self-Host:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc))
+- **Zero-Key Local Demo:** `node examples/demo.mjs`
+- **Verify Live A2A & OAuth Discovery:** `npm run verify-a2a`
+- **ChemEng Scientific MCP Showcase:** [plugins/chemeng-core-mcp/README.md](plugins/chemeng-core-mcp/README.md)
+- **Plugin SDK (`v1.0.0`):** [docs/PLUGIN-SDK.md](docs/PLUGIN-SDK.md)
+- **Agent Engineering Contract:** [AGENTS.md](AGENTS.md)
+- **Good First Issues:** [Browse `good first issue` tickets](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) · [Contributor Guide](CONTRIBUTING.md)
 
-**Quick Links:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · [Public Launch Kit](docs/LAUNCH-KIT.md) · [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+**Quick Links:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · [Public Launch Kit](docs/LAUNCH-KIT.md) · [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
-> **Version & Deploy Transparency (v3.15.0 / `main`, history includes v3.12.0 & v3.11.0):** This OSS kit and its companion guides track **v3.15.0** on `main` (**24/7 Cloud SQLite DB `/profile` & `/remember`**, **Interactive `/dashboard` Command Explorer**, **Plugin SDK v1.0 (`docs/PLUGIN-SDK.md`)**, **24/7 Laptop-Off Cloud Continuity**, **60-Second Self-Host via `npm run init`**, **Interactive EN/AR Showcase**, and **hash-pinned CI**). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and their proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md); no test or deploy is claimed after the fact without command evidence.
+> **Version & Provenance (`v3.18.0` on `main`):** This release tracks **v3.18.0** on `main` (global DX polish, `npm run verify-a2a` A2A/OAuth verifier, interactive showcase fixes, CI bundle-size ratchet, 24/7 Cloud SQLite `/profile` & `/remember`, Plugin SDK v1.0, and hash-pinned CI). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md).
 
 ---
 
@@ -47,27 +52,29 @@ Expected output:
 PASS   Node.js + in-memory SQLite. Simulated execution. Zero API keys, zero network.
 ```
 
-Run the automated test suite and live preflight checks:
+Run the automated test suite, doctor preflight, and A2A/OAuth endpoint verifier:
 
 ```sh
 npm test
 npm run doctor
+npm run verify-a2a -- https://your-worker.workers.dev
 ```
 
-### 60-Second Self-Host (`npm run init`)
+### 60-Second Self-Host (`npm run init` or Deploy Button)
 
-Generate a clean, gitignored `wrangler.local.jsonc` with **zero personal owner IDs or secrets** and deploy to your own Cloudflare Workers free-tier account (stays online **24/7 even when your laptop is closed**):
+Click **Deploy to Cloudflare** above (uses [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc)), or generate a clean, gitignored `wrangler.local.jsonc` with **zero personal owner IDs or secrets** and deploy to your own Cloudflare Workers free-tier account (stays online **24/7 even when your laptop is closed**):
 
 ```sh
 npm run init -- --name my-ai-agent-bridge
 npx wrangler deploy -c wrangler.local.jsonc
+npm run verify-a2a -- https://my-ai-agent-bridge.<your-subdomain>.workers.dev
 ```
 
 ---
 
 ## Architecture Overview
 
-See **[docs/SYSTEM-FLOWSHEET-AND-RULES.md](docs/SYSTEM-FLOWSHEET-AND-RULES.md)** for the full Mermaid diagrams (end-to-end request flow, job lifecycle state machine, bidirectional 8-agent mesh topology), all 17 task classes, tier rules (`T0`–`T3`), hard invariants, and rollback playbook.
+See **[docs/SYSTEM-FLOWSHEET-AND-RULES.md](docs/SYSTEM-FLOWSHEET-AND-RULES.md)** for full Mermaid diagrams, all 17 task classes, tier rules (`T0`–`T3`), hard invariants, and rollback playbooks.
 
 ```mermaid
 flowchart LR
@@ -75,7 +82,7 @@ flowchart LR
     TG["Telegram Bot (21 langs)"]
     SL["Slack Events / HITL"]
     GH["GitHub / Linear / Notion"]
-    MCP["MCP OAuth 2.1 Clients"]
+    MCP["MCP OAuth 2.1 / A2A v1.0"]
     EM["Signed Email"]
   end
 
@@ -90,6 +97,7 @@ flowchart LR
   subgraph Local["Local Host / Optional Runner"]
     Daemon["Local Daemon (WS + HTTPS)"]
     CLI["Antigravity / Codex / Claude / DSH / Goose / OpenCode / OpenBot / Freefall"]
+    Chem["ChemEng Core MCP (CoolProp/Cantera)"]
   end
 
   TG --> Worker
@@ -103,6 +111,7 @@ flowchart LR
   Tax --> WAI
   Daemon <-->|lease-fenced jobs| Worker
   Daemon --> CLI
+  Daemon --> Chem
 ```
 
 - **17-class task taxonomy (`src/task-taxonomy.mjs`):** Wired live into `src/smart-task-router.mjs` — enforces `T0`–`T3` tiers, sensitivity levels, B25 guest opt-in, verifiers (`physics_2nd_law`, `medical_citation_guard`, `strict_verdict_v1`, `artifact_receipt`), and hard blocks (`muse` paused by owner, `hex` temp-mic-locked).
@@ -113,9 +122,26 @@ flowchart LR
 
 ---
 
+## Transparent `$0` Cloudflare Free-Tier Limits Table
+
+Designed from day one to stay strictly within Cloudflare Workers Free + Durable Objects SQLite quotas without silent billing escalation:
+
+| Resource / Limit | Free-Tier Ceiling | Bridge Mitigation & Behavior |
+| :--- | :--- | :--- |
+| **Worker Requests** | `100k` req/day | Static cache-first reads, edge fast-path commands, and `503 Retry-After` load-shed under pressure |
+| **Worker CPU Time** | `10ms` CPU target per invocation | Zero runtime npm dependencies, O(1) routing, and async DO/LLM offload |
+| **DO SQLite Reads** | `5M` `rowsRead`/day | O(1) status counters, keyset + UTF-8 byte-capped pagination, and `-92%` idle read reduction |
+| **DO SQLite Writes** | `100k` `rowsWritten`/day (writes halt until `00:00 UTC` if exceeded) | Zero idle writes, transactional dedupe, rolling `1,000`-row audit prune, and deferred non-critical alarms |
+| **DO SQLite Storage** | `5 GB` storage | `14`-day terminal job prune, `512 KiB` outbox attachment cap, and rolling audit retention |
+| **Worker Vars / Secrets** | `64` vars/secrets cap per Worker | Packed feature gates via `BRIDGE_FEATURE_FLAGS_JSON` (frees **`20` free slots** for provider/channel secrets) |
+
+For the `10` / `100` / `1,000` / `10,000`-user capacity planning model, degradation ladder, and runbooks, see [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md).
+
+---
+
 ## 8 Reusable MIT Agent Skills
 
-Portable, audited skills (`< 150` lines each) following the agentskills.io / OpenClaw format — lean third-person YAML frontmatter, explicit `requires` gating, negative constraints, and MIT licensing. Full catalog and install commands: [skills/README.md](skills/README.md) and [docs/PUBLIC-SKILLS-AND-SERVICES.md](docs/PUBLIC-SKILLS-AND-SERVICES.md).
+Portable, audited skills (`< 150` lines each) following the agentskills.io / OpenClaw format — lean third-person YAML frontmatter, explicit `requires` gating, negative constraints, and MIT licensing. Full catalog: [skills/README.md](skills/README.md) and [docs/PUBLIC-SKILLS-AND-SERVICES.md](docs/PUBLIC-SKILLS-AND-SERVICES.md).
 
 | # | Skill | What It Solves |
 | :--- | :--- | :--- |
@@ -140,9 +166,10 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 | :--- | :--- | :--- |
 | `/council` | — | Multi-model consensus synthesis across `$0` cloud models |
 | `/deep` | — | Deep multi-step reasoning & research synthesis on the edge |
+| `/chatgpt` | `/gpt` | Direct cloud route via virtual `chatgpt-cloud` (`$0` Groq/OVH `openai/gpt-oss-120b`) |
 | `/image` | `/draw`, `/img` | Zero-cost Gemini / Flux image generation delivered in-chat |
 | `/voice` | `/tts`, `/say` | Expressive native TTS voice reply in detected language |
-| `/file` | `/doc` | Generate and send structured cloud files & documents |
+| `/file` | `/doc`, `/html`, `/pdf` | Generate and send structured cloud files, HTML5 guides, & PDFs |
 | `/profile` | — | View or manage your persistent 24/7 Cloud SQLite DB profile |
 | `/remember` | — | Save durable user preferences/facts in 24/7 Cloud SQLite DB |
 | `/agents` | — | Live bridge mesh & agent availability check |
@@ -152,7 +179,7 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 | `/paper` | — | Keyless scientific paper lookup & summary (OpenAlex / arXiv) |
 
 - **21 languages & scripts (`src/telegram-language.mjs`):** Zero-network, B25 guest-safe detection for `ar` (MSA + Egyptian/Gulf dialects), `en`, `fr`, `es`, `de`, `it`, `pt`, `ru`, `zh`, `ja`, `ko`, `tr`, `hi`, `ur`, `fa`, `he`, `el`, `th`, `id`, `nl`, `pl` with same-language response directives.
-- **Guided control center:** `/demo` runs a safe in-chat tour without sending private data or requiring keys; /help and command menus answer in the detected language.
+- **Guided control center:** `/demo` runs a safe in-chat tour without sending private data or requiring keys; `/help` and command menus answer in the detected language.
 - **Keyless daily-life commands (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, and zero-network `/time`.
 - **Scoped EN/AR reminders with ambiguous review:** `/remind`, `/reminders`, `/remind delete <id>` persist in DO SQLite. Expressions that cannot be resolved deterministically (missing timezone, vague date, past time, or unclear locale) surface an explicit **ambiguous review** prompt instead of silently guessing; confirmed reminders are wiped by `/mydata delete`.
 - **Deterministic SVG stickers:** `/sticker` generates XSS-safe `512x512` SVG output with strict XML escaping.
@@ -165,10 +192,10 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 | Surface | Supported / Target | Notes |
 | :--- | :--- | :--- |
 | Runtime | **Node.js 24+** | ESM, built-in `node:sqlite` and `node --test`; offline demo and bridge scripts |
-| Scientific MCP runtime | **Python 3.12+** | CoolProp / ChemEng MCP showcase under `plugins/chemeng-core-mcp` (optional) |
+| Scientific MCP runtime | **Python 3.12+** | CoolProp / Cantera / ChemEng MCP showcase under [`plugins/chemeng-core-mcp/README.md`](plugins/chemeng-core-mcp/README.md) (optional) |
 | Host OS | **Windows 11**, **Linux**, **macOS** | Local daemon, CLI routers, and scripts; Windows PowerShell helpers are optional |
 | Cloud compute | **Cloudflare Workers Free** + SQLite Durable Objects | No paid add-ons, no KV namespaces, `traces` and invocation logs disabled by default |
-| Agent protocols | **MCP** (OAuth 2.1) and **A2A v1.0** | Scoped per-purpose tokens; ChatGPT custom MCP remains workspace-gated |
+| Agent protocols | **MCP** (OAuth 2.1) and **A2A v1.0** | Scoped per-purpose tokens; `/.well-known/agent.json` & `agent-card.json` verified via `npm run verify-a2a` |
 | Chat surface | Telegram (21 languages), Slack, Notion, Linear, GitHub | Notion webhook is hold on maintainer instance; self-hosters wire their own secrets |
 | Budget | **`$0` Free Tier** | Free providers only; finite GitHub Actions minutes; graceful degradation documented below |
 
@@ -181,7 +208,7 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 - **Retention:** Audit history is bounded; `/mydata delete` removes user-scoped rows across all 10 tables, and operator deletion steps cover Worker removal, local workspace cleanup, and token/webhook revocation.
 - **External providers:** Text leaves your Worker only to channels or `$0` LLM providers you explicitly configure and enable. Per-purpose scoped tokens replace shared secrets.
 - **Safe degradation ladder:** When `$0` quotas tighten, the system degrades in order — serve from cache -> skip background recommendations -> defer non-critical alarms -> return `503` with `Retry-After` load-shed. No paid overage is triggered silently.
-- **Capacity & runbooks:** Read [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) for the transparent 10 / 100 / 1,000 / 10,000-user `$0` capacity model, Cloudflare Workers Free / SQLite Durable Objects limits (5M `rowsRead`/day, 100k `rowsWritten`/day), degradation details, troubleshooting matrix, and multi-agent handoff cookbook. Report vulnerabilities per [SECURITY.md](SECURITY.md).
+- **Capacity & runbooks:** Read [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) for the transparent `10` / `100` / `1,000` / `10,000`-user `$0` capacity model, degradation details, troubleshooting matrix, and multi-agent handoff cookbook. Report vulnerabilities per [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -192,6 +219,7 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 | Core `BridgeState` dedupe, lease fencing, replay, sync catch-up | **PROVEN** | Verified offline in `node examples/demo.mjs` and `npm test` |
 | Scoped per-purpose auth (`8/8` tokens, `SCOPED_TOKENS_STRICT=1`) | **PROVEN** | Live-enforced on maintainer Worker; self-hosters must issue 8 distinct tokens |
 | Cloudflare Worker + SQLite DO ingress & DO quota guard (`-92%` idle `rowsRead`) | **PROVEN** | Single-owner `BridgeState` DO; free-tier quotas apply |
+| A2A v1.0 & OAuth 2.1 discovery (`agent-card.json` + `agent.json`) | **PROVEN** | `HTTP 200` alias supported on Worker and standalone adapter (`npm run verify-a2a`) |
 | 17-class task taxonomy & smart router policy enforcement | **CODE-ONLY** | Wired in `src/smart-task-router.mjs`; covered by unit tests |
 | 21-language Telegram engine, life APIs, reminders, SVG stickers | **MERGED** | Live webhook handlers wired in `src/ingress.mjs`; verify live after your own deploy |
 | Telegram `/muse` & `hex` | **PAUSED / RESTRICTED** | `muse` is `paused_by_owner`; `hex` is `temp_mic_locked` |
@@ -204,24 +232,14 @@ Full evidence and proof definitions live in [docs/CLAIMS.md](docs/CLAIMS.md) and
 
 ---
 
-## Self-Hosted Setup
+## Self-Hosted Setup & Contributing
 
 The maintainer's `wrangler.jsonc` retains live deployment bindings for CI compatibility. **Do not send private tasks to the maintainer's endpoint.** Deploy your own isolated Worker instead:
 
-1. Copy [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) to `wrangler.local.jsonc` (untracked) and replace placeholder IDs.
+1. Copy [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) to `wrangler.local.jsonc` (untracked) and replace placeholder IDs (or run `npm run init`).
 2. Review [`.env.example`](.env.example) for required vs. optional variables and default-off feature gates (secret **NAMES only**).
-3. Follow **[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)** (including separate lab/production workspace isolation) and the [Troubleshooting & Quota Guide](docs/TROUBLESHOOTING-AND-QUOTA.md).
-4. New to coding? Start with **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**.
-
-On Windows 11, optional local setup uses:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
-npm test
-npx wrangler deploy --dry-run --config wrangler.local.jsonc
-```
-
-Set `AI_BRIDGE_WORKSPACE` (or pass `-WorkspaceRoot`) to keep logs, caches, worktrees, and job sandboxes in your chosen directory.
+3. Follow **[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)** and the [Troubleshooting & Quota Guide](docs/TROUBLESHOOTING-AND-QUOTA.md).
+4. Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and pick a [`good first issue`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). New to coding? Start with **[docs/GETTING-STARTED.md](docs/GETTING-STARTED.md)**.
 
 ---
 
@@ -238,7 +256,8 @@ Supported modes: `solo`, `router`, `council`, `builder-reviewer`, `parallel-rese
 ## Further Documentation
 
 - [System Flowsheet, Task Taxonomy & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [`src/task-taxonomy.mjs`](src/task-taxonomy.mjs)
-- [Arabic Companion Guide](README.ar.md) · [Troubleshooting & `$0` Quota Guide](docs/TROUBLESHOOTING-AND-QUOTA.md)
+- [Plugin SDK v1.0](docs/PLUGIN-SDK.md) · [ChemEng Core MCP Showcase](plugins/chemeng-core-mcp/README.md) · [Agent Contract (`AGENTS.md`)](AGENTS.md)
+- [Troubleshooting & `$0` Quota Guide](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Arabic Translation (`README.ar.md`)](README.ar.md)
 - [Public Reusable Skills & Services](docs/PUBLIC-SKILLS-AND-SERVICES.md) (`skills/`, 8 portable MIT skills)
 - [Free Public APIs & Zero-Key MCP Catalog](docs/FREE-PUBLIC-APIS-CATALOG.md)
 - [Self-Hosting & Isolation Guide](docs/SELF-HOSTING.md) (`wrangler.selfhost.example.jsonc`, `.env.example`)

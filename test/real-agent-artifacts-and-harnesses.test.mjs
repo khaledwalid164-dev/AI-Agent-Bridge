@@ -146,7 +146,8 @@ test('local harness commands: gated-off refusal vs gated-on local-daemon dispatc
 
 test('job-sandbox: Windows E:\\AI-Workspace\\jobs confinement, write modes, and secret exclusion', async () => {
   assert.throws(() => assertSafeSandboxRoot('C:\\Users\\khale\\AI-Agent-Bridge', 'win32'), /Unsafe sandbox root/);
-  assert.throws(() => assertSafeSandboxRoot('C:\\temp\\jobs', 'win32'), /Unsafe sandbox root/);
+  assert.throws(() => assertSafeSandboxRoot('C:\\Windows\\System32\\jobs', 'win32'), /Unsafe sandbox root/);
+  assert.equal(assertSafeSandboxRoot('C:\\Users\\dev\\AI-Bridge-Workspace\\jobs', 'win32'), 'C:\\Users\\dev\\AI-Bridge-Workspace\\jobs');
   assert.equal(assertSafeSandboxRoot('E:\\AI-Workspace\\jobs', 'win32'), 'E:\\AI-Workspace\\jobs');
 
   assert.equal(isWriteAllowedMode('code'), true);

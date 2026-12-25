@@ -4,6 +4,17 @@ Zero external dependencies (Python stdlib only). Enforces strict SI inputs,
 rejects booleans/non-finite numbers, checks First-Law energy balance,
 terminal temperature approaches (no temperature cross), LMTD validity,
 pressure-drop sign, and Second-Law entropy generation (S_gen >= 0).
+
+Entropy model assumption:
+- When explicit ``entropy_j_kg_k`` values are supplied on both inlet and outlet
+  streams, exact ``m * (s_out - s_in)`` is used.
+- Otherwise, when ``cp_j_kg_k`` is supplied without ``r_specific_j_kg_k`` and
+  inlet/outlet pressures, the grader defaults to the **incompressible / isobaric**
+  approximation ``m * cp * ln(T_out / T_in)`` (pressure work/entropy term omitted).
+- When ``r_specific_j_kg_k`` and both inlet and outlet pressures (``pressure_pa``
+  or ``pressure_in_pa``/``pressure_out_pa``) are supplied, the optional
+  compressible ideal-gas pressure-change entropy term
+  ``-m * R_s * ln(P_out / P_in)`` is added.
 """
 from __future__ import annotations
 
@@ -45,7 +56,16 @@ def _parse_hx_stream(stream: Any, label: str) -> dict[str, float | None]:
     p = _optional_finite(stream.get("pressure_pa"), f"{label}.pressure_pa")
     if p is not None and p <= 0.0:
         raise ValueError(f"{label}.pressure_pa must be strictly positive (Pa)")
-    return {"m": m, "t": t, "h": h, "s": s, "cp": cp, "p": p}
+    p_in = _optional_finite(stream.get("pressure_in_pa"), f"{label}.pressure_in_pa")
+    if p_in is not None and p_in <= 0.0:
+        raise ValueError(f"{label}.pressure_in_pa must be strictly positive (Pa)")
+    p_out = _optional_finite(stream.get("pressure_out_pa"), f"{label}.pressure_out_pa")
+    if p_out is not None and p_out <= 0.0:
+        raise ValueError(f"{label}.pressure_out_pa must be strictly positive (Pa)")
+    r_s = _optional_finite(stream.get("r_specific_j_kg_k"), f"{label}.r_specific_j_kg_k")
+    if r_s is not None and r_s <= 0.0:
+        raise ValueError(f"{label}.r_specific_j_kg_k must be strictly positive (J/(kg*K))")
+    return {"m": m, "t": t, "h": h, "s": s, "cp": cp, "p": p, "p_in": p_in, "p_out": p_out, "r_s": r_s}
 
 
 def _side_duty(
@@ -95,7 +115,17 @@ def _side_entropy_rate(
     inlet: dict[str, float | None],
     outlet: dict[str, float | None],
     side_label: str,
+    *,
+    pressure_in_pa: float | None = None,
+    pressure_out_pa: float | None = None,
+    r_specific_j_kg_k: float | None = None,
 ) -> tuple[float, str]:
+    """Compute side entropy change rate (W/K).
+
+    Defaults to the incompressible/isobaric model ``m * cp * ln(T_out / T_in)`` when
+    explicit ``entropy_j_kg_k`` is absent; adds ``-m * R_s * ln(P_out / P_in)`` when
+    ``r_specific_j_kg_k`` and both inlet/outlet pressures are provided.
+    """
     m = outlet["m"]
     t_in = inlet["t"]
     t_out = outlet["t"]
@@ -115,10 +145,45 @@ def _side_entropy_rate(
             cp = inlet["cp"] if inlet["cp"] is not None else outlet["cp"]
         if cp is None:
             raise ValueError(f"{side_label} requires finite cp_j_kg_k")
+
+        r_s = _optional_finite(r_specific_j_kg_k, f"{side_label}.r_specific_j_kg_k")
+        if r_s is not None and r_s <= 0.0:
+            raise ValueError(f"{side_label}.r_specific_j_kg_k must be strictly positive (J/(kg*K))")
+        if r_s is None:
+            in_r = inlet.get("r_s")
+            out_r = outlet.get("r_s")
+            if in_r is not None and out_r is not None:
+                if abs(in_r - out_r) > 1e-9 * max(in_r, out_r, 1.0):
+                    raise ValueError(f"{side_label} inlet and outlet r_specific_j_kg_k must match")
+                r_s = in_r
+            else:
+                r_s = in_r if in_r is not None else out_r
+
+        p_in = _optional_finite(pressure_in_pa, f"{side_label}.pressure_in_pa")
+        if p_in is not None and p_in <= 0.0:
+            raise ValueError(f"{side_label}.pressure_in_pa must be strictly positive (Pa)")
+        if p_in is None:
+            p_in = inlet.get("p_in") if inlet.get("p_in") is not None else inlet.get("p")
+
+        p_out = _optional_finite(pressure_out_pa, f"{side_label}.pressure_out_pa")
+        if p_out is not None and p_out <= 0.0:
+            raise ValueError(f"{side_label}.pressure_out_pa must be strictly positive (Pa)")
+        if p_out is None:
+            p_out = outlet.get("p_out") if outlet.get("p_out") is not None else outlet.get("p")
+
+        if r_s is not None and (p_in is not None) != (p_out is not None):
+            raise ValueError(
+                f"{side_label} requires both pressure_in_pa and pressure_out_pa when r_specific_j_kg_k is supplied"
+            )
+
         rate = m * cp * math.log(t_out / t_in)
+        method = "cp_ln_t"
+        if r_s is not None and p_in is not None and p_out is not None:
+            rate = rate - (m * r_s * math.log(p_out / p_in))
+            method = "cp_ln_t_ideal_gas"
         if not math.isfinite(rate):
             raise ValueError(f"{side_label} ideal entropy rate overflowed finite range")
-        return rate, "cp_ln_t"
+        return rate, method
 
     raise ValueError(
         f"{side_label} requires either entropy_j_kg_k on both inlet/outlet or cp_j_kg_k for Second-Law check"
@@ -222,7 +287,8 @@ def verify_heat_exchanger_2nd_law(
     if lmtd_k is not None and not math.isfinite(lmtd_k):
         raise ValueError("lmtd_k overflowed finite range")
 
-    # Second-Law entropy generation rate.
+    # Second-Law entropy generation rate (incompressible cp*ln(T_out/T_in) by default,
+    # or compressible ideal-gas cp*ln(T_out/T_in) - R_s*ln(P_out/P_in) when r_specific_j_kg_k + pressures are provided).
     s_rate_hot, s_method_hot = _side_entropy_rate(hi, ho, "hot_side")
     s_rate_cold, s_method_cold = _side_entropy_rate(ci, co, "cold_side")
     s_rate_amb = q_loss / t_amb
@@ -233,6 +299,13 @@ def verify_heat_exchanger_2nd_law(
         raise ValueError("heat exchanger calculation produced non-finite value")
     if s_gen < -eff_s_tol:
         violations.append(f"second_law_negative_entropy_generation:{s_gen:.6e}W/K")
+
+    if s_method_hot == "cp_ln_t_ideal_gas" or s_method_cold == "cp_ln_t_ideal_gas":
+        entropy_assumption = "ideal_gas_compressible"
+    elif s_method_hot == "entropy" and s_method_cold == "entropy":
+        entropy_assumption = "explicit_entropy"
+    else:
+        entropy_assumption = "incompressible_cp_ln_t"
 
     valid = len(violations) == 0
     return {
@@ -253,6 +326,7 @@ def verify_heat_exchanger_2nd_law(
         "lmtd_k": lmtd_k,
         "entropy_generation_w_k": s_gen,
         "entropy_tolerance_w_k": eff_s_tol,
+        "entropy_assumption": entropy_assumption,
         "duty_methods": {"hot": hot_duty_method, "cold": cold_duty_method},
         "entropy_methods": {"hot": s_method_hot, "cold": s_method_cold},
         "tolerance": tol,

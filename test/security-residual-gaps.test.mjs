@@ -28,8 +28,7 @@ const DAEMON_SECRET = 'residual-test-daemon-secret';
 const HMAC_SECRET = 'residual-test-hmac-secret';
 const MASTER_SECRET = 'residual-master-fixture'; // N134
 
-function fixture(extraEnv = {}) {
-  const db = new DatabaseSync(':memory:');
+function makeSqlCtx(db) {
   let alarmAt = null;
   let txDepth = 0;
   const exec = (query, ...params) => {
@@ -39,13 +38,25 @@ function fixture(extraEnv = {}) {
     if (/^(SELECT|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql)) { const rows = stmt.all(...params); return { rowsWritten: rows.length, toArray: () => rows }; }
     const result = stmt.run(...params); return { rowsWritten: Number(result.changes ?? 0), toArray: () => [] };
   };
-  const ctx = { waitUntil() {}, getWebSockets: () => [], storage: { sql: { exec }, transactionSync(fn) { if (txDepth) return fn(); txDepth++; db.exec('BEGIN IMMEDIATE'); try { const out = fn(); db.exec('COMMIT'); return out; } catch (err) { db.exec('ROLLBACK'); throw err; } finally { txDepth--; } }, async getAlarm() { return alarmAt; }, async setAlarm(value) { alarmAt = value; } } };
+  return {
+    getAlarm: () => alarmAt,
+    ctx: { waitUntil() {}, getWebSockets: () => [], storage: { sql: { exec }, transactionSync(fn) { if (txDepth) return fn(); txDepth++; db.exec('BEGIN IMMEDIATE'); try { const out = fn(); db.exec('COMMIT'); return out; } catch (err) { db.exec('ROLLBACK'); throw err; } finally { txDepth--; } }, async getAlarm() { return alarmAt; }, async setAlarm(value) { alarmAt = value; } } },
+  };
+}
+
+function fixture(extraEnv = {}) {
+  const db = new DatabaseSync(':memory:');
+  const oauthDb = new DatabaseSync(':memory:');
+  const { ctx } = makeSqlCtx(db);
+  const { ctx: oauthCtx } = makeSqlCtx(oauthDb);
   const env = { CF_WEBHOOK_SHARED_SECRET: DAEMON_SECRET, BRIDGE_MASTER_TOKEN: MASTER_SECRET, CF_HMAC_SECRET: HMAC_SECRET, CF_OAUTH_OWNER_PIN: OWNER_PIN, ...extraEnv };
   const state = new BridgeState(ctx, env);
+  const oauth = new OAuthState(oauthCtx, env);
   env.BRIDGE_STATE = { getByName: () => state };
+  if (!Object.hasOwn(extraEnv, 'OAUTH_STATE')) env.OAUTH_STATE = { getByName: () => oauth };
   const call = (path, init = {}) => handleIngress(new Request(/^https?:/.test(path) ? path : `${ORIGIN}${path}`, init), env);
   const postJson = (path, body, headers = {}) => call(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  return { db, env, state, ctx, call, postJson, close: () => db.close() };
+  return { db, oauthDb, env, state, oauth, ctx, call, postJson, close: () => { db.close(); oauthDb.close(); } };
 }
 
 async function issueToken(f) {

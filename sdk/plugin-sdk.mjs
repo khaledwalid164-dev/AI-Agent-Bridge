@@ -3,6 +3,7 @@ export const SDK_VERSION = '1.0.0';
 export const RESERVED_COMMANDS = Object.freeze([
   'start',
   'help',
+  'demo',
   'status',
   'agents',
   'agent',
@@ -11,6 +12,79 @@ export const RESERVED_COMMANDS = Object.freeze([
   'mydata',
   'remind',
   'reminders',
+  'weather',
+  'council',
+  'profile',
+  'remember',
+  'memory',
+  'fx',
+  'paper',
+  'define',
+  'holiday',
+  'nasa',
+  'apod',
+  'country',
+  'sticker',
+  'interests',
+  'preferences',
+  'recommend',
+  'mute',
+  'plan',
+  'schedule',
+  'image',
+  'draw',
+  'img',
+  'video',
+  'voice',
+  'tts',
+  'say',
+  'file',
+  'doc',
+  'pdf',
+  'html',
+  'gif',
+  'animate',
+  'plans',
+  'study',
+  'route',
+  'gemini',
+  'antigravity',
+  'chatgpt',
+  'gpt',
+  'groq',
+  'cohere',
+  'zai',
+  'both',
+  'dual',
+  'trio',
+  'quad',
+  'muse',
+  'instinct',
+  'dot',
+  'dsh',
+  'deepseek',
+  'claude',
+  'claude-code',
+  'goose',
+  'codex',
+  'opencode',
+  'openbot',
+  'freefall',
+  'solo',
+  'router',
+  'code',
+  'ops',
+  'linear',
+  'review',
+  'builder-reviewer',
+  'research',
+  'deep',
+  'parallel-research',
+  'autonomous-pipeline',
+  'bridge',
+  'task',
+  'cancel',
+  'forget',
 ]);
 
 export const ALLOWED_PERMISSIONS = Object.freeze([
@@ -394,4 +468,45 @@ export function createPluginRegistry({ maxTimeoutMs = 10_000, allowPaid = false 
     runCommand,
     runSkill,
   });
+}
+
+export const defaultPluginRegistry = createPluginRegistry();
+
+export async function dispatchRegisteredPluginCommand(command, args = '', context = {}) {
+  const normalized = String(command ?? '').trim().replace(/^\//, '').toLowerCase();
+  if (!normalized || RESERVED_SET.has(normalized)) {
+    return { handled: false, reason: 'reserved_or_empty' };
+  }
+  const registry = context?.registry && typeof context.registry.runCommand === 'function'
+    ? context.registry
+    : defaultPluginRegistry;
+  const known = typeof registry.listCommands === 'function'
+    ? registry.listCommands().some(c => c.name === normalized)
+    : false;
+  if (!known) {
+    return { handled: false, reason: 'not_registered' };
+  }
+  try {
+    const out = await registry.runCommand(normalized, {
+      ...(context && typeof context === 'object' ? context : {}),
+      command: normalized,
+      args: String(args ?? ''),
+    });
+    if (typeof out === 'string') {
+      return { handled: true, command: normalized, text: out };
+    }
+    if (out && typeof out === 'object') {
+      return { handled: true, command: normalized, text: String(out.text ?? out.reply ?? ''), ...out };
+    }
+    return { handled: true, command: normalized, text: '' };
+  } catch (err) {
+    const message = String(err?.message ?? err ?? 'plugin_error');
+    const denied = /ownerOnly/i.test(message);
+    return {
+      handled: true,
+      command: normalized,
+      ...(denied ? { denied: true } : { error: message }),
+      text: denied ? `Command /${normalized} is owner-only.` : `Plugin /${normalized} error: ${message}`,
+    };
+  }
 }

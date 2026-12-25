@@ -53,51 +53,72 @@ export function isArabicDominant(text = '') {
   return arabic > 0 && arabic >= latin;
 }
 
-function renderInlineStyleSegment(segment) {
-  let out = '';
-  let i = 0;
-  const n = segment.length;
-  while (i < n) {
-    if (segment[i] === '*' && segment[i + 1] === '*') {
-      const end = segment.indexOf('**', i + 2);
-      if (end > i + 2) {
-        out += `<strong>${renderInlineStyleSegment(segment.slice(i + 2, end))}</strong>`;
-        i = end + 2;
-        continue;
+function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
+  const out = [];
+  let i = start;
+  let noDoubleStar = false;
+  let noDoubleUnder = false;
+  let noSingleStar = false;
+  let noSingleUnder = false;
+  let failedSingleUnderEnd = -1;
+
+  while (i < limit) {
+    const ch = segment[i];
+    if (ch === '*' && i + 1 < limit && segment[i + 1] === '*') {
+      if (!noDoubleStar) {
+        const end = segment.indexOf('**', i + 2);
+        if (end > i + 2 && end < limit) {
+          out.push('<strong>', renderInlineStyleSegment(segment, i + 2, end), '</strong>');
+          i = end + 2;
+          continue;
+        }
+        if (end === -1 || end >= limit) noDoubleStar = true;
       }
     }
-    if (segment[i] === '_' && segment[i + 1] === '_') {
-      const end = segment.indexOf('__', i + 2);
-      if (end > i + 2) {
-        out += `<strong>${renderInlineStyleSegment(segment.slice(i + 2, end))}</strong>`;
-        i = end + 2;
-        continue;
+    if (ch === '_' && i + 1 < limit && segment[i + 1] === '_') {
+      if (!noDoubleUnder) {
+        const end = segment.indexOf('__', i + 2);
+        if (end > i + 2 && end < limit) {
+          out.push('<strong>', renderInlineStyleSegment(segment, i + 2, end), '</strong>');
+          i = end + 2;
+          continue;
+        }
+        if (end === -1 || end >= limit) noDoubleUnder = true;
       }
     }
-    if (segment[i] === '*' && segment[i + 1] !== '*') {
-      const end = segment.indexOf('*', i + 1);
-      if (end > i + 1) {
-        out += `<em>${escapeHtml(segment.slice(i + 1, end))}</em>`;
-        i = end + 1;
-        continue;
+    if (ch === '*' && (i + 1 >= limit || segment[i + 1] !== '*')) {
+      if (!noSingleStar) {
+        const end = segment.indexOf('*', i + 1);
+        if (end > i + 1 && end < limit) {
+          out.push('<em>', escapeHtml(segment.slice(i + 1, end)), '</em>');
+          i = end + 1;
+          continue;
+        }
+        if (end === -1 || end >= limit) noSingleStar = true;
       }
     }
-    if (segment[i] === '_' && segment[i + 1] !== '_' && (i === 0 || /\s/.test(segment[i - 1]))) {
-      const end = segment.indexOf('_', i + 1);
-      if (end > i + 1 && (end + 1 === n || /[\s.,;:!?)]/.test(segment[end + 1]))) {
-        out += `<em>${escapeHtml(segment.slice(i + 1, end))}</em>`;
-        i = end + 1;
-        continue;
+    if (ch === '_' && (i + 1 >= limit || segment[i + 1] !== '_') && (i === start || /\s/.test(segment[i - 1]))) {
+      if (!noSingleUnder && i >= failedSingleUnderEnd) {
+        const end = segment.indexOf('_', i + 1);
+        if (end === -1 || end >= limit) {
+          noSingleUnder = true;
+        } else if (end > i + 1 && (end + 1 === limit || /[\s.,;:!?)]/.test(segment[end + 1]))) {
+          out.push('<em>', escapeHtml(segment.slice(i + 1, end)), '</em>');
+          i = end + 1;
+          continue;
+        } else {
+          failedSingleUnderEnd = end;
+        }
       }
     }
-    if (segment.startsWith('https://', i)) {
+    if (ch === 'h' && i + 8 <= limit && segment.startsWith('https://', i)) {
       let end = i + 8;
       let parens = 0;
-      while (end < n) {
-        const ch = segment[end];
-        if (/\s|[<>"'`]/.test(ch)) break;
-        if (ch === '(') parens += 1;
-        else if (ch === ')') {
+      while (end < limit) {
+        const c = segment[end];
+        if (/\s|[<>"'`]/.test(c)) break;
+        if (c === '(') parens += 1;
+        else if (c === ')') {
           if (parens === 0) break;
           parens -= 1;
         }
@@ -109,72 +130,94 @@ function renderInlineStyleSegment(segment) {
       const rawUrl = segment.slice(i, end);
       const safe = sanitizeHref(rawUrl);
       if (safe) {
-        out += `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rawUrl)}</a>`;
-        i = end;
-        continue;
+        out.push(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rawUrl)}</a>`);
+      } else {
+        out.push(escapeHtml(rawUrl));
       }
+      i = end;
+      continue;
     }
-    out += escapeHtml(segment[i]);
+    out.push(escapeHtml(ch));
     i += 1;
   }
-  return out;
+  return out.join('');
+}
+
+function buildLinkParenCloseMap(s) {
+  const closeByMid = new Map();
+  const stack = [];
+  for (let idx = 0; idx < s.length; idx += 1) {
+    const ch = s[idx];
+    if (ch === '(') {
+      stack.push(idx);
+    } else if (ch === ')' && stack.length > 0) {
+      const openIdx = stack.pop();
+      if (openIdx > 0 && s[openIdx - 1] === ']') {
+        closeByMid.set(openIdx - 1, idx);
+      }
+    }
+  }
+  return closeByMid;
 }
 
 function renderInlineMarkdown(text) {
   const s = String(text ?? '');
-  let out = '';
-  let i = 0;
   const n = s.length;
+  if (!n) return '';
+  const hasLinks = s.includes('](');
+  const linkCloseByMid = hasLinks ? buildLinkParenCloseMap(s) : null;
+
+  const out = [];
+  let i = 0;
+  let nextTick = s.indexOf('`');
+  let nextBracket = hasLinks ? s.indexOf('[') : -1;
+  let nextMid = hasLinks ? s.indexOf('](') : -1;
+
   while (i < n) {
+    if (nextTick !== -1 && nextTick < i) nextTick = s.indexOf('`', i);
+    if (nextBracket !== -1 && nextBracket < i) nextBracket = s.indexOf('[', i);
+    if (nextMid !== -1 && nextMid <= i) nextMid = s.indexOf('](', i + 1);
+
     if (s[i] === '`') {
-      const end = s.indexOf('`', i + 1);
+      const end = nextTick === i ? s.indexOf('`', i + 1) : nextTick;
       if (end > i + 1) {
-        out += `<code>${escapeHtml(s.slice(i + 1, end))}</code>`;
+        out.push('<code>', escapeHtml(s.slice(i + 1, end)), '</code>');
         i = end + 1;
+        nextTick = s.indexOf('`', i);
+        continue;
+      }
+      if (end === -1) nextTick = -1;
+    }
+
+    if (hasLinks && s[i] === '[' && nextMid > i) {
+      const closeP = linkCloseByMid.get(nextMid);
+      if (closeP !== undefined && closeP > nextMid + 2) {
+        const rawHref = s.slice(nextMid + 2, closeP).trim();
+        const safe = sanitizeHref(rawHref, { allowAnchor: true });
+        const labelHtml = renderInlineStyleSegment(s, i + 1, nextMid);
+        if (safe) {
+          const extra = safe.startsWith('#') ? '' : ' target="_blank" rel="noopener noreferrer"';
+          out.push(`<a href="${escapeHtml(safe)}"${extra}>${labelHtml}</a>`);
+        } else {
+          out.push(labelHtml);
+        }
+        i = closeP + 1;
         continue;
       }
     }
-    if (s[i] === '[') {
-      const mid = s.indexOf('](', i + 1);
-      if (mid > i) {
-        let depth = 1;
-        let p = mid + 2;
-        while (p < n && depth > 0) {
-          if (s[p] === '(') depth += 1;
-          else if (s[p] === ')') depth -= 1;
-          if (depth === 0) break;
-          p += 1;
-        }
-        if (depth === 0 && p > mid + 2) {
-          const label = s.slice(i + 1, mid);
-          const rawHref = s.slice(mid + 2, p).trim();
-          const safe = sanitizeHref(rawHref, { allowAnchor: true });
-          const labelHtml = renderInlineStyleSegment(label);
-          if (safe) {
-            const extra = safe.startsWith('#') ? '' : ' target="_blank" rel="noopener noreferrer"';
-            out += `<a href="${escapeHtml(safe)}"${extra}>${labelHtml}</a>`;
-          } else {
-            out += labelHtml;
-          }
-          i = p + 1;
-          continue;
-        }
-      }
-    }
+
     let next = n;
-    const nextTick = s.indexOf('`', i);
-    const nextLink = s.indexOf('[', i);
     if (nextTick !== -1 && nextTick < next) next = nextTick;
-    if (nextLink !== -1 && nextLink < next) next = nextLink;
+    if (nextBracket !== -1 && nextBracket < next) next = nextBracket;
     if (next === i) {
-      out += escapeHtml(s[i]);
+      out.push(escapeHtml(s[i]));
       i += 1;
     } else {
-      out += renderInlineStyleSegment(s.slice(i, next));
+      out.push(renderInlineStyleSegment(s, i, next));
       i = next;
     }
   }
-  return out;
+  return out.join('');
 }
 
 function splitTableRow(line) {
@@ -395,15 +438,18 @@ export function buildOrganizedHtmlDocument({
 
   const dirAttr = isRtl ? 'rtl' : 'ltr';
   const langAttr = isRtl ? 'ar' : 'en';
+  const nonceBytes = new Uint8Array(12);
+  crypto.getRandomValues(nonceBytes);
+  const cspNonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
   return `<!doctype html>
 <html lang="${langAttr}" dir="${dirAttr}" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'nonce-${cspNonce}'; script-src 'nonce-${cspNonce}';">
 <title>${escapeHtml(safeTitle)}</title>
-<style>
+<style nonce="${cspNonce}">
 :root {
   --bg: #f8fafc;
   --surface: #ffffff;
@@ -595,7 +641,7 @@ th { background: var(--surface-2); font-weight: 600; }
   ${imagesHtml}
   ${sourcesHtml}
 </main>
-<script>
+<script nonce="${cspNonce}">
 (function() {
   var root = document.documentElement;
   var themeBtn = document.getElementById('themeToggle');

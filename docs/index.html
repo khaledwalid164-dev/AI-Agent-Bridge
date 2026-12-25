@@ -21,11 +21,7 @@
     [dir="rtl"] {
       --side: right;
       --side-ow: left;
-    }
-
-    [dir="ar"] {
-      --side: left;
-      --side-ow: right;
+      direction: rtl;
     }
 
     * {
@@ -459,25 +455,39 @@
     }
 
     /* ==================== RTL Support ==================== */
-    [dir="ar"] {
-      direction: rtl;
-    }
-
-    [dir="ar"] .hero h1 {
+    [dir="rtl"] .hero h1,
+    [dir="rtl"] .hero p,
+    [dir="rtl"] .skills-section,
+    [dir="rtl"] .arch-section,
+    [dir="rtl"] .telegram-section,
+    [dir="rtl"] .quickstart-section,
+    [dir="rtl"] .security-section {
       text-align: right;
     }
 
-    [dir="ar"] .nav-links {
+    [dir="rtl"] .telegram-btn {
+      text-align: right;
+    }
+
+    [dir="rtl"] .nav-links {
       flex-direction: row-reverse;
     }
 
-    [dir="ar"] .lang-toggle {
+    [dir="rtl"] .lang-toggle {
       left: 1rem;
       right: auto;
     }
 
-    [dir="ar"] .hero h1 {
-      text-align: right;
+    .sim-output {
+      margin-top: 1.5rem;
+      padding: 1.25rem;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+      font-size: 0.88rem;
+      white-space: pre-wrap;
+      color: var(--fg);
     }
 
     /* Reduced motion */
@@ -498,40 +508,40 @@
 
   <!-- Navigation -->
   <nav>
-    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.17.0</span></div>
+    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.18.0</span></div>
     <div class="nav-links">
-      <a href="#wave17">Wave 17</a>
+      <a href="#wave20" data-i18n="navHighlights">Wave 20</a>
       <a href="#wave16">Wave 16</a>
-      <a href="#quickstart">Quickstart</a>
-      <a href="#skills">Skills</a>
-      <a href="#arch">Arch</a>
-      <a href="#telegram">Telegram</a>
-      <a href="#security">Security</a>
-      <a href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer">Dashboard</a>
+      <a href="#quickstart" data-i18n="navQuickstart">Quickstart</a>
+      <a href="#skills" data-i18n="navSkills">Skills</a>
+      <a href="#arch" data-i18n="navArch">Arch</a>
+      <a href="#telegram" data-i18n="navTelegram">Telegram</a>
+      <a href="#security" data-i18n="navSecurity">Security</a>
+      <a href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer" data-i18n="navDashboard">Dashboard</a>
     </div>
   </nav>
 
   <!-- Hero -->
   <header class="hero" id="hero">
-    <h1>$0 Always-On AI Agent Bridge &amp; Telegram Super-Assistant on Cloudflare Edge</h1>
-    <p>24/7 Cloud-mode intelligence with optional local-boost when your laptop is online. Private. Zero-cost. Production-ready.</p>
+    <h1 data-i18n="heroTitle">$0 Always-On AI Agent Bridge &amp; Telegram Super-Assistant on Cloudflare Edge</h1>
+    <p data-i18n="heroSubtitle">24/7 Cloud-mode intelligence with optional local-boost when your laptop is online. Private. Zero-cost. Production-ready.</p>
 
     <div class="ready-badge">
-      <span class="tier">READY</span>
-      <span class="version">93.05 / 100 Tier A+ · v3.17.0</span>
+      <span class="tier" data-i18n="readyTier">READY</span>
+      <span class="version">93.05 / 100 Tier A+ · v3.18.0</span>
     </div>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 2rem; width: fit-content;">
-      <a class="btn btn-primary" href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer">Live Edge Dashboard</a>
-      <a class="btn btn-secondary" href="#quickstart">Quickstart</a>
-      <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
-      <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/PLUGIN-SDK.md" target="_blank" rel="noopener noreferrer">Plugin SDK</a>
+      <a class="btn btn-primary" href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer" data-i18n="btnDashboard">Live Edge Dashboard</a>
+      <a class="btn btn-secondary" href="#quickstart" data-i18n="btnQuickstart">Quickstart</a>
+      <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge" target="_blank" rel="noopener noreferrer" data-i18n="btnGithub">GitHub Repo</a>
+      <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/PLUGIN-SDK.md" target="_blank" rel="noopener noreferrer" data-i18n="btnSdk">Plugin SDK</a>
     </div>
   </header>
 
-  <!-- Wave 17 Highlights -->
-  <section class="skills-section" id="wave17">
-    <h2>Wave 19 · v3.17.0 Release Highlights</h2>
+  <!-- Wave 20 Highlights -->
+  <section class="skills-section" id="wave20">
+    <h2 data-i18n="wave20Title">Wave 20 · v3.18.0 Release Highlights</h2>
     <div class="skills-grid">
       <div class="skill-card">
         <h3>24/7 Cloud SQLite DB Memory</h3>
@@ -603,7 +613,7 @@
 
   <!-- Skills Gallery -->
   <section class="skills-section" id="skills">
-    <h2>8 MIT Skills Gallery</h2>
+    <h2 data-i18n="skillsTitle">8 MIT Skills Gallery</h2>
     <div class="skills-grid">
 
       <!-- chemeng-physics-verifier -->
@@ -667,30 +677,19 @@
 
   <!-- Architecture Toggle -->
   <section class="arch-section" id="arch">
-    <h2>Interactive Architecture</h2>
+    <h2 data-i18n="archTitle">Interactive Architecture</h2>
 
     <div class="toggle-wrapper" id="toggleWrapper">
       <div class="toggle">
-        <span class="toggle-label">Laptop Mode</span>
-        <button class="toggle-btn active" data-mode="online">Online</button>
-        <button class="toggle-btn" data-mode="closed">Closed</button>
+        <span class="toggle-label" data-i18n="laptopModeLabel">Laptop Mode</span>
+        <button class="toggle-btn active" data-mode="online" data-i18n="modeOnlineBtn">Online</button>
+        <button class="toggle-btn" data-mode="closed" data-i18n="modeClosedBtn">Closed</button>
       </div>
     </div>
 
-    <div class="toggle-pane" id="onlinePane" aria-mode="online">
-      <h3>24/7 Cloud Mode</h3>
-      <p>All routing happens on Cloudflare Workers edge. Zero local dependency. Your laptop can be off — the bridge stays alive.</p>
-      <ul>
-        <li>Cloud-only LLM routing via $0 free-tier providers</li>
-        <li>Durable Objects always-on for state & quotas</li>
-        <li>Telegram webhooks persist independently</li>
-        <li>No local daemon required</li>
-      </ul>
-    </div>
-
-    <div class="toggle-pane" id="closedPane" aria-mode="closed" style="display:none;">
-      <h3>Laptop Closed / Local Boost</h3>
-      <p>When your laptop is online, local daemons (Codex, Gemini, Goose) can boost with local tools (CoolProp/Cantera, ffmpeg, shell). Cloud remains primary fallback.</p>
+    <div class="toggle-pane active" id="onlinePane" aria-mode="online">
+      <h3 data-i18n="onlinePaneTitle">Laptop Online / Local Boost</h3>
+      <p data-i18n="onlinePaneDesc">When your laptop is online, local daemons (Codex, Gemini, Goose) can boost with local tools (CoolProp/Cantera, ffmpeg, shell). Cloud remains primary fallback.</p>
       <ul>
         <li>Local CoolProp/Cantera for thermodynamics</li>
         <li>Local LLM daemons for code generation</li>
@@ -698,48 +697,61 @@
         <li>Jittered quota backoff protects free-tier</li>
       </ul>
     </div>
+
+    <div class="toggle-pane" id="closedPane" aria-mode="closed">
+      <h3 data-i18n="closedPaneTitle">24/7 Cloud Mode (Laptop Closed)</h3>
+      <p data-i18n="closedPaneDesc">All routing happens on Cloudflare Workers edge. Zero local dependency. Your laptop can be off — the bridge stays alive.</p>
+      <ul>
+        <li>Cloud-only LLM routing via $0 free-tier providers</li>
+        <li>Durable Objects always-on for state &amp; quotas</li>
+        <li>Telegram webhooks persist independently</li>
+        <li>No local daemon required</li>
+      </ul>
+    </div>
   </section>
 
   <!-- Telegram Super-Assistant Simulator -->
   <section class="telegram-section" id="telegram">
-    <h2>Telegram Super-Assistant Simulator</h2>
+    <h2 data-i18n="telegramTitle">Telegram Super-Assistant Simulator</h2>
 
     <div class="telegram-grid">
-      <div class="telegram-btn">
+      <button type="button" class="telegram-btn">
         <span class="cmd">/demo</span>
-        <span class="desc">Show product tour & features</span>
-      </div>
-      <div class="telegram-btn">
+        <span class="desc">Show product tour &amp; features</span>
+      </button>
+      <button type="button" class="telegram-btn">
         <span class="cmd">/weather Cairo</span>
         <span class="desc">Live weather for Cairo, Egypt</span>
-      </div>
-      <div class="telegram-btn">
+      </button>
+      <button type="button" class="telegram-btn">
         <span class="cmd">/fx 100 USD EGP</span>
         <span class="desc">FX conversion: 100 USD → EGP</span>
-      </div>
-      <div class="telegram-btn">
+      </button>
+      <button type="button" class="telegram-btn">
         <span class="cmd">/remind in 20m review PR</span>
         <span class="desc">Set 20-minute reminder for PR review</span>
-      </div>
-      <div class="telegram-btn">
+      </button>
+      <button type="button" class="telegram-btn">
         <span class="cmd">/paper distillation</span>
         <span class="desc">Summarize a research paper URL</span>
-      </div>
-      <div class="telegram-btn">
+      </button>
+      <button type="button" class="telegram-btn">
         <span class="cmd">/mydata export</span>
         <span class="desc">Export all your personal data</span>
-      </div>
+      </button>
     </div>
 
-    <div style="margin-top: 2rem; padding: 1.5rem; background: var(--bg-subtle); border-radius: var(--radius);">
-      <p><strong>Personalized EN/AR Chat:</strong> Toggle the language direction above to switch between left-to-right (EN) and right-to-left (Arabic) chat layout. All commands support both languages.</p>
+    <pre class="sim-output" id="simOutput" aria-live="polite">Click any command above to preview its live Telegram Super-Assistant response.</pre>
+
+    <div style="margin-top: 1.5rem; padding: 1.5rem; background: var(--bg-subtle); border-radius: var(--radius);">
+      <p data-i18n="bilingualNote"><strong>Personalized EN/AR Chat:</strong> Toggle the language direction above to switch between left-to-right (EN) and right-to-left (Arabic) chat layout. All commands support both languages.</p>
     </div>
   </section>
 
   <!-- Quickstart -->
   <section class="quickstart-section" id="quickstart">
-    <h2>60-Second Self-Host Quickstart</h2>
-    <p>Get running in three commands. Zero paid APIs. Zero secrets checked into git.</p>
+    <h2 data-i18n="quickstartTitle">60-Second Self-Host Quickstart</h2>
+    <p data-i18n="quickstartSubtitle">Get running in three commands. Zero paid APIs. Zero secrets checked into git.</p>
 
     <div class="quickstart-steps">
       <div class="quickstart-step">
@@ -771,7 +783,7 @@
 
   <!-- Security & Quality Strip -->
   <section class="security-section" id="security">
-    <h2>Verified Security &amp; Quality Strip</h2>
+    <h2 data-i18n="securityTitle">Verified Security &amp; Quality Strip</h2>
 
     <div class="security-strip">
       <div class="security-item">
@@ -806,25 +818,99 @@
   </section>
 
   <script>
-    // ==================== Language Toggle ====================
+    // ==================== Language Toggle (EN / AR RTL) ====================
+    const I18N = {
+      en: {
+        navHighlights: 'Wave 20',
+        navQuickstart: 'Quickstart',
+        navSkills: 'Skills',
+        navArch: 'Arch',
+        navTelegram: 'Telegram',
+        navSecurity: 'Security',
+        navDashboard: 'Dashboard',
+        heroTitle: '$0 Always-On AI Agent Bridge & Telegram Super-Assistant on Cloudflare Edge',
+        heroSubtitle: '24/7 Cloud-mode intelligence with optional local-boost when your laptop is online. Private. Zero-cost. Production-ready.',
+        readyTier: 'READY',
+        btnDashboard: 'Live Edge Dashboard',
+        btnQuickstart: 'Quickstart',
+        btnGithub: 'GitHub Repo',
+        btnSdk: 'Plugin SDK',
+        wave20Title: 'Wave 20 · v3.18.0 Release Highlights',
+        skillsTitle: '8 MIT Skills Gallery',
+        archTitle: 'Interactive Architecture',
+        laptopModeLabel: 'Laptop Mode',
+        modeOnlineBtn: 'Online',
+        modeClosedBtn: 'Closed',
+        onlinePaneTitle: 'Laptop Online / Local Boost',
+        onlinePaneDesc: 'When your laptop is online, local daemons (Codex, Gemini, Goose) can boost with local tools (CoolProp/Cantera, ffmpeg, shell). Cloud remains primary fallback.',
+        closedPaneTitle: '24/7 Cloud Mode (Laptop Closed)',
+        closedPaneDesc: 'All routing happens on Cloudflare Workers edge. Zero local dependency. Your laptop can be off — the bridge stays alive.',
+        telegramTitle: 'Telegram Super-Assistant Simulator',
+        bilingualNote: 'Personalized EN/AR Chat: Toggle the language direction above to switch between left-to-right (EN) and right-to-left (Arabic) chat layout. All commands support both languages.',
+        quickstartTitle: '60-Second Self-Host Quickstart',
+        quickstartSubtitle: 'Get running in three commands. Zero paid APIs. Zero secrets checked into git.',
+        securityTitle: 'Verified Security & Quality Strip',
+        simPlaceholder: 'Click any command above to preview its live Telegram Super-Assistant response.',
+      },
+      ar: {
+        navHighlights: 'الإصدار 20',
+        navQuickstart: 'البدء السريع',
+        navSkills: 'المهارات',
+        navArch: 'المعمارية',
+        navTelegram: 'تيليجرام',
+        navSecurity: 'الأمان',
+        navDashboard: 'لوحة التحكم',
+        heroTitle: 'جسر الوكلاء الأذكياء ومساعد تيليجرام الخارق مجاناً ($0) على حافة Cloudflare',
+        heroSubtitle: 'ذكاء سحابي يعمل 24/7 مع تعزيز محلي اختياري عند فتح اللابتوب. خاص. مجاني. جاهز للإنتاج.',
+        readyTier: 'جاهز',
+        btnDashboard: 'لوحة التحكم الحية',
+        btnQuickstart: 'البدء السريع',
+        btnGithub: 'مستودع GitHub',
+        btnSdk: 'حزمة الإضافات SDK',
+        wave20Title: 'أبرز تحديثات Wave 20 · v3.18.0',
+        skillsTitle: 'معرض المهارات الثماني (MIT)',
+        archTitle: 'المعمارية التفاعلية',
+        laptopModeLabel: 'وضع اللابتوب',
+        modeOnlineBtn: 'متصل',
+        modeClosedBtn: 'مغلق (سحابي 24/7)',
+        onlinePaneTitle: 'اللابتوب متصل / تعزيز محلي',
+        onlinePaneDesc: 'عند تشغيل اللابتوب، تعزّز الوكلاء المحلية (Codex، Gemini، Goose) التنفيذ بأدوات CoolProp وCantera وffmpeg بينما تبقى السحابة جاهزة.',
+        closedPaneTitle: 'الوضع السحابي 24/7 (اللابتوب مغلق)',
+        closedPaneDesc: 'يتم التوجيه بالكامل على حافة Cloudflare Workers دون اعتماد محلي — يبقى الجسر متصلاً حتى مع إغلاق اللابتوب.',
+        telegramTitle: 'محاكي مساعد تيليجرام الخارق',
+        bilingualNote: 'دردشة مخصّصة بالعربية والإنجليزية: بدّل اللغة بالأعلى للانتقال بين RTL وLTR. جميع الأوامر تدعم اللغتين.',
+        quickstartTitle: 'تشغيل ذاتي في 60 ثانية',
+        quickstartSubtitle: 'ثلاثة أوامر فقط. بدون أي واجهات مدفوعة أو أسرار داخل Git.',
+        securityTitle: 'شريط الأمان والجودة الموثّق',
+        simPlaceholder: 'اضغط على أي أمر بالأعلى لمعاينة استجابة مساعد تيليجرام الخارق.',
+      },
+    };
+
     const langToggle = document.getElementById('langToggle');
     const htmlEl = document.documentElement;
+    const simOutput = document.getElementById('simOutput');
+
+    function setLanguage(lang) {
+      const target = lang === 'ar' ? 'ar' : 'en';
+      htmlEl.setAttribute('dir', target === 'ar' ? 'rtl' : 'ltr');
+      htmlEl.setAttribute('lang', target);
+      langToggle.querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.lang === target);
+      });
+      const dict = I18N[target];
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (dict[key]) el.textContent = dict[key];
+      });
+      if (simOutput && !simOutput.dataset.activeCmd) {
+        simOutput.textContent = dict.simPlaceholder;
+      }
+    }
 
     langToggle.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
-
-      const isAr = htmlEl.getAttribute('dir') === 'ar';
-
-      if (btn.dataset.lang === 'ar') {
-        htmlEl.setAttribute('dir', 'ar');
-        btn.classList.add('active');
-        langToggle.querySelector('[data-lang="en"]').classList.remove('active');
-      } else {
-        htmlEl.removeAttribute('dir');
-        btn.classList.add('active');
-        langToggle.querySelector('[data-lang="ar"]').classList.remove('active');
-      }
+      setLanguage(btn.dataset.lang);
     });
 
     // ==================== Architecture Toggle ====================
@@ -833,12 +919,11 @@
     const closedPane = document.getElementById('closedPane');
 
     function setMode(mode) {
+      const normalized = mode === 'closed' ? 'closed' : 'online';
       const onlineBtn = wrapper.querySelector('[data-mode="online"]');
       const closedBtn = wrapper.querySelector('[data-mode="closed"]');
-      onlinePane.setAttribute('aria-mode', mode);
-      closedPane.setAttribute('aria-mode', mode);
 
-      if (mode === 'online') {
+      if (normalized === 'online') {
         onlineBtn.classList.add('active');
         closedBtn.classList.remove('active');
         onlinePane.classList.add('active');
@@ -860,16 +945,16 @@
       localStorage.setItem('archMode', mode);
     });
 
-    // Restore preference
+    // Restore preference or set valid default pane on load
     const savedMode = localStorage.getItem('archMode');
-    if (savedMode) setMode(savedMode);
+    setMode(savedMode || 'online');
 
     // ==================== Telegram Buttons ====================
     const telegramBtns = document.querySelectorAll('.telegram-btn');
 
     telegramBtns.forEach(btn => {
       btn.addEventListener('click', () => {
-        const cmd = btn.querySelector('.cmd').textContent;
+        const cmd = btn.querySelector('.cmd').textContent.trim();
         simulateTelegramCommand(cmd);
       });
     });
@@ -877,20 +962,20 @@
     function simulateTelegramCommand(cmd) {
       const commands = {
         '/demo': '🎬 Product tour initiated. Showcasing AI Agent Bridge features: Cloudflare edge routing, Durable Objects, Telegram integration, 8 MIT skills, and $0 always-on architecture.',
-        '/weather': '🌤️ Fetching weather for Cairo... (mock: 25°C, partly cloudy, 15 km/h wind)',
-        '/fx': '💱 100 USD → 309.45 EGP (mock rate: 1 USD = 3.0945 EGP)',
-        '/remind': '⏰ Reminder set for 20 minutes from now. You\'ll be notified to review your PR.',
-        '/paper': '📄 Paper distillation started. Fetching and summarizing research paper content...',
-        '/mydata': '📤 Exporting your personal data... SQLite/DO records, preferences, chat history, and reminder state.'
+        '/weather': '🌤️ Cairo, Egypt: 25°C, partly cloudy, 15 km/h NNE wind (keyless Open-Meteo live adapter).',
+        '/fx': '💱 100 USD → 4,950.00 EGP (sample rate: 1 USD = 49.50 EGP via keyless open.er-api.com).',
+        '/remind': '⏰ Reminder scheduled in DO SQLite for 20 minutes from now: "review PR".',
+        '/paper': '📄 Paper lookup (OpenAlex / arXiv): "Reactive Distillation Columns: Design & Control" — top citations & DOI returned.',
+        '/mydata': '📤 Exporting your user-scoped Durable Object SQLite tables (preferences, reminders, chat memory, plans) as JSON.'
       };
 
-      const match = cmd.match(/^\/(demo|weather|fx|remind|paper|mydata)/i);
-      if (match) {
-        const key = match[1];
-        const result = commands['/demo']; // default
-        alert(`/${cmd}\n\n${result}`);
-      } else {
-        alert(`/${cmd}\n\nCommand recognized.`);
+      const match = cmd.match(/^\/(demo|weather|fx|remind|paper|mydata)\b/i);
+      const key = match ? `/${match[1].toLowerCase()}` : '';
+      const result = commands[key] || 'Command recognized.';
+      const rendered = `${cmd}\n\n${result}`;
+      if (simOutput) {
+        simOutput.dataset.activeCmd = cmd;
+        simOutput.textContent = rendered;
       }
     }
 

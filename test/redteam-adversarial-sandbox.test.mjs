@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 
-const { BridgeState } = await import('../src/worker.mjs');
+const { BridgeState, OAuthState } = await import('../src/worker.mjs');
 const { handleIngress } = await import('../src/ingress.mjs');
 const { handleOAuthRequest } = await import('../src/oauth-mcp.mjs');
 const {
@@ -51,7 +51,7 @@ const { createDoQuotaGuard } = await import('../src/do-quota-guard.mjs');
 const { selectEligibleOutboxBatch } = await import('../src/worker-quota-maintenance.mjs');
 const { executeGatewayTool, readBridgeSecret, screenMcpPayload } = await import('../scripts/mcp-dynamic-gateway.mjs');
 
-function createSandboxDo(env = {}, { connectedDaemons = 0 } = {}) {
+function createSandboxDo(env = {}, { connectedDaemons = 0, DoClass = BridgeState } = {}) {
   const db = new DatabaseSync(':memory:');
   const pending = [];
   let alarmAt = null;
@@ -91,8 +91,8 @@ function createSandboxDo(env = {}, { connectedDaemons = 0 } = {}) {
       async setAlarm(v) { alarmAt = v; },
     },
   };
-  const state = new BridgeState(ctx, env);
-  state.setControlMode('RUNNING');
+  const state = new DoClass(ctx, env);
+  if (typeof state.setControlMode === 'function') state.setControlMode('RUNNING');
   return {
     db,
     state,
@@ -120,7 +120,7 @@ function createNamespace(state) {
 
 function makeSandboxEnv(overrides = {}) {
   const doBox = createSandboxDo(overrides);
-  const oauthBox = createSandboxDo(overrides);
+  const oauthBox = createSandboxDo(overrides, { DoClass: OAuthState });
   const bridgeNs = createNamespace(doBox.state);
   const oauthNs = createNamespace(oauthBox.state);
   const env = {
