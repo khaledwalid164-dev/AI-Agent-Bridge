@@ -416,14 +416,15 @@ test('B14: idempotent completeJob ack accepts verified replay and rejects mismat
   assert.equal(daemonRes.status, 'succeeded');
 });
 
-test('B21: single path resolver supports custom drive, spaces, and Arabic paths while rejecting C:\\ and ai-agent-bridge', () => {
+test('B21: single path resolver supports custom drive, C:\\Users\\dev, spaces, and Arabic paths while rejecting OS system dirs and ai-agent-bridge', () => {
   const customWs = 'D:\\My Workspace\\مشروع تجريبي';
   assert.equal(resolveWorkspaceRoot(customWs, { platform: 'win32' }), customWs);
+  assert.equal(resolveWorkspaceRoot('C:\\Users\\dev\\AI-Bridge-Workspace', { platform: 'win32' }), 'C:\\Users\\dev\\AI-Bridge-Workspace');
   assert.equal(
     assertSafeSandboxRoot(`${customWs}\\jobs`, 'win32', { workspaceRoot: customWs }),
     `${customWs}\\jobs`,
   );
-  assert.throws(() => resolveWorkspaceRoot('C:\\temp\\ws', { platform: 'win32' }), /Unsafe workspace root/);
+  assert.throws(() => resolveWorkspaceRoot('C:\\Windows\\System32', { platform: 'win32' }), /Unsafe workspace root/);
   assert.throws(() => assertSafeSandboxRoot('C:\\Users\\khale\\AI-Agent-Bridge', 'win32', { workspaceRoot: customWs }), /Unsafe sandbox root/);
   assert.throws(() => assertSafeSandboxRoot('D:\\AI-Agent-Bridge\\jobs', 'win32', { workspaceRoot: customWs }), /Unsafe sandbox root/);
 });

@@ -19,7 +19,7 @@ test('deep-sweep: legacy shared secret retirable only strict + all purpose token
 });
 
 test('deep-sweep: authorize rate peek-then-bump, global deny does not burn IP quota', () => {
-  const src = read('src/worker.mjs');
+  const src = read('src/oauth-state-do.mjs');
   const seg = src.slice(src.indexOf('checkOAuthAuthorizeRate'), src.indexOf('consumeOAuthConsent'));
   assert.ok(seg.indexOf("peek('authorize:__global__'") < seg.indexOf('bump(ipKey'), seg);
 });

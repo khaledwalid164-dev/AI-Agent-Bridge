@@ -142,7 +142,8 @@ test('README.md has required sections, positioning, 8 skills, Telegram features,
   assert.ok(readme.includes('node examples/demo.mjs'), 'README.md missing offline demo command');
   assert.match(readme, /v3\.11\.0/, 'README.md must reference v3.11.0');
   assert.match(readme, /\bmain\b/, 'README.md must reference main');
-  assert.ok(readme.includes('[العربية — README.ar.md](README.ar.md)'), 'README.md missing clear Arabic companion link near top');
+  assert.ok(readme.includes('README.ar.md'), 'README.md must link to README.ar.md');
+  assert.equal(/[\u0600-\u06FF]/.test(readme), false, 'README.md must stay 100% English with zero Arabic characters');
   assert.ok(readme.includes('[docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md)'), 'README.md missing quota guide link');
   assert.ok(readme.includes('SECURITY.md'), 'README.md missing SECURITY.md link');
 

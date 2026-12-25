@@ -20,6 +20,18 @@ export const TELEGRAM_RECEIPT_REPLY_STATES = Object.freeze([
 
 const REPLY_STATE_SET = new Set(TELEGRAM_RECEIPT_REPLY_STATES);
 const ensuredSqlObjects = new WeakSet();
+const insertPruneCounters = new WeakMap();
+let fallbackInsertCounter = 0;
+
+function shouldPruneReceipts(sql) {
+  if (sql && (typeof sql === 'object' || typeof sql === 'function')) {
+    const next = (insertPruneCounters.get(sql) ?? 0) + 1;
+    insertPruneCounters.set(sql, next);
+    return next % 64 === 0;
+  }
+  fallbackInsertCounter = (fallbackInsertCounter + 1) % 64;
+  return fallbackInsertCounter === 0;
+}
 
 export const TELEGRAM_RECEIPTS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS telegram_update_receipts (
@@ -160,7 +172,9 @@ export function recordTelegramEffectReceipt(sql, {
     [id, safeScope, safeAction, safeOutcome, safeResultCode, safeTargetId, safeReplyState, nowMs, nowMs],
   );
   const recorded = changedRowCount(res) > 0;
-  pruneTelegramReceipts(sql, nowMs);
+  if (recorded && shouldPruneReceipts(sql)) {
+    pruneTelegramReceipts(sql, nowMs);
+  }
   return { recorded, receipt: getTelegramUpdateReceipt(sql, id) };
 }
 
@@ -297,6 +311,9 @@ export async function deliverDirectCommandReply({
       replyState: 'sending',
       now: nowMs,
     }));
+    if (recorded?.recorded === false) {
+      return { ok: false, delivered: false, duplicate: true };
+    }
     if (recorded?.receipt) existing = recorded.receipt;
   } else if (existing && canMarkReceipt) {
     await Promise.resolve(doState.markTelegramReceiptReply({ updateId, replyState: 'sending', now: nowMs }));

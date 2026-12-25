@@ -105,12 +105,21 @@ export function generateSelfHostConfig({ name = 'my-ai-agent-bridge', outPath, t
 
 function checkRuntime() {
   const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
-  const nodeOk = Number.isFinite(nodeMajor) && nodeMajor >= 22;
-  const wRes = spawnSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['wrangler', '--version'], {
-    encoding: 'utf8',
-    timeout: 8000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const nodeOk = Number.isFinite(nodeMajor) && nodeMajor >= 24;
+  const wRes = process.platform === 'win32'
+    ? spawnSync(process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', 'npx.cmd wrangler --version'], {
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    : spawnSync('npx', ['wrangler', '--version'], {
+      encoding: 'utf8',
+      shell: false,
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
   const wranglerAvailable = wRes.status === 0;
   return { nodeVersion: process.versions.node, nodeOk, wranglerAvailable };
 }
@@ -171,7 +180,7 @@ function main() {
   }
   const runtime = checkRuntime();
   if (!runtime.nodeOk) {
-    console.warn(`[init-selfhost] Warning: Node.js ${runtime.nodeVersion} detected; Node.js >= 22 (recommended >= 24) required.`);
+    console.warn(`[init-selfhost] Warning: Node.js ${runtime.nodeVersion} detected; Node.js >= 24 required.`);
   }
   const result = generateSelfHostConfig({ name: opts.name, outPath: opts.out });
   if (!opts.nonInteractive) {

@@ -1,5 +1,19 @@
+function generateCspNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+export function buildEdgeDashboardCsp(nonce) {
+  const safeNonce = String(nonce || '').replace(/[^A-Za-z0-9_-]/g, '');
+  const src = safeNonce ? `'nonce-${safeNonce}'` : "'none'";
+  return `default-src 'none'; script-src ${src}; style-src ${src}; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
+}
+
 export const EDGE_DASHBOARD_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 const REPO_URL = 'https://github.com/khaledwalid164-dev/AI-Agent-Bridge';
 
@@ -30,9 +44,11 @@ function buildCapabilityFlags(env) {
   ];
 }
 
-function renderDashboardHtml(env) {
+function renderDashboardHtml(env, cspNonce = '') {
   const version = escapeHtml(getPublicVersion(env));
+  const safeNonce = escapeHtml(cspNonce);
   const capabilities = buildCapabilityFlags(env);
+  const activeFlagsCount = capabilities.filter(c => c.active).length;
   const museStatus = env?.MUSE_ENABLED === '1'
     ? { en: 'Enabled', ar: 'مفعّل', ok: true }
     : { en: 'Paused by owner', ar: 'متوقف من المالك', ok: false };
@@ -57,7 +73,7 @@ function renderDashboardHtml(env) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AI Agent Bridge — $0 Live Edge Dashboard</title>
-  <style>
+  <style nonce="${safeNonce}">
     :root {
       --bg: #08090d;
       --surface: #11131b;
@@ -138,6 +154,33 @@ function renderDashboardHtml(env) {
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 1.15rem;
+    }
+    .card-spaced {
+      margin-bottom: 1.5rem;
+    }
+    .shield-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 0.65rem;
+    }
+    .shield-item {
+      padding: 0.55rem 0.75rem;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+    .shield-val {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .shield-label {
+      font-size: 0.75rem;
+      color: var(--muted);
     }
     .card h2 {
       margin: 0 0 0.65rem;
@@ -353,7 +396,7 @@ function renderDashboardHtml(env) {
       </article>
     </section>
 
-    <section class="card" style="margin-bottom: 1.5rem;">
+    <section class="card card-spaced">
       <h2 data-en="Public Capability Flags (No Secrets)" data-ar="القدرات العامة المتاحة (بدون أسرار)">Public Capability Flags (No Secrets)</h2>
       <div class="caps-grid">
           ${capabilityPillsHtml}
@@ -362,6 +405,28 @@ function renderDashboardHtml(env) {
             <span class="cap-name" data-en="Muse Target" data-ar="هدف Muse">Muse Target</span>
             <span class="cap-state" data-en="${escapeHtml(museStatus.en)}" data-ar="${escapeHtml(museStatus.ar)}">${escapeHtml(museStatus.en)}</span>
           </div>
+      </div>
+    </section>
+
+    <section class="card card-spaced" aria-label="$0 Health and Quota Shield">
+      <h2 data-en="$0 Health &amp; Quota Shield" data-ar="درع الصحة والحصة المجانية ($0)">$0 Health &amp; Quota Shield</h2>
+      <div class="shield-grid">
+        <div class="shield-item">
+          <span class="shield-val">100k DO writes/day</span>
+          <span class="shield-label" data-en="Free-Tier Durable Object write ceiling" data-ar="حد الكتابة اليومي للطبقة المجانية">Free-Tier Durable Object write ceiling</span>
+        </div>
+        <div class="shield-item">
+          <span class="shield-val">10ms CPU target</span>
+          <span class="shield-label" data-en="Workers Free CPU latency budget" data-ar="ميزانية المعالج للطبقة المجانية">Workers Free CPU latency budget</span>
+        </div>
+        <div class="shield-item">
+          <span class="shield-val">0 runtime deps</span>
+          <span class="shield-label" data-en="Zero external npm runtime packages" data-ar="صفر حزم تشغيل خارجية">Zero external npm runtime packages</span>
+        </div>
+        <div class="shield-item">
+          <span class="shield-val">${activeFlagsCount}/${capabilities.length} flags active</span>
+          <span class="shield-label" data-en="Consolidated feature flags · CSP nonce" data-ar="مؤشرات القدرات الموحدة · CSP nonce">Consolidated feature flags · CSP nonce</span>
+        </div>
       </div>
     </section>
 
@@ -387,7 +452,7 @@ node examples/custom-plugin-demo.mjs</pre>
       </article>
     </section>
 
-    <section class="card" style="margin-bottom: 1.5rem;" aria-label="Interactive Command and API Explorer">
+    <section class="card card-spaced" aria-label="Interactive Command and API Explorer">
       <h2 data-en="Interactive Command &amp; API Explorer" data-ar="مستكشف الأوامر وواجهات API التفاعلي">Interactive Command &amp; API Explorer</h2>
       <div class="explorer-grid">
         <div>
@@ -490,11 +555,11 @@ node examples/custom-plugin-demo.mjs</pre>
 
     <footer class="footer-note">
       <span data-en="Strict read-only edge view · CSP locked · Zero PII or secrets" data-ar="عرض للقراءة فقط · سياسة أمان صارمة · بدون بيانات شخصية أو أسرار">Strict read-only edge view · CSP locked · Zero PII or secrets</span>
-      <span>AI-Agent-Bridge v3.15.0</span>
+      <span>AI-Agent-Bridge v3.18.0</span>
     </footer>
   </div>
 
-  <script>
+  <script nonce="${safeNonce}">
     (function () {
       var currentLang = 'en';
       var buttons = document.querySelectorAll('.lang-btn');
@@ -630,9 +695,10 @@ export function handleEdgeDashboardRequest(request, env = {}) {
     });
   }
 
+  const nonce = generateCspNonce();
   const headers = {
     'content-type': 'text/html; charset=utf-8',
-    'content-security-policy': EDGE_DASHBOARD_CSP,
+    'content-security-policy': buildEdgeDashboardCsp(nonce),
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     'cache-control': 'no-store',
@@ -642,6 +708,6 @@ export function handleEdgeDashboardRequest(request, env = {}) {
     return new Response(null, { status: 200, headers });
   }
 
-  const html = renderDashboardHtml(env);
+  const html = renderDashboardHtml(env, nonce);
   return new Response(html, { status: 200, headers });
 }

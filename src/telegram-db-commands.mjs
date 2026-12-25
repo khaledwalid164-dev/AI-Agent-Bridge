@@ -3,12 +3,16 @@
 
 import { commandSuffixAllowed } from './telegram-agents.mjs';
 import { sanitizeExtractedMemory, scrubSensitiveUserContext } from './client-intelligence.mjs';
-import { formatTimezoneLabel } from './telegram-companion-planner.mjs';
+import { redactSensitiveText } from './security.mjs';
+import {
+  containsSensitiveSecret,
+  isExplicitMemoryOptOut,
+  resolveProfileTimezone,
+} from './telegram-companion-planner.mjs';
 
 const BIDI_ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 const UNTRUSTED_CONTEXT_TAG_RE = /<\/?\s*untrusted_user_context\b[^>]*>/gi;
-const SECRET_FACT_RE = /(?:AIza|ghp_|github_pat_|xox[baprs]-|sk-|bearer\s+\S{12,}|password\s*[:=]|api[_-]?key\s*[:=])/i;
 
 const MAX_MERGED_NOTES_CHARS = 2400;
 const MAX_PROFILE_INTERESTS = 6;
@@ -46,8 +50,9 @@ function stripUnsafeMarkupAndControls(value) {
 }
 
 function redactAnyResidualSecret(text) {
-  return String(text ?? '')
-    .replace(/(?:AIza|ghp_|github_pat_|xox[baprs]-|sk-)\S*/gi, '[REDACTED]')
+  const preRedacted = redactSensitiveText(String(text ?? ''), [], Infinity);
+  return preRedacted
+    .replace(/(?:AIza|ghp_|github_pat_|xox[baprs]-|sk-|gsk_|hf_)\S*/gi, '[REDACTED]')
     .replace(/\b(?:bearer)\s+\S{12,}/gi, '[REDACTED]')
     .replace(/\b(?:password|api[_-]?key)\s*[:=]\s*\S*/gi, '[REDACTED]');
 }
@@ -207,7 +212,7 @@ function countActiveReminders(remindersRes) {
   const items = Array.isArray(remindersRes)
     ? remindersRes
     : (Array.isArray(remindersRes?.reminders) ? remindersRes.reminders : []);
-  return items.filter(item => {
+  return items.slice(0, 50).filter(item => {
     if (!item?.status) return true;
     const status = String(item.status).toLowerCase();
     return status === 'pending' || status === 'sending' || status === 'active' || status === 'scheduled';
@@ -299,7 +304,7 @@ async function handleProfileCommand({ env, doState, userId, chatId, threadId, ar
     safeDoCall(() => doState?.getClientProfile?.(userId, chatId)),
     safeDoCall(() => doState?.getTelegramUserProfile?.(userId)),
     safeDoCall(() => doState?.listClientPlans?.({ user_id: userId, chat_id: chatId, status: 'active', limit: 10 })),
-    safeDoCall(() => doState?.listReminders?.({ userId, chatId })),
+    safeDoCall(() => doState?.listReminders?.({ userId, chatId, limit: 50 })),
     safeDoCall(() => (typeof doState?.getClientMemoryOptIn === 'function'
       ? doState.getClientMemoryOptIn(userId, chatId)
       : doState?.getMemoryOptIn?.(userId, chatId))),
@@ -328,9 +333,11 @@ async function handleProfileCommand({ env, doState, userId, chatId, threadId, ar
     clientProfile?.preferred_format || cloudCtx?.profile?.preferred_format || tgProfile?.preferred_format || '',
     24,
   ) || '—';
-  const timezone = formatTimezoneLabel(
-    clientProfile?.timezone_offset_min ?? cloudCtx?.profile?.timezone_offset_min ?? 0,
-  );
+  const tzSource = {
+    timezone: clientProfile?.timezone ?? cloudCtx?.profile?.timezone ?? tgProfile?.timezone,
+    timezone_offset_min: clientProfile?.timezone_offset_min ?? cloudCtx?.profile?.timezone_offset_min ?? 0,
+  };
+  const timezone = resolveProfileTimezone(tzSource, 0).label;
   const interests = extractInterests(clientProfile, tgProfile);
   const memoryNotes = extractMemoryNoteLines(clientProfile?.memory_notes ?? tgProfile?.memory_notes)
     .map(note => sanitizeDisplaySnippet(note, 140))
@@ -371,7 +378,7 @@ async function handleRememberCommand({ arg, env, doState, userId, chatId, thread
   const deobfuscatedArg = String(arg).replace(BIDI_ZERO_WIDTH_RE, '').trim();
   const safeFact = sanitizeFactForStorage(arg);
 
-  if (SECRET_FACT_RE.test(deobfuscatedArg) || SECRET_FACT_RE.test(safeFact)) {
+  if (containsSensitiveSecret(deobfuscatedArg) || containsSensitiveSecret(safeFact)) {
     const secretRefusal = arabic
       ? 'حفاظاً على أمانك، لا يمكن حفظ الأسرار أو مفاتيح API أو الرموز أو كلمات المرور في ذاكرة المحادثة أبداً.'
       : 'For your security, secrets, API keys, tokens, and passwords must never be stored in chat memory.';
@@ -387,7 +394,19 @@ async function handleRememberCommand({ arg, env, doState, userId, chatId, thread
     return { handled: true, command: 'remember', saved: false, delivered };
   }
 
-  const existing = await safeDoCall(() => doState?.getClientProfile?.(userId, chatId));
+  const [existing, optInRes] = await Promise.all([
+    safeDoCall(() => doState?.getClientProfile?.(userId, chatId)),
+    safeDoCall(() => (typeof doState?.getClientMemoryOptIn === 'function'
+      ? doState.getClientMemoryOptIn(userId, chatId)
+      : doState?.getMemoryOptIn?.(userId, chatId))),
+  ]);
+  if (isExplicitMemoryOptOut(existing, optInRes)) {
+    const optOutMsg = arabic
+      ? 'الذاكرة السحابية متوقفة حالياً. قم بتفعيلها أولاً عبر /memory on ثم أعد إرسال /remember.'
+      : 'Cloud memory is currently turned off. Run /memory on first, then try /remember again.';
+    const delivered = await deliverReply(sendReply, env, chatId, optOutMsg, threadId);
+    return { handled: true, command: 'remember', saved: false, optedOut: true, delivered };
+  }
   const mergedNotes = mergeMemoryNotes(existing?.memory_notes, safeFact, MAX_MERGED_NOTES_CHARS);
   const now = Date.now();
 

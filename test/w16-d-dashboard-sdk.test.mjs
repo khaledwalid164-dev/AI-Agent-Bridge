@@ -27,12 +27,19 @@ test('Edge Dashboard: GET /dashboard returns 200 HTML with strict security heade
 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
-  assert.equal(res.headers.get('content-security-policy'), EDGE_DASHBOARD_CSP);
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.equal(csp.includes('unsafe-inline'), false);
+  const nonceMatch = csp.match(/script-src 'nonce-([A-Za-z0-9_-]+)'/);
+  assert.ok(nonceMatch, `expected per-request script-src nonce in CSP: ${csp}`);
+  assert.match(csp, new RegExp(`style-src 'nonce-${nonceMatch[1]}'`));
+  assert.equal(EDGE_DASHBOARD_CSP.includes('unsafe-inline'), false);
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(res.headers.get('cache-control'), 'no-store');
 
   const html = await res.text();
+  assert.ok(html.includes(`<style nonce="${nonceMatch[1]}">`));
+  assert.ok(html.includes(`<script nonce="${nonceMatch[1]}">`));
   assert.match(html, /AI Agent Bridge/);
   assert.match(html, /data-lang="en"/);
   assert.match(html, /data-lang="ar"/);
@@ -50,7 +57,9 @@ test('Edge Dashboard: HEAD returns 200 with empty body and POST returns 405', as
     {},
   );
   assert.equal(headRes.status, 200);
-  assert.equal(headRes.headers.get('content-security-policy'), EDGE_DASHBOARD_CSP);
+  const headCsp = headRes.headers.get('content-security-policy') || '';
+  assert.equal(headCsp.includes('unsafe-inline'), false);
+  assert.match(headCsp, /script-src 'nonce-[A-Za-z0-9_-]+'/);
   assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(await headRes.text(), '');
 

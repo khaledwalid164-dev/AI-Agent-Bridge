@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-bridge",
-  "version": "3.17.0",
+  "version": "3.18.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -28,7 +28,8 @@
     "init": "node scripts/init-selfhost.mjs",
     "doctor": "node scripts/bridge-doctor.mjs",
     "self-check": "node scripts/self-heal.mjs --mode=check",
-    "self-heal": "node scripts/self-heal.mjs --mode=repair"
+    "self-heal": "node scripts/self-heal.mjs --mode=repair",
+    "verify-a2a": "node scripts/verify-a2a.mjs"
   },
   "engines": {
     "node": ">=24"

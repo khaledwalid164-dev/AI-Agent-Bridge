@@ -6,7 +6,9 @@ const MAX_SPECIALIZED_BYTES = 131_072; // 128 KiB
 const MAX_README_BYTES = 65_536; // 64 KiB
 const MAX_EXCERPT_CHARS = 6000;
 const MAX_TIMEOUT_MS = 8000;
-const MAX_REDIRECTS = 3;
+export const MAX_TOTAL_SUBREQUESTS = 8;
+export const MAX_URLS = 2;
+export const MAX_REDIRECTS = 2;
 
 const GITHUB_NON_REPO_PREFIXES = new Set([
   'explore', 'topics', 'trending', 'settings', 'notifications', 'marketplace',
@@ -102,10 +104,10 @@ export function extractOgImageFromHtml(html, baseUrl = '') {
   return null;
 }
 
-async function fetchBoundedPublic(url, { fetchImpl = fetch, timeoutMs = MAX_TIMEOUT_MS, headers = {}, parse = 'json', maxBytes = MAX_SPECIALIZED_BYTES } = {}) {
+async function fetchBoundedPublic(url, { fetchImpl = fetch, timeoutMs = MAX_TIMEOUT_MS, signal = null, headers = {}, parse = 'json', maxBytes = MAX_SPECIALIZED_BYTES } = {}) {
   let currentUrl = assertPublicUrl(url);
   const cappedTimeout = clampTimeout(timeoutMs);
-  const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(cappedTimeout) : undefined;
+  const effectiveSignal = signal ?? (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(cappedTimeout) : undefined);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const res = await fetchImpl(currentUrl, {
@@ -115,15 +117,19 @@ async function fetchBoundedPublic(url, { fetchImpl = fetch, timeoutMs = MAX_TIME
         'User-Agent': 'AI-Agent-Bridge-UrlInspector/1.0',
         ...headers,
       },
-      ...(signal ? { signal } : {}),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
     });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers?.get?.('location');
+      await res.body?.cancel?.().catch(() => {});
       if (!location || hop === MAX_REDIRECTS) throw new Error('Redirect limit exceeded');
       currentUrl = assertPublicUrl(new URL(location, currentUrl).toString());
       continue;
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new Error(`HTTP ${res.status}`);
+    }
     if (parse === 'json') {
       const data = await readBoundedJsonBody(res, maxBytes);
       return { url: currentUrl, data };
@@ -188,7 +194,7 @@ export function extractTelegramUrls(text, entities = []) {
   return [...new Set(found.map(u => u.trim()).filter(Boolean))].slice(0, 4);
 }
 
-export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeoutMs = MAX_TIMEOUT_MS } = {}) {
+export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeoutMs = MAX_TIMEOUT_MS, signal = null } = {}) {
   const safeUrl = assertPublicUrl(rawUrl);
 
   if (isYouTubeUrl(safeUrl)) {
@@ -196,6 +202,7 @@ export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeout
     const { data } = await fetchBoundedPublic(oembedEndpoint, {
       fetchImpl,
       timeoutMs,
+      signal,
       headers: { Accept: 'application/json' },
       parse: 'json',
       maxBytes: MAX_SPECIALIZED_BYTES,
@@ -231,6 +238,7 @@ export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeout
     const { data: repoData } = await fetchBoundedPublic(repoApiUrl, {
       fetchImpl,
       timeoutMs,
+      signal,
       headers: { Accept: 'application/vnd.github+json' },
       parse: 'json',
       maxBytes: MAX_SPECIALIZED_BYTES,
@@ -261,6 +269,7 @@ export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeout
         const { data: item } = await fetchBoundedPublic(subEndpoint, {
           fetchImpl,
           timeoutMs,
+          signal,
           headers: { Accept: 'application/vnd.github+json' },
           parse: 'json',
           maxBytes: MAX_SPECIALIZED_BYTES,
@@ -282,6 +291,7 @@ export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeout
         const { text: fileText } = await fetchBoundedPublic(rawFileUrl, {
           fetchImpl,
           timeoutMs,
+          signal,
           headers: { Accept: 'text/plain' },
           parse: 'text',
           maxBytes: MAX_README_BYTES,
@@ -296,6 +306,7 @@ export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeout
         const { text: readmeText } = await fetchBoundedPublic(`${repoApiUrl}/readme`, {
           fetchImpl,
           timeoutMs,
+          signal,
           headers: { Accept: 'application/vnd.github.raw+json' },
           parse: 'text',
           maxBytes: MAX_README_BYTES,
@@ -320,6 +331,20 @@ export async function inspectSpecializedUrl(rawUrl, { fetchImpl = fetch, timeout
   return null;
 }
 
+function createMessageBudgetedFetch(fetchImpl, budget, sharedSignal) {
+  return async (target, init = {}) => {
+    if (budget.remaining <= 0) {
+      throw new Error('SUBREQUEST_BUDGET_EXCEEDED');
+    }
+    budget.remaining -= 1;
+    let signal = sharedSignal || init.signal;
+    if (sharedSignal && init.signal && sharedSignal !== init.signal && typeof AbortSignal?.any === 'function') {
+      signal = AbortSignal.any([sharedSignal, init.signal]);
+    }
+    return fetchImpl(target, { ...init, ...(signal ? { signal } : {}) });
+  };
+}
+
 export async function extractTelegramUrlExcerpts(
   text,
   env = {},
@@ -333,8 +358,12 @@ export async function extractTelegramUrlExcerpts(
   if (!isOwner && env?.TELEGRAM_ALLOW_URL_FETCH !== '1') return []; // N137 public opt-in
   const urls = extractTelegramUrls(text, entities);
   const excerpts = [];
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const rawFetchImpl = deps.fetchImpl ?? fetch;
   const maxMediaBytes = deps.maxMediaBytes ?? Math.floor(19.5 * 1024 * 1024);
+  const sharedSignal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(MAX_TIMEOUT_MS) : undefined;
+  const budget = { remaining: MAX_TOTAL_SUBREQUESTS };
+  const budgetedFetch = createMessageBudgetedFetch(rawFetchImpl, budget, sharedSignal);
+  let fetchedUrlCount = 0;
 
   for (const rawUrl of urls) {
     const unreadable = (reason, queueEntry = null) => excerpts.push({
@@ -357,10 +386,19 @@ export async function extractTelegramUrlExcerpts(
       continue;
     }
 
+    if (fetchedUrlCount >= MAX_URLS) {
+      break;
+    }
+    if (budget.remaining <= 0) {
+      unreadable('subrequest_budget_exceeded');
+      continue;
+    }
+    fetchedUrlCount += 1;
+
     try {
       let specialized = null;
       try {
-        specialized = await inspectSpecializedUrl(safeUrl, { fetchImpl });
+        specialized = await inspectSpecializedUrl(safeUrl, { fetchImpl: budgetedFetch, signal: sharedSignal });
       } catch {
         specialized = null;
       }
@@ -382,12 +420,18 @@ export async function extractTelegramUrlExcerpts(
         unreadable('fetch_failed');
         continue;
       }
+      if (budget.remaining <= 0) {
+        unreadable('subrequest_budget_exceeded');
+        continue;
+      }
 
       const fetched = await deps.fetchSafeUrlContent({
         url: safeUrl,
         env,
         includeBytes: true,
         maxBytes: maxMediaBytes,
+        fetchImpl: budgetedFetch,
+        signal: sharedSignal,
       });
 
       if (fetched?.bytes?.byteLength && typeof deps.processTelegramMediaBytes === 'function') {

@@ -22,9 +22,8 @@
 // alone only checked https/443, which would let a queued
 // https://localhost/... link reach laptop services once automated.
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   downloadQueuedTelegramLink, downloadQueuedTelegramMedia,
@@ -210,4 +209,50 @@ export function formatQueuedMediaProof(proof, remainingCount = 0) {
     lines.push(`[${remainingCount} further queued reference(s) remain queued_unread and were not downloaded in this job.]`);
   }
   return lines.join('\n');
+}
+
+export const DEFAULT_OUTPUT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const DEFAULT_ORPHAN_PART_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+/**
+ * Best-effort TTL cleanup for daemon outputs/ and outputs/media-queue/:
+ * removes orphaned .part files older than 1 hour and regular output files older than 7 days.
+ */
+export async function pruneOldOutputs({
+  outputDir,
+  nowMs = Date.now(),
+  ttlMs = DEFAULT_OUTPUT_TTL_MS,
+  partTtlMs = DEFAULT_ORPHAN_PART_TTL_MS,
+} = {}) {
+  const summary = { checked: 0, removed: 0, removedParts: 0, errors: 0 };
+  if (!outputDir) return summary;
+  for (const dir of [outputDir, path.join(outputDir, 'media-queue')]) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const fullPath = path.join(dir, entry.name);
+      summary.checked += 1;
+      try {
+        const info = await stat(fullPath);
+        const ageMs = nowMs - info.mtimeMs;
+        const isPart = entry.name.endsWith('.part');
+        if (isPart && ageMs > partTtlMs) {
+          await rm(fullPath, { force: true });
+          summary.removed += 1;
+          summary.removedParts += 1;
+        } else if (!isPart && ageMs > ttlMs) {
+          await rm(fullPath, { force: true });
+          summary.removed += 1;
+        }
+      } catch {
+        summary.errors += 1;
+      }
+    }
+  }
+  return summary;
 }

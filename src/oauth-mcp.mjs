@@ -401,7 +401,8 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
     return { ok: false, reason: 'client_assertion jti claim is required for replay protection' };
   }
   const { keys } = await resolveClientJwks(clientId, state, env);
-  const sigBytes = fromBase64Url(parts[2]);
+  let sigBytes;
+  try { sigBytes = fromBase64Url(parts[2]); } catch { return { ok: false, reason: 'Malformed signature in client_assertion' }; }
   const signingInput = enc.encode(`${parts[0]}.${parts[1]}`);
   let verifiedSig = false;
   for (const jwk of keys) {
@@ -520,35 +521,27 @@ async function parseOAuthBody(request) {
   return parsed;
 }
 
-const CONSENT_SECURITY_HEADERS = Object.freeze({
-  'content-type': 'text/html; charset=utf-8',
-  'cache-control': 'no-store',
-  pragma: 'no-cache',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-  'x-frame-options': 'DENY',
-  'x-content-type-options': 'nosniff',
-  'referrer-policy': 'no-referrer',
-});
-
-function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, resource, isCimd = false, cimdOrigin = '', consentNonce = '', errorMessage = '' }) {
+function consentResponse(opts, status = 200, extra = {}) {
+  const n = randomBase64Url(12);
+  const csp = `default-src 'none'; style-src 'nonce-${n}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+  return new Response(renderConsentPage({ ...opts, styleNonce: n }), { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', pragma: 'no-cache', 'content-security-policy': csp, 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra } });
+}
+function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, codeChallengeMethod, scope, stateParam, resource, isCimd = false, cimdOrigin = '', consentNonce = '', errorMessage = '', styleNonce = '' }) {
   let redirectOrigin = redirectUri;
-  try {
-    redirectOrigin = new URL(redirectUri).origin;
-  } catch { /* non-fatal: fall back to raw redirectUri when not parseable as URL */ }
-  const trustLabel = isCimd
-    ? `Verified CIMD origin (${cimdOrigin || clientId})`
-    : 'Unverified dynamic client registration (self-declared client name)';
+  try { redirectOrigin = new URL(redirectUri).origin; } catch { /* fall back to raw redirectUri */ }
+  const trustLabel = isCimd ? `Verified CIMD origin (${cimdOrigin || clientId})` : 'Unverified dynamic client registration (self-declared client name)';
+  const trustCls = isCimd ? 'ok' : 'warn';
   return `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-Agent-Bridge OAuth Consent</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:460px;margin:48px auto;padding:20px;background:#0f172a;color:#e2e8f0;border-radius:12px">
-  <h2 style="margin-top:0">Authorize AI-Agent-Bridge MCP</h2>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI-Agent-Bridge OAuth Consent</title><style nonce="${escapeHtml(styleNonce)}">body{font-family:system-ui,sans-serif;max-width:460px;margin:48px auto;padding:20px;background:#0f172a;color:#e2e8f0;border-radius:12px}h2{margin-top:0}.sm{font-size:12px;color:#cbd5e1}.mu{font-size:12px;color:#94a3b8}.ok{font-size:12px;color:#34d399}.warn{font-size:12px;color:#fbbf24}.err{color:#f87171}label{display:block;margin:12px 0}input[type=password]{display:block;width:100%;padding:8px;margin-top:6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#fff}button{width:100%;padding:10px;border:0;border-radius:6px;background:#38bdf8;color:#0f172a;font-weight:700;cursor:pointer}</style></head>
+<body>
+  <h2>Authorize AI-Agent-Bridge MCP</h2>
   <p>Client: <strong>${escapeHtml(clientName || clientId)}</strong></p>
-  <p style="font-size:12px;color:${isCimd ? '#34d399' : '#fbbf24'}">Identity: ${escapeHtml(trustLabel)}</p>
+  <p class="${trustCls}">Identity: ${escapeHtml(trustLabel)}</p>
   <p>Scope: <code>${escapeHtml(scope)}</code></p>
-  <p style="font-size:12px;color:#cbd5e1">Redirect Host: <strong>${escapeHtml(redirectOrigin)}</strong></p>
-  <p style="font-size:12px;color:#94a3b8">Redirect: ${escapeHtml(redirectUri)}</p>
-  ${errorMessage ? `<p style="color:#f87171">${escapeHtml(errorMessage)}</p>` : ''}
+  <p class="sm">Redirect Host: <strong>${escapeHtml(redirectOrigin)}</strong></p>
+  <p class="mu">Redirect: ${escapeHtml(redirectUri)}</p>
+  ${errorMessage ? `<p class="err">${escapeHtml(errorMessage)}</p>` : ''}
   <form method="POST" action="/oauth/authorize">
     <input type="hidden" name="client_id" value="${escapeHtml(clientId)}">
     <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}">
@@ -558,10 +551,10 @@ function renderConsentPage({ clientId, clientName, redirectUri, codeChallenge, c
     <input type="hidden" name="state" value="${escapeHtml(stateParam)}">
     <input type="hidden" name="resource" value="${escapeHtml(resource)}">
     ${consentNonce ? `<input type="hidden" name="consent_nonce" value="${escapeHtml(consentNonce)}">` : ''}
-    <label style="display:block;margin:12px 0">Owner PIN
-      <input type="password" name="pin" required autocomplete="off" style="display:block;width:100%;padding:8px;margin-top:6px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#fff">
+    <label>Owner PIN
+      <input type="password" name="pin" required autocomplete="off">
     </label>
-    <button type="submit" style="width:100%;padding:10px;border:0;border-radius:6px;background:#38bdf8;color:#0f172a;font-weight:700;cursor:pointer">Approve &amp; Connect</button>
+    <button type="submit">Approve &amp; Connect</button>
   </form>
 </body>
 </html>`;
@@ -741,7 +734,7 @@ export async function handleOAuthRequest(request, env, getState) {
         stateParam,
         expiresAt: new Date(Date.now() + CONSENT_TTL_MS).toISOString(),
       });
-      return new Response(renderConsentPage({
+      return consentResponse({
         clientId,
         clientName: client.client_name,
         redirectUri,
@@ -753,7 +746,7 @@ export async function handleOAuthRequest(request, env, getState) {
         isCimd: Boolean(client.cimd),
         cimdOrigin: client.origin || '',
         consentNonce,
-      }), { status: 200, headers: CONSENT_SECURITY_HEADERS });
+      }, 200);
     }
 
     const bucket = getClientRateBucket(request); // SEC01: IP-primary; rotating client_id must not reset PIN lockout
@@ -763,7 +756,7 @@ export async function handleOAuthRequest(request, env, getState) {
         : await doState.verifyOAuthConsent({ challengeKey, consentNonce: params.consent_nonce ? String(params.consent_nonce) : null });
       if (!consentCheck?.ok) {
         doState.recordHopTelemetry?.(null, 'oauth_consent_invalid', { agent: clientId, status: 'rejected', source: 'oauth', extra: { reason: consentCheck?.reason || 'missing_consent' } });
-        return new Response(renderConsentPage({
+        return consentResponse({
           clientId,
           clientName: client.client_name,
           redirectUri,
@@ -775,7 +768,7 @@ export async function handleOAuthRequest(request, env, getState) {
           isCimd: Boolean(client.cimd),
           cimdOrigin: client.origin || '',
           errorMessage: 'Authorization session missing, expired, or already used. Reload GET /oauth/authorize to retry.',
-        }), { status: 403, headers: CONSENT_SECURITY_HEADERS });
+        }, 403);
       }
     }
 
@@ -805,7 +798,7 @@ export async function handleOAuthRequest(request, env, getState) {
           expiresAt: new Date(Date.now() + CONSENT_TTL_MS).toISOString(),
         });
         doState.recordHopTelemetry?.(null, 'oauth_pin_locked', { agent: clientId, status: 'locked', source: 'oauth', extra: { bucket, retry_after_sec: rateCheck.retryAfterSec } });
-        return new Response(renderConsentPage({
+        return consentResponse({
           clientId,
           clientName: client.client_name,
           redirectUri,
@@ -818,10 +811,7 @@ export async function handleOAuthRequest(request, env, getState) {
           cimdOrigin: client.origin || '',
           consentNonce: retryNonce,
           errorMessage: `Too many invalid PIN attempts. Try again in ${rateCheck.retryAfterSec}s.`,
-        }), {
-          status: 429,
-          headers: { ...CONSENT_SECURITY_HEADERS, 'retry-after': String(rateCheck.retryAfterSec) },
-        });
+        }, 429, { 'retry-after': String(rateCheck.retryAfterSec) });
       }
     }
 
@@ -840,7 +830,7 @@ export async function handleOAuthRequest(request, env, getState) {
         expiresAt: new Date(Date.now() + CONSENT_TTL_MS).toISOString(),
       });
       doState.recordHopTelemetry?.(null, 'oauth_pin_failed', { agent: clientId, status: 'rejected', source: 'oauth', extra: { bucket } });
-      return new Response(renderConsentPage({
+      return consentResponse({
         clientId,
         clientName: client.client_name,
         redirectUri,
@@ -853,7 +843,7 @@ export async function handleOAuthRequest(request, env, getState) {
         cimdOrigin: client.origin || '',
         consentNonce: retryNonce,
         errorMessage: 'Invalid Owner PIN.',
-      }), { status: 403, headers: CONSENT_SECURITY_HEADERS });
+      }, 403);
     }
 
     await doState.resetOAuthPinFailures?.(['global:owner_pin', bucket]);
@@ -936,12 +926,8 @@ export async function handleOAuthRequest(request, env, getState) {
       const refreshHash = await sha256Hex(body.refresh_token);
       const accessToken = `ab_oauth_${randomTokenHex(32)}`;
       const refreshToken = `ab_oauth_refresh_${randomTokenHex(32)}`;
-      // A refresh token's audience is part of its binding. Supplying the
-      // endpoint's default audience when omitted prevents the DO from treating
-      // omission as an instruction to skip audience comparison.
-      const audience = body.resource === undefined
-        ? `${env.OAUTH_ISSUER || url.origin}/mcp`
-        : normalizeResourceUrl(body.resource);
+      // CORE-05: omit resource -> null so OAuthState keeps row.audience.
+      const audience = body.resource === undefined ? null : normalizeResourceUrl(body.resource);
       const rotated = await getState().rotateOAuthRefreshToken({
         refreshTokenHash: refreshHash,
         newAccessTokenHash: await sha256Hex(accessToken),

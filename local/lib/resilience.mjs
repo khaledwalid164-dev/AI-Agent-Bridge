@@ -4,8 +4,14 @@
 // the cloud classifier catches, so a provider output could fail on
 // cloud and pass isHelperFailureOutput on the daemon (and vice versa
 // after any classifier update). Import + re-export, never copy.
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE } from '../../src/output-classifier.mjs';
 export { HELPER_FAILURE_RE, PROSE_RUNTIME_FAILURE_RE };
+
+const execFileAsync = promisify(execFile);
 
 export const PROVIDER_LIMITS = Object.freeze({ chatgpt: 1, codex: 1, dsh: 5, goose: 2, claude: 5, 'claude-code': 5, muse: 3, antigravity: 2, gemini: 3, 'nvidia-nim': 5, sambanova: 5, zai: 5, groq: 5, 'llm-mesh': 5, 'workers-ai': 5 });
 
@@ -335,4 +341,78 @@ export function buildDiagnosticErrorDetails({
   if (stderr) details.stderr_tail = sanitizeProviderError(stderr, secrets, 800);
   if (stdout) details.stdout_tail = sanitizeProviderError(stdout, secrets, 800);
   return details;
+}
+
+const UNSAFE_CMD_PATH_RE = /[\0\r\n&|<>^%!;]/;
+const UNSAFE_CMD_ARG_RE = /[\0\r\n%!]/;
+
+export function formatCmdExeCommandLine(cmdTarget, args = []) {
+  const target = String(cmdTarget ?? '');
+  if (!target || UNSAFE_CMD_PATH_RE.test(target)) {
+    throw new Error('Unsafe Windows cmd wrapper path rejected');
+  }
+  const quoteToken = val => `"${String(val).replace(/"/g, '""')}"`;
+  const tokens = [quoteToken(target)];
+  for (const arg of args) {
+    const str = String(arg ?? '');
+    if (UNSAFE_CMD_ARG_RE.test(str)) {
+      throw new Error('Unsafe Windows cmd wrapper argument rejected');
+    }
+    tokens.push(quoteToken(str));
+  }
+  return `"${tokens.join(' ')}"`;
+}
+
+/**
+ * Resolve a CLI path on Windows without direct .cmd shell:false (CVE-2024-27980 EINVAL).
+ * Prefers the underlying .js/.mjs/.cjs entrypoint with process.execPath when present,
+ * otherwise wraps .cmd/.bat safely via COMSPEC /d /s /c.
+ */
+export function resolveWindowsCmdInvocation(candidatePath, {
+  env = process.env,
+  platform = process.platform,
+  exists = existsSync,
+  readShim = readFileSync,
+} = {}) {
+  const target = String(candidatePath ?? '');
+  if (/\.(?:js|mjs|cjs)$/i.test(target)) {
+    return { command: process.execPath, prefixArgs: [target], isCmdWrapper: false };
+  }
+  if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(target)) {
+    try {
+      const shimContent = readShim(target, 'utf8');
+      const match = String(shimContent).match(/(?:%~?dp0%|%dp0%|\$basedir)[\\/]([^"'\r\n]+?\.(?:js|mjs|cjs))/i);
+      if (match) {
+        const resolvedJs = path.win32.resolve(path.win32.dirname(target), match[1]);
+        if (exists(resolvedJs)) {
+          return { command: process.execPath, prefixArgs: [resolvedJs], isCmdWrapper: false };
+        }
+      }
+    } catch {}
+    if (UNSAFE_CMD_PATH_RE.test(target)) {
+      throw new Error('Unsafe Windows cmd wrapper path rejected');
+    }
+    const comspec = env?.COMSPEC || process.env.COMSPEC || 'cmd.exe';
+    return { command: comspec, prefixArgs: ['/d', '/s', '/c'], cmdTarget: target, isCmdWrapper: true };
+  }
+  return { command: target, prefixArgs: [], isCmdWrapper: false };
+}
+
+export function createCmdSpawnWrapper(baseSpawn = spawn, comspec = process.env.COMSPEC || 'cmd.exe') {
+  return (command, args, opts = {}) => baseSpawn(
+    command,
+    args,
+    command === comspec ? { ...opts, windowsVerbatimArguments: true } : opts,
+  );
+}
+
+/** Fire-and-forget async live-sync notification with bounded 5s timeout so event loops never stall. */
+export function notifyLiveSyncAsync(liveSyncScript, harness, mode, repo, env = process.env) {
+  if ((env?.BRIDGE_SKIP_SYNC_HOOK ?? process.env.BRIDGE_SKIP_SYNC_HOOK) === '1') return null;
+  if (!liveSyncScript || !existsSync(liveSyncScript)) return null;
+  const p = execFileAsync(process.execPath, [liveSyncScript, `--harness=${harness}`, `--mode=${mode}`, '--repo', repo], {
+    windowsHide: true,
+    timeout: 5000,
+  }).catch(() => {});
+  return p;
 }

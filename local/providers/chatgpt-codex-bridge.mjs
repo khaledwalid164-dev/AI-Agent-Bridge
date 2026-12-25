@@ -21,11 +21,48 @@ function terminateTimedOutChild(child) {
   child.kill('SIGTERM');
 }
 
-function runCommandWithTimeout(command, args, { cwd, timeoutMs = 120_000, collectStdout = false, label = command } = {}) {
+export const MAX_COMMAND_OUTPUT_BYTES = 2 * 1024 * 1024;
+const OUTPUT_TRUNCATION_MARKER = '\n...[truncated: output exceeded 2 MiB]';
+
+export function createCappedOutputCollector(maxBytes = MAX_COMMAND_OUTPUT_BYTES, marker = OUTPUT_TRUNCATION_MARKER) {
+  const chunks = [];
+  let bytes = 0;
+  let truncated = false;
+  return {
+    push(chunk) {
+      if (truncated || chunk == null) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      if (buf.byteLength === 0) return;
+      if (bytes + buf.byteLength <= maxBytes) {
+        chunks.push(buf);
+        bytes += buf.byteLength;
+        return;
+      }
+      const remaining = maxBytes - bytes;
+      if (remaining > 0) {
+        chunks.push(buf.subarray(0, remaining));
+        bytes += remaining;
+      }
+      truncated = true;
+      chunks.push(Buffer.from(marker, 'utf8'));
+    },
+    toString() {
+      return Buffer.concat(chunks).toString('utf8');
+    },
+    get truncated() {
+      return truncated;
+    },
+    get bytes() {
+      return bytes;
+    },
+  };
+}
+
+export function runCommandWithTimeout(command, args, { cwd, timeoutMs = 120_000, collectStdout = false, label = command, maxOutputBytes = MAX_COMMAND_OUTPUT_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    let out = '';
-    let err = '';
+    const outCollector = collectStdout ? createCappedOutputCollector(maxOutputBytes) : null;
+    const errCollector = createCappedOutputCollector(maxOutputBytes);
     let timedOut = false;
     let settled = false;
     const timer = setTimeout(() => {
@@ -36,8 +73,8 @@ function runCommandWithTimeout(command, args, { cwd, timeoutMs = 120_000, collec
         reject(new Error(`${label} timed out after ${timeoutMs}ms`));
       }
     }, Math.max(10, Number(timeoutMs) || 120_000));
-    if (collectStdout) child.stdout.on('data', chunk => { out += chunk; });
-    child.stderr.on('data', chunk => { err += chunk; });
+    if (outCollector) child.stdout.on('data', chunk => { outCollector.push(chunk); });
+    child.stderr.on('data', chunk => { errCollector.push(chunk); });
     child.on('error', error => {
       clearTimeout(timer);
       if (!settled) {
@@ -50,8 +87,8 @@ function runCommandWithTimeout(command, args, { cwd, timeoutMs = 120_000, collec
       if (settled) return;
       settled = true;
       if (timedOut) return reject(new Error(`${label} timed out after ${timeoutMs}ms`));
-      if (code !== 0) return reject(new Error(err || `${label} exited ${code}`));
-      resolve(collectStdout ? out : undefined);
+      if (code !== 0) return reject(new Error(errCollector.toString() || `${label} exited ${code}`));
+      resolve(outCollector ? outCollector.toString() : undefined);
     });
   });
 }

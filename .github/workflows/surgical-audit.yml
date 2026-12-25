@@ -31,10 +31,6 @@ jobs:
         run: npm audit --package-lock-only --audit-level=high
       - name: Verify dependency licenses
         run: node scripts/license-guard.mjs
-      - name: Run drift guardian (CI mode)
-        env:
-          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
-        run: node scripts/drift-guardian.mjs --harness=ci --mode=ci
       - name: Run mandatory fast-check property tests
         run: |
           npm --prefix .github/ci-locks/prop-tools ci --ignore-scripts

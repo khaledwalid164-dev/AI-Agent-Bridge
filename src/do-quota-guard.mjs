@@ -833,7 +833,12 @@ export function executePruneExpired(sql, {
   try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch { /* non-fatal: optional table absent */ }
   const reminders = pruneExpiredReminders(sql, { now, retentionMs: Math.max(retentionMs, RETENTION_POLICY.reminders_terminal_ms), limit });
   const chatContexts = pruneDurableChatContext(sql, now);
-  const { oauthCodes, oauthTokens } = pruneOAuthStorage(sql, now, nowIso);
+  let oauthCodes = 0;
+  let oauthTokens = 0;
+  if (typeof pruneOAuthStorage === 'function') {
+    try { ({ oauthCodes = 0, oauthTokens = 0 } = pruneOAuthStorage(sql, now, nowIso) || {}); }
+    catch { /* non-fatal: BridgeState no longer owns OAuth tables after OAuthState split */ }
+  }
   return { inbound, slack, emailLogs, jobs, outboxSent, outboxFailed, liveChat, audits, oauthCodes, oauthTokens, chatContexts, reminders, retention: { tombstone_ms: effectiveTombstoneMs } };
 }
 

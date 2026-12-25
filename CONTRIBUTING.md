@@ -6,7 +6,7 @@ Thank you for contributing to **AI-Agent-Bridge**! This project is built for dur
 
 - **Node.js `>= 24`** (required for built-in `node:sqlite` and `node:test`)
 - **Zero API keys required** for offline development, the demo, and the unit test suite.
-- On Windows, keep all worktrees, caches, temp files, logs, and outputs under your isolated workspace root (e.g., `E:\AI-Workspace\`); never write project runtime files to `C:\`.
+- Works out of the box on **Windows**, **macOS**, and **Linux**. Keep untracked caches, worktrees, and local `.env` / `wrangler.local.jsonc` files outside git-tracked source directories.
 
 ```sh
 git clone https://github.com/khaledwalid164-dev/AI-Agent-Bridge.git

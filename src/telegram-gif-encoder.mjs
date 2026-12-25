@@ -42,7 +42,18 @@ function buildThemePalette(seed) {
   return palettes[seed % palettes.length];
 }
 
-function lzwCompressGifFrame(pixels, minCodeSize = 4, paletteSize = 16, table = new Int32Array(4096 * paletteSize)) {
+function createLzwTable(paletteSize = 16) {
+  const size = 4096 * paletteSize;
+  return {
+    genTable: new Uint32Array(size),
+    valTable: new Int32Array(size),
+    gen: 0,
+  };
+}
+
+function lzwCompressGifFrame(pixels, minCodeSize = 4, paletteSize = 16, tableState = createLzwTable(paletteSize)) {
+  const state = tableState && tableState.genTable ? tableState : createLzwTable(paletteSize);
+  const { genTable, valTable } = state;
   const clearCode = 1 << minCodeSize;
   const eoiCode = clearCode + 1;
   const bytes = [];
@@ -59,7 +70,15 @@ function lzwCompressGifFrame(pixels, minCodeSize = 4, paletteSize = 16, table = 
     }
   };
 
-  table.fill(-1);
+  const resetTable = () => {
+    state.gen = (state.gen + 1) >>> 0;
+    if (state.gen === 0) {
+      genTable.fill(0);
+      state.gen = 1;
+    }
+  };
+
+  resetTable();
   let nextCode = eoiCode + 1;
   let codeSize = minCodeSize + 1;
   let maxCodeLimit = 1 << codeSize;
@@ -70,13 +89,13 @@ function lzwCompressGifFrame(pixels, minCodeSize = 4, paletteSize = 16, table = 
   for (let i = 1; i < pixels.length; i += 1) {
     const k = pixels[i] & (paletteSize - 1);
     const idx = prefix * paletteSize + k;
-    const entry = table[idx];
-    if (entry !== -1) {
-      prefix = entry;
+    if (genTable[idx] === state.gen) {
+      prefix = valTable[idx];
     } else {
       emitCode(prefix, codeSize);
       if (nextCode < 4096) {
-        table[idx] = nextCode;
+        genTable[idx] = state.gen;
+        valTable[idx] = nextCode;
         nextCode += 1;
         if (nextCode === maxCodeLimit && codeSize < 12) {
           codeSize += 1;
@@ -84,7 +103,7 @@ function lzwCompressGifFrame(pixels, minCodeSize = 4, paletteSize = 16, table = 
         }
       } else {
         emitCode(clearCode, codeSize);
-        table.fill(-1);
+        resetTable();
         nextCode = eoiCode + 1;
         codeSize = minCodeSize + 1;
         maxCodeLimit = 1 << codeSize;
@@ -207,13 +226,13 @@ function renderFramePixels(frameIdx, totalFrames, width, height, seed, pixels) {
 export function buildAnimatedConceptGif({
   title = 'Animation',
   prompt = '',
-  frames = 14,
-  width = 320,
-  height = 240,
+  frames = 8,
+  width = 160,
+  height = 120,
 } = {}) {
-  const safeW = Math.max(64, Math.min(480, Math.trunc(width) || 320));
-  const safeH = Math.max(64, Math.min(360, Math.trunc(height) || 240));
-  const safeFrames = Math.max(2, Math.min(24, Math.trunc(frames) || 14));
+  const safeW = Math.max(64, Math.min(480, Math.trunc(width) || 160));
+  const safeH = Math.max(64, Math.min(360, Math.trunc(height) || 120));
+  const safeFrames = Math.max(2, Math.min(24, Math.trunc(frames) || 8));
   const seed = hashPrompt(`${title}\n${prompt}`);
   const palette = buildThemePalette(seed);
 
@@ -256,9 +275,9 @@ export function buildAnimatedConceptGif({
   push(netscapeId);
   push(netscapeBody);
 
-  // Pre-allocate frame pixel buffer & LZW table
+  // Pre-allocate frame pixel buffer & generation-stamped LZW table
   const pixels = new Uint8Array(safeW * safeH);
-  const lzwTable = new Int32Array(4096 * 16);
+  const lzwTable = createLzwTable(16);
   const delayCs = 8; // 80ms per frame
 
   const gce = new Uint8Array([
@@ -315,15 +334,18 @@ export function buildInteractiveHtmlAnimation({
   const labels = isRtl
     ? { play: 'تشغيل', pause: 'إيقاف', save: 'حفظ إطار PNG' }
     : { play: 'Play', pause: 'Pause', save: 'Save Frame PNG' };
+  const nonceBytes = new Uint8Array(12);
+  crypto.getRandomValues(nonceBytes);
+  const cspNonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
   return `<!doctype html>
 <html lang="${isRtl ? 'ar' : 'en'}" dir="${isRtl ? 'rtl' : 'ltr'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'nonce-${cspNonce}'; script-src 'nonce-${cspNonce}';">
 <title>${escapeHtml(safeTitle)}</title>
-<style>
+<style nonce="${cspNonce}">
 body {
   margin: 0;
   min-height: 100vh;
@@ -375,7 +397,7 @@ button.secondary { background: #1e293b; border: 1px solid #334155; }
     <button type="button" class="secondary" id="saveBtn">${escapeHtml(labels.save)}</button>
   </div>
 </div>
-<script>
+<script nonce="${cspNonce}">
 (function() {
   var cfg = ${safeInlineJson({ seed, playLabel: labels.play, pauseLabel: labels.pause })};
   var canvas = document.getElementById('stage');

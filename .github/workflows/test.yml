@@ -49,6 +49,19 @@ jobs:
       - run: python3 -m unittest discover -s plugins/chemeng-core-mcp/tests
       - run: node scripts/bridge-doctor.mjs --lint
       - run: npm run self-check -- --ci
+      - name: Install Wrangler devDependency for bundle-size check
+        run: npm ci --ignore-scripts
+      - name: Check Workers Free-Tier bundle size (< 1024 KiB gzip)
+        run: |
+          set -euo pipefail
+          out="$(npx --no-install wrangler deploy --dry-run --env="" --outdir /tmp/wrangler-bundle 2>&1)"
+          printf '%s\n' "$out"
+          gzip_kib="$(printf '%s\n' "$out" | sed -nE 's/.*gzip:[[:space:]]*([0-9]+(\.[0-9]+)?)[[:space:]]*KiB.*/\1/p' | tail -n 1)"
+          if [ -z "$gzip_kib" ]; then
+            echo "::error::Could not parse gzipped bundle size from wrangler deploy --dry-run"
+            exit 1
+          fi
+          awk -v sz="$gzip_kib" 'BEGIN { if (sz >= 1024) { printf "::error::Gzipped bundle %.2f KiB exceeds 1024 KiB Workers Free-Tier cap\n", sz; exit 1 } printf "OK: gzipped bundle %.2f KiB < 1024 KiB\n", sz }'
   secret-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 12

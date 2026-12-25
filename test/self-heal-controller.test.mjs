@@ -131,10 +131,10 @@ test('self-heal CLI entry loads without syntax errors and concurrent report writ
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
-      env: { ...process.env, AI_BRIDGE_WORKSPACE: 'C:\\outside-workspace' },
+      env: { ...process.env, AI_BRIDGE_WORKSPACE: 'C:\\Windows\\System32' },
     });
     assert.equal(blocked.status, 2);
-    assert.match(blocked.stderr, /must be under E:\\AI-Workspace/);
+    assert.match(blocked.stderr, /Unsafe workspace root rejected/);
   }
 });
 

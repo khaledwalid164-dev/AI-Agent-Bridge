@@ -27,7 +27,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 700,
       workersAiMaxTokens: 700,
       wantAutoDoc: false,
-      directive: 'RESPONSE DEPTH: EXACT/STRICT. Return ONLY what the user explicitly asked for. Zero preamble, zero extra tips, zero follow-up fluff, zero unsolicited alternatives.',
+      directive: 'RESPONSE DEPTH: EXACT/STRICT. Output ONLY the exact answer requested (value, code, word, or line). Zero greeting, zero preamble, zero explanation, zero follow-up fluff, zero unsolicited alternatives; match the user language/dialect.',
     };
   }
 
@@ -37,7 +37,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 4096,
       workersAiMaxTokens: 2800,
       wantAutoDoc: true,
-      directive: 'RESPONSE DEPTH: DOCUMENT/GUIDE. Produce a cleanly structured, comprehensive guide with clear headings, concise tables or checklists, verified source links when available, and practical examples suitable for HTML/PDF reading.',
+      directive: 'RESPONSE DEPTH: DOCUMENT/GUIDE. Produce a cleanly structured, comprehensive guide with clear headings, concise tables or checklists, verified clickable source links when available, and practical examples suitable for HTML/PDF reading. Zero boilerplate filler.',
     };
   }
 
@@ -50,7 +50,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 4096,
       workersAiMaxTokens: 2800,
       wantAutoDoc: true,
-      directive: 'RESPONSE DEPTH: DEEP. Cover every important angle thoroughly with clean headings, concrete examples, tradeoffs, verified source URLs when provided, and zero filler.',
+      directive: 'RESPONSE DEPTH: DEEP. Deliver a structured deep dive with clear headings, concrete examples, tradeoffs, and verified clickable source URLs when provided (never fabricate links). Zero boilerplate filler; match the user Arabic dialect or English cleanly.',
     };
   }
 
@@ -60,7 +60,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 1200,
       workersAiMaxTokens: 1200,
       wantAutoDoc: false,
-      directive: 'RESPONSE DEPTH: CONCISE. Answer clearly, accurately, and directly in a few crisp lines without fluff.',
+      directive: 'RESPONSE DEPTH: CONCISE. Answer directly and accurately in the fewest crisp sentences or bullets possible. Zero boilerplate padding; match the user language/dialect.',
     };
   }
 
@@ -69,7 +69,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
     maxTokens: 2800,
     workersAiMaxTokens: 2500,
     wantAutoDoc: false,
-    directive: 'RESPONSE DEPTH: BALANCED. Be warm, sharp, and helpful like a smart close friend and mentor; include practical structure, verified links when helpful, and match the user tone.',
+    directive: 'RESPONSE DEPTH: BALANCED. Give a sharp, direct, well-structured answer with verified source links when helpful; match the user Arabic dialect or English naturally and skip boilerplate filler.',
   };
 }
 

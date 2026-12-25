@@ -33,11 +33,15 @@ test('daemon claims, executes, and acknowledges a successful job', async () => {
   assert.match(logged[0], /job=success-flow result=succeeded/);
 });
 
-test('runtime environment rejects workspace bases outside E on Windows', async () => {
+test('runtime environment accepts portable C:\\Users workspace and rejects OS system bases on Windows', async () => {
   const { prepareRuntimeEnvironment } = await import('../local/daemon.mjs');
-  const env = prepareRuntimeEnvironment({}, 'win32', 'C:\\Users\\test\\workspace');
+  const portableEnv = prepareRuntimeEnvironment({}, 'win32', 'C:\\Users\\test\\workspace');
   for (const name of ['CODEX_HOME', 'TEMP', 'TMP', 'NPM_CONFIG_CACHE', 'BRIDGE_STATE_DIR', 'BRIDGE_TEMP_DIR']) {
-    assert.match(env[name], /^E:\\AI-Workspace\\/i);
+    assert.match(portableEnv[name], /^C:\\Users\\test\\workspace\\/i);
+  }
+  const systemFallbackEnv = prepareRuntimeEnvironment({}, 'win32', 'C:\\Windows\\System32');
+  for (const name of ['CODEX_HOME', 'TEMP', 'TMP', 'NPM_CONFIG_CACHE', 'BRIDGE_STATE_DIR', 'BRIDGE_TEMP_DIR']) {
+    assert.doesNotMatch(systemFallbackEnv[name], /^C:\\Windows/i);
   }
 });
 

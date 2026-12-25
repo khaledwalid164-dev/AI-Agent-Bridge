@@ -13,14 +13,16 @@ import { generateTailoredRecommendations } from './personalization.mjs';
 export function runDoTx(state, fn) {
   const depth = state._txDepth || 0;
   const isOuter = depth === 0;
+  const prevTxAudit = state._txAudit ? { ...state._txAudit } : null;
   const jobsSnap = isOuter && state._jobsStatusCounts
     ? { ...state._jobsStatusCounts, data: { ...state._jobsStatusCounts.data } }
     : null;
   if (isOuter) state._txAudit = null;
   state._txDepth = depth + 1;
+  let committed = false;
   try {
     const result = state.ctx.storage.transactionSync(fn);
-    state._txDepth = depth;
+    committed = true;
     if (isOuter && state._txAudit) {
       const a = state._txAudit;
       if (a.auditChainHead !== undefined) state._auditChainHead = a.auditChainHead;
@@ -28,13 +30,10 @@ export function runDoTx(state, fn) {
       if (a.auditTotalEver !== undefined) state._auditTotalEver = a.auditTotalEver;
       if (a.oauthAuditChainHead !== undefined) state._oauthAuditChainHead = a.oauthAuditChainHead;
       if (a.oauthAuditRowCount !== undefined) state._oauthAuditRowCount = a.oauthAuditRowCount;
-      state._txAudit = null;
     }
     return result;
   } catch (err) {
-    state._txDepth = depth;
     if (isOuter) {
-      state._txAudit = null;
       state._auditChainHead = null;
       state._auditRowCount = null;
       state._auditTotalEver = null;
@@ -43,6 +42,11 @@ export function runDoTx(state, fn) {
       state._jobsStatusCounts = jobsSnap;
     }
     throw err;
+  } finally {
+    state._txDepth = depth;
+    if (isOuter || !committed) {
+      state._txAudit = prevTxAudit;
+    }
   }
 }
 

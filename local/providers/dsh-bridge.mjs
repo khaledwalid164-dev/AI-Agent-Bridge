@@ -1,10 +1,18 @@
-import { spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSanitizedChildEnv, runProvider } from '../../scripts/bridge-router.mjs';
 import { readVaultSecrets } from '../../scripts/lib/vault-secret.mjs';
-import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
+import {
+  buildDiagnosticErrorDetails,
+  createCmdSpawnWrapper,
+  formatCmdExeCommandLine,
+  isHelperFailureOutput,
+  notifyLiveSyncAsync,
+  resolveWindowsCmdInvocation,
+  sanitizeProviderError,
+} from '../lib/resilience.mjs';
 
 export const DSH_BYOK_KEYS = Object.freeze([
   'NVIDIA_NIM_API_KEY',
@@ -23,16 +31,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const LIVE_SYNC_SCRIPT = path.join(REPO_ROOT, 'scripts', 'agent-live-sync.mjs');
 
 function syncDshWorkspace(mode, repo = REPO_ROOT, env = process.env) {
-  if ((env?.BRIDGE_SKIP_SYNC_HOOK ?? process.env.BRIDGE_SKIP_SYNC_HOOK) === '1') return;
-  if (!existsSync(LIVE_SYNC_SCRIPT)) return;
-  try {
-    spawnSync(process.execPath, [LIVE_SYNC_SCRIPT, '--harness=dsh', `--mode=${mode}`, '--repo', repo], {
-      shell: false,
-      windowsHide: true,
-      stdio: 'ignore',
-      timeout: 8000,
-    });
-  } catch {}
+  return notifyLiveSyncAsync(LIVE_SYNC_SCRIPT, 'dsh', mode, repo, env);
 }
 
 const DEFAULT_DSH_HOME = process.platform === 'win32'
@@ -126,17 +125,21 @@ export function selectDshFreeModel(opts = {}) {
   return buildDshFailoverSequence(opts)[0] || null;
 }
 
-export function resolveDshInvocation(env = process.env, exists = existsSync) {
+export function resolveDshInvocation(env = process.env, exists = existsSync, platform = process.platform) {
   const configured = env.DSH_BIN;
-  if (configured && configured.endsWith('.js') && exists(configured)) {
-    return { command: process.execPath, prefixArgs: [configured] };
+  if (configured && /\.(?:js|mjs|cjs)$/i.test(configured) && exists(configured)) {
+    return { command: process.execPath, prefixArgs: [configured], isCmdWrapper: false };
   }
-  if (process.platform === 'win32' && exists(DEFAULT_DSH_DIRECT_ENTRY)) {
-    return { command: process.execPath, prefixArgs: [DEFAULT_DSH_DIRECT_ENTRY] };
+  if (platform === 'win32' && exists(DEFAULT_DSH_DIRECT_ENTRY)) {
+    return { command: process.execPath, prefixArgs: [DEFAULT_DSH_DIRECT_ENTRY], isCmdWrapper: false };
   }
-  if (configured && exists(configured)) return { command: configured, prefixArgs: [] };
-  if (process.platform === 'win32' && exists(DEFAULT_DSH_CMD)) return { command: DEFAULT_DSH_CMD, prefixArgs: [] };
-  return { command: 'dsh', prefixArgs: [] };
+  if (configured && exists(configured)) {
+    return resolveWindowsCmdInvocation(configured, { env, platform, exists });
+  }
+  if (platform === 'win32' && exists(DEFAULT_DSH_CMD)) {
+    return resolveWindowsCmdInvocation(DEFAULT_DSH_CMD, { env, platform, exists });
+  }
+  return { command: 'dsh', prefixArgs: [], isCmdWrapper: false };
 }
 
 export function buildDshArgs({ readOnly = true } = {}) {
@@ -244,17 +247,23 @@ export async function runDshHarness(task, {
   const normalizedMode = String(mode ?? '').trim().toLowerCase();
   const allowWriteFlag = extraEnv?.BRIDGE_ALLOW_WRITE ?? baseEnv?.BRIDGE_ALLOW_WRITE;
   const readOnly = READ_ONLY_MODES.has(normalizedMode) || allowWriteFlag !== '1';
-  const { command, prefixArgs } = resolveDshInvocation(baseEnv, exists);
+  const invocation = resolveDshInvocation(baseEnv, exists, platform);
   const vaultKeys = useVault ? readVaultSecrets(DSH_BYOK_KEYS, { env: { ...baseEnv, ...extraEnv }, platform }) : {};
   const mergedExtraEnv = { ...vaultKeys, ...extraEnv };
   const strength = mergedExtraEnv.DSH_TASK_TIER || baseEnv.DSH_TASK_TIER || 'auto';
   const childEnv = buildDshChildEnv({ baseEnv, extraEnv: mergedExtraEnv, readOnly, task, mode, strength });
+  const dshArgs = buildDshArgs({ readOnly });
   const providerSpec = {
     name: 'dsh',
-    command,
-    args: () => [...prefixArgs, ...buildDshArgs({ readOnly })],
+    command: invocation.command,
+    args: () => (invocation.isCmdWrapper
+      ? [...invocation.prefixArgs, formatCmdExeCommandLine(invocation.cmdTarget, dshArgs)]
+      : [...invocation.prefixArgs, ...dshArgs]),
     stdinMode: 'pipe',
   };
+  const effectiveSpawn = invocation.isCmdWrapper
+    ? createCmdSpawnWrapper(spawn ?? nodeSpawn, invocation.command)
+    : spawn;
   const syncRepo = cwd && existsSync(path.join(cwd, '.git')) ? cwd : REPO_ROOT;
 
   const DSH_PROVIDER_ENV_KEYS = {
@@ -322,7 +331,7 @@ export async function runDshHarness(task, {
           platform,
           env: attemptEnv,
           ...(exists ? { exists } : {}),
-          ...(spawn ? { spawn } : {}),
+          ...(effectiveSpawn ? { spawn: effectiveSpawn } : {}),
         });
         if (isHelperFailureOutput(output)) {
           throw new Error(String(output ?? '').trim() || 'dsh returned empty or helper-failure output');

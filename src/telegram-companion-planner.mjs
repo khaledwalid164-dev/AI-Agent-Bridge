@@ -3,9 +3,25 @@
 
 import { commandSuffixAllowed } from './telegram-agents.mjs';
 import { sanitizeExtractedMemory, scrubSensitiveUserContext } from './client-intelligence.mjs';
+import { redactSensitiveText } from './security.mjs';
 
 const BIDI_ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
-const SECRET_FACT_RE = /(?:AIza|ghp_|github_pat_|xox[baprs]-|sk-|bearer\s+\S{12,}|password\s*[:=]|api[_-]?key\s*[:=])/i;
+const EXPLICIT_SECRET_RE = /(?:AIza|ghp_|github_pat_|xox[baprs]-|sk-|AKIA[0-9A-Z]{16}|gsk_[A-Za-z0-9_-]+|(?:sk|rk)_live_[A-Za-z0-9_-]+|hf_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}|\b\d{6,12}:[A-Za-z0-9_-]{30,}\b|-----BEGIN [^\r\n]*PRIVATE KEY-----|bearer\s+\S{12,}|password\s*[:=]|api[_-]?key\s*[:=])/i;
+
+export function containsSensitiveSecret(raw) {
+  const cleaned = String(raw ?? '').replace(BIDI_ZERO_WIDTH_RE, '').trim();
+  if (!cleaned) return false;
+  if (EXPLICIT_SECRET_RE.test(cleaned)) return true;
+  return redactSensitiveText(cleaned, [], Infinity) !== cleaned;
+}
+
+export function isExplicitMemoryOptOut(profile, optInRes = null) {
+  if (profile?.memory_opt_in === false || profile?.memory_opt_in === 0) return true;
+  if (optInRes && typeof optInRes === 'object' && optInRes.exists === true) {
+    return optInRes.opted_in === false || optInRes.memory_opt_in === false || Number(optInRes.memory_opt_in) === 0;
+  }
+  return false;
+}
 
 function normalizeText(text) {
   return String(text ?? '')
@@ -32,9 +48,79 @@ export function formatTimezoneLabel(tzOffsetMin = 0) {
   return mm ? `UTC${sign}${hh}:${String(mm).padStart(2, '0')}` : `UTC${sign}${hh}`;
 }
 
-function formatRunAtLabel(epochMs, tzOffsetMin = 120) {
+export function getIanaTimezoneOffsetMin(timeZone, atMs = Date.now()) {
+  const tz = String(timeZone ?? '').trim();
+  if (!tz) return null;
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const parts = dtf.formatToParts(new Date(atMs));
+    const vals = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') vals[p.type] = Number(p.value);
+    }
+    const localAsUtc = Date.UTC(vals.year, vals.month - 1, vals.day, vals.hour, vals.minute, vals.second);
+    const baseSecMs = Math.floor(atMs / 1000) * 1000;
+    const offsetMin = Math.round((localAsUtc - baseSecMs) / 60_000);
+    return Number.isFinite(offsetMin) ? Math.max(-720, Math.min(840, offsetMin)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveProfileTimezone(profile, fallbackOffsetMin = 120, atMs = Date.now()) {
+  const tzName = typeof profile?.timezone === 'string' ? profile.timezone.trim() : '';
+  if (tzName) {
+    const ianaOff = getIanaTimezoneOffsetMin(tzName, atMs);
+    if (ianaOff !== null) {
+      const label = tzName.toUpperCase() === 'UTC' ? 'UTC' : `${tzName} (${formatTimezoneLabel(ianaOff)})`;
+      return { tzOffsetMin: ianaOff, timeZone: tzName, label };
+    }
+  }
+  const rawOff = profile?.timezone_offset_min;
+  if (rawOff !== null && rawOff !== undefined && rawOff !== '' && Number.isFinite(Number(rawOff))) {
+    const clamped = Math.max(-720, Math.min(840, Math.trunc(Number(rawOff))));
+    return { tzOffsetMin: clamped, timeZone: null, label: formatTimezoneLabel(clamped) };
+  }
+  const fallback = Number.isFinite(Number(fallbackOffsetMin))
+    ? Math.max(-720, Math.min(840, Math.trunc(Number(fallbackOffsetMin))))
+    : 120;
+  return { tzOffsetMin: fallback, timeZone: null, label: formatTimezoneLabel(fallback) };
+}
+
+function formatRunAtLabel(epochMs, tzOffsetMin = 120, timeZone = null) {
   const ms = Number(epochMs);
   if (!Number.isFinite(ms) || ms <= 0) return '—';
+  if (timeZone) {
+    try {
+      const dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const vals = {};
+      for (const p of dtf.formatToParts(new Date(ms))) {
+        if (p.type !== 'literal') vals[p.type] = p.value;
+      }
+      if (vals.year && vals.month && vals.day && vals.hour && vals.minute) {
+        return `${vals.year}-${vals.month}-${vals.day} ${vals.hour}:${vals.minute} (${timeZone})`;
+      }
+    } catch {
+      // Fallback to numeric offset below.
+    }
+  }
   const off = Number.isFinite(Number(tzOffsetMin)) ? Math.trunc(Number(tzOffsetMin)) : 120;
   const local = new Date(ms + off * 60_000);
   const yyyy = local.getUTCFullYear();
@@ -68,11 +154,14 @@ export function extractPreferredNameIntent(text) {
   return null;
 }
 
-export function parseClockTimeMs(text, { nowMs = Date.now(), tzOffsetMin = 120 } = {}) {
+export function parseClockTimeMs(text, { nowMs = Date.now(), tzOffsetMin = 120, timeZone = null } = {}) {
   const normalized = normalizeArabicIndicDigits(normalizeText(text));
   if (!normalized) return null;
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-  const safeTz = Number.isFinite(Number(tzOffsetMin)) ? Math.max(-720, Math.min(840, Math.trunc(Number(tzOffsetMin)))) : 120;
+  const ianaOff = timeZone ? getIanaTimezoneOffsetMin(timeZone, safeNow) : null;
+  const safeTz = ianaOff !== null
+    ? ianaOff
+    : (Number.isFinite(Number(tzOffsetMin)) ? Math.max(-720, Math.min(840, Math.trunc(Number(tzOffsetMin)))) : 120);
   const explicitTomorrow = /\b(?:tomorrow|tmrw)\b|بكرة|بكره|غدا|غداً/iu.test(normalized);
 
   let hour = null;
@@ -269,7 +358,7 @@ export async function handleTelegramPlansAndStudyCommand({
         safeDoCall(() => doState?.listClientPlans?.(userId, chatId)),
         safeDoCall(() => doState?.getClientProfile?.(userId, chatId)),
       ]);
-      const tz = Number(clientProfile?.timezone_offset_min) || 120;
+      const tzInfo = resolveProfileTimezone(clientProfile, 120, nowMs);
       const rows = (Array.isArray(plansRes) ? plansRes : (Array.isArray(plansRes?.plans) ? plansRes.plans : []))
         .filter(p => p && String(p.status || '').toLowerCase() !== 'deleted');
       if (!rows.length) {
@@ -282,7 +371,7 @@ export async function handleTelegramPlansAndStudyCommand({
       const lines = rows.slice(0, 15).map((p, idx) => {
         const title = sanitizeExtractedMemory(scrubSensitiveUserContext(p.title || p.task_prompt || ''), 80) || 'Plan';
         const cadence = formatCadenceLabel(p.cadence_minutes, arabic);
-        const nextStr = formatRunAtLabel(p.next_run_at, tz);
+        const nextStr = formatRunAtLabel(p.next_run_at, tzInfo.tzOffsetMin, tzInfo.timeZone);
         const statusTag = String(p.status || 'active').toLowerCase();
         return `${idx + 1}. [${p.id}] ${title} (${statusTag}, ${cadence}, ${arabic ? 'التالي' : 'next'}: ${nextStr})`;
       });
@@ -333,7 +422,7 @@ export async function handleTelegramPlansAndStudyCommand({
     const delivered = await deliverReply(sendReply, env, chatId, usage, threadId);
     return { handled: true, command: 'study', saved: false, delivered };
   }
-  if (SECRET_FACT_RE.test(arg)) {
+  if (containsSensitiveSecret(arg)) {
     const refusal = arabic
       ? 'حفاظاً على أمانك، لا يمكن حفظ الأسرار أو مفاتيح API في أهداف الدراسة.'
       : 'For your security, secrets and API keys cannot be stored in study goals.';
@@ -348,8 +437,20 @@ export async function handleTelegramPlansAndStudyCommand({
     return { handled: true, command: 'study', saved: false, delivered };
   }
 
-  const existingProfile = await safeDoCall(() => doState?.getClientProfile?.(userId, chatId));
-  const tzOffsetMin = Number(existingProfile?.timezone_offset_min) || 120;
+  const [existingProfile, optInRes] = await Promise.all([
+    safeDoCall(() => doState?.getClientProfile?.(userId, chatId)),
+    safeDoCall(() => (typeof doState?.getClientMemoryOptIn === 'function'
+      ? doState.getClientMemoryOptIn(userId, chatId)
+      : doState?.getMemoryOptIn?.(userId, chatId))),
+  ]);
+  if (isExplicitMemoryOptOut(existingProfile, optInRes)) {
+    const optOutMsg = arabic
+      ? 'الذاكرة السحابية متوقفة حالياً. شغّل /memory on أولاً ثم أعد إرسال /study.'
+      : 'Cloud memory is currently turned off. Run /memory on first, then try /study again.';
+    const delivered = await deliverReply(sendReply, env, chatId, optOutMsg, threadId);
+    return { handled: true, command: 'study', saved: false, optedOut: true, delivered };
+  }
+  const tzInfo = resolveProfileTimezone(existingProfile, 120, nowMs);
   if (typeof doState?.setClientMemoryOptIn === 'function') {
     await safeDoCall(() => doState.setClientMemoryOptIn(userId, chatId, true));
   }
@@ -368,7 +469,7 @@ export async function handleTelegramPlansAndStudyCommand({
     timestamp: nowMs,
   }));
 
-  const clockMs = parseClockTimeMs(arg, { nowMs, tzOffsetMin });
+  const clockMs = parseClockTimeMs(arg, { nowMs, tzOffsetMin: tzInfo.tzOffsetMin, timeZone: tzInfo.timeZone });
   const recurring = isRecurringScheduleIntent(arg);
   let planCreated = null;
   if (clockMs !== null || recurring) {
@@ -387,8 +488,8 @@ export async function handleTelegramPlansAndStudyCommand({
 
   const msg = planCreated
     ? (arabic
-      ? `📚 تم تفعيل الذاكرة وحفظ هدفك الدراسي: "${cleanTopic}"\n🗓️ كما تم جدولة متابعة دراسية (${formatCadenceLabel(planCreated.cadence_minutes, true)}، الموعد التالي: ${formatRunAtLabel(planCreated.next_run_at, tzOffsetMin)}). يمكنك إدارتها عبر /plans.`
-      : `📚 Memory enabled & study goal saved: "${cleanTopic}"\n🗓️ Scheduled a study check-in (${formatCadenceLabel(planCreated.cadence_minutes, false)}, next: ${formatRunAtLabel(planCreated.next_run_at, tzOffsetMin)}). Manage anytime with /plans.`)
+      ? `📚 تم تفعيل الذاكرة وحفظ هدفك الدراسي: "${cleanTopic}"\n🗓️ كما تم جدولة متابعة دراسية (${formatCadenceLabel(planCreated.cadence_minutes, true)}، الموعد التالي: ${formatRunAtLabel(planCreated.next_run_at, tzInfo.tzOffsetMin, tzInfo.timeZone)}). يمكنك إدارتها عبر /plans.`
+      : `📚 Memory enabled & study goal saved: "${cleanTopic}"\n🗓️ Scheduled a study check-in (${formatCadenceLabel(planCreated.cadence_minutes, false)}, next: ${formatRunAtLabel(planCreated.next_run_at, tzInfo.tzOffsetMin, tzInfo.timeZone)}). Manage anytime with /plans.`)
     : (arabic
       ? `📚 تم تفعيل الذاكرة وحفظ هدفك الدراسي: "${cleanTopic}" في السحابة (24/7).\n💡 لإضافة متابعة يومية تلقائية، جرّب: /study ${cleanTopic} كل يوم الساعة 8`
       : `📚 Memory enabled & study goal saved: "${cleanTopic}" (24/7 Cloud SQLite).\n💡 Want automatic daily check-ins? Try: /study ${cleanTopic} daily at 8:00`);

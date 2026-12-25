@@ -12,13 +12,14 @@ import { routeLocalTask } from './bridge-router.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round12 capped bridge body
 import { detectFalseSuccessOutput } from '../src/output-classifier.mjs';
 import { buildDiagnosticErrorDetails, CLOUD_ONLY_TARGET_AGENTS, formatBridgeJobTask, isHelperFailureOutput, isTerminalProviderError, sanitizeProviderError } from './lib/resilience.mjs';
-import { consumeQueuedMediaEntry, extractMediaQueueEntries, formatQueuedMediaProof, mediaQueueEntryConfigured } from './daemon-media-queue.mjs';
+import { consumeQueuedMediaEntry, extractMediaQueueEntries, formatQueuedMediaProof, mediaQueueEntryConfigured, pruneOldOutputs } from './daemon-media-queue.mjs';
+export { pruneOldOutputs };
 
 function resolveWorkspace(configured, platform = process.platform, env = process.env) {
   try {
     return resolveWorkspaceRoot(configured, { platform, env });
   } catch {
-    return platform === 'win32' ? 'E:\\AI-Workspace' : path.join(env?.HOME ?? '/tmp', 'ai-workspace');
+    return resolveWorkspaceRoot(undefined, { platform, env });
   }
 }
 const workspace = resolveWorkspace(process.env.AI_BRIDGE_WORKSPACE);
@@ -205,6 +206,42 @@ export function readBridgeCredentials({ env = process.env, platform = process.pl
   return resolveDaemonCredentials({ env, platform });
 }
 
+const REDACTED_ENV_KEYS = [
+  'GEMINI_API_KEY',
+  'ZAI_API_KEY',
+  'NVIDIA_NIM_API_KEY',
+  'SAMBANOVA_API_KEY',
+  'GROQ_API_KEY',
+  'OPENROUTER_API_KEY',
+  'COHERE_API_KEY',
+  'CLOUDFLARE_AI_API_TOKEN',
+  'FREELLMAPI_UNIFIED_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  'BRIDGE_SECRET',
+  'BRIDGE_MASTER_TOKEN',
+  'BRIDGE_DAEMON_TOKEN',
+  'BRIDGE_JOB_CALLBACK_TOKEN',
+  'TELEGRAM_BOT_TOKEN',
+];
+
+export function collectRedactionSecrets(secret, env = process.env) {
+  const seen = new Set();
+  const list = [];
+  const add = val => {
+    if (typeof val === 'string' && val.length > 0 && !seen.has(val)) {
+      seen.add(val);
+      list.push(val);
+    }
+  };
+  add(secret);
+  for (const key of REDACTED_ENV_KEYS) {
+    add(env?.[key]);
+    add(process.env?.[key]);
+  }
+  return list;
+}
 export async function bridgeRequest(route, secret, body = {}, request = fetch, { endpoint = undefined, env = process.env } = {}) {
   const baseUrl = endpoint ? String(endpoint).trim().replace(/\/+$/, '') : resolveBridgeEndpoint(env);
   const response = await request(baseUrl + route, {
@@ -334,7 +371,7 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
     finally { heartbeatInFlight = false; }
   };
   let timer = null;
-  const secrets = [secret, process.env.GEMINI_API_KEY, process.env.ZAI_API_KEY, process.env.NVIDIA_NIM_API_KEY, process.env.SAMBANOVA_API_KEY, process.env.GROQ_API_KEY, process.env.OPENROUTER_API_KEY, process.env.COHERE_API_KEY, process.env.CLOUDFLARE_AI_API_TOKEN, process.env.FREELLMAPI_UNIFIED_KEY, process.env.ANTHROPIC_AUTH_TOKEN, process.env.ANTHROPIC_API_KEY, process.env.OPENAI_API_KEY];
+  const secrets = collectRedactionSecrets(secret, env);
   const source = job.source ?? job.payload?.source ?? job.payload?.sender ?? job.decision?.source ?? (job.payload?.muse ? 'muse' : null);
   const replyTarget = job.reply_target ?? job.decision?.reply_target ?? job.payload?.reply_target ?? null;
   const isTelegramReply = Boolean((typeof replyTarget === 'string' && replyTarget.startsWith('telegram:')) || String(source ?? '').toLowerCase() === 'telegram');
@@ -606,11 +643,11 @@ export async function processClaimedJob({ secret, job: suppliedJob = null, reque
       if (pendingFile) await rm(pendingFile, { force: true }).catch(() => {});
       return { idempotency_key: key, status: 'stale_lease' };
     }
-    return { idempotency_key: key, status: rejected ? 'completion_rejected' : 'completion_unconfirmed', error: sanitizeProviderError(message, [secret]) };
+    return { idempotency_key: key, status: rejected ? 'completion_rejected' : 'completion_unconfirmed', error: sanitizeProviderError(message, secrets) };
   }
   if (pendingFile) {
     try { await rename(pendingFile, finalFile); }
-    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, [secret]) }; }
+    catch (error) { return { idempotency_key: key, status: 'succeeded_backup_failed', error: sanitizeProviderError(error?.message ?? error, secrets) }; }
   }
   return {
     idempotency_key: key,
@@ -743,6 +780,32 @@ export async function appendDaemonLog(logPath, line) {
   await appendFile(logPath, line);
 }
 
+export async function shutdownDaemonGracefully({
+  activeDrainPromise = null,
+  wsClient = null,
+  instanceLock = null,
+  timeoutMs = 12_000,
+  onStopped = () => {},
+} = {}) {
+  onStopped();
+  try { wsClient?.close?.(); } catch {}
+  if (activeDrainPromise) {
+    let timer = null;
+    try {
+      await Promise.race([
+        Promise.resolve(activeDrainPromise).catch(() => {}),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, Math.max(0, Number(timeoutMs) || 12_000));
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+  await instanceLock?.release?.();
+}
+
 export async function runDaemonMain() {
   prepareRuntimeEnvironment();
   const instanceLock = process.env.BRIDGE_DAEMON_ALLOW_MULTIPLE === '1'
@@ -759,29 +822,50 @@ export async function runDaemonMain() {
   let draining = false;
   let stopped = false;
   let lastPoll = 0;
+  let lastPruneMs = 0;
+  const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+  let activeDrainPromise = null;
+  let shutdownPromise = null;
   const wsClient = createDaemonWebSocketClient({ secret: credentials.daemon, onWake: () => { wakeRequested = true; } });
   const shutdown = () => {
-    stopped = true;
-    wsClient.close();
-    void instanceLock?.release();
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = shutdownDaemonGracefully({
+      activeDrainPromise,
+      wsClient,
+      instanceLock,
+      timeoutMs: 12_000,
+      onStopped: () => { stopped = true; },
+    });
+    return shutdownPromise;
   };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
-  const runDrain = async () => {
-    if (draining || stopped) return;
+  process.once('SIGINT', () => { void shutdown(); });
+  process.once('SIGTERM', () => { void shutdown(); });
+  const runDrain = () => {
+    if (draining || stopped) return activeDrainPromise ?? Promise.resolve();
     draining = true;
-    try {
-      const count = await drainConcurrentJobs({ secret, onResult: async result => {
-        const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
-        const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
-        await appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
-      } });
-      if (count === 0) lastPoll = Date.now();
-    } finally { draining = false; }
+    const p = (async () => {
+      try {
+        const count = await drainConcurrentJobs({ secret, onResult: async result => {
+          const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
+          const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
+          await appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
+        } });
+        if (count === 0) lastPoll = Date.now();
+      } finally {
+        draining = false;
+        if (activeDrainPromise === p) activeDrainPromise = null;
+      }
+    })();
+    activeDrainPromise = p;
+    return p;
   };
   while (!stopped) {
     try {
       const now = Date.now();
+      if (now - lastPruneMs >= PRUNE_INTERVAL_MS) {
+        lastPruneMs = now;
+        void pruneOldOutputs({ outputDir: path.join(workspace, 'outputs'), nowMs: now }).catch(() => {});
+      }
       const pollIntervalMs = wsClient.connected === true ? 600_000 : 60_000;
       if (wakeRequested || now - lastPoll >= pollIntervalMs) {
         wakeRequested = false;
@@ -794,6 +878,7 @@ export async function runDaemonMain() {
       await sleep(5000);
     }
   }
+  if (shutdownPromise) await shutdownPromise;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
