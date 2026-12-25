@@ -1,6 +1,6 @@
 # AI-Agent-Bridge
 
-[![Version: v3.18.0](https://img.shields.io/badge/version-v3.18.0-00d4aa.svg)](CHANGELOG.md)
+[![Version: v3.19.0](https://img.shields.io/badge/version-v3.19.0-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
@@ -30,7 +30,7 @@ AI-Agent-Bridge gives solo builders and small engineering teams one authenticate
 
 **Quick Links:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · [Public Launch Kit](docs/LAUNCH-KIT.md) · [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
-> **Version & Provenance (`v3.18.0` on `main`):** This release tracks **v3.18.0** on `main` (global DX polish, `npm run verify-a2a` A2A/OAuth verifier, interactive showcase fixes, CI bundle-size ratchet, 24/7 Cloud SQLite `/profile` & `/remember`, Plugin SDK v1.0, and hash-pinned CI). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md).
+> **Version & Provenance (`v3.19.0` on `main`):** This release tracks **v3.19.0** on `main` (CoT/`<think>`/English-before-Arabic leak shield, Antigravity-grade Telegram prompting, global DX polish, `npm run verify-a2a` A2A/OAuth verifier, interactive showcase fixes, CI bundle-size ratchet, 24/7 Cloud SQLite `/profile` & `/remember`, Plugin SDK v1.0, and hash-pinned CI). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md).
 
 ---
 
