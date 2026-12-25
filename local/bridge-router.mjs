@@ -232,11 +232,55 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       : (disableCodex ? ['dsh', 'goose', 'freellmapi'] : ['chatgpt', 'goose', 'dsh']);
     const autoCandidates = (configuredAutoProviders.length > 0 ? configuredAutoProviders : defaultAutoCandidates)
       .filter(name => !(disableCodex && (name === 'chatgpt' || name === 'codex')));
+    const fallbacks = mode !== 'builder-reviewer'
+      ? getHttpFallbackProviders(options.env ?? process.env).filter(name => !autoCandidates.includes(name))
+      : [];
+    const totalAutoCandidates = autoCandidates.length + fallbacks.length;
+    const rawPerCandidateMs = Number(options.perCandidateTimeoutMs);
+    const hasExplicitPerCandidateCap = Number.isFinite(rawPerCandidateMs) && rawPerCandidateMs > 0;
+    const numericOverallTimeoutMs = Math.max(1, Number(overallTimeoutMs) || 240_000);
+    const enablePerCandidateCap = totalAutoCandidates > 1
+      && (numericOverallTimeoutMs >= 90_000 || hasExplicitPerCandidateCap);
+    const configuredPerCandidateCapMs = hasExplicitPerCandidateCap
+      ? Math.max(50, rawPerCandidateMs)
+      : 45_000;
+    const runCandidateWithinCap = async (operation, label) => {
+      if (!enablePerCandidateCap) {
+        return runWithinBudget(operation, label);
+      }
+      return runWithinBudget(async (remainingMs) => {
+        const perCandidateCapMs = Math.min(remainingMs, configuredPerCandidateCapMs);
+        if (perCandidateCapMs >= remainingMs) {
+          return operation(remainingMs);
+        }
+        let localTimer;
+        try {
+          return await Promise.race([
+            Promise.resolve().then(() => operation(perCandidateCapMs)),
+            new Promise((_, reject) => {
+              localTimer = setTimeout(() => {
+                reject(new Error(`Local routing per-candidate timeout exceeded (${perCandidateCapMs}ms) during ${label}`));
+              }, perCandidateCapMs);
+            }),
+          ]);
+        } finally {
+          clearTimeout(localTimer);
+        }
+      }, label);
+    };
     for (const candidate of autoCandidates) {
       try {
         const result = executeProvider
-          ? await runWithinBudget(remainingMs => executeProvider(candidate, task, { mode, ...options, timeoutMs: remainingMs }), candidate)
-          : await runWithinBudget(remainingMs => routeLocalTask(task, { provider: candidate, mode, runner, ...options, timeoutMs: remainingMs, overallTimeoutMs, _deadlineAt: deadlineAt }), candidate);
+          ? await runCandidateWithinCap(capMs => executeProvider(candidate, task, { mode, ...options, timeoutMs: capMs }), candidate)
+          : await runCandidateWithinCap(capMs => routeLocalTask(task, {
+            provider: candidate,
+            mode,
+            runner,
+            ...options,
+            timeoutMs: capMs,
+            overallTimeoutMs: capMs,
+            _deadlineAt: Math.min(deadlineAt, Date.now() + capMs),
+          }), candidate);
         if (result.status === 'succeeded') return result;
         if (result.status === 'blocked' && mode !== 'builder-reviewer') return result;
         if (result.status === 'blocked' && (candidate === 'chatgpt' || candidate === 'codex')) return result;
@@ -246,13 +290,11 @@ export async function routeLocalTask(task, { provider = 'auto', mode = 'ask', ru
       }
     }
     if (mode !== 'builder-reviewer') {
-      const fallbacks = getHttpFallbackProviders(options.env ?? process.env)
-        .filter(name => !autoCandidates.includes(name));
       for (const fallback of fallbacks) {
         try {
           const result = options.executeHttpFallback
-            ? await runWithinBudget(remainingMs => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: remainingMs }), fallback)
-            : await runWithinBudget(remainingMs => runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: remainingMs }), fallback);
+            ? await runCandidateWithinCap(capMs => options.executeHttpFallback(fallback, task, { ...options, timeoutMs: capMs }), fallback)
+            : await runCandidateWithinCap(capMs => runHttpFallback(task, { provider: fallback, env: options.env ?? process.env, fetch: options.fetch, signal: options.signal, timeoutMs: capMs }), fallback);
           if (result?.status === 'succeeded') return result;
           failures.push(`${fallback}: ${String(result?.error ?? result?.reason ?? 'failed').slice(0, 300)}`);
         } catch (error) {

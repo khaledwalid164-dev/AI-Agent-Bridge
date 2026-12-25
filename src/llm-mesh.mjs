@@ -735,7 +735,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
           break;
         }
         const output = stripReasoningLeak(rawOutput, { userLang: effectiveUserLang });
-        if (!output || isCorruptedReasoningOutput(output, effectiveUserLang)) {
+        if (!output || isCorruptedReasoningOutput(rawOutput, effectiveUserLang)) {
           lastError = createMeshError(`${providerId} (${selectedModel}) returned corrupted reasoning output`, {
             provider: providerId,
             httpStatus: res.status,

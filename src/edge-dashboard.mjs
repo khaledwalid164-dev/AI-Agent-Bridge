@@ -555,7 +555,7 @@ node examples/custom-plugin-demo.mjs</pre>
 
     <footer class="footer-note">
       <span data-en="Strict read-only edge view · CSP locked · Zero PII or secrets" data-ar="عرض للقراءة فقط · سياسة أمان صارمة · بدون بيانات شخصية أو أسرار">Strict read-only edge view · CSP locked · Zero PII or secrets</span>
-      <span>AI-Agent-Bridge v3.19.0</span>
+      <span>AI-Agent-Bridge v3.19.1</span>
     </footer>
   </div>
 

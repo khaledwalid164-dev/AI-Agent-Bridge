@@ -63,7 +63,11 @@ const INTERNAL_UNTAGGED_PROVIDERS = new Set([
 
 const REASONING_TAG_CLOSED_RE = /<(think|thought|reasoning|thinking|analysis|internal|chain_of_thought)>[\s\S]*?<\/\1>/gi;
 const REASONING_TAG_OPEN_RE = /<(?:think|thought|reasoning|thinking|analysis|internal|chain_of_thought)>[\s\S]*$/i;
-const COT_OPENER_RE = /^\s*(?:(?:\*\*|__)?(?:thinking\s+process|thinking|thought|reasoning|internal\s+reasoning|chain[- ]of[- ]thought|scratchpad)(?:\*\*|__)?\s*:|let'?s\s+(?:analyze|think|break\s+down|understand|check|respond)|1[.)]\s*(?:\*\*|__)?(?:analyze|understand|identify|determine)\b|step\s+1\s*:\s*(?:understand|analyze|identify)\b|wait,\s+the\s+user\s+is\s+asking|okay,\s+let'?s\s+(?:respond|answer|see|think)|ok,\s+let'?s\s+(?:respond|answer|see|think)|first,\s+let'?s\b|the\s+user\s+is\s+asking\b)/i;
+const COT_OPENER_RE = /^\s*(?:(?:\*\*|__)?(?:thinking\s+process|thinking|thought|reasoning|internal\s+reasoning|chain[- ]of[- ]thought|scratchpad)(?:\*\*|__)?\s*:|let'?s\s+(?:analyze|think|break\s+down|understand|check|respond)|1[.)]\s*(?:\*\*|__)?(?:analyze|understand|identify|determine)\b|step\s+1\s*:\s*(?:understand|analyze|identify)\b|wait,\s+the\s+user\s+is\s+asking|okay,\s+let'?s\s+(?:respond|answer|see|think)|ok,\s+let'?s\s+(?:respond|answer|see|think)|first,\s+let'?s\b|the\s+user\s+(?:wants|asked|is\s+asking)\b|we\s+need\s+to\s+(?:answer|compute|calculate|find|provide|solve|determine|check)\b|so\s+we\s+output\b)/i;
+const STRAY_CJK_ADJACENT_ARABIC_RE = /[\u0600-\u06FF][\u4E00-\u9FFF]|[\u4E00-\u9FFF][\u0600-\u06FF]/;
+const STRAY_CJK_AFTER_ARABIC_RE = /([\u0600-\u06FF])[\u4E00-\u9FFF]+/g;
+const STRAY_CJK_BEFORE_ARABIC_RE = /[\u4E00-\u9FFF]+([\u0600-\u06FF])/g;
+const TRUNCATED_ARITHMETIC_TAIL_RE = /[+\-*/×÷]\s*\d+\s*=\s*\d+\s*,\s*$/;
 const COT_STEP_LINE_RE = /^\s*(?:(?:\*\*|__)?(?:thinking\s+process|thinking|thought|reasoning|internal\s+reasoning|chain[- ]of[- ]thought|scratchpad|step\s+\d+|note|draft(?:ing)?(?:\s+response)?)(?:\*\*|__)?\s*:|(?:\d+[.)]|[-*+•])\s+(?:\*\*|__)?(?:analyze|understand|identify|determine|formulate|draft|check|goal|user|language|dialect|tone|constraints?|context|response)\b|let'?s\s+|wait,\s+|okay,\s+|ok,\s+|first,\s+|the\s+user\s+(?:is\s+asking|wants|asked)\b|need\s+to\s+respond\b|respond\s+in\b)/i;
 const EXPLICIT_ANSWER_MARKER_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(?:final\s+answer|answer|response|output|reply|الإجابة|الرد)(?:\*\*|__)?\s*:\s*(.*)$/i;
 const ENGLISH_META_REASONING_RE = /\b(?:analyze\s+the\s+(?:user(?:'s)?\s+)?request|respond\s+in\s+(?:egyptian\s+)?arabic|egyptian\s+arabic\s+dialect|draft(?:ing)?\s+(?:the\s+)?response|formulate\s+(?:the\s+)?(?:answer|response)|thinking\s+process|user\s+is\s+asking\s+(?:me|for|about)|step\s+1\s*:\s*understand)\b/i;
@@ -170,24 +174,35 @@ function stripLeadingCotScratchpad(masked, { userLang = null } = {}) {
   return masked;
 }
 
-export function stripReasoningLeak(text, { userLang = null } = {}) {
+export function stripReasoningLeak(text, { userLang = null, stripStrayCjk = true } = {}) {
   const { masked, spans } = maskCodeSpans(text);
   let out = masked
     .replace(REASONING_TAG_CLOSED_RE, '')
     .replace(REASONING_TAG_OPEN_RE, '');
   out = stripLeadingCotScratchpad(out, { userLang });
+  if (stripStrayCjk && (String(userLang || '').toLowerCase().startsWith('ar') || /[\u0600-\u06FF]/.test(out))) {
+    out = out
+      .replace(STRAY_CJK_AFTER_ARABIC_RE, '$1')
+      .replace(STRAY_CJK_BEFORE_ARABIC_RE, '$1');
+  }
   return unmaskCodeSpans(out, spans).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function isCorruptedReasoningOutput(text, userLang = 'en') {
-  const cleaned = stripReasoningLeak(text, { userLang }).trim();
+  const cleaned = stripReasoningLeak(text, { userLang, stripStrayCjk: false }).trim();
   if (!cleaned) return true;
   const { masked } = maskCodeSpans(cleaned);
   const proseOnly = masked.replace(/\u0005\d+\u0006/g, ' ').trim();
   if (COT_OPENER_RE.test(proseOnly) || /<(?:think|thought|reasoning|thinking|analysis|internal|chain_of_thought)\b/i.test(proseOnly)) {
     return true;
   }
+  if (TRUNCATED_ARITHMETIC_TAIL_RE.test(proseOnly)) {
+    return true;
+  }
   if (String(userLang || 'en').toLowerCase().startsWith('ar')) {
+    if (STRAY_CJK_ADJACENT_ARABIC_RE.test(proseOnly)) {
+      return true;
+    }
     const hasArabic = /[\u0600-\u06FF]/.test(proseOnly);
     const englishWords = proseOnly.replace(/https?:\/\/\S+/gi, ' ').match(/\b[A-Za-z]{2,}\b/g) || [];
     if (ENGLISH_META_REASONING_RE.test(proseOnly) && (!hasArabic || englishWords.length > 6)) {

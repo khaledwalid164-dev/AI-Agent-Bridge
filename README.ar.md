@@ -1,6 +1,6 @@
 # AI-Agent-Bridge — جسر الوكلاء الأذكياء
 
-[![Version: v3.19.0](https://img.shields.io/badge/version-v3.19.0-00d4aa.svg)](CHANGELOG.md)
+[![Version: v3.19.1](https://img.shields.io/badge/version-v3.19.1-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
@@ -23,7 +23,7 @@
 
 **الدليل الإنجليزي الكامل:** [README.md](README.md) · **المناقشات:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · **حزمة الإطلاق العام:** [docs/LAUNCH-KIT.md](docs/LAUNCH-KIT.md) · **دليل التشخيص والحصص:** [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) · **الاستضافة الذاتية:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · **سياسة الأمان:** [SECURITY.md](SECURITY.md)
 
-> **الإصدار:** `v3.19.0` (سابقاً `v3.18.0`، `v3.15.0`، `v3.12.0`، و`v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع قاعدة بيانات SQLite سحابية دائمة (`/profile` و`/remember`)، وحماية كاملة ضد تسرب سلاسل التفكير (`<think>` / CoT)، وأمر فحص `npm run verify-a2a`، ومستكشف أوامر تفاعلي على `/dashboard`، وحزمة إضافات `docs/PLUGIN-SDK.md`، وإعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
+> **الإصدار:** `v3.19.1` (سابقاً `v3.19.0`، `v3.18.0`، `v3.15.0`، `v3.12.0`، و`v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع قاعدة بيانات SQLite سحابية دائمة (`/profile` و`/remember`)، وحماية كاملة ضد تسرب سلاسل التفكير (`<think>` / CoT)، وأمر فحص `npm run verify-a2a`، ومستكشف أوامر تفاعلي على `/dashboard`، وحزمة إضافات `docs/PLUGIN-SDK.md`، وإعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
 
 يمنح **AI-Agent-Bridge** الأفراد والفرق الصغيرة مستوى تحكّم واحدًا موثوقًا ومتكرّرًا بأمان (Idempotent) يربط بين أدوات البرمجة المحلية (`Antigravity`، `Codex`، `Claude Code`، `DeepSeek Harness` المعروف بـ `dsh`، `Goose`، `OpenCode`، `OpenBot`، و`Freefall` للقراءة فقط)، وبين حوسبة الحافة على **Cloudflare Workers** مع **SQLite Durable Objects** (`BridgeState` و`OAuthState`)، وبين قنوات المحادثة والتتبّع (`Telegram`، `Slack`، `Notion`، `Linear`، `GitHub`، والبريد الموقّع). يمنع النظام تنفيذ المهام مرتين، ويحجب المحاولات القديمة برموز تأجير تصاعدية، ويفرض سياسات المهام الآلية عبر `src/task-taxonomy.mjs`، ويحفظ نوايا التسليم لتنجو من الأعطال، ويعيد المزامنة بالترتيب بعد الانقطاع، مع استهداف التشغيل المجاني **`$0`** على الطبقات المجانية المؤهّلة.
 

@@ -186,8 +186,9 @@ async function runWorkersAiCandidate({ systemPrompt, userPrompt, env, userLang =
     max_tokens: 1500,
     temperature: 0.2,
   });
-  const text = cleanOutput(res?.response || res?.result?.response || '', { userLang });
-  if (!text || isCorruptedReasoningOutput(text, userLang)) throw new Error('Workers AI returned empty or corrupted output');
+  const rawText = res?.response || res?.result?.response || '';
+  const text = cleanOutput(rawText, { userLang });
+  if (!text || isCorruptedReasoningOutput(rawText, userLang)) throw new Error('Workers AI returned empty or corrupted output');
   return { provider: 'workers-ai', model, output: text };
 }
 
@@ -224,7 +225,7 @@ async function invokeSlot(slot, { prompt, systemPrompt, userPrompt, env, fetchIm
       fetchImpl,
     });
     const output = cleanOutput(res?.output || '', { userLang });
-    if (!output || isCorruptedReasoningOutput(output, userLang)) throw new Error('Gemini returned empty or corrupted output');
+    if (!output || isCorruptedReasoningOutput(res?.output || '', userLang)) throw new Error('Gemini returned empty or corrupted output');
     return { provider: 'gemini', model: res?.model || 'gemini', output };
   }
   if (slot === 'workers-ai') {
@@ -246,7 +247,7 @@ async function invokeSlot(slot, { prompt, systemPrompt, userPrompt, env, fetchIm
     userLang,
   });
   const output = cleanOutput(res?.output || '', { userLang });
-  if (!output || isCorruptedReasoningOutput(output, userLang)) throw new Error(`${slot} returned empty or corrupted output`);
+  if (!output || isCorruptedReasoningOutput(res?.output || '', userLang)) throw new Error(`${slot} returned empty or corrupted output`);
   return { provider: res?.provider || slot, model: res?.model || slot, output };
 }
 
@@ -289,11 +290,81 @@ const B17_EXTRA_ANTONYMS = [
 
 function stripCitationNoise(text) {
   return String(text || '')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/\[S\d+\]/gi, ' ')
+    .replace(/\[S\d+(?:\s*,\s*S\d+)*\]\(https?:\/\/[^\s)]+\)/gi, ' ')
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/gi, ' $1 ')
+    .replace(/https?:\/\/[^\s)>\]]+/gi, ' ')
+    .replace(/\[S\d+(?:\s*,\s*S\d+)*\]/gi, ' ')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function normalizeCitationUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim().replace(/[.,;:!?)\]]+$/, '');
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    const pathname = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${pathname}${u.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+function extractAnswerCitations(text) {
+  const rawAnswerUrls = [];
+  const answerNormUrls = new Set();
+  const seenRaw = new Set();
+  const markdownIdTargets = new Map();
+  const plainCitedIds = new Set();
+
+  const recordUrl = (rawUrl) => {
+    const cleanRaw = String(rawUrl || '').trim().replace(/[.,;:!?)\]]+$/, '');
+    const normUrl = normalizeCitationUrl(cleanRaw);
+    if (!cleanRaw || !normUrl || seenRaw.has(normUrl)) return normUrl;
+    seenRaw.add(normUrl);
+    rawAnswerUrls.push({ url: cleanRaw, normUrl });
+    answerNormUrls.add(normUrl);
+    return normUrl;
+  };
+
+  // 1. Parse Markdown links [label](https://...)
+  const mdLinkRe = /\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/gi;
+  let scrubbedForPlainIds = '';
+  let lastIdx = 0;
+  let m;
+  while ((m = mdLinkRe.exec(text)) !== null) {
+    scrubbedForPlainIds += text.slice(lastIdx, m.index) + ' ';
+    lastIdx = m.index + m[0].length;
+    const label = String(m[1] || '').trim();
+    const normUrl = recordUrl(m[2]);
+    if (normUrl) {
+      const idMatches = label.match(/\bS\d+\b/gi) || [];
+      for (const rawId of idMatches) {
+        const key = rawId.toUpperCase();
+        if (!markdownIdTargets.has(key)) markdownIdTargets.set(key, new Set());
+        markdownIdTargets.get(key).add(normUrl);
+      }
+    }
+  }
+  scrubbedForPlainIds += text.slice(lastIdx);
+
+  // 2. Parse bare URLs anywhere in the text
+  const bareUrlRe = /https?:\/\/[^\s)>\]]+/gi;
+  while ((m = bareUrlRe.exec(text)) !== null) {
+    recordUrl(m[0]);
+  }
+
+  // 3. Parse plain [S#] or [S1, S2] tags outside Markdown links
+  const plainIdRe = /\[(S\d+(?:\s*,\s*S\d+)*)\]/gi;
+  while ((m = plainIdRe.exec(scrubbedForPlainIds)) !== null) {
+    for (const part of m[1].split(',')) {
+      const key = part.trim().toUpperCase();
+      if (key) plainCitedIds.add(key);
+    }
+  }
+
+  return { rawAnswerUrls, answerNormUrls, markdownIdTargets, plainCitedIds };
 }
 
 function normalizeClaimText(text) {
@@ -391,7 +462,10 @@ export function detectClaimContradiction(claimText, sourceText) {
     return { contradicted: true, reason: 'antonym_mismatch' };
   }
 
-  if (numericConflict(cleanClaim, cleanSource)) {
+  if (numericConflict(
+    cleanClaim.replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1'),
+    cleanSource.replace(/(\d),(?=\d{3}(?:\D|$))/g, '$1'),
+  )) {
     return { contradicted: true, reason: 'numeric_mismatch' };
   }
 
@@ -453,6 +527,9 @@ function analyzeSourceEvidence(answerText, answerTerms, sourceText) {
       bestSupport = { snippet: sentence.slice(0, 220), overlapCount: overlap };
     }
   }
+  if (bestSupport && bestContradiction?.reason === 'numeric_mismatch' && bestOverlap >= bestContradictionOverlap) {
+    bestContradiction = null;
+  }
   return { support: bestSupport, contradiction: bestContradiction };
 }
 
@@ -460,17 +537,57 @@ export function verifySupportingSources(answerText, visitedSources = []) {
   const text = String(answerText || '');
   const cleanedAnswer = stripCitationNoise(text);
   const answerTerms = extractEvidenceTerms(cleanedAnswer);
+  const { rawAnswerUrls, answerNormUrls, markdownIdTargets, plainCitedIds } = extractAnswerCitations(text);
+  const knownNormUrls = new Set(
+    visitedSources.filter(s => s?.url).map(s => normalizeCitationUrl(s.url)).filter(Boolean),
+  );
+  const hallucinatedUrls = rawAnswerUrls
+    .filter(item => !knownNormUrls.has(item.normUrl))
+    .map(item => item.url);
   const citedSources = [];
   const contradictedSources = [];
   const verifiedVisited = [];
   for (const src of visitedSources) {
     if (!src?.url) continue;
-    const explicitUrl = text.includes(src.url);
-    const explicitId = src.sourceId ? new RegExp(`\\[${src.sourceId}\\]`).test(text) : false;
+    const normSrcUrl = normalizeCitationUrl(src.url);
+    const explicitUrl = text.includes(src.url) || (Boolean(normSrcUrl) && answerNormUrls.has(normSrcUrl));
+    const normId = src.sourceId ? String(src.sourceId).trim().toUpperCase() : '';
+    const mdTargets = normId ? markdownIdTargets.get(normId) : null;
+    const explicitId = Boolean(
+      normId && (
+        plainCitedIds.has(normId)
+        || (mdTargets && normSrcUrl && mdTargets.has(normSrcUrl))
+      ),
+    );
+    const misboundId = Boolean(
+      normId && mdTargets && !plainCitedIds.has(normId) && !(normSrcUrl && mdTargets.has(normSrcUrl)),
+    );
     const sourceText = [src.title, src.snippet].filter(Boolean).join('\n');
-    const { support, contradiction } = analyzeSourceEvidence(cleanedAnswer, answerTerms, sourceText);
+    let { support, contradiction } = analyzeSourceEvidence(cleanedAnswer, answerTerms, sourceText);
+    if (!support && !contradiction && (explicitUrl || explicitId)) {
+      const wholeConflict = detectClaimContradiction(cleanedAnswer, sourceText);
+      if (wholeConflict) {
+        contradiction = {
+          snippet: sourceText.slice(0, 220),
+          reason: wholeConflict.reason,
+          overlapCount: 0,
+        };
+      } else {
+        const sourceTerms = extractEvidenceTerms(sourceText);
+        let wholeOverlap = 0;
+        for (const t of answerTerms) {
+          if (sourceTerms.has(t)) wholeOverlap += 1;
+        }
+        if (wholeOverlap >= 1 || !sourceText.trim()) {
+          support = {
+            snippet: (sourceText.trim() || src.title || src.url).slice(0, 220),
+            overlapCount: wholeOverlap,
+          };
+        }
+      }
+    }
     const contradicted = Boolean(contradiction);
-    const verified = !contradicted && Boolean(support && (explicitUrl || explicitId || support.overlapCount >= 2));
+    const verified = !contradicted && !misboundId && Boolean(support && (explicitUrl || explicitId || support.overlapCount >= 2));
     const entry = {
       sourceId: src.sourceId || null,
       title: src.title || src.url,
@@ -488,7 +605,7 @@ export function verifySupportingSources(answerText, visitedSources = []) {
     if (contradicted) contradictedSources.push(entry);
     else if (verified) citedSources.push(entry);
   }
-  return { citedSources, contradictedSources, visitedSources: verifiedVisited };
+  return { citedSources, contradictedSources, visitedSources: verifiedVisited, hallucinatedUrls };
 }
 
 function selectWinningDraft(candidates, prompt = '') {
@@ -653,7 +770,7 @@ export async function runTelegramSuperpower({
       ].join('\n\n');
       const synth = await executeAntigravityCloud({ prompt: synthPrompt, mode: 'research', env, fetchImpl: budgetedFetch });
       const cleaned = cleanOutput(synth?.output || '', { userLang });
-      if (cleaned && !isCorruptedReasoningOutput(cleaned, userLang)) {
+      if (cleaned && !isCorruptedReasoningOutput(synth?.output || '', userLang)) {
         synthesized = true;
         synthesizer = { provider: 'gemini', model: synth?.model || 'gemini' };
         winner = { provider: 'superpower-mesh', model: 'multi-model-synthesis', output: cleaned };

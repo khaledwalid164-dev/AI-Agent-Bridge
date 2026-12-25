@@ -61,7 +61,7 @@ test('serves health modes and an A2A v1.0 Agent Card contract', async () => {
   const health = await handleIngress(new Request('https://example.test/health'), {});
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), {
-    ok: true, version: '3.19.0', budget: '$0', a2a: 'v1.0',
+    ok: true, version: '3.19.1', budget: '$0', a2a: 'v1.0',
     modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'],
   });
   const cardResponse = await handleIngress(new Request('https://example.test/.well-known/agent-card.json'), {});

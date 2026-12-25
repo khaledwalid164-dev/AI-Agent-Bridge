@@ -13,7 +13,7 @@ import { verifyA2aEndpoints } from '../scripts/verify-a2a.mjs';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('W20-D README.md: 100% English (zero Arabic), v3.19.0, Deploy button, $0 limits table, verify-a2a, and showcase links', () => {
+test('W20-D README.md: 100% English (zero Arabic), v3.19.1, Deploy button, $0 limits table, verify-a2a, and showcase links', () => {
   const readme = read('README.md');
   assert.equal(
     /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(readme),
@@ -21,7 +21,7 @@ test('W20-D README.md: 100% English (zero Arabic), v3.19.0, Deploy button, $0 li
     'README.md must have zero Arabic characters',
   );
   assert.equal(readme.includes('lang-%D8%A7%D9%84%D8%B9%D8%B1%D8%A8%D9%8A%D8%A9'), false, 'README.md must not include Arabic Shields badge');
-  assert.ok(readme.includes('v3.19.0'), 'README.md missing v3.19.0');
+  assert.ok(readme.includes('v3.19.1'), 'README.md missing v3.19.1');
   assert.equal(readme.includes('v3.15.0'), false, 'README.md still has stale v3.15.0');
   assert.ok(readme.includes('wrangler.selfhost.example.jsonc'), 'README.md missing wrangler.selfhost.example.jsonc');
   assert.ok(readme.includes('deploy.workers.cloudflare.com'), 'README.md missing Deploy to Cloudflare button');
@@ -46,7 +46,7 @@ test('W20-D docs/index.html: valid dir="rtl", zero dir="ar", zero 3.0945, active
   assert.match(html, /class="toggle-pane active"\s+id="onlinePane"/);
   assert.equal(html.includes("commands['/demo']"), false, 'simulator must not hardcode commands[\'/demo\']');
   assert.equal(html.includes('alert(`/${cmd}'), false, 'simulator must not emit double slash //cmd');
-  assert.ok(html.includes('v3.19.0'), 'docs/index.html missing v3.19.0');
+  assert.ok(html.includes('v3.19.1'), 'docs/index.html missing v3.19.1');
 });
 
 test('W20-D CONTRIBUTING.md, registry/agents.json, CLAIMS.md, ARCHITECTURE-STATUS.md, CHANGELOG.md, and workflows', () => {
@@ -59,15 +59,16 @@ test('W20-D CONTRIBUTING.md, registry/agents.json, CLAIMS.md, ARCHITECTURE-STATU
   assert.ok(reg.note.includes('/chatgpt'), 'registry/agents.json note must mention /chatgpt');
 
   const claims = read('docs/CLAIMS.md');
-  assert.ok(claims.includes('v3.19.0'), 'docs/CLAIMS.md missing v3.19.0');
+  assert.ok(claims.includes('v3.19.1'), 'docs/CLAIMS.md missing v3.19.1');
   assert.ok(claims.includes('/.well-known/agent.json'), 'docs/CLAIMS.md missing /.well-known/agent.json');
 
   const arch = read('docs/ARCHITECTURE-STATUS.md');
-  assert.ok(arch.includes('v3.19.0'), 'docs/ARCHITECTURE-STATUS.md missing v3.19.0');
+  assert.ok(arch.includes('v3.19.1'), 'docs/ARCHITECTURE-STATUS.md missing v3.19.1');
   assert.match(arch, /HTTP 200/);
   assert.equal(arch.includes('Deferred (not edited in W9-D)'), false, 'docs/ARCHITECTURE-STATUS.md must update deferred agent.json status');
 
   const changelog = read('CHANGELOG.md');
+  assert.ok(changelog.includes('## [3.19.1] - 2026-12-25'), 'CHANGELOG.md missing [3.19.1] entry');
   assert.ok(changelog.includes('## [3.19.0] - 2026-12-25'), 'CHANGELOG.md missing [3.19.0] entry');
   assert.ok(changelog.includes('## [3.18.0] - 2026-12-25'), 'CHANGELOG.md missing [3.18.0] entry');
 
