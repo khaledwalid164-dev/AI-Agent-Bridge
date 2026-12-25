@@ -8,6 +8,7 @@
 // 6. Optional $0 offload hook (R2 / KV / Turso / gated local daemon) when configured.
 
 import { pruneExpiredReminders } from './client-privacy-store.mjs';
+import { withConsolidatedFlags } from './feature-flags.mjs';
 import { assertPublicUrl } from './security.mjs';
 import { clampInt, maskPhone, safeJsonParse } from './worker-helpers.mjs';
 
@@ -347,7 +348,12 @@ export function resolveStatusCaches(state, now = Date.now(), { light = false } =
   if (!detailCache || (now - detailCache.at) >= DEFAULT_STATUS_DETAIL_TTL_MS) {
     const email = sql.exec('SELECT p.provider,p.daily_cap,p.max_inflight,p.inflight,p.cooldown_until,COUNT(l.id) AS used_24h FROM email_providers p LEFT JOIN email_send_log l ON l.provider=p.provider AND l.sent_at>? GROUP BY p.provider', now - 86400000).toArray();
     const audits = sql.exec('SELECT seq, event_type, source, detail, recorded_at, prev_hash, entry_hash FROM audit_events ORDER BY seq DESC LIMIT 5').toArray();
-    const auditTotalEver = Math.max(state._auditTotalEver ?? 0, sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0]?.value ?? 0) || null;
+    const metricRow = sql.exec("SELECT value FROM bridge_metrics WHERE name='audit_total_ever'").toArray()[0];
+    let metricVal = metricRow?.value;
+    if (metricVal == null) {
+      metricVal = sql.exec('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM audit_events').toArray()[0]?.max_seq ?? 0;
+    }
+    const auditTotalEver = Math.max(state._auditTotalEver ?? 0, Number(metricVal) || 0) || null;
     detailCache = { at: now, email, audits, auditTotalEver };
     state._statusDetailCache = detailCache;
   } else {
@@ -770,14 +776,15 @@ export function executePruneExpired(sql, {
   albumDeadLetterRetentionMs = RETENTION_POLICY.telegram_album_dead_letter_ms,
   inboxDeadLetterRetentionMs = RETENTION_POLICY.telegram_inbox_dead_letter_ms,
   maxAuditRows = RETENTION_POLICY.audit_events_max_rows,
-  batchLimit = DEFAULT_PRUNE_BATCH_LIMIT,
+  batchLimit = null,
   syncEmailInflight,
   invalidateJobsStatusCounts,
   checkpointAuditPrune,
   pruneOAuthStorage,
   pruneDurableChatContext,
 } = {}) {
-  const limit = clampInt(batchLimit, DEFAULT_PRUNE_BATCH_LIMIT, 1, 5000);
+  const limit = clampInt(batchLimit ?? DEFAULT_PRUNE_BATCH_LIMIT, DEFAULT_PRUNE_BATCH_LIMIT, 1, 5000);
+  const extraLimit = clampInt(batchLimit ?? 200, 200, 1, 5000);
   const cutoff = now - retentionMs;
   // Separate dedup tombstone TTL from content TTL so pruned jobs cannot be replayed.
   const effectiveTombstoneMs = tombstoneRetentionMs ?? Math.max(retentionMs, RETENTION_POLICY.inbound_events_tombstone_ms);
@@ -831,6 +838,19 @@ export function executePruneExpired(sql, {
   try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch { /* non-fatal: optional table absent */ }
   try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch { /* non-fatal: optional table absent */ }
   try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch { /* non-fatal: optional table absent */ }
+  const extraPrunes = [
+    ["DELETE FROM consensus_sessions WHERE rowid IN (SELECT rowid FROM consensus_sessions WHERE status='done' AND updated_at < ? AND (final_delivered_at IS NOT NULL OR final_text IS NULL) LIMIT ?)", [cutoff, extraLimit]],
+    ['DELETE FROM mesh_envelopes WHERE rowid IN (SELECT rowid FROM mesh_envelopes WHERE expires_at <= ? OR received_at < ? LIMIT ?)', [now, cutoff, extraLimit]],
+    ['DELETE FROM mesh_claims WHERE rowid IN (SELECT rowid FROM mesh_claims WHERE expires_at <= ? LIMIT ?)', [now, extraLimit]],
+    ['DELETE FROM event_log WHERE rowid IN (SELECT rowid FROM event_log WHERE published_at < ? LIMIT ?)', [cutoff, extraLimit]],
+    ['DELETE FROM event_deliveries WHERE rowid IN (SELECT rowid FROM event_deliveries WHERE updated_at < ? LIMIT ?)', [cutoff, extraLimit]],
+    ['DELETE FROM event_dlq WHERE rowid IN (SELECT rowid FROM event_dlq WHERE created_at < ? LIMIT ?)', [cutoff, extraLimit]],
+    ["DELETE FROM job_executor_identity WHERE rowid IN (SELECT rowid FROM job_executor_identity WHERE recorded_at < ? AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key=job_executor_identity.job_key AND j.status IN ('queued','running','retry_wait')) LIMIT ?)", [cutoff, extraLimit]],
+    ["DELETE FROM client_plans WHERE rowid IN (SELECT rowid FROM client_plans WHERE status IN ('completed','cancelled','deleted','missed') AND updated_at < ? LIMIT ?)", [cutoff, extraLimit]],
+  ];
+  for (const [stmt, params] of extraPrunes) {
+    try { sql.exec(stmt, ...params); } catch { /* non-fatal: optional table absent */ }
+  }
   const reminders = pruneExpiredReminders(sql, { now, retentionMs: Math.max(retentionMs, RETENTION_POLICY.reminders_terminal_ms), limit });
   const chatContexts = pruneDurableChatContext(sql, now);
   let oauthCodes = 0;
@@ -864,10 +884,11 @@ export function queryTelegramUserAnalytics(sql, { activity_status = null, topic 
 }
 
 export async function handleScheduled(_controller, env = {}, _ctx = null) {
-  if (env?.BRIDGE_SCHEDULED_ALARM_PING !== '1') {
+  const resolvedEnv = withConsolidatedFlags(env ?? {});
+  if (resolvedEnv?.BRIDGE_SCHEDULED_ALARM_PING !== '1') {
     return { ok: true, mode: 'idle_noop', rows_written: 0 };
   }
-  const ns = env?.BRIDGE_STATE;
+  const ns = resolvedEnv?.BRIDGE_STATE;
   if (!ns || typeof ns.getByName !== 'function') {
     return { ok: true, mode: 'idle_noop', reason: 'no_bridge_state' };
   }

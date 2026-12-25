@@ -52,6 +52,7 @@ import { decideMeshClaim, diffDigests, evaluateMeshConsensus, isMeshConsensusEna
 export { contentFingerprint };
 import { boundedAuditDetail, classifyJobFailure, pruneOAuthStorage, sanitizeConversationContent, verifyPreCommitJobOutcome } from './worker-gates.mjs';
 import { checkCompletionSubstitutionBeforeCommit, evictOldestDaemonSockets, executeClientAlarms, processOfflineNoticeQueue, recordBridgeHopTelemetry, runDoTx } from './worker-wave11-helpers.mjs';
+import { withConsolidatedFlags } from './feature-flags.mjs';
 export { verifyPreCommitJobOutcome };
 
 // Migration files in strict numeric order. A test asserts this list
@@ -82,7 +83,7 @@ const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Dual stamps: see trigger-schema.mjs rollback contract.
 const LEGACY_CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps';
 const TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers';
-const BRIDGE_SCHEMA_VERSION = 'v20-b-1';
+const BRIDGE_SCHEMA_VERSION = 'v20-b-2';
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -111,7 +112,7 @@ export { OAuthState } from './oauth-state-do.mjs';
 export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegramAlbumBuffer(DurableObject))) {
   constructor(ctx, env) {
     super(ctx, env);
-    this.env = env ?? {};
+    this.env = withConsolidatedFlags(env ?? {});
     this.sensitiveValues = envSecrets(this.env);
     this._quotaMeter = installQuotaMeter(this.ctx);
     this._quotaGuard = createDoQuotaGuard();
@@ -137,13 +138,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         && stamps.trigger_schema_stamp === TRIGGER_SCHEMA_STAMP
         && stamps.slice_a_schema_stamp === 'slice-a-v1'
         && stamps.w4b_schema_stamp === 'w4b-v1';
-      if (schemaUpToDate) {
-        const { legacyIndex } = ensureFalseSuccessTriggers(this.ctx.storage);
-        this.ctx.storage.sql.exec(`INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
-          UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever' AND value < COALESCE((SELECT MAX(seq) FROM audit_events), 0);`);
-        if (legacyIndex) this.ctx.storage.sql.exec('DROP INDEX jobs_blocked_notice');
-        return;
-      }
+      if (schemaUpToDate) return;
       if (appliedStamp !== MIGRATION_STAMP) {
         for (const sql of MIGRATION_SQL) this.ctx.storage.sql.exec(sql);
         this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'migrations_applied', MIGRATION_STAMP);
@@ -242,6 +237,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         stamps.legacyIndex = ensureFalseSuccessTriggers(this.ctx.storage).legacyIndex;
       }
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bridge_metrics (name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
+        -- Retained in BridgeState for checkTelegramRate() tg-rate:* buckets.
         CREATE TABLE IF NOT EXISTS oauth_register_attempts (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL);
         INSERT OR IGNORE INTO bridge_metrics(name, value) VALUES ('audit_total_ever', 0);
         UPDATE bridge_metrics SET value = MAX(value, COALESCE((SELECT MAX(seq) FROM audit_events), 0)) WHERE name='audit_total_ever' AND value < COALESCE((SELECT MAX(seq) FROM audit_events), 0);`);
@@ -259,6 +255,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         ensureDurableCounterMetrics(this.ctx.storage.sql);
         this.ctx.storage.sql.exec("INSERT INTO bridge_meta(key, value) VALUES ('w4b_schema_stamp', 'w4b-v1') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
       }
+      this.ctx.storage.sql.exec(`
+        CREATE INDEX IF NOT EXISTS idx_consensus_status_delivered ON consensus_sessions(status, final_delivered_at);
+        CREATE INDEX IF NOT EXISTS idx_tg_interests_user_chat_seen ON telegram_user_interests(user_id, chat_id, last_seen_at);
+        CREATE INDEX IF NOT EXISTS idx_jobs_status_offline_notice ON jobs(status, offline_notice_sent_at) WHERE status IN ('queued','retry_wait');
+      `);
       this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'schema_version', BRIDGE_SCHEMA_VERSION);
     });
     this._hasJobStatusCountsTable = true;
@@ -274,7 +275,16 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       'recordConversationTurn', 'postLiveChat', 'claimMeshDuty', 'meshEnvelopesFor',
     ]);
     const startupNow = Date.now();
-    this.tx(() => this.sweepExpiredLeases(startupNow));
+    this.tx(() => {
+      const lastWakeRow = this.ctx.storage.sql.exec("SELECT value FROM bridge_metrics WHERE name='last_wake_sweep_at'").toArray()[0];
+      if (!lastWakeRow || startupNow - Number(lastWakeRow.value) >= 60_000) {
+        this.sweepExpiredLeases(startupNow);
+        this.ctx.storage.sql.exec(
+          "INSERT INTO bridge_metrics(name, value) VALUES ('last_wake_sweep_at', ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+          startupNow,
+        );
+      }
+    });
     this.ctx.waitUntil?.(this.scheduleMaintenance(startupNow).catch(() => {}));
     if (this.controlMode() === 'RUNNING') this.ctx.waitUntil?.(this.resumeCloudJobs(startupNow).catch(() => {}));
   }
@@ -978,8 +988,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   postLiveChat({ id, client_seq = null, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
     // Stable client id: retries dedup on PK; conflicting payload returns 409.
+    const now = Date.now();
+    const rawHlc = Number(hlc_ms);
+    const safeHlc = Number.isFinite(rawHlc) && rawHlc >= 0 ? Math.trunc(Math.min(rawHlc, now + 60_000)) : now;
     const stableId = id || (client_seq ? `live:${String(harness).slice(0, 40)}:${String(client_seq).slice(0, 100)}` : null);
-    const safe = [String(stableId || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), Math.max(0, Math.trunc(Number(hlc_ms) || Date.now())), Date.now()];
+    const safe = [String(stableId || crypto.randomUUID()).slice(0, 160), String(harness).slice(0, 64), String(status).slice(0, 24), String(topic).slice(0, 120), redactSensitiveText(String(message), this.sensitiveValues ?? [], 4000), String(peer_id).slice(0, 120), safeHlc, now];
     const ins = this.ctx.storage.sql.exec('INSERT OR IGNORE INTO live_chat_messages(id,harness,status,topic,message,peer_id,hlc_ms,created_at) VALUES(?,?,?,?,?,?,?,?)', ...safe);
     const row = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE id=?', safe[0]).toArray()[0];
     const n = ins?.rowsWritten ?? ins?.changes;
@@ -1187,7 +1200,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     // durable offline rows become actionable without waiting 6h.
     // Rearm failures are surfaced in audit telemetry, never swallowed
     // (dot sign-off gap on 8d4af13).
-    const rearm = this.reconcileAlarm(Date.now(), null, { force: true }).catch(err => {
+    const rearm = this.reconcileAlarm(Date.now(), null).catch(err => {
       try {
         this.recordHopTelemetry(null, 'alarm_rearm_error', {
           agent: 'bridge', status: 'error', source: 'webSocketClose',
@@ -1443,7 +1456,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       // minimum is over updated_at > now - failover window.
       if (earliestUnclaimedLocal != null && Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS <= now) {
         const v = this.ctx.storage.sql.exec(
-          `SELECT MIN(updated_at) AS v FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1) AND updated_at>?`,
+          `SELECT MIN(updated_at) AS v FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND updated_at>? AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
           now - UNCLAIMED_LOCAL_FAILOVER_MS,
         ).toArray()[0]?.v ?? null;
         if (v != null) immediate.push(Number(v) + UNCLAIMED_LOCAL_FAILOVER_MS);

@@ -76,7 +76,7 @@ export function boundedAuditDetail(detailObj, sensitiveValues = []) {
 // Telegram User Intelligence Functions
 export function initOAuthSchema(sql) { // stamp-gated warm path
   sql.exec('CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  if (sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'oauth_schema_stamp').toArray()[0]?.value === 'oauth-schema-v1-20261214') return;
+  if (sql.exec('SELECT value FROM bridge_meta WHERE key=?', 'oauth_schema_stamp').toArray()[0]?.value === 'oauth-schema-v2-20261225') return;
   sql.exec(`
     CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT, redirect_uris_json TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', scope TEXT NOT NULL, audience TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -121,18 +121,33 @@ export function initOAuthSchema(sql) { // stamp-gated warm path
     if (!oauthAuditCols.some(c => c.name === 'entry_hash')) sql.exec('ALTER TABLE oauth_audit_events ADD COLUMN entry_hash TEXT');
   sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id)');
   sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id)');
-  sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'oauth_schema_stamp', 'oauth-schema-v1-20261214');
+  sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_refresh_exp ON oauth_refresh_tokens(expires_at)');
+  sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_consent_exp ON oauth_consent_challenges(expires_at)');
+  sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_jtis_exp ON oauth_used_jtis(expires_at)');
+  sql.exec('CREATE INDEX IF NOT EXISTS idx_oauth_clients_unused ON oauth_clients(last_used_at, created_at)');
+  sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'oauth_schema_stamp', 'oauth-schema-v2-20261225');
 }
 
-export function pruneOAuthStorage(sql, now, nowIso) {
-  const oauthCodes = sql.exec('DELETE FROM oauth_codes WHERE expires_at < ?', nowIso).rowsWritten;
-  const oauthTokens = sql.exec('DELETE FROM oauth_tokens WHERE expires_at < ?', nowIso).rowsWritten;
-  sql.exec('DELETE FROM oauth_refresh_tokens WHERE expires_at < ?', nowIso);
-  sql.exec('DELETE FROM oauth_consent_challenges WHERE expires_at < ?', nowIso);
-  sql.exec('DELETE FROM oauth_used_jtis WHERE expires_at <= ?', now);
-  sql.exec('DELETE FROM oauth_pin_attempts WHERE locked_until <= ? AND (first_failure_at + ?) < ?', now, OAUTH_PIN_WINDOW_MS, now);
-  sql.exec('DELETE FROM oauth_register_attempts WHERE (window_start + ?) < ?', OAUTH_REG_WINDOW_MS, now);
-  const unusedCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
-  sql.exec('DELETE FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ?', unusedCutoff);
+export function pruneOAuthStorage(sql, now, nowIso, limit = 200) {
+  const safeLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || 200)));
+  let oauthCodes = 0;
+  let oauthTokens = 0;
+  try {
+    oauthCodes = sql.exec('DELETE FROM oauth_codes WHERE rowid IN (SELECT rowid FROM oauth_codes WHERE expires_at < ? LIMIT ?)', nowIso, safeLimit).rowsWritten ?? 0;
+  } catch { /* non-fatal: optional OAuth table absent */ }
+  try {
+    oauthTokens = sql.exec('DELETE FROM oauth_tokens WHERE rowid IN (SELECT rowid FROM oauth_tokens WHERE expires_at < ? LIMIT ?)', nowIso, safeLimit).rowsWritten ?? 0;
+  } catch { /* non-fatal: optional OAuth table absent */ }
+  const extraPrunes = [
+    ['DELETE FROM oauth_refresh_tokens WHERE rowid IN (SELECT rowid FROM oauth_refresh_tokens WHERE expires_at < ? LIMIT ?)', [nowIso, safeLimit]],
+    ['DELETE FROM oauth_consent_challenges WHERE rowid IN (SELECT rowid FROM oauth_consent_challenges WHERE expires_at < ? LIMIT ?)', [nowIso, safeLimit]],
+    ['DELETE FROM oauth_used_jtis WHERE rowid IN (SELECT rowid FROM oauth_used_jtis WHERE expires_at <= ? LIMIT ?)', [now, safeLimit]],
+    ['DELETE FROM oauth_pin_attempts WHERE rowid IN (SELECT rowid FROM oauth_pin_attempts WHERE locked_until <= ? AND (first_failure_at + ?) < ? LIMIT ?)', [now, OAUTH_PIN_WINDOW_MS, now, safeLimit]],
+    ['DELETE FROM oauth_register_attempts WHERE rowid IN (SELECT rowid FROM oauth_register_attempts WHERE (window_start + ?) < ? LIMIT ?)', [OAUTH_REG_WINDOW_MS, now, safeLimit]],
+    ['DELETE FROM oauth_clients WHERE rowid IN (SELECT rowid FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ? LIMIT ?)', [new Date(now - 24 * 60 * 60 * 1000).toISOString(), safeLimit]],
+  ];
+  for (const [stmt, params] of extraPrunes) {
+    try { sql.exec(stmt, ...params); } catch { /* non-fatal: optional OAuth table absent */ }
+  }
   return { oauthCodes, oauthTokens };
 }

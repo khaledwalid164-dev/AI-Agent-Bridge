@@ -438,7 +438,7 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
   return { ok: true };
 }
 
-export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null, legacyState = null) {
+export async function verifyBearerOrOAuthToken(request, env, state, expectedAudience = null, _legacyState = null) {
   const auth = request.headers.get('authorization') || '';
   if (!auth.toLowerCase().startsWith('bearer ')) return { authorized: false };
   const token = auth.slice(7).trim();
@@ -470,10 +470,7 @@ export async function verifyBearerOrOAuthToken(request, env, state, expectedAudi
   }
   if (token.startsWith('ab_oauth_') && typeof state?.verifyOAuthToken === 'function') {
     const tokenHash = await sha256Hex(token);
-    let verified = await state.verifyOAuthToken(tokenHash);
-    if (!verified?.valid && legacyState && legacyState !== state && typeof legacyState.verifyOAuthToken === 'function') {
-      verified = await legacyState.verifyOAuthToken(tokenHash);
-    }
+    const verified = await state.verifyOAuthToken(tokenHash);
     const expectedNorm = normalizeResourceUrl(expectedAudience);
     const verifiedNorm = normalizeResourceUrl(verified?.audience);
     if (verified?.valid && (!expectedNorm || verifiedNorm === expectedNorm)) {

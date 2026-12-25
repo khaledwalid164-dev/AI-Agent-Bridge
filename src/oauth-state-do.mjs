@@ -6,6 +6,7 @@ import { timingSafeEqual } from './security.mjs';
 import { OAUTH_PIN_WINDOW_MS, OAUTH_REG_WINDOW_MS, initOAuthSchema, pruneOAuthStorage } from './worker-gates.mjs';
 import { safeJsonParse } from './worker-helpers.mjs';
 import { recordOAuthHopTelemetry, runDoTx } from './worker-wave11-helpers.mjs';
+import { withConsolidatedFlags } from './feature-flags.mjs';
 
 const MAINTENANCE_ALARM_MS = 6 * 60 * 60 * 1000;
 const MAX_OAUTH_AUDIT_ROWS = 500;
@@ -16,7 +17,7 @@ const OAUTH_REG_GLOBAL_LIMIT = 60;
 export class OAuthState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.env = env ?? {};
+    this.env = withConsolidatedFlags(env ?? {});
     this.sensitiveValues = envSecrets(this.env);
     // DOT-3 metering: wrap sql.exec before any schema work so cold
     // start DDL is attributed too. Zero-SQL aggregation (metering.mjs).
