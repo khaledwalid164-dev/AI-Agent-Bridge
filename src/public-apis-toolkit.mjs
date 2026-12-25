@@ -39,6 +39,32 @@ function hashCacheTag(raw) {
   return (h >>> 0).toString(16);
 }
 
+const UPSTREAM_BIDI_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
+
+function stripUpstreamBidi(value) {
+  return String(value ?? '').replace(UPSTREAM_BIDI_RE, '');
+}
+
+function cleanUpstreamString(value, maxCodePoints = Infinity) {
+  if (typeof value !== 'string') return null;
+  const stripped = value.replace(UPSTREAM_BIDI_RE, '').trim();
+  if (!stripped) return '';
+  return Number.isFinite(maxCodePoints) ? truncateCodePoints(stripped, maxCodePoints) : stripped;
+}
+
+function sanitizeHttpsPublicUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const cleaned = rawUrl.replace(UPSTREAM_BIDI_RE, '').trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:') return null;
+    return assertPublicUrl(parsed.toString());
+  } catch {
+    return null;
+  }
+}
+
 function truncateCodePoints(value, maxCodePoints) {
   const points = Array.from(String(value ?? ''));
   return points.length > maxCodePoints ? points.slice(0, maxCodePoints).join('') : points.join('');
@@ -485,8 +511,10 @@ export async function safePublicApiFetch(
   const url = assertAllowedPublicApiUrl(rawUrl);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(`PUBLIC_API_TIMEOUT after ${timeoutMs}ms`)), timeoutMs);
+  let res = null;
+  let readingBody = false;
   try {
-    const res = await fetchImpl(url, {
+    res = await fetchImpl(url, {
       method: 'GET',
       redirect: 'manual',
       signal: controller.signal,
@@ -497,6 +525,7 @@ export async function safePublicApiFetch(
       },
     });
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
       return {
         ok: false,
         status: res.status,
@@ -504,15 +533,20 @@ export async function safePublicApiFetch(
       };
     }
     if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
       return {
         ok: false,
         status: res.status,
         error: `PUBLIC_API_HTTP_ERROR: HTTP ${res.status}`,
       };
     }
+    readingBody = true;
     const data = await readBoundedJsonBody(res, maxBytes);
     return { ok: true, status: res.status, url, data };
   } catch (err) {
+    if (res?.body && (!readingBody || res.body.locked !== true)) {
+      await res.body.cancel?.().catch(() => {});
+    }
     const msg = redactSensitiveText(err?.message ?? String(err), secrets, 240);
     return { ok: false, status: 0, error: msg || 'PUBLIC_API_FETCH_FAILED' };
   } finally {
@@ -823,21 +857,27 @@ export async function fetchNasaApod(opts = {}) {
       return { kind: 'nasa', ok: false, status: res.status, error: res.error };
     }
 
-    if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data)
-      || typeof res.data.title !== 'string' || !res.data.title.trim()
-      || typeof res.data.explanation !== 'string' || !res.data.explanation.trim()) {
+    const title = res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+      ? cleanUpstreamString(res.data.title, 240)
+      : null;
+    const explanation = res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+      ? cleanUpstreamString(res.data.explanation, 420)
+      : null;
+    if (!title || !explanation) {
       return { kind: 'nasa', ok: false, error: 'invalid_upstream_payload' };
     }
 
+    const cleanDate = cleanUpstreamString(res.data.date, 32);
+    const cleanType = cleanUpstreamString(res.data.media_type, 32);
     const value = {
       kind: 'nasa',
       ok: true,
       source: 'api.nasa.gov',
-      title: res.data.title.trim(),
-      date: res.data.date ?? null,
-      explanation: truncateCodePoints(res.data.explanation.trim(), 420),
-      mediaUrl: res.data.url ?? null,
-      mediaType: res.data.media_type ?? 'image',
+      title,
+      date: cleanDate || null,
+      explanation,
+      mediaUrl: sanitizeHttpsPublicUrl(res.data.url),
+      mediaType: cleanType || 'image',
     };
 
     if (ttlMs > 0) {
@@ -870,7 +910,7 @@ export async function fetchNasaApod(opts = {}) {
 }
 
 export async function fetchPapers({ query, limit = 3 } = {}, opts = {}) {
-  const q = String(query ?? '').trim();
+  const q = cleanUpstreamString(query) ?? '';
   if (!q) return { kind: 'paper', ok: false, error: 'Search query required' };
   const perPage = Math.max(1, Math.min(5, Number(limit) || 3));
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(q)}&per-page=${perPage}&select=display_name,doi,cited_by_count,publication_year`;
@@ -879,29 +919,48 @@ export async function fetchPapers({ query, limit = 3 } = {}, opts = {}) {
   if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data) || !Array.isArray(res.data.results)) {
     return { kind: 'paper', ok: false, error: 'invalid_upstream_payload' };
   }
-  const items = res.data.results.slice(0, perPage).map(w => ({
-    title: w?.display_name ?? 'Untitled',
-    doi: w?.doi ?? null,
-    citations: typeof w?.cited_by_count === 'number' ? w.cited_by_count : 0,
-    year: w?.publication_year ?? null,
-  }));
+  const items = res.data.results
+    .slice(0, perPage)
+    .filter(w => w && typeof w === 'object' && !Array.isArray(w))
+    .map(w => ({
+      title: cleanUpstreamString(w.display_name, 300) || 'Untitled',
+      doi: sanitizeHttpsPublicUrl(w.doi),
+      citations: typeof w.cited_by_count === 'number' && Number.isFinite(w.cited_by_count) && w.cited_by_count >= 0
+        ? Math.trunc(w.cited_by_count)
+        : 0,
+      year: typeof w.publication_year === 'number' && Number.isFinite(w.publication_year)
+        ? Math.trunc(w.publication_year)
+        : null,
+    }));
   return { kind: 'paper', ok: true, source: 'api.openalex.org', query: q, items };
 }
 
 export async function fetchDefinition({ word } = {}, opts = {}) {
-  const w = String(word ?? '').trim();
+  const w = cleanUpstreamString(word) ?? '';
   if (!w) return { kind: 'define', ok: false, error: 'Word required' };
   const url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(w)}`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'define', ok: false, error: res.error };
   if (!Array.isArray(res.data)) return { kind: 'define', ok: false, error: 'invalid_upstream_payload' };
-  const entry = res.data[0] ?? null;
-  if (!entry) return { kind: 'define', ok: false, error: `No definition found for "${w}"` };
-  const meanings = (entry.meanings ?? []).slice(0, 2).map(m => ({
-    partOfSpeech: m.partOfSpeech ?? '',
-    definition: m.definitions?.[0]?.definition ?? '',
-    example: m.definitions?.[0]?.example ?? null,
-  })).filter(m => m.definition);
+  if (res.data.length === 0) return { kind: 'define', ok: false, error: `No definition found for "${w}"` };
+  const entry = res.data[0];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { kind: 'define', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const rawMeanings = Array.isArray(entry.meanings) ? entry.meanings : [];
+  const meanings = rawMeanings
+    .slice(0, 2)
+    .filter(m => m && typeof m === 'object' && !Array.isArray(m))
+    .map(m => {
+      const defs = Array.isArray(m.definitions) ? m.definitions : [];
+      const firstDef = defs[0] && typeof defs[0] === 'object' && !Array.isArray(defs[0]) ? defs[0] : null;
+      return {
+        partOfSpeech: cleanUpstreamString(m.partOfSpeech, 40) || '',
+        definition: cleanUpstreamString(firstDef?.definition, 500) || '',
+        example: cleanUpstreamString(firstDef?.example, 300) || null,
+      };
+    })
+    .filter(m => m.definition);
   if (meanings.length === 0) {
     return { kind: 'define', ok: false, error: `No definition found for "${w}"` };
   }
@@ -909,8 +968,8 @@ export async function fetchDefinition({ word } = {}, opts = {}) {
     kind: 'define',
     ok: true,
     source: 'api.dictionaryapi.dev',
-    word: entry.word ?? w,
-    phonetic: entry.phonetic ?? null,
+    word: cleanUpstreamString(entry.word, 100) || w,
+    phonetic: cleanUpstreamString(entry.phonetic, 100) || null,
     meanings,
   };
 }
@@ -951,24 +1010,46 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
 }
 
 export async function fetchCountryInfo({ query } = {}, opts = {}) {
-  const q = String(query ?? '').trim();
+  const q = cleanUpstreamString(query) ?? '';
   if (!q) return { kind: 'country', ok: false, error: 'Country name required' };
   const url = `https://restcountries.com/v3.1/name/${encodeURIComponent(q)}?fields=name,capital,population,region,currencies,cca2`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'country', ok: false, error: res.error };
   if (!Array.isArray(res.data)) return { kind: 'country', ok: false, error: 'invalid_upstream_payload' };
-  const c = res.data[0] ?? null;
-  if (!c) return { kind: 'country', ok: false, error: `Country not found: ${q}` };
-  const currencies = Object.entries(c.currencies ?? {}).map(([code, meta]) => `${code} (${meta?.name ?? code})`);
+  if (res.data.length === 0) return { kind: 'country', ok: false, error: `Country not found: ${q}` };
+  const c = res.data[0];
+  if (!c || typeof c !== 'object' || Array.isArray(c)) {
+    return { kind: 'country', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const currencies = c.currencies && typeof c.currencies === 'object' && !Array.isArray(c.currencies)
+    ? Object.entries(c.currencies)
+      .map(([code, meta]) => {
+        const cleanCode = cleanUpstreamString(code, 16) || '';
+        const cleanName = meta && typeof meta === 'object' && !Array.isArray(meta)
+          ? cleanUpstreamString(meta.name, 64)
+          : null;
+        return cleanCode ? `${cleanCode} (${cleanName || cleanCode})` : '';
+      })
+      .filter(Boolean)
+    : [];
+  const commonName = c.name && typeof c.name === 'object' && !Array.isArray(c.name)
+    ? cleanUpstreamString(c.name.common, 120)
+    : null;
+  const capital = Array.isArray(c.capital)
+    ? cleanUpstreamString(c.capital[0], 120)
+    : cleanUpstreamString(c.capital, 120);
+  const population = typeof c.population === 'number' && Number.isFinite(c.population) && c.population >= 0
+    ? Math.trunc(c.population)
+    : null;
   return {
     kind: 'country',
     ok: true,
     source: 'restcountries.com',
-    name: c.name?.common ?? q,
-    code: c.cca2 ?? '',
-    capital: c.capital?.[0] ?? 'N/A',
-    region: c.region ?? 'N/A',
-    population: c.population ?? null,
+    name: commonName || q,
+    code: cleanUpstreamString(c.cca2, 8) || '',
+    capital: capital || 'N/A',
+    region: cleanUpstreamString(c.region, 80) || 'N/A',
+    population,
     currencies,
   };
 }
@@ -1015,19 +1096,40 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
       const dateStr = typeof result.date === 'string' && result.date.trim() ? result.date.trim() : 'date unknown';
       return `${labels.fxLabel(dateStr)}: ${result.amount} ${result.from} = ${result.converted.toFixed(2)} ${result.to} (1 ${result.from} = ${unitRate.toFixed(4)} ${result.to})\n${labels.source}: ${result.source}`;
     }
-    case 'nasa':
-      return `${labels.nasaLabel(result.date ?? '')}: ${result.title}\n${result.explanation}${result.mediaUrl ? `\n${result.mediaUrl}` : ''}`;
+    case 'nasa': {
+      const safeDate = cleanUpstreamString(result.date, 32) ?? '';
+      const safeTitle = cleanUpstreamString(result.title, 240) ?? '';
+      const safeExplanation = cleanUpstreamString(result.explanation, 420) ?? '';
+      const safeMediaUrl = sanitizeHttpsPublicUrl(result.mediaUrl);
+      return stripUpstreamBidi(`${labels.nasaLabel(safeDate)}: ${safeTitle}\n${safeExplanation}${safeMediaUrl ? `\n${safeMediaUrl}` : ''}`);
+    }
     case 'paper': {
-      if (!result.items.length) {
-        return labels.paperEmpty(result.query);
+      const safeQuery = cleanUpstreamString(result.query, 160) ?? '';
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) {
+        return stripUpstreamBidi(labels.paperEmpty(safeQuery));
       }
-      const lines = result.items.map((p, i) => `${i + 1}. ${p.title} (${p.year ?? 'n/a'}, ${labels.citations}: ${p.citations})${p.doi ? ` — ${p.doi}` : ''}`);
-      return [labels.paperHeader(result.query), ...lines].join('\n');
+      const lines = items.map((p, i) => {
+        const title = cleanUpstreamString(p?.title, 300) || 'Untitled';
+        const year = typeof p?.year === 'number' && Number.isFinite(p.year) ? Math.trunc(p.year) : 'n/a';
+        const citations = typeof p?.citations === 'number' && Number.isFinite(p.citations) ? Math.trunc(p.citations) : 0;
+        const safeDoi = sanitizeHttpsPublicUrl(p?.doi);
+        return `${i + 1}. ${title} (${year}, ${labels.citations}: ${citations})${safeDoi ? ` — ${safeDoi}` : ''}`;
+      });
+      return stripUpstreamBidi([labels.paperHeader(safeQuery), ...lines].join('\n'));
     }
     case 'define': {
-      const header = `${result.word}${result.phonetic ? ` [${result.phonetic}]` : ''}`;
-      const lines = result.meanings.map(m => `- (${m.partOfSpeech}) ${m.definition}${m.example ? `\n  Ex: "${m.example}"` : ''}`);
-      return [header, ...lines, `${labels.source}: ${result.source}`].join('\n');
+      const word = cleanUpstreamString(result.word, 100) || '';
+      const phonetic = cleanUpstreamString(result.phonetic, 100);
+      const header = `${word}${phonetic ? ` [${phonetic}]` : ''}`;
+      const meanings = Array.isArray(result.meanings) ? result.meanings : [];
+      const lines = meanings.map(m => {
+        const pos = cleanUpstreamString(m?.partOfSpeech, 40) || '';
+        const def = cleanUpstreamString(m?.definition, 500) || '';
+        const ex = cleanUpstreamString(m?.example, 300);
+        return `- (${pos}) ${def}${ex ? `\n  Ex: "${ex}"` : ''}`;
+      });
+      return stripUpstreamBidi([header, ...lines, `${labels.source}: ${result.source}`].join('\n'));
     }
     case 'holiday': {
       if (!result.items.length) {
@@ -1040,8 +1142,19 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
         : [];
       return [labels.holidayHeader(result.countryCode, result.year), ...lines, ...truncatedNote, `${labels.source}: ${result.source}`].join('\n');
     }
-    case 'country':
-      return `${result.name} (${result.code}) | ${labels.capital}: ${result.capital} | ${labels.region}: ${result.region} | ${labels.population}: ${result.population?.toLocaleString?.('en-US') ?? 'n/a'} | ${labels.currencies}: ${result.currencies.join(', ')}\n${labels.source}: ${result.source}`;
+    case 'country': {
+      const name = cleanUpstreamString(result.name, 120) || '';
+      const codeStr = cleanUpstreamString(result.code, 8) || '';
+      const capital = cleanUpstreamString(result.capital, 120) || 'N/A';
+      const region = cleanUpstreamString(result.region, 80) || 'N/A';
+      const pop = typeof result.population === 'number' && Number.isFinite(result.population)
+        ? Math.trunc(result.population).toLocaleString('en-US')
+        : 'n/a';
+      const currencies = Array.isArray(result.currencies)
+        ? result.currencies.map(item => cleanUpstreamString(item, 80)).filter(Boolean).join(', ')
+        : '';
+      return stripUpstreamBidi(`${name} (${codeStr}) | ${labels.capital}: ${capital} | ${labels.region}: ${region} | ${labels.population}: ${pop} | ${labels.currencies}: ${currencies}\n${labels.source}: ${result.source}`);
+    }
     default:
       return JSON.stringify(result);
   }

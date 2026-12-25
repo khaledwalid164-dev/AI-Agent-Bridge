@@ -27,7 +27,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 700,
       workersAiMaxTokens: 700,
       wantAutoDoc: false,
-      directive: 'RESPONSE DEPTH: EXACT/STRICT. Output ONLY the exact answer requested (value, code, word, or line). Zero greeting, zero preamble, zero explanation, zero follow-up fluff, zero unsolicited alternatives; match the user language/dialect.',
+      directive: 'RESPONSE DEPTH: EXACT/STRICT. Output ONLY the exact answer requested (number, command, value, code, word, or line). Zero greeting, zero preamble, zero meta-talk ("Thinking Process", "As an AI"), zero explanation, zero follow-up fluff; match the user language/dialect strictly.',
     };
   }
 
@@ -37,7 +37,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 4096,
       workersAiMaxTokens: 2800,
       wantAutoDoc: true,
-      directive: 'RESPONSE DEPTH: DOCUMENT/GUIDE. Produce a cleanly structured, comprehensive guide with clear headings, concise tables or checklists, verified clickable source links when available, and practical examples suitable for HTML/PDF reading. Zero boilerplate filler.',
+      directive: 'RESPONSE DEPTH: DOCUMENT/GUIDE. Start with a crisp executive verdict first, then deliver a cleanly structured, comprehensive guide with clear headings, concise comparison tables or checklists, practical examples, and verified clickable inline [S#] source links when web search applies (never fabricate links). Zero meta-talk or boilerplate filler; Egyptian Arabic stays warm, natural Egyptian Arabic with zero English scratchpad.',
     };
   }
 
@@ -50,7 +50,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 4096,
       workersAiMaxTokens: 2800,
       wantAutoDoc: true,
-      directive: 'RESPONSE DEPTH: DEEP. Deliver a structured deep dive with clear headings, concrete examples, tradeoffs, and verified clickable source URLs when provided (never fabricate links). Zero boilerplate filler; match the user Arabic dialect or English cleanly.',
+      directive: 'RESPONSE DEPTH: DEEP. Lead with the direct verdict/answer first, then deliver a structured deep dive with crisp headings, concise bullets or tables when helpful, concrete examples, tradeoffs, and verified clickable inline [S#] source URLs when provided (never fabricate links). Zero meta-talk ("Thinking Process", "As an AI") or boilerplate filler; Egyptian Arabic stays warm, natural Egyptian Arabic with zero English scratchpad.',
     };
   }
 
@@ -60,7 +60,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
       maxTokens: 1200,
       workersAiMaxTokens: 1200,
       wantAutoDoc: false,
-      directive: 'RESPONSE DEPTH: CONCISE. Answer directly and accurately in the fewest crisp sentences or bullets possible. Zero boilerplate padding; match the user language/dialect.',
+      directive: 'RESPONSE DEPTH: CONCISE. Give the verdict/answer in the first sentence, followed only by the fewest crisp bullets needed. Zero meta-talk ("Thinking Process", "As an AI"), zero boilerplate padding; match the user language/dialect strictly (Egyptian Arabic stays warm, natural Egyptian Arabic with zero English scratchpad).',
     };
   }
 
@@ -69,7 +69,7 @@ export function classifyResponseDepth(text, { preferredFormat = null } = {}) {
     maxTokens: 2800,
     workersAiMaxTokens: 2500,
     wantAutoDoc: false,
-    directive: 'RESPONSE DEPTH: BALANCED. Give a sharp, direct, well-structured answer with verified source links when helpful; match the user Arabic dialect or English naturally and skip boilerplate filler.',
+    directive: 'RESPONSE DEPTH: BALANCED. Lead with the direct answer/verdict in the first sentence, organize with crisp bullets or short tables when helpful, and cite verified inline [S#] links when web search applies (never fabricate links). Zero meta-talk ("Thinking Process", "As an AI") or boilerplate filler; match the user Arabic dialect or English naturally (Egyptian Arabic stays warm and natural with zero English scratchpad).',
   };
 }
 
@@ -104,7 +104,8 @@ export function buildLiveSelfAwarenessDirective({ env = {}, isOwner = false, dae
     `LOCAL LAPTOP STATUS: ${laptopState}.`,
     'DISABLED/PAUSED: Muse is paused_by_owner; Codex is disabled (never claim to call them).',
     `AVAILABLE COMMANDS FOR THIS USER (${isOwner ? 'owner' : 'guest'}): ${ownerCmds}.`,
-    'HONESTY RULE: Never fabricate URLs, files, reminders, or tool executions. If a feature requires the laptop daemon or external quota, state that honestly and offer the working cloud option (e.g., animated GIF89a preview or organized HTML report).',
+    'STYLE & LANGUAGE DISCIPLINE: Lead with the verdict/answer first; use concise crisp bullets or tables when helpful. Zero meta-talk ("Thinking Process", "As an AI", internal reasoning). Strictly match the user language and dialect — Egyptian Arabic queries must receive warm, natural Egyptian Arabic with zero English scratchpad.',
+    'HONEST TOOL-CAPABILITY RULE: Never fabricate URLs, executed shell commands, local files, reminders, or tool runs. Only claim local tool/CLI execution when the laptop daemon is online and actually ran it; otherwise state honestly what cloud capability is active and offer working cloud options (e.g., animated GIF89a preview or organized HTML/PDF report).',
   ];
 
   if (depthPlan?.directive) lines.push(depthPlan.directive);

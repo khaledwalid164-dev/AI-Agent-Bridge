@@ -1,5 +1,15 @@
 import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
 import { orderProvidersWithHalfOpen, providerCooldownMs } from './resilience.mjs';
+import { isCorruptedReasoningOutput, stripReasoningLeak } from './telegram-renderer.mjs';
+
+function inferMeshUserLang(userLang = null, task = '', messages = null) {
+  if (typeof userLang === 'string' && userLang.trim()) return userLang.trim().toLowerCase();
+  const lastUser = Array.isArray(messages)
+    ? [...messages].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')
+    : null;
+  const sample = String(task || lastUser?.content || '');
+  return /[\u0600-\u06FF]/.test(sample) ? 'ar' : 'en';
+}
 
 export const BLOCKED_PAID_OR_EXCLUDED_PROVIDERS = Object.freeze([
   'cerebras',
@@ -70,9 +80,9 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
     endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
     modelsUrl: 'https://integrate.api.nvidia.com/v1/models',
     defaultModels: Object.freeze({
-      text: Object.freeze(['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'minimaxai/minimax-m3.1-flash']),
+      text: Object.freeze(['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash', 'minimaxai/minimax-m3.1-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b']),
       coding: Object.freeze(['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b']),
-      reasoning: Object.freeze(['moonshotai/kimi-k3.1-pro', 'nvidia/nemotron-3-ultra-550b-a55b', 'z-ai/glm-5.3-flash']),
+      reasoning: Object.freeze(['moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash', 'nvidia/nemotron-3-ultra-550b-a55b']),
     }),
     timeoutMs: 60_000,
   }),
@@ -181,7 +191,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
   agnes: Object.freeze({ id: 'agnes', costTier: 'unknown', envKey: 'AGNES_API_KEY', allowedHost: 'apihub.agnes-ai.com', endpoint: 'https://apihub.agnes-ai.com/v1/chat/completions', modelsUrl: 'https://apihub.agnes-ai.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
   longcat: Object.freeze({ id: 'longcat', costTier: 'unknown', envKey: 'LONGCAT_API_KEY', allowedHost: 'api.longcat.chat', endpoint: 'https://api.longcat.chat/openai/v1/chat/completions', modelsUrl: 'https://api.longcat.chat/openai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['LongCat-Flash-Chat']), coding: Object.freeze(['LongCat-Flash-Thinking']), reasoning: Object.freeze(['LongCat-Flash-Thinking']) }), timeoutMs: 60_000 }),
   cheapllm: Object.freeze({ id: 'cheapllm', costTier: 'unknown', envKey: 'CHEAPLLM_API_KEY', allowedHost: 'cheapllm.shop', endpoint: 'https://cheapllm.shop/v1/chat/completions', modelsUrl: 'https://cheapllm.shop/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  kilo: Object.freeze({ id: 'kilo', costTier: 'free', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free']), coding: Object.freeze(['nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free']), reasoning: Object.freeze(['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3.5-lightning:free', 'recursive/flint-v1.1:free']) }), timeoutMs: 45_000 }),
+  kilo: Object.freeze({ id: 'kilo', costTier: 'free', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free', 'nvidia/nemotron-3.5-lightning:free']), coding: Object.freeze(['recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3.5-lightning:free']), reasoning: Object.freeze(['recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3.5-lightning:free', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free']) }), timeoutMs: 45_000 }),
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
@@ -411,7 +421,7 @@ async function readBoundedJson(res, cap = 256 * 1024) {
   try { return JSON.parse(await readBoundedText(res, cap)); } catch { return {}; }
 }
 
-async function resolveProviderModels(providerId, { env = {}, model = null, taskClass = 'high-volume', fetchImpl = fetch, timeoutMs = 15_000 } = {}) {
+async function resolveProviderModels(providerId, { env = {}, model = null, taskClass = 'high-volume', fetchImpl = fetch, timeoutMs = 15_000, userLang = null } = {}) {
   if (typeof model === 'string' && model.trim()) return [assertMeshModelAllowed(providerId, model, env)];
   const envOverrideMap = {
     zai: env.ZAI_MODEL,
@@ -456,7 +466,13 @@ async function resolveProviderModels(providerId, { env = {}, model = null, taskC
       // Fall back safely to configured SambaNova default list on transient discovery issues.
     }
   }
-  return cfg.defaultModels[taskClass] || cfg.defaultModels.text || [];
+  const baseModels = cfg.defaultModels[taskClass] || cfg.defaultModels.text || [];
+  if (String(userLang || '').toLowerCase().startsWith('ar') && baseModels.length > 1) {
+    const cleanFirst = baseModels.filter(id => !/nemotron/i.test(id));
+    const leakyLast = baseModels.filter(id => /nemotron/i.test(id));
+    return [...cleanFirst, ...leakyLast];
+  }
+  return baseModels;
 }
 
 export const MAX_EDGE_SUBREQUESTS = 45;
@@ -587,6 +603,7 @@ export async function invokeOpenAiMeshProvider(providerId, {
   signal = null,
   maxModels = null,
   budget = null,
+  userLang = null,
 } = {}) {
   if (BLOCKED_PAID_OR_EXCLUDED_PROVIDERS.includes(String(providerId).toLowerCase())) {
     throw createMeshError(`Provider ${providerId} is excluded by $0 zero-card policy`, {
@@ -627,9 +644,10 @@ export async function invokeOpenAiMeshProvider(providerId, {
   if (resolvedTimeout <= 0) {
     throw createMeshError(`${providerId} deadline exhausted`, { provider: providerId, isProviderFault: true });
   }
+  const effectiveUserLang = inferMeshUserLang(userLang, task, suppliedMessages);
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const guardedFetch = createBudgetedFetch(fetchImpl, activeBudget);
-  const resolvedModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl: guardedFetch, timeoutMs: resolvedTimeout });
+  const resolvedModels = await resolveProviderModels(providerId, { env, model, taskClass, fetchImpl: guardedFetch, timeoutMs: resolvedTimeout, userLang: effectiveUserLang });
   const candidateModels = Number.isInteger(maxModels) && maxModels > 0
     ? resolvedModels.slice(0, maxModels)
     : resolvedModels;
@@ -703,13 +721,22 @@ export async function invokeOpenAiMeshProvider(providerId, {
           break;
         }
         const content = choice?.message?.content ?? choice?.text ?? '';
-        const output = typeof content === 'string'
+        const rawOutput = typeof content === 'string'
           ? content.trim()
           : Array.isArray(content)
             ? content.map(part => part?.text ?? '').join('').trim()
             : '';
-        if (!output) {
+        if (!rawOutput) {
           lastError = createMeshError(`${providerId} (${selectedModel}) returned empty completion`, {
+            provider: providerId,
+            httpStatus: res.status,
+            isProviderFault: true,
+          });
+          break;
+        }
+        const output = stripReasoningLeak(rawOutput, { userLang: effectiveUserLang });
+        if (!output || isCorruptedReasoningOutput(output, effectiveUserLang)) {
+          lastError = createMeshError(`${providerId} (${selectedModel}) returned corrupted reasoning output`, {
             provider: providerId,
             httpStatus: res.status,
             isProviderFault: true,
@@ -787,11 +814,16 @@ export async function executeLlmMeshCascade({
   allowFallbackProviders = false,
   singleAttempt = false,
   budget = null,
+  userLang = null,
 } = {}) {
+  const effectiveUserLang = inferMeshUserLang(userLang, task, messages);
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const route = classifyTaskRoute(task, hasImages ? { type: 'image' } : null);
   const taskClass = classifyMeshTaskClass({ task, mode, hasImages });
-  const allowedOrder = TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume'];
+  const baseOrder = TASK_CLASS_CASCADES[taskClass] || route.providers || TASK_CLASS_CASCADES['high-volume'];
+  const allowedOrder = effectiveUserLang.startsWith('ar')
+    ? [...baseOrder.filter(id => id !== 'nvidia-nim' && id !== 'kilo'), ...baseOrder.filter(id => id === 'nvidia-nim' || id === 'kilo')]
+    : baseOrder;
   // N139: preferredProviders is an allowlist (pin), not an ordering
   // hint. Task data goes only to listed providers unless the caller
   // explicitly widens with allowFallbackProviders: true. Listed
@@ -871,6 +903,7 @@ export async function executeLlmMeshCascade({
         sleep,
         random,
         budget: activeBudget,
+        userLang: effectiveUserLang,
       });
       try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
       return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
