@@ -69,23 +69,29 @@ function sliceCodePointsSafe(text, maxLen = MAX_REMINDER_TEXT_LEN) {
 const tzFormatterCache = new Map();
 
 function getTzFormatter(timeZone) {
-  let fmt = tzFormatterCache.get(timeZone);
+  const requested = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : 'UTC';
+  let fmt = tzFormatterCache.get(requested);
   if (fmt) return fmt;
-  fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: requested,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    if (requested === 'UTC') throw new Error('UTC_TIMEZONE_FORMATTER_FAILED');
+    return getTzFormatter('UTC');
+  }
   if (tzFormatterCache.size >= 64) {
     const oldest = tzFormatterCache.keys().next().value;
     tzFormatterCache.delete(oldest);
   }
-  tzFormatterCache.set(timeZone, fmt);
+  tzFormatterCache.set(requested, fmt);
   return fmt;
 }
 
@@ -144,6 +150,43 @@ function resolveLocalWallTimeMs(year, month, day, hour, minute, timeZone = DEFAU
     return { dueAt: sorted[0], dstAmbiguous: true, occurrences: sorted };
   }
   return { dueAt: sorted[0], dstAmbiguous: false };
+}
+
+function comparePartsToTarget(p, year, month, day, hour, minute) {
+  if (p.year !== year) return p.year < year ? -1 : 1;
+  if (p.month !== month) return p.month < month ? -1 : 1;
+  if (p.day !== day) return p.day < day ? -1 : 1;
+  const pMin = p.hour * 60 + p.minute;
+  const tMin = hour * 60 + minute;
+  return pMin < tMin ? -1 : (pMin > tMin ? 1 : 0);
+}
+
+function shiftDstGapSameDay(year, month, day, hour, minute, timeZone = DEFAULT_REMINDER_TIMEZONE) {
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let loMin = Math.floor((targetUtc - 18 * 3_600_000) / 60_000);
+  let hiMin = Math.ceil((targetUtc + 18 * 3_600_000) / 60_000);
+  while (loMin < hiMin) {
+    const mid = Math.floor((loMin + hiMin) / 2);
+    const cmp = comparePartsToTarget(getTzParts(timeZone, mid * 60_000), year, month, day, hour, minute);
+    if (cmp >= 0) hiMin = mid;
+    else loMin = mid + 1;
+  }
+  const shiftedTs = loMin * 60_000;
+  const p = getTzParts(timeZone, shiftedTs);
+  if (p.year !== year || p.month !== month || p.day !== day) {
+    return {
+      error: 'dst_nonexistent_time',
+      requested: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+      timeZone,
+    };
+  }
+  return {
+    dueAt: shiftedTs,
+    hh: p.hour,
+    mm: p.minute,
+    dstAmbiguous: false,
+    dstShifted: true,
+  };
 }
 
 function tomorrowAtLocalTimeMs(hour, minute, now, timeZone = DEFAULT_REMINDER_TIMEZONE) {
@@ -270,11 +313,22 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
     } else if (hh < 0 || hh > 23) {
       return null;
     }
-    if (forceTomorrow) return { ...tomorrowAtLocalTimeMs(hh, mm, now, timeZone), hh, mm };
+    const resolveWithGapShift = (y, m, d) => {
+      const resolved = resolveLocalWallTimeMs(y, m, d, hh, mm, timeZone);
+      if (resolved?.error === 'dst_nonexistent_time') {
+        return shiftDstGapSameDay(y, m, d, hh, mm, timeZone);
+      }
+      return { ...resolved, hh, mm };
+    };
     const today = getTzParts(timeZone, now);
-    const todayResolved = resolveLocalWallTimeMs(today.year, today.month, today.day, hh, mm, timeZone);
-    if (!todayResolved?.error && todayResolved.dueAt > now + 5_000) return { ...todayResolved, hh, mm };
-    return { ...tomorrowAtLocalTimeMs(hh, mm, now, timeZone), hh, mm };
+    const nextDay = new Date(Date.UTC(today.year, today.month - 1, today.day + 1, 12, 0, 0));
+    const tomorrowY = nextDay.getUTCFullYear();
+    const tomorrowM = nextDay.getUTCMonth() + 1;
+    const tomorrowD = nextDay.getUTCDate();
+    if (forceTomorrow) return resolveWithGapShift(tomorrowY, tomorrowM, tomorrowD);
+    const todayResolved = resolveWithGapShift(today.year, today.month, today.day);
+    if (!todayResolved?.error && todayResolved.dueAt > now + 5_000) return todayResolved;
+    return resolveWithGapShift(tomorrowY, tomorrowM, tomorrowD);
   };
 
   // EN: "tomorrow at 5pm to call Ali", "at 9pm review thermo", "at 21:30 standup"
@@ -282,9 +336,17 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
   if (enClock) {
     const resolved = resolveClock(enClock[2], enClock[3], enClock[4], Boolean(enClock[1]));
     const reminderText = sliceCodePointsSafe(enClock[5].trim(), MAX_REMINDER_TEXT_LEN);
-    if (resolved && !resolved.error && reminderText) {
+    if (resolved && !resolved.error && Number.isFinite(resolved.dueAt) && reminderText) {
       const label = `${enClock[1] ? 'tomorrow ' : ''}${String(resolved.hh).padStart(2, '0')}:${String(resolved.mm).padStart(2, '0')} (${timeZone})`;
-      return { dueAt: resolved.dueAt, text: reminderText, scheduleLabel: label, timeZone, ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}), lang: 'en' };
+      return {
+        dueAt: resolved.dueAt,
+        text: reminderText,
+        scheduleLabel: label,
+        timeZone,
+        ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}),
+        ...(resolved.dstShifted ? { dstShifted: true } : {}),
+        lang: 'en',
+      };
     }
   }
 
@@ -293,9 +355,17 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
   if (arClock) {
     const resolved = resolveClock(arClock[2], arClock[3], arClock[4], Boolean(arClock[1]));
     const reminderText = sliceCodePointsSafe(arClock[5].trim(), MAX_REMINDER_TEXT_LEN);
-    if (resolved && !resolved.error && reminderText) {
+    if (resolved && !resolved.error && Number.isFinite(resolved.dueAt) && reminderText) {
       const label = `${arClock[1] ? 'بكرة ' : ''}${String(resolved.hh).padStart(2, '0')}:${String(resolved.mm).padStart(2, '0')} (${timeZone})`;
-      return { dueAt: resolved.dueAt, text: reminderText, scheduleLabel: label, timeZone, ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}), lang: 'ar' };
+      return {
+        dueAt: resolved.dueAt,
+        text: reminderText,
+        scheduleLabel: label,
+        timeZone,
+        ...(resolved.dstAmbiguous ? { dstAmbiguous: true } : {}),
+        ...(resolved.dstShifted ? { dstShifted: true } : {}),
+        lang: 'ar',
+      };
     }
   }
 
@@ -747,16 +817,18 @@ export function resolveAmbiguousReminder(sql, {
 export function listDuePendingReminders(sql, { now = Date.now(), limit = 25 } = {}) {
   ensureRemindersSchema(sql);
   const cap = Math.max(1, Math.min(100, Number(limit) || 25));
+  const poolCap = Math.min(cap * 4, 200);
   const nowMs = Math.floor(now);
-  return sqlExec(
+  const rows = sqlExec(
     sql,
     `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, retry_count, next_retry_at, thread_id, lease_generation
      FROM telegram_reminders
      WHERE status = 'pending' AND due_at <= ? AND (next_retry_at IS NULL OR next_retry_at <= ?)
      ORDER BY due_at ASC
      LIMIT ?`,
-    [nowMs, nowMs, cap],
+    [nowMs, nowMs, poolCap],
   );
+  return fairPickRemindersByChat(rows, cap);
 }
 
 // FIX-09: earliest wake must include both pending retry-ready times and
@@ -815,11 +887,13 @@ export function selectAndPaceRemindersForFlush(sql, candidateDue, { now = Date.n
     return { picked: [], deferred: 0, nextWakeMs: null };
   }
   const cap = Math.max(1, Math.trunc(Number(limit) || 25));
+  const nowMs = Math.floor(Number.isFinite(Number(now)) ? Number(now) : Date.now());
   const stepMs = Number(perChatPaceMs);
   if (!(stepMs > 0)) {
-    return { picked: fairPickRemindersByChat(candidateDue, cap), deferred: 0, nextWakeMs: null };
+    const picked = fairPickRemindersByChat(candidateDue, cap);
+    const hasOverflow = candidateDue.length > picked.length;
+    return { picked, deferred: 0, nextWakeMs: hasOverflow ? nowMs + DEFAULT_REMINDER_PER_CHAT_PACE_MS : null };
   }
-  const nowMs = Math.floor(Number.isFinite(Number(now)) ? Number(now) : Date.now());
   const paceStep = Math.floor(stepMs);
   const queues = new Map();
   for (const row of candidateDue) {
@@ -831,6 +905,7 @@ export function selectAndPaceRemindersForFlush(sql, candidateDue, { now = Date.n
   const picked = [];
   let deferred = 0;
   let nextWakeMs = null;
+  let hasOverflow = false;
   for (const [, queue] of queues.entries()) {
     if (picked.length < cap) {
       picked.push(queue.shift());
@@ -852,7 +927,13 @@ export function selectAndPaceRemindersForFlush(sql, candidateDue, { now = Date.n
           nextWakeMs = pacedAt;
         }
       }
+    } else if (queue.length > 0) {
+      hasOverflow = true;
     }
+  }
+  if (hasOverflow) {
+    const overflowWakeMs = nowMs + DEFAULT_REMINDER_PER_CHAT_PACE_MS;
+    nextWakeMs = nextWakeMs === null ? overflowWakeMs : Math.min(nextWakeMs, overflowWakeMs);
   }
   return { picked, deferred, nextWakeMs };
 }
