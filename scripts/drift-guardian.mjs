@@ -28,6 +28,7 @@ function runGit(repo, args) {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       shell: false,
+      maxBuffer: 32 * 1024 * 1024,
       timeout: 12_000,
       windowsHide: true,
     });
@@ -228,9 +229,17 @@ function changedText(repo, mode, env, errors) {
       if (!res.ok) errors.push(`Git diff failed for HEAD~1..HEAD in ${mode} mode`);
       else chunks.push(res.stdout);
     } else {
-      const res = runGit(repo, ['show', '--format=', '--no-ext-diff', '--unified=0', 'HEAD', '--']);
-      if (!res.ok) errors.push(`Git show HEAD failed in ${mode} mode`);
-      else chunks.push(res.stdout);
+      const isShallow = runGit(repo, ['rev-parse', '--is-shallow-repository']);
+      if (isShallow.ok && isShallow.stdout.trim() === 'true') {
+        const wtDiff = runGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD', '--']);
+        const idxDiff = runGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']);
+        if (!wtDiff.ok || !idxDiff.ok) errors.push(`Git diff failed in shallow ${mode} mode`);
+        else { chunks.push(wtDiff.stdout); chunks.push(idxDiff.stdout); }
+      } else {
+        const res = runGit(repo, ['show', '--format=', '--no-ext-diff', '--unified=0', 'HEAD', '--']);
+        if (!res.ok) errors.push(`Git show HEAD failed in ${mode} mode`);
+        else chunks.push(res.stdout);
+      }
     }
   } else {
     chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD', '--']));
