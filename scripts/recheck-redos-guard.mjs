@@ -133,11 +133,18 @@ function extractRegexLiteralsFallback(code) {
 }
 
 function heuristicHasExponentialNestedQuantifier(pattern) {
-  // Strip character classes and escaped chars before checking nested quantifiers
+  // Preserve escaped literal delimiters ('L') and pure separator classes ('D')
+  // separately from character classes ('C') so delimiter-separated repeats like
+  // (?:\s*,\s*\d+)* or (?:[A-Za-z0-9]+[_-])* are not false-flagged while genuine
+  // unseparated nested quantifiers like (a+)+, ([a-z]+)*, (\w+\s?)+, (.*)+ are caught.
   const stripped = pattern
-    .replace(/\\./g, 'x')
-    .replace(/\[[^\]]*\]/g, 'c');
-  return /\((?:[^()]*[+*][^()]*)\)[+*]/.test(stripped);
+    .replace(/\\[dDwWsS]/g, 'C')
+    .replace(/\\./g, 'L')
+    .replace(/\[[_\-:.,/\\ ]+\]/g, 'D')
+    .replace(/\[[^\]]*\]/g, 'C')
+    .replace(/\./g, 'C');
+  return /\((?:\?:)?(?:[C][+*?]?)*[C][+*]\??(?:[C][+*?]?)*\)[+*]/.test(stripped)
+    || /\((?:\?:)?([A-Za-z0-9])[+*]\)[+*]/.test(stripped);
 }
 
 const files = readdirSync(SRC_DIR)
