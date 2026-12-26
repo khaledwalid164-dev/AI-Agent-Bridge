@@ -100,28 +100,78 @@ export async function callGeminiInline(env, bytes, mimeType, prompt) {
   return (await callGeminiInlineDetailed(env, bytes, mimeType, prompt)).text;
 }
 
+function isWorkersAiSchemaError(err) {
+  const msg = `${err?.name ?? ''} ${err?.code ?? ''} ${err?.message ?? ''}`;
+  if (/unavailable|timeout|timed out|rate limit|\b429\b|\b5\d\d\b|network|budget|disabled/i.test(msg)) return false;
+  return /(?:schema|invalid[_ ]?(?:input|type|argument|param|request|schema)|validation|expected\b|required\b|must\s+be|oneof|messages|image_url|data\s+url|ai_err\s*:\s*5006|\b5006\b|typeerror|bad\s+request|\b400\b)/i.test(msg);
+}
+
+function extractWorkersAiVisionText(vision) {
+  if (typeof vision?.description === 'string' && vision.description.trim()) return vision.description.trim();
+  if (typeof vision?.response === 'string' && vision.response.trim()) return vision.response.trim();
+  const content = vision?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content.map(part => (typeof part?.text === 'string' ? part.text : '')).join('').trim();
+  }
+  return '';
+}
+
 /**
  * Run Workers AI vision models using raw Uint8Array (avoids 8x JS-array heap blowup).
  */
-export async function runWorkersAiVision(env, bytes, prompt, attempts = null, state = null) {
+export async function runWorkersAiVision(env, bytes, prompt, attempts = null, state = null, mimeType = 'image/jpeg') {
   const imageBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+  const safeMime = /^image\/[a-z0-9.+-]+$/i.test(String(mimeType || '').split(';')[0].trim())
+    ? String(mimeType).split(';')[0].trim().toLowerCase()
+    : 'image/jpeg';
   let weakFallback = '';
   for (const vModel of ['@cf/meta/llama-3.2-11b-vision-instruct', '@cf/llava-hf/llava-1.5-7b-hf']) {
     const label = vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava';
     try {
-      const guarded = await runWorkersAiGuarded({
-        env,
-        model: vModel,
-        input: { image: imageBytes, prompt },
-        state,
-      });
+      let guarded;
+      try {
+        guarded = await runWorkersAiGuarded({
+          env,
+          model: vModel,
+          input: { image: imageBytes, prompt },
+          state,
+        });
+      } catch (err) {
+        if (!isWorkersAiSchemaError(err)) throw err;
+        if (vModel === '@cf/meta/llama-3.2-11b-vision-instruct') {
+          guarded = await runWorkersAiGuarded({
+            env,
+            model: vModel,
+            input: {
+              messages: [{
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: `data:${safeMime};base64,${bytesToBase64Chunked(imageBytes)}` } },
+                ],
+              }],
+              max_tokens: 1024,
+            },
+            state,
+          });
+        } else if (vModel === '@cf/llava-hf/llava-1.5-7b-hf' && imageBytes.byteLength <= 1_500_000) {
+          guarded = await runWorkersAiGuarded({
+            env,
+            model: vModel,
+            input: { image: Array.from(imageBytes), prompt },
+            state,
+          });
+        } else {
+          throw err;
+        }
+      }
       if (guarded.blocked) {
         attempts?.push(mediaAttempt(label, 'blocked', guarded.reason || 'workers_ai_daily_budget_exceeded'));
         if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
         continue;
       }
-      const vision = guarded.result;
-      const text = String(vision?.description ?? vision?.response ?? '').trim();
+      const text = extractWorkersAiVisionText(guarded.result);
       attempts?.push(mediaAttempt(label, text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
       if (text && !weakMediaText(text)) return { text: text.slice(0, 12000), weakFallback };
       if (text && !weakFallback) weakFallback = text;
@@ -133,7 +183,6 @@ export async function runWorkersAiVision(env, bytes, prompt, attempts = null, st
 }
 
 export async function describeMediaWithFreeVision(bytes, media, env, prompt = null, attempts = null) {
-  const canUseImageVision = media.type === 'photo' || (media.type === 'sticker' && !media.is_animated && !media.is_video);
   const defaultPrompt = !prompt
     ? buildTelegramMediaExtractionPrompt(media)
     : (prompt.includes('Read the attached media exactly') || prompt.includes('precise media-understanding'))
@@ -145,6 +194,8 @@ export async function describeMediaWithFreeVision(bytes, media, env, prompt = nu
   const mimeType = sniffed || (declared && declared !== 'application/octet-stream' ? declared
     : (media.type === 'sticker' ? 'image/webp' : media.type === 'video' || media.type === 'video_note' || media.type === 'animation' ? 'video/mp4' : 'image/jpeg'));
   const geminiMime = normalizeGeminiMimeType(mimeType, media.type);
+  const isImageDoc = media.type === 'document' && /^image\//i.test(mimeType);
+  const canUseImageVision = media.type === 'photo' || isImageDoc || (media.type === 'sticker' && !media.is_animated && !media.is_video);
   let weakFallback = '';
   if (geminiMime) {
     const gemini = await callGeminiInlineDetailed(env, bytes, geminiMime, defaultPrompt);
@@ -184,7 +235,7 @@ export async function describeMediaWithFreeVision(bytes, media, env, prompt = nu
     attempts?.push(mediaAttempt('zai', env.ZAI_API_KEY ? 'unsupported' : 'not_configured', env.ZAI_API_KEY ? (bytes.byteLength > 14 * 1024 * 1024 ? 'provider_too_large' : 'unsupported_mime') : 'ZAI_API_KEY_missing'));
   }
   if (env.AI?.run && canUseImageVision && bytes.byteLength <= LLAVA_MAX_IMAGE_BYTES) {
-    const workers = await runWorkersAiVision(env, bytes, defaultPrompt, attempts);
+    const workers = await runWorkersAiVision(env, bytes, defaultPrompt, attempts, null, geminiMime || mimeType);
     if (workers.text) return workers.text;
     if (workers.weakFallback && !weakFallback) weakFallback = workers.weakFallback;
   } else if (canUseImageVision) {

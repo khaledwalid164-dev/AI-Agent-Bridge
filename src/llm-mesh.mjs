@@ -217,6 +217,57 @@ export function assertMeshProviderUrl(rawUrl, expectedHost) {
   return parsed.toString();
 }
 
+function isStructuredReasoningTask(sample) {
+  // Normalize Arabic-Indic / Eastern Arabic-Indic digits to ASCII for uniform matching.
+  const norm = sample
+    .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0));
+  const hasDigit = /\d/.test(norm);
+  const withoutIsoDates = norm.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+
+  // 1) Multi-step arithmetic expressions & calculations (EN + AR)
+  if (/\d+(?:\.\d+)?\s*[+*×÷^]\s*\d+(?:\.\d+)?/.test(withoutIsoDates)) return true;
+  if (/\d+(?:\.\d+)?\s*[-/]\s*\d+(?:\.\d+)?\s*[-/+*×÷=]\s*\d+(?:\.\d+)?/.test(withoutIsoDates)) return true;
+  if (hasDigit && /\b(?:calculate|compute|evaluate|total|sum|average|percent(?:age)?|ratio|compound\s+interest|add|subtract|multiply|divide|minus|plus|remaining|left\s+over|split\s+equally|per\s+unit|multi-step|step[- ]by[- ]step)\b/i.test(norm)) return true;
+  if (hasDigit && /(احسب|حساب|ناتج|اجمالي|الإجمالي|مجموع|الباقي|متبقي|النسبه\s+المئويه|نسبه|الفرق|المتوسط|اضرب|اقسم|اطرح|اجمع|ضعف|نصف|كم\s+(?:يتبقى|تبقى|باقي|السعر|التكلفه|المجموع|الإجمالي|الاجمالي|الناتج|العدد))/.test(norm)) return true;
+
+  // 2) Invoice / discount / tax / shipping (EN + AR)
+  const financeEnHits = norm.match(/\b(?:invoice|subtotal|discount|vat|sales\s+tax|tax\s+rate|taxable|tax|shipping|freight|tariff|rebate|coupon|promo\s+code|net\s+total|grand\s+total|unit\s+price|line\s+item|markup|margin|commission|interest\s+rate)\b/gi) || [];
+  if (financeEnHits.length >= 2 || (financeEnHits.length >= 1 && (hasDigit || /\b(?:calculate|compute|total|final|after|before|apply|how\s+much)\b/i.test(norm)))) return true;
+  const financeArHits = norm.match(/(?:فاتور[ه]?|الفاتور[ه]?|خصم|ضريب[ه]?|القيم[ه]?\s+المضاف[ه]?|شحن|توصيل|سعر\s+الوحد[ه]?|صافي|الاجمالي|الإجمالي|اجمالي|تكلف[ه]?\s+نهائي[ه]?|هامش\s+ربح|عمول[ه]?|فائد[ه]?|كوبون|قسيم[ه]?|قبل\s+الضريب[ه]?|بعد\s+الخصم|بعد\s+الضريب[ه]?)/g) || [];
+  if (financeArHits.length >= 2 || (financeArHits.length >= 1 && (hasDigit || /(احسب|حساب|كم|كام|صافي|النهائي)/.test(norm)))) return true;
+
+  // 3) Inventory / stock deltas (EN + AR)
+  if (/\b(?:inventory|stock\s+level|opening\s+stock|closing\s+stock|restock|reorder\s+(?:point|level)|backorder|shrinkage|sku|units?\s+(?:sold|received|returned|damaged|shipped|in\s+stock|left|remaining))\b/i.test(norm)) return true;
+  if (hasDigit && /\b(?:stock|warehouse|units?)\b/i.test(norm) && /\b(?:sold|received|returned|damaged|shipped|added|removed|delta|change|net|left|remaining)\b/i.test(norm)) return true;
+  if (/(مخزون|المخزون|جرد|مستودع|رصيد\s+(?:اول|أول|اخر|آخر|المخزون)|عجز\s+المخزون|وحد[ه]?\s+(?:مباع[ه]?|مستلم[ه]?|مرتجع[ه]?|متبقي[ه]?|تالف[ه]?)|وارد.{0,20}منصرف|منصرف.{0,20}وارد)/.test(norm)) return true;
+
+  // 4) Precedence / scheduling / parallel durations (EN + AR)
+  const hasDurationOrStep = hasDigit || /\b(?:hours?|hrs?|minutes?|mins?|days?|weeks?|tasks?|steps?|phases?|jobs?|stages?)\b/i.test(norm);
+  if (hasDurationOrStep && /\b(?:critical\s+path|precedence|depends\s+on|prerequisite|before\s+starting|after\s+(?:completing|finishing)|in\s+parallel|parallel|concurrently|simultaneously|overlap(?:ping)?|makespan|gantt|lead\s+time|slack|earliest\s+(?:start|finish)|latest\s+(?:start|finish)|total\s+duration|elapsed\s+time|schedule)\b/i.test(norm)) return true;
+  const hasDurationAr = hasDigit || /(ساع[ه]?|دقيق[ه]?|يوم|أيام|ايام|اسبوع|أسبوع|مده|مدة|وقت)/.test(norm);
+  if (hasDurationAr && /(المسار\s+الحرج|توازي|بالتوازي|في\s+نفس\s+الوقت|متزامن|قبل\s+(?:بدء|ما\s+تبدأ)|بعد\s+(?:انتهاء|اكتمال|ما\s+يخلص)|تعتمد?\s+على|معتمد[ه]?\s+على|يسبق|تسبق|المدة\s+الاجمالي[ه]?|اقصر\s+(?:وقت|مده)|أقصر\s+(?:وقت|مده)|جدول[ه]?\s+زمني[ه]?|ترتيب\s+المهام)/.test(norm)) return true;
+
+  // 5) Timezone conversions (EN + AR)
+  if (/\b(?:time\s*zone|timezone)\b/i.test(norm)) return true;
+  if (/\b(?:UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|CET|CEST|EET|EEST|IST|JST|KST|AEST|BST)\b/.test(norm)
+    && (/(?:\d{1,2}:\d{2}|[+-]\s*\d|\b(?:am|pm|convert|time|what\s+time)\b)/i.test(norm)
+      || (norm.match(/\b(?:UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|CET|CEST|EET|EEST|IST|JST|KST|AEST|BST)\b/g) || []).length >= 2)) return true;
+  if (/(فرق\s+التوقيت|تحويل\s+(?:الوقت|الساع[ه]?|التوقيت)|منطق[ه]?\s+زمني[ه]?|توقيت\s+(?:القاهر[ه]?|الرياض|دبي|لندن|نيويورك|طوكيو|جرينتش|محلي|عالمي)|بتوقيت\s+(?:القاهر[ه]?|الرياض|دبي|لندن|نيويورك|طوكيو|جرينتش|utc|gmt)|(?:الساع[ه]?\s+كام|كم\s+الساع[ه]?)\s+في)/i.test(norm)) return true;
+
+  // 6) Rounding rules (EN + AR)
+  if (/\b(?:round(?:ed|ing)?\s+(?:up|down|off|to|half)|nearest\s+(?:\d+|cent|penny|dollar|integer|whole|tenth|hundredth|multiple|ten|hundred)|decimal\s+places?|significant\s+figures?|sig\s*figs?|banker'?s?\s+rounding|half[- ]up|half[- ]even|ceil(?:ing)?|truncate\s+to)\b/i.test(norm)) return true;
+  if (/(قرب|تقريب|لأقرب|لاقرب|خانتين\s+عشريتين|خانات\s+عشري[ه]?|منزل[ه]?\s+عشري[ه]?|منازل\s+عشري[ه]?|أرقام\s+معنوي[ه]?|ارقام\s+معنوي[ه]?|عدد\s+صحيح|بدون\s+كسور)/.test(norm)) return true;
+
+  // 7) Numeric follow-up constraint tasks (EN + AR)
+  if (/\b(?:recalculate|recompute|redo\s+the\s+calculation|return\s+only\s+the\s+number|output\s+only\s+the\s+(?:final\s+)?number|strictly\s+numeric)\b/i.test(norm)) return true;
+  if (hasDigit && /\b(?:what\s+if|now\s+assume|instead|change\s+.{1,30}\s+to|update\s+.{1,30}\s+to|at\s+most|at\s+least|no\s+more\s+than|no\s+less\s+than|budget\s+of|cap\s+of|limit\s+of|constraint|maximum|minimum|double\s+that|half\s+of\s+that|previous\s+result)\b/i.test(norm)) return true;
+  if (/(أعد\s+الحساب|اعد\s+الحساب|احسب\s+(?:تاني|ثاني|مجددا|مرة\s+أخرى|مره\s+اخرى)|بناء\s+على\s+(?:النتيج[ه]?|الرقم|الحساب)\s+السابق|(?:الرقم|الناتج)\s+النهائي|فقط\s+(?:الرقم|الناتج)|رقم\s+فقط)/.test(norm)) return true;
+  if (hasDigit && /(لو\s+غيرنا|لو\s+خلينا|لو\s+فرضنا|بافتراض|افترض\s+(?:ان|أن)|بدل\s+(?:من\s+)?\d|بحد\s+(?:اقصى|أقصى|ادنى|أدنى)|لا\s+يزيد\s+عن|لا\s+يقل\s+عن|ميزاني[ه]?|قيد|قيود)/.test(norm)) return true;
+
+  return false;
+}
+
 export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = false } = {}) {
   if (hasImages) return 'vision';
   const normalizedMode = String(mode || '').toLowerCase();
@@ -230,6 +281,7 @@ export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = 
     || /\b(?:eshra7|sal7|code)\b/i.test(sample)) {
     return 'coding';
   }
+  if (isStructuredReasoningTask(sample)) return 'reasoning';
   return 'high-volume';
 }
 
@@ -979,21 +1031,106 @@ async function safeResponseBytes(response, cap = 128 * 1024) {
   return bytes;
 }
 
-export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch, state = null } = {}) {
-  if (env.AI?.run) {
-    try {
-      const guarded = await runWorkersAiGuarded({
-        env,
-        model: '@cf/black-forest-labs/flux-1-schnell',
-        input: { prompt: String(prompt ?? '') },
-        state,
-      });
-      if (guarded.ok) {
-        const result = guarded.result;
-        const bytes = result instanceof Uint8Array ? result : result?.image ? Uint8Array.from(atob(result.image), c => c.charCodeAt(0)) : null;
-        if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+const MAX_FREE_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_FREE_IMAGE_BASE64_CHARS = Math.ceil(MAX_FREE_IMAGE_BYTES / 3) * 4 + 1024;
+const FREE_IMAGE_DATA_URL_PREFIX_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,/i;
+const WORKERS_AI_FREE_IMAGE_MODELS = Object.freeze([
+  '@cf/black-forest-labs/flux-1-schnell',
+  '@cf/bytedance/stable-diffusion-xl-lightning',
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+]);
+
+async function readBoundedImageStream(reader, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array
+        ? value
+        : value instanceof ArrayBuffer
+          ? new Uint8Array(value)
+          : ArrayBuffer.isView(value)
+            ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+            : null;
+      if (!chunk?.byteLength) continue;
+      if (total + chunk.byteLength > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
       }
-    } catch { /* non-fatal: fall through to AI Horde image provider */ }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  if (!total) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
+
+async function extractFreeWorkersAiImageBytes(result, maxBytes = MAX_FREE_IMAGE_BYTES) {
+  if (result == null || maxBytes <= 0) return null;
+  if (result instanceof Uint8Array) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes ? result.slice() : null;
+  }
+  if (result instanceof ArrayBuffer) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes ? new Uint8Array(result.slice(0)) : null;
+  }
+  if (ArrayBuffer.isView(result)) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes
+      ? new Uint8Array(result.buffer, result.byteOffset, result.byteLength).slice()
+      : null;
+  }
+  if (typeof result?.getReader === 'function') {
+    return readBoundedImageStream(result.getReader(), maxBytes);
+  }
+  if (typeof result?.body?.getReader === 'function') {
+    return readBoundedImageStream(result.body.getReader(), maxBytes);
+  }
+  if (typeof result?.image === 'string' && result.image.length > 0) {
+    if (result.image.length > MAX_FREE_IMAGE_BASE64_CHARS + 64) return null;
+    const stripped = result.image.replace(FREE_IMAGE_DATA_URL_PREFIX_RE, '');
+    if (!stripped || stripped.length > MAX_FREE_IMAGE_BASE64_CHARS) return null;
+    const cleaned = /\s/.test(stripped) ? stripped.replace(/\s+/g, '') : stripped;
+    if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+    try {
+      const bin = atob(cleaned);
+      if (!bin.length || bin.length > maxBytes) return null;
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch, state = null } = {}) {
+  const kind = mode === 'sticker' ? 'sticker' : 'photo';
+  if (env.AI?.run) {
+    for (const model of WORKERS_AI_FREE_IMAGE_MODELS) {
+      try {
+        const guarded = await runWorkersAiGuarded({
+          env,
+          model,
+          input: { prompt: String(prompt ?? '') },
+          state,
+        });
+        if (guarded.blocked) {
+          if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+          continue;
+        }
+        const bytes = await extractFreeWorkersAiImageBytes(guarded.result, MAX_FREE_IMAGE_BYTES);
+        if (bytes?.byteLength) {
+          return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', model, kind };
+        }
+      } catch { /* non-fatal: try next Workers AI model or fall through to AI Horde */ }
+    }
   }
   if (env.ENABLE_AI_HORDE !== '1') return { ok: false, error: 'image_provider_unavailable', bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   const url = assertMeshProviderUrl('https://aihorde.net/api/v2/generate/async', 'aihorde.net');

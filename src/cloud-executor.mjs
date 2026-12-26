@@ -8,6 +8,7 @@ import { enforceNoSubstitution, validateTelegramRoutingTarget } from './telegram
 import { isTelegramSuperpowerEnabled, runTelegramSuperpower, shouldUseSuperpowerMode } from './telegram-superpower.mjs';
 import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram-language.mjs';
 import {
+  buildQuantitativeReasoningDirective,
   checkDimensionalConsistency,
   evaluateMedicalSafety,
   guardMedicalResponse,
@@ -521,6 +522,10 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
   const resolvedDepth = depthPlan ?? classifyResponseDepth(job?.task ?? '', { preferredFormat: job?.userContext?.preferred_format ?? null });
   const isOwner = Boolean(job?.userContext?.is_owner || job?.is_owner);
   const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const quantDirective = buildQuantitativeReasoningDirective(job?.task ?? '');
+  const augmentedAwareness = quantDirective
+    ? [resolvedAwareness, quantDirective].filter(Boolean).join('\n')
+    : resolvedAwareness;
   // No mesh impersonation of external-handoff agents (terminal class).
   const isChatgptConsensusJob = target === 'chatgpt'
     && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');
@@ -550,7 +555,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
           fetchImpl,
           budget: activeBudget,
           depthPlan: resolvedDepth,
-          liveAwareness: resolvedAwareness,
+          liveAwareness: augmentedAwareness,
         });
         return spRes ? { ...spRes, depth_plan: resolvedDepth } : spRes;
       } catch {
@@ -558,14 +563,14 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
       }
     }
   }
-  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: resolvedAwareness }) : null;
+  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: augmentedAwareness }) : null;
 
   if (target === 'chatgpt-cloud') {
     const errors = [];
     const openaiKey = typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
     const allowPaidOpenai = String(env?.ALLOW_PAID_OPENAI ?? '') === '1';
     const msgs = enrichedMessages ?? [
-      { role: 'system', content: resolvedAwareness },
+      { role: 'system', content: augmentedAwareness },
       { role: 'user', content: String(job.task ?? '') },
     ];
     if (openaiKey && allowPaidOpenai) {

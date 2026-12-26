@@ -452,7 +452,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const st = (await Promise.resolve().then(() => doState?.status?.()).catch(() => null)) ?? null;
   const daemonsConnected = typeof st?.daemons_connected === 'number' ? st.daemons_connected : null;
   const deps = { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart };
-  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps }); if (g.handled || g.routeToLocalVideo) return g; }
+  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps, state: doState }); if (g.handled || g.routeToLocalVideo) return g; }
   { const f = await handleTelegramCloudFileGen({ text: sample, env, chatId, threadId, arabic, isOwner, daemonsConnected: daemonsConnected ?? 0, expectedBotUsername: env.TELEGRAM_BOT_USERNAME, deps }); if (f.handled) return f; }
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {

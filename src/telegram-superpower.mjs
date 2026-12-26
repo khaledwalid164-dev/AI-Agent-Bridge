@@ -1,4 +1,5 @@
 import { executeAntigravityCloud } from './antigravity-adapter.mjs';
+import { buildQuantitativeReasoningDirective, isQuantitativeReasoningTask } from './domain-reasoning.mjs';
 import { antonymConflict, negationConflict, normalizeArabic, normalizeDigits, numericConflict } from './dual-consensus.mjs';
 import { MAX_EDGE_SUBREQUESTS, createBudgetedFetch, createSubrequestBudget, invokeOpenAiMeshProvider } from './llm-mesh.mjs';
 import { maybeBuildResearchReportArtifact } from './telegram-artifacts.mjs';
@@ -22,21 +23,86 @@ const CODE_ONLY_EXACT_RE = /(?:كود\s+فقط|code\s+only|number\s+only|رقم\
 const IMAGE_REQUEST_RE = /(?:صور|صورة|بالصور|مع\s+صور|شكل|رسمة\s+توضيحية|خريطة|مخطط\s+توضيحي|\b(?:images?|pictures?|photos?|diagrams?|visuals?|show\s+me|photo\s+of|illustration)\b)/iu;
 const VISUAL_TOPIC_RE = /\b(?:anatomy|molecule|column|reactor|engine|planet|solar\s+system|architecture|circuit|cell|brain|heart|city|landmark|distillation|heat\s+exchanger|history\s+of|species|animal|plant)\b|تشريح|جزيء|عمود\s+تقطير|مفاعل|محرك|كوكب|المجموعة\s+الشمسية|خلية|قلب|دماغ|تقطير|مبادل\s+حراري|معالم|حيوان|نبات|تاريخ|هندسة|فيزياء|كيمياء/iu;
 
+const LIVE_WEB_CUE_RE = /^\/(?:deep|research)\b|\b(?:latest|today|tonight|yesterday|news|current\s+(?:news|events?|version|release|president|ceo|price|weather|rate|date|time\s+in)|(?:current|latest|live|today['’]?s|market|stock|crypto)\s+price|release|releases|version|versions|docs|documentation|github|repo|repository|tutorial|tutorials|course|courses|paper|papers|url|urls|https?|links?|sources?|references?|resources?|recommend|search|google|browse|online|web|weather|forecast|2025|2026|who\s+is|where\s+is|benchmark|benchmarks)\b|أحدث|اليوم|أخبار|اخبار|ابحث|بحث\s+(?:على\s+الويب|أونلاين|اونلاين|عن)|لينك|لينكات|روابط|رابط|مصادر|مراجع|اقترح|رشح|سعر\s+(?:اليوم|الدولار|الذهب|السهم)|توثيق|دورة|كورس|ورقة\s+علمية|بحث\s+علمي/iu;
+
+const NEG_NO_SEARCH_EN_RE = /\b(?:no|without|skip|avoid|never|do\s+not|don['’]?t|dont|stop)\s+(?:(?:do|doing|run|running|use|using|perform|performing|any|a|the|web|online|internet|live|external)\s+){0,3}(?:web\s+search|search(?:ing|es)?|research(?:ing)?|brows(?:e|ing)|googl(?:e|ing)|look\s*up|looking\s+up|web)\b|\boffline\s+only\b/i;
+const NEG_NO_SEARCH_AR_RE = /(?:بلا|بدون|من\s+غير|دون|بلاش|عدم|لا\s+(?:أريد|اريد)|مش\s+(?:عايز|عاوز))\s*(?:أي\s+|اي\s+|ال)?(?:بحث(?:\s*(?:ويب|إنترنت|انترنت|خارجي|على\s+الويب))?|تصفح|ويب|إنترنت|انترنت)|(?:^|[\s،,.;:!?(])(?:لا|مش|ما)\s+(?:تبحث|تتصفح|تستخدم\s+(?:البحث|الويب|الإنترنت|الانترنت)|تعمل\s+بحث|تجري\s+بحث)(?=$|[\s،,.;:!?)\]])|(?:^|[\s،,.;:!?(])(?:ماتبحثش|متبحثش|ماتتصفحش|متتصفحش)(?=$|[\s،,.;:!?)\]])/u;
+
+const NEG_NO_LINKS_EN_RE = /\b(?:no|without|zero|skip|avoid|do\s+not|don['’]?t|dont|never)\s+(?:(?:include|including|add|adding|attach|attaching|put|putting|return|returning|send|sending|show|showing|give|giving|use|using|any|external|web)\s+){0,2}(?:links?|urls?|hyperlinks?|citations?|sources?|references?)\b/i;
+const NEG_NO_LINKS_AR_RE = /(?:بلا|بدون|من\s+غير|دون|بلاش|عدم|لا\s+(?:تضف|تضع|ترسل|تذكر|تحط|أريد|اريد)|مش\s+(?:عايز|عاوز)|ماتحطش|متحطش|ماتبعتش|متبعتش)\s*(?:أي\s+|اي\s+|ال)?(?:روابط|رابط|لينكات|لينك|مصادر(?:\s+خارجية)?|مراجع(?:\s+خارجية)?)/u;
+
+const NEG_NO_ATTACHMENTS_EN_RE = /\b(?:no|without|zero|skip|avoid|do\s+not|don['’]?t|dont|never)\s+(?:(?:send|sending|attach|attaching|create|creating|generate|generating|export|exporting|build|building|make|making|produce|producing|include|including|output|return|add|adding|upload|uploading|save|saving|any|extra|unsolicited|a|an)\s+){0,2}(?:attachments?|files?|reports?|documents?|pdfs?|html(?:\s+files?|\s+reports?)?|images?|photos?|pictures?|diagrams?|artifacts?)\b/i;
+const NEG_NO_ATTACHMENTS_AR_RE = /(?:بلا|بدون|من\s+غير|دون|بلاش|عدم|لا\s+(?:ترسل|تبعت|تنشئ|تُنشئ|تعمل|تصدر|تصدّر|ترفق|تُرفق|تضيف|تولد|تحفظ|أريد|اريد)|مش\s+(?:عايز|عاوز)|ماتبعتش|متبعتش|ماتعملش|متعملش|ماترفقش|مترفش|ماتنشئش|متنشئش)\s*(?:أي\s+|اي\s+|ال)?(?:ملف(?:ات)?|تقارير|تقرير|مرفق(?:ات)?|مستند(?:ات)?|وثائق|صور|صورة|رسومات|مخططات|pdf|html)/iu;
+
+const JSON_ONLY_EN_RE = /\b(?:(?:valid|raw|strict|plain)\s+)?json\s+only\b|\bonly\s+(?:valid\s+|raw\s+)?json\b|\bstrict(?:ly)?\s+(?:valid\s+)?json\b|\b(?:return|output|reply|respond)\s+(?:solely\s+|strictly\s+)?(?:only\s+)?(?:in\s+|with\s+)?(?:valid\s+|raw\s+)?json\s+only\b|\b(?:return|output|reply|respond)\s+(?:only|solely)\s+(?:in\s+|with\s+)?(?:valid\s+|raw\s+)?json\b|\bno\s+(?:prose|explanation|markdown|extra\s+text)[^.\n]{0,30}\bjson\b/i;
+const JSON_ONLY_AR_RE = /(?:json|جسون)\s+فقط|فقط\s+(?:json|جسون)|بصيغة\s+(?:json|جسون)\s+فقط|(?:المخرجات|الإجابة|الاجابة|الرد)\s+(?:json|جسون)\s+فقط|(?:أجب|اجب|ارد|اكتب)\s+(?:بـ?\s*)?(?:json|جسون)\s+فقط/i;
+
+const EXPLICIT_ARTIFACT_EN_RE = /\b(?:create|write|export|attach|send|save|generate|make|build|produce|prepare|compile|render|download)\b(?:\s+(?:me|us|it|this|that|the|a|an|my|full|complete|detailed|organized|printable|clean|short|new|final|summary|formatted|nice|markdown|pdf|html)){0,5}\s+(?:report|file|document|doc|pdf|html(?:\s+page|\s+file|\s+report)?|markdown(?:\s+file)?|md\s+file|attachment|export)\b|\b(?:export|save|convert|render)\b(?:\s+(?:it|this|that|the|answer|summary|notes?|table|output)){0,3}\s+(?:as|to|into)\s+(?:a\s+|an\s+)?(?:pdf|html|markdown|md|file|report|document)\b/i;
+const EXPLICIT_ARTIFACT_AR_RE = /(?:أنشئ|انشئ|اكتب|أرسل|ارسل|ابعت|صدّر|صدر|اعمل|حوّل|حول|احفظ|ولّد|ولد|جهّز|جهز|ارفق|أرفق)(?:لي|\s*لي|\s*لنا)?\s+(?:(?:ال)?(?:هذا|هذه|الإجابة|الاجابة|النص|الرد|الملخص|الجدول|الملاحظات|المحتوى|النتيجة|كامل|شامل|منظم|جديد|صغير|مختصر|مفصل|بسيط|كـ?|إلى|الى|على\s+شكل|بصيغة|في)\s+){0,3}(?:ال)?(?:تقرير|ملف|مستند|pdf|html|ماركداون|md)(?=$|[\s،,.;:!?؟)\]])/iu;
+
+const SELF_CONTAINED_CUE_RE = /\b(?:read|parse|extract|summari[sz]e|analy[sz]e|check|verify|audit|inspect|convert|transform|reformat|quote|verbatim|exact(?:ly)?|strict(?:ly)?|json|csv|tsv|docx|xlsx|pdf|txt|attached|attachment|uploaded|table\s+below|text\s+below|given\s+(?:below|data|text|numbers|items|rules|constraints)|following\s+(?:text|data|rules|items|table|passage)|based\s+(?:only|strictly)\s+on|do\s+not\s+assume|only\s+from|missing\s+file|no\s+file|constraints?|rules?|must\s+(?:not|only|include|exclude)|forbidden|null\s+if\s+missing|schema|fields?|key[- ]value|line\s+items?|invoice|shipment|inventory|stock|damaged|returned|defect|schedule|parallel|sequential|timezone|utc|dst|round(?:ing)?\s+half[- ]?up|decimals?)\b|(?:اقرأ|لخص|لخّص|استخرج|حلل|حلّل|تحقق|دقق|راجع|اقتبس|حرفياً|حرفيا|نص\s+مرفق|ملف\s+مرفق|غير\s+مرفق|البيانات\s+التالية|النص\s+التالي|الجدول\s+التالي|حسب\s+النص|بناءً?\s+على\s+المعطيات|قواعد|قيود|شرط|شروط|فاتورة|خصم|ضريبة|شحن|مخزون|شحنة|إرجاع|مرتجع|تالف|جدولة|بالتوازي|تقريب|نصف\s+لأعلى|فقط\s+من|دون\s+افتراض)/iu;
+
+function stripQuotedLines(prompt) {
+  return String(prompt || '')
+    .split(/\r?\n/)
+    .filter(line => !line.trimStart().startsWith('>'))
+    .join('\n');
+}
+
+export function parseTelegramNegativeConstraints(prompt) {
+  const body = stripQuotedLines(prompt);
+  if (!body.trim()) {
+    return { noSearch: false, noLinks: false, noAttachments: false, jsonOnly: false };
+  }
+  return {
+    noSearch: NEG_NO_SEARCH_EN_RE.test(body) || NEG_NO_SEARCH_AR_RE.test(body),
+    noLinks: NEG_NO_LINKS_EN_RE.test(body) || NEG_NO_LINKS_AR_RE.test(body),
+    noAttachments: NEG_NO_ATTACHMENTS_EN_RE.test(body) || NEG_NO_ATTACHMENTS_AR_RE.test(body),
+    jsonOnly: JSON_ONLY_EN_RE.test(body) || JSON_ONLY_AR_RE.test(body),
+  };
+}
+
+export function hasExplicitArtifactCreationRequest(prompt) {
+  const body = stripQuotedLines(prompt).trim();
+  if (!body) return false;
+  const constraints = parseTelegramNegativeConstraints(body);
+  if (constraints.noAttachments || constraints.jsonOnly) return false;
+  if (/^\/(?:deep|research|pdf|html|file|doc)\b/i.test(body)) return true;
+  if (/^(?:how\s+to\s+(?:create|write|generate|export|build|make)|what\s+is|why\s+does|explain\s+how\s+to)\b/i.test(body)) return false;
+  return EXPLICIT_ARTIFACT_EN_RE.test(body) || EXPLICIT_ARTIFACT_AR_RE.test(body);
+}
+
+export function isSelfContainedQuantitativeOrFilePrompt(prompt) {
+  const body = stripQuotedLines(prompt).trim();
+  if (!body) return false;
+  if (extractSafeUrls(body).length > 0) return false;
+  if (LIVE_WEB_CUE_RE.test(body)) return false;
+  return isQuantitativeReasoningTask(body)
+    || parseTelegramNegativeConstraints(body).jsonOnly
+    || SELF_CONTAINED_CUE_RE.test(body);
+}
+
 export function shouldAutoSearchWeb(prompt, { depthMode = 'balanced' } = {}) {
-  const sample = String(prompt || '').trim();
+  const sample = stripQuotedLines(prompt).trim();
   if (!sample) return false;
+  const constraints = parseTelegramNegativeConstraints(sample);
+  if (constraints.noSearch || constraints.noLinks || constraints.jsonOnly) return false;
   if (GREETING_OR_TRIVIAL_RE.test(sample)) return false;
   if (PURE_MATH_RE.test(sample)) return false;
   if (PERSONAL_SCHEDULE_RE.test(sample)) return false;
   if (depthMode === 'exact' && (CODE_ONLY_EXACT_RE.test(sample) || sample.length < 60)) return false;
   if (extractSafeUrls(sample).length > 0) return true;
+  if (!LIVE_WEB_CUE_RE.test(sample) && isSelfContainedQuantitativeOrFilePrompt(sample)) return false;
   return LIVE_SEARCH_HINT_RE.test(sample);
 }
 
 export function shouldAttachWebImages(prompt, { depthMode = 'balanced' } = {}) {
-  const sample = String(prompt || '').trim();
+  const sample = stripQuotedLines(prompt).trim();
   if (!sample || depthMode === 'exact') return false;
+  const constraints = parseTelegramNegativeConstraints(sample);
+  if (constraints.noSearch || constraints.noLinks || constraints.noAttachments || constraints.jsonOnly) return false;
   if (GREETING_OR_TRIVIAL_RE.test(sample) || PURE_MATH_RE.test(sample) || PERSONAL_SCHEDULE_RE.test(sample)) return false;
+  if (isSelfContainedQuantitativeOrFilePrompt(sample)) return false;
   return IMAGE_REQUEST_RE.test(sample) || VISUAL_TOPIC_RE.test(sample);
 }
 
@@ -144,13 +210,14 @@ export function formatSafeUserContext(userContext, maxLength = 4800) {
   return body ? `<untrusted_user_context>\n${body}\n</untrusted_user_context>` : '';
 }
 
-function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personalizationHint = null, durableContext = null, depthPlan = null, liveAwareness = null } = {}) {
+function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personalizationHint = null, durableContext = null, depthPlan = null, liveAwareness = null, userPrompt = '' } = {}) {
   const resolvedLang = langMeta ?? (arabic ? { code: 'ar', name: 'Arabic', nativeName: 'العربية', script: 'Arab', dir: 'rtl', dialect: 'msa', mixed: false } : null);
   const safePersonalization = typeof personalizationHint === 'string' ? sanitizeContextScalar(personalizationHint, 600) : '';
   const safeDurable = typeof durableContext === 'string' ? sanitizeContextScalar(durableContext, 1200) : '';
   const depthMode = depthPlan?.mode ?? 'balanced';
   const depthDirective = depthPlan?.directive ? `Depth guidance: ${sanitizeContextScalar(depthPlan.directive, 320)}` : '';
-  const liveAwarenessNote = liveAwareness ? `Live awareness: ${sanitizeContextScalar(String(liveAwareness).slice(0, 500))}` : '';
+  const liveAwarenessNote = liveAwareness ? `Live awareness: ${sanitizeContextScalar(String(liveAwareness), 2400)}` : '';
+  const quantDirective = userPrompt ? buildQuantitativeReasoningDirective(userPrompt) : '';
   const isTerse = depthMode === 'exact' || depthMode === 'concise';
   const clarityDirective = isTerse
     ? 'CLARITY & EXACTNESS: Output ONLY the exact answer/command/number immediately. Zero greetings, zero apologies, zero meta-talk ("Thinking Process", "As an AI"), zero English scratchpad, and zero unsolicited extras.'
@@ -170,6 +237,7 @@ function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personal
     clarityDirective,
     linkRecommendation,
     depthDirective,
+    quantDirective,
     liveAwarenessNote,
     safePersonalization ? `Personalization: ${safePersonalization}` : '',
     safeDurable ? `Durable context: ${safeDurable}` : '',
@@ -841,14 +909,21 @@ export async function runTelegramSuperpower({
     }
   }
 
-  const reportArtifact = maybeBuildResearchReportArtifact(finalWithSources, {
-    prompt: cleanPrompt,
-    depthMode,
-    sources: citedSources,
-    images: attachedImages.map(({ bytes_base64: _b, base64: _b2, ...meta }) => meta),
-    arabic,
-  });
-  const allArtifacts = [...(reportArtifact ? [reportArtifact] : []), ...attachedImages];
+  const reportConstraints = parseTelegramNegativeConstraints(cleanPrompt);
+  const allowReportArtifact = !reportConstraints.noAttachments
+    && !reportConstraints.jsonOnly
+    && hasExplicitArtifactCreationRequest(cleanPrompt);
+  const safeAttachedImages = (reportConstraints.noAttachments || reportConstraints.jsonOnly) ? [] : attachedImages;
+  const reportArtifact = allowReportArtifact
+    ? maybeBuildResearchReportArtifact(finalWithSources, {
+        prompt: cleanPrompt,
+        depthMode,
+        sources: citedSources,
+        images: safeAttachedImages.map(({ bytes_base64: _b, base64: _b2, ...meta }) => meta),
+        arabic,
+      })
+    : null;
+  const allArtifacts = [...(reportArtifact ? [reportArtifact] : []), ...safeAttachedImages];
   return {
     ok: true,
     output: finalWithSources,
@@ -867,7 +942,7 @@ export async function runTelegramSuperpower({
     evidenceStatus,
     insufficientEvidence: evidenceStatus === 'insufficient' || evidenceStatus === 'contradicted',
     webUsed: webBlocks.length > 0,
-    images: attachedImages.map(({ bytes_base64: _b, ...meta }) => meta),
+    images: safeAttachedImages.map(({ bytes_base64: _b, ...meta }) => meta),
     ...(allArtifacts.length ? { artifacts: allArtifacts } : {}),
   };
 }
