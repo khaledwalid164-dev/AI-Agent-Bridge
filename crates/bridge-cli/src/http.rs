@@ -183,7 +183,14 @@ pub fn validate_public_https_url(raw: &str, allowed_hosts: &[&str]) -> Result<Ur
         .host_str()
         .map(normalize_host)
         .ok_or_else(|| "SSRF_BLOCKED: URL is missing a host".to_string())?;
-    let allowed = allowed_hosts.iter().any(|h| normalize_host(h) == host);
+    let allowed = allowed_hosts.iter().any(|raw_entry| {
+        let entry = normalize_host(raw_entry);
+        if let Some(suffix) = entry.strip_prefix('.') {
+            !suffix.is_empty() && host.ends_with(&format!(".{suffix}"))
+        } else {
+            entry == host
+        }
+    });
     if !allowed {
         return Err(format!("SSRF_BLOCKED: host '{host}' is not in allowlist"));
     }
@@ -510,6 +517,19 @@ mod tests {
             validate_public_https_url("https://API.OPEN-METEO.COM./v1/forecast", allowed).is_ok()
         );
         assert!(validate_public_https_url("https://evil.example.com/", allowed).is_err());
+
+        let rest_allowed = &["restcountries.com", ".restcountries.com"];
+        assert!(
+            validate_public_https_url(
+                "https://files-03.restcountries.com/v3.1/name/Egypt",
+                rest_allowed
+            )
+            .is_ok()
+        );
+        assert!(validate_public_https_url("https://evilrestcountries.com/", rest_allowed).is_err());
+        assert!(
+            validate_public_https_url("https://restcountries.com.evil.com/", rest_allowed).is_err()
+        );
 
         let base = Url::parse("https://export.arxiv.org/api/query").expect("base");
         assert!(resolve_redirect_hop(&base, "/abs/2501.00001", allowed).is_ok());

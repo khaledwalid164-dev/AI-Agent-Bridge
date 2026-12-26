@@ -588,11 +588,17 @@ mod tests {
         let report = run_guard(&adversarial, true, true);
         let elapsed = start.elapsed();
 
+        #[cfg(not(debug_assertions))]
+        const LIMIT_MS: u128 = 20;
+        #[cfg(debug_assertions)]
+        const LIMIT_MS: u128 = 100;
+
         assert!(
-            elapsed.as_millis() < 20,
-            "guard took {:?} on {} bytes (expected < 20ms)",
+            elapsed.as_millis() < LIMIT_MS,
+            "guard took {:?} on {} bytes (expected < {}ms)",
             elapsed,
-            adversarial.len()
+            adversarial.len(),
+            LIMIT_MS
         );
         assert!(!report.false_success);
     }

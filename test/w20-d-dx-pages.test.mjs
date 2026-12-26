@@ -111,6 +111,10 @@ test('W20-D scripts/verify-a2a.mjs: passes on valid mock server (exit 0) and fai
       }));
       return;
     }
+    if (req.url === '/.well-known/jwks.json') {
+      res.end(JSON.stringify({ keys: [] }));
+      return;
+    }
     if (req.url === '/health') {
       if (failHealth) {
         res.statusCode = 503;

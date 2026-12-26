@@ -1116,7 +1116,7 @@ fn fetch_country(agent: &ureq::Agent, country: &str) -> Result<PublicApiResponse
     let json = get_json_safe(
         agent,
         url.as_str(),
-        &["restcountries.com"],
+        &["restcountries.com", ".restcountries.com"],
         MAX_PUBLIC_API_REDIRECTS,
     )?;
     parse_country_summary(&json, trimmed)
