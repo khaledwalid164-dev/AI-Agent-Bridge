@@ -2,6 +2,7 @@ import { MAX_EDGE_SUBREQUESTS, consumeSubrequest, createSubrequestBudget } from 
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
 import { normalizeArtifacts, requestsTelegramReport, sanitizeArtifactFilename, telegramReplyRestrictions } from './telegram-artifacts.mjs';
 import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
+import { splitTelegramHtml } from './telegram-format.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
 import { enforceNoSubstitution } from './telegram-routing.mjs';
 import { consensusAllowedAuthorTags, consensusLaneParticipants } from './dual-consensus.mjs';
@@ -208,7 +209,8 @@ async function sendTelegramChunkWithFallback(env, basePayload, budget, subreques
     try {
       telegramRes = await fetchTelegramSendMessage(env, currentPayload, 8000, subrequestBudget);
     } catch (error) {
-      const msg = String(error?.message || 'network_error').slice(0, 120);
+      const rawMsg = String(error?.message || 'network_error').replace(/\/bot[^/\s]+/gi, '/bot[REDACTED]');
+      const msg = redactSensitiveText(rawMsg, envSecrets(env), 120);
       return {
         ok: false,
         ambiguous: msg !== 'subrequest_budget_exhausted',
@@ -295,7 +297,11 @@ export async function sendTelegramText(env, { chatId, text, threadId = null, rep
       markup = replyMarkup.reply_markup ?? null;
       mode = replyMarkup.parse_mode ?? parseMode;
     }
-    const chunks = mode ? splitTelegramReply(sanitizeTelegramText(text)) : renderTelegramReply(text).htmlChunks;
+    const chunks = mode === 'HTML'
+      ? splitTelegramHtml(sanitizeTelegramText(text))
+      : mode
+        ? splitTelegramReply(sanitizeTelegramText(text))
+        : renderTelegramReply(text).htmlChunks;
     totalChunks = chunks.length;
     if (!mode) mode = 'HTML';
     for (let index = 0; index < chunks.length; index += 1) {
@@ -495,7 +501,8 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
     if (!env.INSTINCT_EMAIL_WEBHOOK) { record(false); return { delivered: false, channel: 'email', provider: auditProvider, error: 'unconfigured' }; }
     try {
       const endpoint = assertPublicUrl(env.INSTINCT_EMAIL_WEBHOOK);
-      const serialized = JSON.stringify({ reply_target: replyTarget.replace(/^(?:email|outlook|gmail):/i, '').slice(0, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, secrets, 180), summary: redactSensitiveText(resultSummary, secrets, 4000), provider: auditProvider });
+      const emailSecrets = secrets.length ? secrets : envSecrets(env);
+      const serialized = JSON.stringify({ reply_target: replyTarget.replace(/^(?:email|outlook|gmail):/i, '').slice(0, 256), idempotency_key: String(idempotencyKey || '').slice(0,160), status: statusTag, task: redactSensitiveText(taskSummary, emailSecrets, 180), summary: redactSensitiveText(resultSummary, emailSecrets, 4000), provider: auditProvider });
       const headers = { 'content-type': 'application/json' };
       // N133/N134: sign only with the HMAC-surface secret; the daemon
       // secret is never a signing key and unsigned delivery is refused.

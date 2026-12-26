@@ -202,7 +202,7 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
         lastReason = res ? `http_${res.status}` : (remainingMs() <= 0 ? 'timeout' : 'network_error');
         try { await res?.body?.cancel?.(); } catch { /* non-fatal: stream cancel cleanup */ }
         if (!res && remainingMs() <= 0) return fail('failed', 'timeout', { model });
-        if (res && [400, 404, 429].includes(res.status)) continue;
+        if (res && [400, 404, 429, 503].includes(res.status)) continue;
         return fail('failed', lastReason, { model });
       }
       const json = await readBoundedJsonBody(res, 1_048_576).catch(() => null);

@@ -5,15 +5,15 @@
 
 // ---- Normalization -------------------------------------------------------
 
+const HOMOGLYPH_MAP = {'\u0430':'a','\u0435':'e','\u043e':'o','\u0440':'p','\u0441':'c','\u0445':'x','\u0443':'y','\u0456':'i','\u0458':'j','\u04bb':'h','\u0410':'A','\u0412':'B','\u0415':'E','\u041a':'K','\u041c':'M','\u041d':'H','\u041e':'O','\u0420':'P','\u0421':'C','\u0422':'T','\u0425':'X','\u03b1':'a','\u03b5':'e','\u03b9':'i','\u03ba':'k','\u03bd':'v','\u03bf':'o','\u03c1':'p','\u03c4':'t','\u03c5':'u','\u03c7':'x','\u0391':'A','\u0392':'B','\u0395':'E','\u0397':'H','\u0399':'I','\u039a':'K','\u039c':'M','\u039d':'N','\u039f':'O','\u03a1':'P','\u03a4':'T','\u03a7':'X','\u0396':'Z'};
+const HOMOGLYPH_RE = /[\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u04bb\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u03b1\u03b5\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a7\u0396]/g;
+const foldHomoglyphs = s => s.replace(HOMOGLYPH_RE, c => HOMOGLYPH_MAP[c] ?? c);
+
 export function decodeEscapes(text) {
-  return text
+  const decoded = text
     // F5: NFKC folds fullwidth separators/letters (success\uFF1Afalse)
     // to ASCII; numeric/colon HTML entities decode to the separator.
     .normalize('NFKC')
-    // Round6: Cyrillic/Greek homoglyphs cannot launder a key
-    // (suc\u0441ess:false); fold lookalikes to Latin for matching only.
-    .replace(/[\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u04bb\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u03b1\u03b5\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a7\u0396]/g,
-      c => ({'\u0430':'a','\u0435':'e','\u043e':'o','\u0440':'p','\u0441':'c','\u0445':'x','\u0443':'y','\u0456':'i','\u0458':'j','\u04bb':'h','\u0410':'A','\u0412':'B','\u0415':'E','\u041a':'K','\u041c':'M','\u041d':'H','\u041e':'O','\u0420':'P','\u0421':'C','\u0422':'T','\u0425':'X','\u03b1':'a','\u03b5':'e','\u03b9':'i','\u03ba':'k','\u03bd':'v','\u03bf':'o','\u03c1':'p','\u03c4':'t','\u03c5':'u','\u03c7':'x','\u0391':'A','\u0392':'B','\u0395':'E','\u0397':'H','\u0399':'I','\u039a':'K','\u039c':'M','\u039d':'N','\u039f':'O','\u03a1':'P','\u03a4':'T','\u03a7':'X','\u0396':'Z'}[c] ?? c))
     .replace(/&#(\d+);/g, (_, dec) => {
       const cp = Number(dec);
       return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
@@ -37,7 +37,9 @@ export function decodeEscapes(text) {
     // Round4: zero-width/bidi chars are stripped, not spaced, so a
     // split key (suc<ZWSP>cess: false) cannot launder a verdict;
     // NBSP remains a word separator.
-    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, '') // trackr4: soft-hyphen/word-joiner/invisible operators too
+    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, ''); // trackr4: soft-hyphen/word-joiner/invisible operators too
+  // TG-04/Round6: fold NFKC + Cyrillic/Greek homoglyphs after escape decoding.
+  return foldHomoglyphs(decoded.normalize('NFKC'))
     .normalize('NFD') // round5: decompose so composed accents expose combining marks
     .replace(/[\u0300-\u036f\ufe00-\ufe0f]/g, '') // round5: combining marks + variation selectors split keys too
     .replace(/\\"/g, "'") // trackr4: stringified-envelope parity (single-quote so outer string token cannot swallow the inner key)

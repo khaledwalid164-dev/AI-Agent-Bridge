@@ -11,7 +11,14 @@ export function stripHistoryScopes(text) {
       let depth = 0; let inStr = false;
       for (; i < text.length; i += 1) {
         const ch = text[i];
-        if (inStr) { if (ch === '"' && text[i - 1] !== '\\') inStr = false; continue; }
+        if (inStr) {
+          if (ch === '"') {
+            let bs = 0;
+            while (i - 1 - bs >= 0 && text[i - 1 - bs] === '\\') bs += 1;
+            if (bs % 2 === 0) inStr = false;
+          }
+          continue;
+        }
         if (ch === '"') inStr = true;
         else if (ch === '{' || ch === '[') depth += 1;
         else if ((ch === '}' || ch === ']') && --depth === 0) { i += 1; break; }

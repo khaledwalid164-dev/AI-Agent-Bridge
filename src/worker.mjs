@@ -119,7 +119,30 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     this.env = withConsolidatedFlags(env ?? {});
     this.sensitiveValues = envSecrets(this.env);
     this._quotaMeter = installQuotaMeter(this.ctx);
-    this._quotaGuard = createDoQuotaGuard();
+    let initialBackoffUntil = 0;
+    let initialConsecutiveErrors = 0;
+    try {
+      const qRows = this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('quota_backoff_until', 'consecutive_quota_errors')").toArray();
+      const qMap = Object.fromEntries(qRows.map(r => [r.key, r.value]));
+      const persistedBackoff = Number(qMap.quota_backoff_until) || 0;
+      if (persistedBackoff > Date.now()) {
+        initialBackoffUntil = persistedBackoff;
+        initialConsecutiveErrors = Number(qMap.consecutive_quota_errors) || 0;
+      }
+    } catch { /* non-fatal: bridge_meta absent before schema bootstrap */ }
+    this._quotaGuard = createDoQuotaGuard({
+      initialBackoffUntil,
+      initialConsecutiveErrors,
+      onQuotaTransition: ({ backoff_until = 0, consecutive_quota_errors = 0 } = {}) => {
+        try {
+          this.ctx.storage.sql.exec(
+            'INSERT INTO bridge_meta(key, value) VALUES (?, ?), (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+            'quota_backoff_until', String(Math.max(0, Number(backoff_until) || 0)),
+            'consecutive_quota_errors', String(Math.max(0, Math.trunc(Number(consecutive_quota_errors) || 0))),
+          );
+        } catch { /* non-fatal: best-effort quota state persistence */ }
+      },
+    });
     this._admission = createAdmissionController();
     this._lastTrace = null;
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -819,10 +842,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             const parsedMuted = safeJsonParse(row?.muted_topics_json, []);
             const muted = Array.isArray(parsedMuted) ? [...parsedMuted] : [];
             if (!muted.includes(rec.topic)) muted.push(rec.topic);
-            this.ctx.storage.sql.exec('INSERT INTO user_preferences(channel,user_id,muted_topics_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET muted_topics_json=excluded.muted_topics_json,updated_at=excluded.updated_at', channel,userId,JSON.stringify(muted),new Date().toISOString());
+            const cappedMuted = muted.slice(-100);
+            this.ctx.storage.sql.exec('INSERT INTO user_preferences(channel,user_id,muted_topics_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(channel,user_id) DO UPDATE SET muted_topics_json=excluded.muted_topics_json,updated_at=excluded.updated_at', channel,userId,JSON.stringify(cappedMuted),new Date().toISOString());
           }
           const status = action === 'like' ? 'liked' : 'dismissed';
-          this.ctx.storage.sql.exec('UPDATE proactive_recommendations SET status=? WHERE id=?', status,id);
+          this.ctx.storage.sql.exec('UPDATE proactive_recommendations SET status=? WHERE id=? AND channel=? AND user_id=?', status,id,channel,userId);
           return Response.json({ ok: true, action, id });
         }
         const preferences = this.ctx.storage.sql.exec('SELECT * FROM user_preferences WHERE channel=? AND user_id=?', channel,userId).toArray()[0] || { channel,user_id:userId };
@@ -954,20 +978,22 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
 
   claimMeshDuty({ correlation_id, agent, duty = 'relay' } = {}) {
     if (!isMeshConsensusEnabled(this.env) || !meshParticipants(this.env).includes(agent)) return { action: 'reject', reason: isMeshConsensusEnabled(this.env) ? 'agent_not_participant' : 'mesh_consensus_disabled' };
+    const safeCorrelationId = String(correlation_id ?? '').trim().slice(0, 128);
+    const safeDuty = String(duty ?? 'relay').trim().slice(0, 64) || 'relay';
     const now = Date.now();
     return this.tx(() => {
       const claims = this.ctx.storage.sql.exec(
         'SELECT agent, duty, claimed_at, expires_at FROM mesh_claims WHERE correlation_id=? AND duty=?',
-        String(correlation_id ?? ''), String(duty ?? 'relay'),
+        safeCorrelationId, safeDuty,
       ).toArray();
-      const decision = decideMeshClaim({ correlationId: correlation_id, agent, duty, claims, nowMs: now });
+      const decision = decideMeshClaim({ correlationId: safeCorrelationId, agent, duty: safeDuty, claims, nowMs: now });
       if (decision.action === 'claim') {
         this.ctx.storage.sql.exec(
           'INSERT INTO mesh_claims (correlation_id, duty, agent, claimed_at, expires_at) VALUES (?,?,?,?,?) ON CONFLICT(correlation_id, duty) DO UPDATE SET agent=excluded.agent, claimed_at=excluded.claimed_at, expires_at=excluded.expires_at',
-          correlation_id, duty, agent, decision.claimed_at, decision.expires_at,
+          safeCorrelationId, safeDuty, agent, decision.claimed_at, decision.expires_at,
         );
-        this.recordHopTelemetry(correlation_id, 'mesh_claim', {
-          agent, status: decision.reason, source: 'mesh-consensus', extra: { duty },
+        this.recordHopTelemetry(safeCorrelationId, 'mesh_claim', {
+          agent, status: decision.reason, source: 'mesh-consensus', extra: { duty: safeDuty },
         }, now);
       }
       return decision;
@@ -1202,7 +1228,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     // durable offline rows become actionable without waiting 6h.
     // Rearm failures are surfaced in audit telemetry, never swallowed
     // (dot sign-off gap on 8d4af13).
-    const rearm = this.reconcileAlarm(Date.now(), null).catch(err => {
+    const now = Date.now();
+    const hasRemainingDaemon = this.activeDaemonSockets(now).length > 0;
+    const rearm = this.reconcileAlarm(now, null, { coalesce: hasRemainingDaemon }).catch(err => {
       try {
         this.recordHopTelemetry(null, 'alarm_rearm_error', {
           agent: 'bridge', status: 'error', source: 'webSocketClose',

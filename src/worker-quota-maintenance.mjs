@@ -269,11 +269,29 @@ export function executePurgeJobs(state, opts = {}) {
     }
 
     const archived = [];
-    for (const row of matched) {
-      const del = sql.exec('DELETE FROM jobs WHERE idempotency_key=?', row.idempotency_key);
-      if (del.rowsWritten) {
-        state.trackJobStatusTransition?.(row.status, null);
-        archived.push({ idempotency_key: row.idempotency_key, status: row.status });
+    for (let i = 0; i < matched.length; i += 50) {
+      const chunk = matched.slice(i, i + 50);
+      const placeholders = chunk.map(() => '?').join(',');
+      const keys = chunk.map(row => row.idempotency_key);
+      const del = sql.exec(`DELETE FROM jobs WHERE idempotency_key IN (${placeholders})`, ...keys);
+      const written = Number(del?.rowsWritten ?? del?.changes ?? 0);
+      if (written === chunk.length) {
+        for (const row of chunk) {
+          state.trackJobStatusTransition?.(row.status, null);
+          archived.push({ idempotency_key: row.idempotency_key, status: row.status });
+        }
+      } else if (written > 0) {
+        const remaining = new Set(
+          sql.exec(`SELECT idempotency_key FROM jobs WHERE idempotency_key IN (${placeholders})`, ...keys)
+            .toArray()
+            .map(r => r.idempotency_key),
+        );
+        for (const row of chunk) {
+          if (!remaining.has(row.idempotency_key)) {
+            state.trackJobStatusTransition?.(row.status, null);
+            archived.push({ idempotency_key: row.idempotency_key, status: row.status });
+          }
+        }
       }
       // Keep inbound_events tombstones so purge cannot enable replay.
     }
