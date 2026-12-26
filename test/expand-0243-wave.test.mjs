@@ -120,7 +120,9 @@ test('0243 interconnect: dead-module inventory is exact, no silent accretion', a
   // (docs state this honestly); wiring one in or adding a new dead
   // module must update this inventory deliberately. skill-patterns
   // added 2026-12-16 (Track B): pure offline default-off, deliberately
-  // unwired; see docs/skill-patterns.md.
+  // unwired; see docs/skill-patterns.md. cost-estimator.mjs &
+  // handoff-lint.mjs (W24, 2026-12-26) are standalone zero-dep CLI/browser
+  // OSS developer utilities deliberately kept out of the Worker bundle.
   const srcDir = new URL('../src/', import.meta.url);
   const modules = (await readdir(srcDir)).filter((f) => f.endsWith('.mjs'));
   const prodDirs = ['../src/', '../local/', '../scripts/', '../deploy/', '../evals/'];
@@ -140,5 +142,13 @@ test('0243 interconnect: dead-module inventory is exact, no silent accretion', a
     const re = new RegExp(`(?:from|import\\()\\s*['"][^'"]*/${mod.replace('.', '\\.')}['"]`);
     return !prodTexts.some(([path, text]) => !path.endsWith(`/src/${mod}`) && re.test(text));
   }).sort();
-  assert.deepEqual(dead, ['agent-mesh.mjs', 'protocol.mjs', 'providers.mjs', 'registry.mjs', 'skill-patterns.mjs']);
+  assert.deepEqual(dead, [
+    'agent-mesh.mjs',
+    'cost-estimator.mjs',
+    'handoff-lint.mjs',
+    'protocol.mjs',
+    'providers.mjs',
+    'registry.mjs',
+    'skill-patterns.mjs',
+  ]);
 });
