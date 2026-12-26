@@ -17,6 +17,29 @@ import {
   utf8ToBase64,
 } from '../src/telegram-artifacts.mjs';
 import { stripForeignAuthorTags } from '../src/telegram-agents.mjs';
+import { markdownToTelegramHtml as renderTelegramMath } from '../src/telegram-format.mjs';
+
+test('Telegram renders single-dollar arithmetic from the transcript without consuming currency or code', () => {
+  assert.equal(renderTelegramMath('Multiply $17 \\times 20 = 340$.'), 'Multiply 17 × 20 = 340.');
+  assert.equal(renderTelegramMath('Total: $12 + \\text{unknown}$.'), 'Total: 12 + unknown.');
+  assert.equal(renderTelegramMath('Budget $5 and delivery $10.'), 'Budget $5 and delivery $10.');
+  assert.equal(renderTelegramMath('Keep `$2+2$`.'), 'Keep <code>$2+2$</code>.');
+});
+
+test('Telegram renders simple inline TeX as readable arithmetic and preserves code', () => {
+  const tex = String.raw`\(17 \times 23 = 391\)`;
+  assert.equal(renderTelegramMath(tex), '17 × 23 = 391');
+  assert.match(renderTelegramMath('\u0060' + tex + '\u0060'), /\\times/);
+});
+
+test('Telegram synthetic reports require a request in the user prompt', () => {
+  const options = {
+    deliveryPayload: { ok: true, output: 'Answer. '.repeat(500) },
+    requireReportRequest: true,
+  };
+  assert.deepEqual(prepareCloudArtifacts({ ...options, task: 'What does this file show?\n\nWrite a report' }).artifacts, []);
+  assert.equal(prepareCloudArtifacts({ ...options, task: 'Write a report about this file' }).artifacts.length, 1);
+});
 import {
   DURABLE_CONTEXT_TTL_MS,
   loadDurableChatContext,

@@ -1187,6 +1187,22 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const replyUnderstood = media.type === 'text' && replyContext?.media?.file_id
     ? await processTelegramMedia(replyContext.media, env, effectiveText, message.from ?? {})
     : null;
+  const visualSubject = media.type === 'text' ? replyContext?.media : media;
+  const visualResult = media.type === 'text' ? replyUnderstood : understood;
+  const isImage = visualSubject?.type === 'photo'
+    || (visualSubject?.type === 'document' && /^image\//i.test(visualSubject.mime_type ?? ''));
+  if (isImage && effectiveText.trim() && !/^(?:hi|hello|hey|مرحب[اًًاا]*|أهلا|اهلا)[!. ]*$/iu.test(effectiveText.trim())
+      && visualResult?.media_unreadable && !visualResult.media_reference_queued && !albumAnalysis) {
+    typingHeartbeat?.stop();
+    await deliverDirectCommandReply({ env, doState, update, command: 'image_unreadable', eventId, chatId,
+      threadId: message.message_thread_id,
+      sendReply: (e, c, t, th, _replyId, markup) => sendRaw(e, c, t, th, message.message_id, markup),
+      text: arabicUser
+      ? 'لم أتمكن من رؤية محتوى الصورة. أعد إرسالها كصورة واضحة وحاول مرة أخرى.'
+      : 'I could not see the image contents. Please resend it as a clear photo and try again.',
+    });
+    return;
+  }
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
   const oversizeNotice = assessTelegramMediaHonesty({ media, understood, arabic: arabicUser, capBytes: telegramMediaCapBytes(media.type) }).promptInstruction;
   const chatContext = applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text: effectiveText, media, understood, messageId: message.message_id });

@@ -1009,7 +1009,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         since_seq, limit, mode, topic, streamEpoch: this.getStreamEpoch(),
       });
     }
-    const rows = this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', Math.max(0, Math.trunc(Number(since_seq) || 0)), clampInt(limit, 100, 1, 200)).toArray();
+    const after = Math.max(0, Math.trunc(Number(since_seq) || 0));
+    const maxRows = clampInt(limit, 100, 1, 200);
+    const filterTopic = typeof topic === 'string' ? topic.trim() : '';
+    const rows = filterTopic
+      ? this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? AND topic=? ORDER BY seq DESC LIMIT ?', after, filterTopic, maxRows).toArray()
+      : this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', after, maxRows).toArray();
     return rows.reverse();
   }
 

@@ -453,6 +453,21 @@ test('B26: router deprioritizes watch* checks, dedups 100 identical resource+rev
   assert.equal(formatProviderFailureCode(new Error('insufficient quota')), 'QUOTA_EXCEEDED');
 });
 
+test('initial room read filters before the limit even when other rooms have newer messages', () => {
+  const { state, close } = createBridgeState();
+  const topic = "four-way 'private' review";
+  try {
+    state.postLiveChat({ id: 'room-1', harness: 'codex', topic, message: 'question' });
+    state.postLiveChat({ id: 'room-2', harness: 'antigravity', topic, message: 'summary' });
+    state.postLiveChat({ id: 'other-1', harness: 'codex', topic: 'different', message: 'other' });
+    state.postLiveChat({ id: 'other-2', harness: 'codex', topic: 'different', message: 'newer' });
+    assert.deepEqual(state.getLiveChat({ topic, limit: 2 }).map(row => row.id), ['room-1', 'room-2']);
+    assert.deepEqual(state.getLiveChat({ topic, limit: 1 }).map(row => row.id), ['room-2']);
+    assert.deepEqual(state.getLiveChat({ topic: 'empty', limit: 2 }), []);
+    assert.deepEqual(state.getLiveChat({ limit: 2 }).map(row => row.id), ['other-1', 'other-2']);
+  } finally { close(); }
+});
+
 test('B36: UTF-8 byte-aware catchup paginates 100x1800 Arabic, 30x3900 Japanese, emoji, and escaped JSON under 262144 B', async t => {
   const { state, close } = createBridgeState();
   t.after(close);

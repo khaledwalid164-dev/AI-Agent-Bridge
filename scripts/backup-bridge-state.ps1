@@ -75,7 +75,17 @@ if (Test-Path -LiteralPath $vaultPath) {
 
 $branch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null | Out-String).Trim()
 $head = (& git -C $repoRoot rev-parse --short HEAD 2>$null | Out-String).Trim()
-$bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$bundleStream = [System.IO.File]::OpenRead($bundlePath)
+try {
+  $sha256 = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $bundleHash = [System.BitConverter]::ToString($sha256.ComputeHash($bundleStream)).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $sha256.Dispose()
+  }
+} finally {
+  $bundleStream.Dispose()
+}
 
 $manifest = [ordered]@{
   created_at = (Get-Date).ToUniversalTime().ToString('o')

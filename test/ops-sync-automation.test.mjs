@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -458,4 +459,6 @@ test('PowerShell ops scripts pass self-check and backup-bridge-state creates E:-
   assert.equal(existsSync(path.join(newestDir, 'state', 'PROJECT_MEMORY.md')), true);
   const manifest = JSON.parse(readFileSync(path.join(newestDir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.plaintext_secrets_written, false);
+  const bundle = readFileSync(path.join(newestDir, 'repo-all.bundle'));
+  assert.equal(manifest.bundle_sha256, createHash('sha256').update(bundle).digest('hex'));
 });

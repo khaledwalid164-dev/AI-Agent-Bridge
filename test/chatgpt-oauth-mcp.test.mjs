@@ -58,7 +58,7 @@ function fixture(extraEnv = {}) {
   const env = { CF_OAUTH_OWNER_PIN: ownerPin, BRIDGE_STATE: { getByName: () => state }, ...extraEnv };
   const call = (path, init = {}) => handleIngress(new Request(/^https?:\/\//.test(path) ? path : origin + path, init), env);
   const postJson = (path, body) => call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  return { call, postJson, tokens, refreshTokens, securityEvents };
+  return { call, postJson, tokens, refreshTokens, securityEvents, state };
 }
 
 async function registerAndAuthorize(f, verifier = 'correct-verifier-with-enough-entropy-for-test-123456789', scope = 'mcp:read mcp:write offline_access') {
@@ -202,6 +202,60 @@ test('issued OAuth token invokes MCP tools and revoked token receives metadata c
   assert.equal(revoked.status, 401);
   assert.equal(revoked.headers.get('www-authenticate'), `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
   assert.equal(revoked.headers.get('access-control-expose-headers'), 'WWW-Authenticate, Retry-After, X-Queue-Depth');
+});
+
+test('OAuth team chat grants private read and write separately and attributes the actual client', async () => {
+  const f = fixture();
+  const room = 'chatgpt-dot-fourway-fixture';
+  const posted = [];
+  f.state.fetch = async request => {
+    const url = new URL(request.url);
+    assert.equal(url.pathname, '/chat/sync');
+    if (request.method === 'POST') {
+      const row = await request.json();
+      posted.push(row);
+      return Response.json({ ok: true, seq: posted.length });
+    }
+    return Response.json(posted.filter(row => row.topic === url.searchParams.get('topic')));
+  };
+  const issue = async scope => {
+    const auth = await registerAndAuthorize(f, undefined, scope);
+    const res = await f.postJson('/oauth/token', tokenBody(auth));
+    assert.equal(res.status, 200);
+    return { clientId: auth.clientId, token: (await res.json()).access_token };
+  };
+  const writer = await issue('mcp:read mcp:write');
+  const member = await issue('mcp:read mcp:private mcp:write');
+  const rpc = (credentials, method, params) => f.call('/mcp', {
+    method: 'POST', headers: { authorization: `Bearer ${credentials.token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 'room', method, ...(params ? { params } : {}) }),
+  });
+  const tools = async credentials => (await (await rpc(credentials, 'tools/list')).json()).result.tools.map(tool => tool.name);
+  assert.ok((await tools(writer)).includes('bridge_chat_post'));
+  assert.ok(!(await tools(writer)).includes('bridge_chat_read'));
+  assert.ok((await tools(member)).includes('bridge_chat_read'));
+  assert.equal((await rpc(writer, 'tools/call', { name: 'bridge_chat_read', arguments: { topic: room } })).status, 403);
+  const post = await rpc(member, 'tools/call', { name: 'bridge_chat_post', arguments: { topic: room, harness: 'dot', message: 'Synthetic room reply' } });
+  assert.equal(post.status, 200);
+  assert.equal((await post.json()).result.isError, false);
+  assert.equal(posted[0].harness, `oauth:${member.clientId}`);
+  const result = await rpc(member, 'tools/call', { name: 'bridge_chat_read', arguments: { topic: room } });
+  assert.equal(result.status, 200);
+  assert.deepEqual(JSON.parse((await result.json()).result.content[0].text), posted);
+});
+
+test('legacy ChatGPT reconnect requesting control is refused on a room-only Worker', async () => {
+  const f = fixture();
+  const registered = await f.postJson('/oauth/register', { client_name: 'ChatGPT', redirect_uris: [redirectUri] });
+  assert.equal(registered.status, 201);
+  const { client_id: clientId } = await registered.json();
+  const codeChallenge = await sha256Base64Url('test-pkce-verifier-long-enough-for-reconnect-12345678');
+  const consent = await f.call(`/oauth/authorize?${new URLSearchParams({
+    client_id: clientId, redirect_uri: redirectUri, response_type: 'code', code_challenge: codeChallenge,
+    code_challenge_method: 'S256', scope: 'mcp:read mcp:write bridge:control offline_access', resource: `${origin}/mcp`,
+  })}`);
+  assert.equal(consent.status, 400);
+  assert.deepEqual(await consent.json(), { error: 'invalid_scope', error_description: 'bridge:control cannot be requested via OAuth consent' });
 });
 
 test('unauthenticated POST /mcp ({}), GET /mcp, and OPTIONS /mcp expose RFC 9728 WWW-Authenticate and CORS headers', async () => {

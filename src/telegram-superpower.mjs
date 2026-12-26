@@ -721,8 +721,15 @@ function selectWinningDraft(candidates, prompt = '') {
   return { winner: candidates[0], selectionReason: 'first_valid_draft' };
 }
 
-function formatAnswerWithVerifiedSources(text, { citedSources = [], contradictedSources = [], visitedSources = [] } = {}) {
+export function formatAnswerWithVerifiedSources(text, { citedSources = [], contradictedSources = [], visitedSources = [], hallucinatedUrls = [] } = {}) {
   let out = String(text || '');
+  const unknown = new Set(hallucinatedUrls.map(normalizeCitationUrl));
+  out = out.replace(/\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/gi,
+    (match, label, url) => unknown.has(normalizeCitationUrl(url)) ? label : match);
+  out = out.replace(/https?:\/\/[^\s<>"\]]+/gi, match => {
+    const url = match.replace(/[.,;:!?)]+$/, '');
+    return unknown.has(normalizeCitationUrl(url)) ? match.slice(url.length) : match;
+  });
   const missingCited = citedSources.filter(s => s?.url && !out.includes(s.url));
   if (missingCited.length > 0) {
     const lines = missingCited.slice(0, 5).map(s => {
@@ -876,11 +883,11 @@ export async function runTelegramSuperpower({
   }
 
   // B17: Separate visited URLs from verified cited evidence and reject contradictions.
-  const { citedSources, contradictedSources, visitedSources } = verifySupportingSources(winner.output, rawVisited);
+  const { citedSources, contradictedSources, visitedSources, hallucinatedUrls } = verifySupportingSources(winner.output, rawVisited);
   const evidenceStatus = rawVisited.length === 0
     ? 'no_web_sources'
     : (citedSources.length > 0 ? 'verified' : (contradictedSources.length > 0 ? 'contradicted' : 'insufficient'));
-  const finalWithSources = formatAnswerWithVerifiedSources(winner.output, { citedSources, contradictedSources, visitedSources });
+  const finalWithSources = formatAnswerWithVerifiedSources(winner.output, { citedSources, contradictedSources, visitedSources, hallucinatedUrls });
 
   // Attach verified web images directly using visitedImages collected above (zero re-fetching).
   let attachedImages = [];
