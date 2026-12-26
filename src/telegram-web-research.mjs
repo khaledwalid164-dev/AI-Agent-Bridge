@@ -9,6 +9,11 @@ const MAX_REDIRECTS = 3;
 const MAX_TEXT_CHARS = 6000;
 
 const GEMINI_SEARCH_MODELS = Object.freeze(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+const ALLOWED_GEMINI_SEARCH_MODELS = new Set([
+  ...GEMINI_SEARCH_MODELS,
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
+]);
 
 const CODE_BOOSTER_RE = /\b(?:github|repo|repository|npm|crate|package|library|framework|code|python|javascript|typescript|rust|golang|java|c\+\+|sql|react|nextjs|node\.?js|docker|kubernetes|cloudflare|worker|api|sdk|error|exception|stack\s*trace|bug|regex|algorithm|cli|stackoverflow)\b|برمجة|كود|خطأ|مكتبة|جيتهب/i;
 const SCIENCE_BOOSTER_RE = /\b(?:arxiv|paper|research|theorem|equation|integral|differential|calculus|matrix|algebra|physics|quantum|chemistry|chemical|thermodynamic|enthalpy|entropy|distillation|reactor|heat\s*transfer|fluid\s*mechanics|mechanics|circuit|signal|neural|transformer|diffusion|astrophysics|astronomy|biology|genetics|molecule|photosynthesis)\b|فيزياء|كيمياء|رياضيات|هندسة|تقطير|ديناميكا|حرارة|معادلة|نظرية|ورقة\s+علمية|التمثيل\s+الضوئي/i;
@@ -290,7 +295,7 @@ async function runGeminiGroundedSearch(query, env, { fetchImpl = fetch, timeoutM
   const apiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   if (!apiKey) return null;
   const customModel = typeof env?.GEMINI_SEARCH_MODEL === 'string' ? env.GEMINI_SEARCH_MODEL.trim() : '';
-  const models = customModel
+  const models = customModel && ALLOWED_GEMINI_SEARCH_MODELS.has(customModel)
     ? [...new Set([customModel, ...GEMINI_SEARCH_MODELS])]
     : [...GEMINI_SEARCH_MODELS];
   const cappedTimeout = clampTimeout(timeoutMs);

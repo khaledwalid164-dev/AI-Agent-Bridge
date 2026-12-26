@@ -475,16 +475,19 @@ export function createDoQuotaGuard({
   quotaReserveRatio = DEFAULT_QUOTA_RESERVE_RATIO,
   quotaBackoffBaseMs = DEFAULT_QUOTA_BACKOFF_BASE_MS,
   quotaBackoffMaxMs = DEFAULT_QUOTA_BACKOFF_MAX_MS,
+  initialBackoffUntil = 0,
+  initialConsecutiveErrors = 0,
+  onQuotaTransition = null,
   random = Math.random,
 } = {}) {
   const userStatsAt = new Map();
   const crossChannelSeen = new Map();
   const throttledAt = new Map();
   const telemetrySeen = new Map();
-  let consecutiveQuotaErrors = 0;
-  let quotaBackoffUntil = 0;
+  let consecutiveQuotaErrors = Math.max(0, Math.trunc(Number(initialConsecutiveErrors) || 0));
+  let quotaBackoffUntil = Math.max(0, Number(initialBackoffUntil) || 0);
   let lastQuotaErrorAt = null;
-  let quotaState = 'normal';
+  let quotaState = quotaBackoffUntil > Date.now() ? 'exhausted' : 'normal';
   const stats = {
     coalesced_user_stats: 0,
     coalesced_cross_channel: 0,
@@ -518,6 +521,13 @@ export function createDoQuotaGuard({
       random,
     });
     quotaBackoffUntil = Math.max(quotaBackoffUntil, now + delayMs);
+    try {
+      onQuotaTransition?.({
+        backoff_until: quotaBackoffUntil,
+        consecutive_quota_errors: consecutiveQuotaErrors,
+        last_quota_error_at: lastQuotaErrorAt,
+      });
+    } catch { /* non-fatal: caller persistence hook failed */ }
     return {
       quota_error: true,
       retry_after_sec: Math.max(1, Math.ceil((quotaBackoffUntil - now) / 1000)),
@@ -528,9 +538,19 @@ export function createDoQuotaGuard({
 
   function recordQuotaSuccess(now = Date.now()) {
     if (now >= quotaBackoffUntil) {
+      const changed = quotaBackoffUntil !== 0 || consecutiveQuotaErrors !== 0 || quotaState !== 'normal';
       consecutiveQuotaErrors = 0;
       quotaBackoffUntil = 0;
       quotaState = 'normal';
+      if (changed) {
+        try {
+          onQuotaTransition?.({
+            backoff_until: quotaBackoffUntil,
+            consecutive_quota_errors: consecutiveQuotaErrors,
+            last_quota_error_at: lastQuotaErrorAt,
+          });
+        } catch { /* non-fatal: caller persistence hook failed */ }
+      }
     }
   }
 
@@ -744,8 +764,10 @@ export async function offloadTelemetryBatch({
 
   const key = `telemetry/${new Date(now).toISOString().slice(0, 10)}/${now}-${Math.random().toString(36).slice(2, 8)}.json`;
   const body = JSON.stringify({ exported_at: new Date(now).toISOString(), count: batch.length, records: batch });
+  let attempted = 0;
 
   if (env.QUOTA_OFFLOAD_R2 && typeof env.QUOTA_OFFLOAD_R2.put === 'function') {
+    attempted += 1;
     try {
       await env.QUOTA_OFFLOAD_R2.put(key, body, { httpMetadata: { contentType: 'application/json' } });
       guard?.recordOffloadBatch?.();
@@ -754,6 +776,7 @@ export async function offloadTelemetryBatch({
   }
 
   if (env.QUOTA_OFFLOAD_KV && typeof env.QUOTA_OFFLOAD_KV.put === 'function') {
+    attempted += 1;
     try {
       await env.QUOTA_OFFLOAD_KV.put(key, body, { expirationTtl: 7 * 86400 });
       guard?.recordOffloadBatch?.();
@@ -765,6 +788,7 @@ export async function offloadTelemetryBatch({
   const normalizedTursoUrl = rawTursoUrl.replace(/^libsql:\/\//i, 'https://');
   const tursoUrl = safeOffloadUrl(normalizedTursoUrl);
   if (tursoUrl && env.TURSO_AUTH_TOKEN && typeof fetchImpl === 'function') {
+    attempted += 1;
     try {
       let tursoHttps = tursoUrl;
       while (tursoHttps.endsWith('/')) tursoHttps = tursoHttps.slice(0, -1);
@@ -794,6 +818,7 @@ export async function offloadTelemetryBatch({
 
   const localUrl = safeOffloadUrl(env.LOCAL_QUOTA_OFFLOAD_URL, env.ALLOW_LOCAL_QUOTA_OFFLOAD === '1');
   if (localUrl && typeof fetchImpl === 'function') {
+    attempted += 1;
     try {
       const res = await fetchImpl(localUrl, {
         method: 'POST',
@@ -810,7 +835,11 @@ export async function offloadTelemetryBatch({
     } catch { /* fall through */ }
   }
 
-  return { offloaded: false, reason: 'not_configured', count: batch.length };
+  return { offloaded: false, reason: attempted > 0 ? 'all_targets_failed' : 'not_configured', count: batch.length };
+}
+
+function isOptionalSchemaMissingError(err) {
+  return /no such table|no such column/i.test(String(err?.message ?? err ?? ''));
 }
 
 export function executePruneExpired(sql, {
@@ -861,7 +890,7 @@ export function executePruneExpired(sql, {
   try {
     outboxSent = sql.exec("DELETE FROM delivery_outbox WHERE rowid IN (SELECT rowid FROM delivery_outbox WHERE status='sent' AND COALESCE(sent_at, updated_at) < ? LIMIT ?)", outboxSentCutoff, limit).rowsWritten;
     outboxFailed = sql.exec("DELETE FROM delivery_outbox WHERE rowid IN (SELECT rowid FROM delivery_outbox WHERE status='failed' AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.idempotency_key=delivery_outbox.job_key AND j.status IN ('queued','running','retry_wait')) LIMIT ?)", outboxFailedCutoff, limit).rowsWritten;
-  } catch { /* non-fatal: delivery_outbox table absent in minimal schemas */ }
+  } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: delivery_outbox table absent in minimal schemas */ }
   let liveChat = 0;
   try {
     const floor = sql.exec('SELECT MAX(seq) AS max_seq FROM (SELECT seq FROM live_chat_messages WHERE created_at < ? ORDER BY seq ASC LIMIT ?)', liveChatCutoff, limit).toArray()[0]?.max_seq;
@@ -869,7 +898,7 @@ export function executePruneExpired(sql, {
     if (liveChat > 0 && floor != null) {
       sql.exec("INSERT INTO bridge_meta(key, value) VALUES ('pruned_sync_floor_seq', ?) ON CONFLICT(key) DO UPDATE SET value=CASE WHEN CAST(excluded.value AS INTEGER) > CAST(bridge_meta.value AS INTEGER) THEN excluded.value ELSE bridge_meta.value END", String(floor));
     }
-  } catch { /* non-fatal: live_chat_messages table absent in minimal schemas */ }
+  } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: live_chat_messages table absent in minimal schemas */ }
   sql.exec('DELETE FROM hitl_approvals WHERE rowid IN (SELECT rowid FROM hitl_approvals WHERE (expires_at IS NOT NULL AND expires_at < ?) OR (consumed = 1 AND consumed_at IS NOT NULL AND consumed_at < ?) LIMIT ?)', now - retentionMs, cutoff, limit);
   const auditFloor = sql.exec('SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1 OFFSET ?', maxAuditRows - 1).toArray()[0]?.seq;
   if (auditFloor != null) checkpointAuditPrune(sql.exec('SELECT seq, entry_hash FROM audit_events WHERE seq < ? ORDER BY seq ASC LIMIT ?', auditFloor, limit).toArray(), now);
@@ -880,11 +909,11 @@ export function executePruneExpired(sql, {
     if (!ALLOWED_PRUNE_TABLES.has(table) || !ALLOWED_PRUNE_COLS.has(col) || ALLOWED_PRUNE_TABLE_COLS[table] !== col) {
       throw new Error(`Disallowed prune target: ${String(table)}.${String(col)}`);
     }
-    try { sql.exec(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff, limit); } catch { /* non-fatal: optional table absent */ }
+    try { sql.exec(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col} < ? LIMIT ?)`, table === 'proactive_recommendations' ? new Date(cutoff).toISOString() : cutoff, limit); } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: optional table absent */ }
   }
-  try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch { /* non-fatal: optional table absent */ }
-  try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch { /* non-fatal: optional table absent */ }
-  try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch { /* non-fatal: optional table absent */ }
+  try { sql.exec('DELETE FROM client_memory_notes WHERE rowid IN (SELECT rowid FROM client_memory_notes WHERE expires_at IS NOT NULL AND expires_at < ? LIMIT ?)', now, limit); } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: optional table absent */ }
+  try { sql.exec('DELETE FROM provider_health WHERE rowid IN (SELECT rowid FROM provider_health WHERE updated_at < ? LIMIT ?)', cutoff, limit); } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: optional table absent */ }
+  try { sql.exec('DELETE FROM scheduled_timers WHERE rowid IN (SELECT rowid FROM scheduled_timers WHERE due_ms < ? LIMIT ?)', now - retentionMs, limit); } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: optional table absent */ }
   const extraPrunes = [
     ["DELETE FROM consensus_sessions WHERE rowid IN (SELECT rowid FROM consensus_sessions WHERE status='done' AND updated_at < ? AND (final_delivered_at IS NOT NULL OR final_text IS NULL) LIMIT ?)", [cutoff, extraLimit]],
     ['DELETE FROM mesh_envelopes WHERE rowid IN (SELECT rowid FROM mesh_envelopes WHERE expires_at <= ? OR received_at < ? LIMIT ?)', [now, cutoff, extraLimit]],
@@ -896,7 +925,7 @@ export function executePruneExpired(sql, {
     ["DELETE FROM client_plans WHERE rowid IN (SELECT rowid FROM client_plans WHERE status IN ('completed','cancelled','deleted','missed') AND updated_at < ? LIMIT ?)", [cutoff, extraLimit]],
   ];
   for (const [stmt, params] of extraPrunes) {
-    try { sql.exec(stmt, ...params); } catch { /* non-fatal: optional table absent */ }
+    try { sql.exec(stmt, ...params); } catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: optional table absent */ }
   }
   const reminders = pruneExpiredReminders(sql, { now, retentionMs: Math.max(retentionMs, RETENTION_POLICY.reminders_terminal_ms), limit });
   const chatContexts = pruneDurableChatContext(sql, now);
@@ -904,7 +933,7 @@ export function executePruneExpired(sql, {
   let oauthTokens = 0;
   if (typeof pruneOAuthStorage === 'function') {
     try { ({ oauthCodes = 0, oauthTokens = 0 } = pruneOAuthStorage(sql, now, nowIso) || {}); }
-    catch { /* non-fatal: BridgeState no longer owns OAuth tables after OAuthState split */ }
+    catch (err) { if (!isOptionalSchemaMissingError(err)) throw err; /* non-fatal: BridgeState no longer owns OAuth tables after OAuthState split */ }
   }
   return { inbound, slack, emailLogs, jobs, outboxSent, outboxFailed, liveChat, audits, oauthCodes, oauthTokens, chatContexts, reminders, retention: { tombstone_ms: effectiveTombstoneMs } };
 }

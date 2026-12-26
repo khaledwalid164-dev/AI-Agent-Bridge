@@ -29,17 +29,56 @@ const INTERNAL_LINE = new RegExp(`^\\s*\\[(?:${TAG_CORE}|internal(?: reasoning)?
 const REASONING_BLOCK = /<(think|thinking|reasoning|analysis|internal|chain_of_thought)>[\s\S]*?<\/\1>/gi;
 const REASONING_OPEN = /<(?:think|thinking|reasoning|analysis|internal|chain_of_thought)>[\s\S]*$/i;
 
+function collapseWords(line) {
+  const tok = line.match(/\S+|\s+/g);
+  if (!tok || tok.length < 23) return line;
+  const wi = [], lw = [];
+  for (let i = 0; i < tok.length; i++) if (!/^\s/.test(tok[i])) { wi.push(i); lw.push(tok[i].toLowerCase()); }
+  const n = lw.length, out = [], s = new Set();
+  if (n < 12) return line;
+  let nt = 0, w = 0;
+  while (w <= n - 12) {
+    let hit = 0;
+    for (let k = 3, mk = Math.min(8, (n - w) >> 2); k <= mk; k++) {
+      s.clear(); for (let j = 0; j < k; j++) s.add(lw[w + j]);
+      if (s.size < 3) continue;
+      let r = 1;
+      for (; w + (r + 1) * k <= n; r++) {
+        let j = 0; while (j < k && lw[w + j] === lw[w + r * k + j]) j++;
+        if (j < k) break;
+      }
+      if (r >= 4) {
+        for (let t = nt, e = wi[w + k - 1]; t <= e; t++) out.push(tok[t]);
+        nt = wi[w + r * k - 1] + 1; w += r * k; hit = 1; break;
+      }
+    }
+    if (!hit) w++;
+  }
+  for (let t = nt; t < tok.length; t++) out.push(tok[t]);
+  return out.join('');
+}
+function collapseSents(line) {
+  if (line.length < 15) return line;
+  const seg = []; let i = 0, tail = '';
+  while (i < line.length) {
+    const ws = i; while (i < line.length && (line[i] === ' ' || line[i] === '\t' || line[i] === '\r')) i++;
+    const bs = i; while (i < line.length && !'.!?\u061F'.includes(line[i])) i++;
+    if (i >= line.length) { tail = line.slice(ws); break; }
+    seg.push([line.slice(ws, bs), line.slice(bs, i + 1)]); i++;
+  }
+  if (seg.length < 3) return line;
+  let out = '';
+  for (let j = 0; j < seg.length; ) {
+    const [ws, b] = seg[j]; let r = 1;
+    if (b.length >= 5) while (j + r < seg.length && seg[j + r][1] === b) r++;
+    out += ws + b; j += r >= 3 ? r : 1;
+  }
+  return out + tail;
+}
 export function collapseDegenerateRepetition(text) {
-  let out = String(text ?? '');
-  // Same short phrase looped consecutively (>=4x) -> keep one copy.
-  out = out.replace(/\b((?:[^\s]+\s+){2,7}[^\s]+?)(?:\s+\1\b){3,}/gi,
-    (m, unit) => (new Set(unit.toLowerCase().split(/\s+/)).size >= 3 ? unit : m));
-  // Consecutive duplicate sentences (>=3x) -> keep one.
-  out = out.replace(/([^.!?\u061F\n]{4,}[.!?\u061F])(?:\s*\1){2,}/g, '$1');
-  // Consecutive duplicate lines (>=3x) -> keep one; 2x may be emphasis.
-  const lines = out.split('\n');
   const kept = [];
-  for (const line of lines) {
+  for (const rawLine of String(text ?? '').split('\n')) {
+    const line = collapseSents(collapseWords(rawLine));
     const norm = line.trim().toLowerCase();
     const prev = kept.filter((l) => l.trim()).slice(-2).map((l) => l.trim().toLowerCase());
     if (norm && prev.length === 2 && prev[0] === norm && prev[1] === norm) continue;

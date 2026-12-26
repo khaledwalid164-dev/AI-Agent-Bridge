@@ -807,7 +807,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const cmdRecommend = /^\/recommend(?:\s|$)/i.test(text);
   const cmdMute = /^\/mute(?:\s|$)/i.test(text);
   const arabicUser = resolveTelegramMessageLanguage(text, message.from ?? {}, displayName) === 'ar';
-  const resetMediaCtx = () => applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text, messageId: message.message_id, isStatusOrCommand: true });
+  const resetMediaCtx = () => applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, userId: message.from?.id ?? null, messageType: media.type, text, messageId: message.message_id, isStatusOrCommand: true });
   const sendRaw = (e, c, t, th, r, m) => sendTelegramText(e, { chatId: c, text: t, threadId: th, replyToMessageId: r, replyMarkup: m });
   const dReply = (c, t, m = null) => deliverDirectCommandReply({ env, doState, update, command: c, eventId, chatId, threadId: message.message_thread_id, text: t, replyMarkup: m, sendReply: sendRaw });
   const privCmd = media.type === 'text' ? await handleTelegramPrivacyCommand(text, { userId, chatId, doState, arabic: arabicUser, expectedBotUsername: env.TELEGRAM_BOT_USERNAME }) : null;
@@ -1219,7 +1219,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   }
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
   const oversizeNotice = assessTelegramMediaHonesty({ media, understood, arabic: arabicUser, capBytes: telegramMediaCapBytes(media.type) }).promptInstruction;
-  const chatContext = applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text: effectiveText, media, understood, messageId: message.message_id });
+  const chatContext = applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, userId: message.from?.id ?? null, messageType: media.type, text: effectiveText, media, understood, messageId: message.message_id });
 
   const voiceDirectPrompt = buildTelegramVoicePrompt(media, understood, arabicUser);
 
