@@ -718,7 +718,7 @@
   <!-- Live Browser-Side $0 User Products Workbench -->
   <section class="workbench-section" id="workbench">
     <h2 data-i18n="workbenchTitle">Live $0 Interactive User Workbench (Zero Login · Zero API Key)</h2>
-    <p class="workbench-lead" data-i18n="workbenchSubtitle">Four real browser-side tools running right now directly from GitHub Pages — live A2A/MCP discovery, public APIs, O(n) guardrails, and deterministic ChemEng/physics math.</p>
+    <p class="workbench-lead" data-i18n="workbenchSubtitle">Six real browser-side tools running right now directly from GitHub Pages — live A2A/MCP discovery, public APIs, O(n) guardrails, deterministic ChemEng/physics math, handoff cache linting, and $0 quota estimation.</p>
 
     <div class="workbench-grid">
       <!-- Tool 1: Live A2A v1.0 & MCP Discovery Verifier -->
@@ -823,6 +823,39 @@
 
         <pre class="wb-output" id="wbChemOut" aria-live="polite">Ideal Gas R = 8.314462618 J/(mol·K). Choose a calculator tab and click Compute.</pre>
       </article>
+
+      <!-- Tool 5: AI Prompt & Handoff Cache Linter -->
+      <article class="wb-card" id="wbLintCard">
+        <h3 data-i18n="wbLintTitle">5. AI Prompt &amp; Handoff Cache Linter</h3>
+        <p data-i18n="wbLintDesc">100% client-side O(n) linter for AGENTS.md, CLAUDE.md, and handoff prompts: flags volatile prefix timestamps/UUIDs, token bloat, accidental secret shapes, and missing scope/stop/verify cues.</p>
+        <textarea class="wb-textarea" id="wbLintInput" aria-label="Prompt or AGENTS.md input">Current time: 2026-12-26T10:30:00Z
+Session ID: 11111111-2222-3333-4444-555555555555
+
+# Task Handoff
+Review the API handler and report concrete bugs.</textarea>
+        <div class="wb-row">
+          <button type="button" class="wb-btn" id="wbLintBtn" data-i18n="wbLintBtn">Lint Prompt</button>
+          <button type="button" class="wb-btn-sec" id="wbLintPresetClean">Load Clean Starter</button>
+        </div>
+        <pre class="wb-output" id="wbLintOut" aria-live="polite">Click "Lint Prompt" to score cache stability, token budget, secret hygiene, and contract invariants locally.</pre>
+      </article>
+
+      <!-- Tool 6: $0 Free-Tier Quota & Routing Calculator -->
+      <article class="wb-card" id="wbQuotaCard">
+        <h3 data-i18n="wbQuotaTitle">6. $0 Free-Tier Quota &amp; Routing Calculator</h3>
+        <p data-i18n="wbQuotaDesc">Models Cloudflare Workers Free + DO SQLite (100k req/day, 100k writes, 5M reads, 10k Neurons, 64 bindings) and outputs a packed BRIDGE_FEATURE_FLAGS_JSON snippet.</p>
+        <div class="wb-row">
+          <input class="wb-input" id="qtUsers" type="number" min="0" max="1000000" value="50" placeholder="Users/day" aria-label="Daily users" />
+          <input class="wb-input" id="qtMsgs" type="number" min="0" max="10000" value="10" placeholder="Msgs/user" aria-label="Messages per user" />
+          <input class="wb-input" id="qtTools" type="number" min="0" max="50" value="2" placeholder="Tools/msg" aria-label="Tool calls per message" />
+        </div>
+        <div class="wb-row">
+          <input class="wb-input" id="qtMedia" type="number" min="0" max="1000" value="1" placeholder="Media/user" aria-label="Media messages per user" />
+          <input class="wb-input" id="qtFlags" type="number" min="0" max="200" value="20" placeholder="Flags" aria-label="Feature flags count" />
+          <button type="button" class="wb-btn" id="wbQuotaBtn" data-i18n="wbQuotaBtn">Estimate $0 Quota</button>
+        </div>
+        <pre class="wb-output" id="wbQuotaOut" aria-live="polite">Adjust workload sliders/inputs and click "Estimate $0 Quota" to check bottlenecks and packed flags JSON.</pre>
+      </article>
     </div>
   </section>
 
@@ -866,9 +899,12 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
       </div>
 
       <div class="skill-card">
-        <h3>Standalone Demo: إصلاح (<code>strong-gaufre-71f801</code>)</h3>
-        <p>Arabic RTL car maintenance management web app — standalone public single-file web demo published under the same GitHub account.</p>
-        <div class="skill-path"><a href="https://github.com/khaledwalid164-dev/strong-gaufre-71f801" target="_blank" rel="noopener noreferrer">strong-gaufre-71f801</a></div>
+        <h3>Drop-in GitHub Guard &amp; <code>AGENTS.md</code> Starter</h3>
+        <p>Copy a zero-secret, read-only GitHub Actions prompt linter workflow and a cache-stable, zero-trust <code>AGENTS.md</code> starter contract straight into any repository.</p>
+        <div class="skill-path">
+          <a href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/templates/ai-agent-handoff-guard.yml" target="_blank" rel="noopener noreferrer">ai-agent-handoff-guard.yml</a> ·
+          <a href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/templates/AGENTS.starter.md" target="_blank" rel="noopener noreferrer">AGENTS.starter.md</a>
+        </div>
       </div>
     </div>
   </section>
@@ -1173,7 +1209,7 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
         btnGithub: 'GitHub Repo',
         btnSdk: 'Plugin SDK',
         workbenchTitle: 'Live $0 Interactive User Workbench (Zero Login · Zero API Key)',
-        workbenchSubtitle: 'Four real browser-side tools running right now directly from GitHub Pages — live A2A/MCP discovery, public APIs, O(n) guardrails, and deterministic ChemEng/physics math.',
+        workbenchSubtitle: 'Six real browser-side tools running right now directly from GitHub Pages — live A2A/MCP discovery, public APIs, O(n) guardrails, deterministic ChemEng/physics math, handoff cache linting, and $0 quota estimation.',
         wbA2aTitle: '1. Live A2A v1.0 & MCP Discovery Verifier',
         wbA2aDesc: 'Fetches live /.well-known/agent-card.json, jwks.json, and OAuth 2.1 metadata from our Worker or any public HTTPS URL and inspects ES256 kid & skills.',
         wbA2aBtn: 'Verify Live',
@@ -1184,6 +1220,12 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
         wbGuardRun: 'Inspect & Redact',
         wbChemTitle: '4. Deterministic ChemEng & Physics Calculator',
         wbChemDesc: 'Zero-LLM deterministic physics & thermodynamic guardrails: Ideal Gas PV=nRT, Carnot Bound, LMTD Heat Exchanger, and Unit Converter.',
+        wbLintTitle: '5. AI Prompt & Handoff Cache Linter',
+        wbLintDesc: '100% client-side O(n) linter for AGENTS.md, CLAUDE.md, and handoff prompts: flags volatile prefix timestamps/UUIDs, token bloat, accidental secret shapes, and missing scope/stop/verify cues.',
+        wbLintBtn: 'Lint Prompt',
+        wbQuotaTitle: '6. $0 Free-Tier Quota & Routing Calculator',
+        wbQuotaDesc: 'Models Cloudflare Workers Free + DO SQLite (100k req/day, 100k writes, 5M reads, 10k Neurons, 64 bindings) and outputs a packed BRIDGE_FEATURE_FLAGS_JSON snippet.',
+        wbQuotaBtn: 'Estimate $0 Quota',
         spotlightTitle: 'Built with AI-Agent-Bridge — Open-Source Ecosystem',
         wave20Title: 'Wave 23 · v3.20.0 Release Highlights',
         skillsTitle: '8 MIT Skills Gallery',
@@ -1221,7 +1263,7 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
         btnGithub: 'مستودع GitHub',
         btnSdk: 'حزمة الإضافات SDK',
         workbenchTitle: 'منصة الأدوات التفاعلية المجانية ($0) — بدون تسجيل أو مفاتيح',
-        workbenchSubtitle: 'أربع أدوات حقيقية تعمل مباشرة داخل المتصفح من GitHub Pages: فحص A2A/MCP، واجهات API المجانية، فاحص O(n) للأسرار والأخطاء، وحاسبة الهندسة الكيميائية والفيزياء.',
+        workbenchSubtitle: 'ست أدوات حقيقية تعمل مباشرة داخل المتصفح من GitHub Pages: فحص A2A/MCP، واجهات API المجانية، فاحص O(n) للأسرار والأخطاء، حاسبة الهندسة الكيميائية، فاحص كاش الأوامر، وحاسبة الحصة المجانية $0.',
         wbA2aTitle: '1. فاحص اكتشاف A2A v1.0 وMCP المباشر',
         wbA2aDesc: 'يجلب ملفات agent-card.json وjwks.json وبيانات OAuth 2.1 مباشرة من السحابة ويعرض مفتاح ES256 kid والمهارات.',
         wbA2aBtn: 'فحص مباشر',
@@ -1232,6 +1274,12 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
         wbGuardRun: 'فحص وإخفاء الأسرار',
         wbChemTitle: '4. حاسبة الهندسة الكيميائية والفيزياء الحتمية',
         wbChemDesc: 'حسابات حتمية بدون هلوسة نماذج: الغاز المثالي PV=nRT، حد كارنو، LMTD، ومحول الوحدات.',
+        wbLintTitle: '5. فاحص أوامر الوكلاء وكاش البادئة (O(n))',
+        wbLintDesc: 'يفحص ملفات AGENTS.md وCLAUDE.md محلياً داخل المتصفح: يكشف التواريخ والمعرفات في أول 35%، تضخم التوكنز، أشكال المفاتيح السرية، وغياب شروط النطاق والتوقف والتحقق.',
+        wbLintBtn: 'فحص الأمر',
+        wbQuotaTitle: '6. حاسبة الحصة المجانية $0 وتوجيه الموارد',
+        wbQuotaDesc: 'تحسب استهلاك Cloudflare Workers Free وDO SQLite (100k طلب، 100k كتابة، 5M قراءة، 10k Neurons، 64 binding) وتولد JSON جاهزاً لدمج الأعلام.',
+        wbQuotaBtn: 'احسب الحصة المجانية',
         spotlightTitle: 'مبني باستخدام AI-Agent-Bridge — المنظومة مفتوحة المصدر',
         wave20Title: 'أبرز تحديثات Wave 23 · v3.20.0',
         skillsTitle: 'معرض المهارات الثماني (MIT)',
@@ -1619,6 +1667,155 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
       } else {
         wbChemOut.textContent = `${val} kJ = ${(val / 4.184).toFixed(4)} kcal = ${(val / 1.055056).toFixed(4)} BTU = ${(val / 3600).toFixed(6)} kWh`;
       }
+    });
+
+    // ==================== Interactive Workbench Tool 5: Prompt & Handoff Cache Linter ====================
+    const wbLintInput = document.getElementById('wbLintInput');
+    const wbLintOut = document.getElementById('wbLintOut');
+    const LINT_SECRET_PREFIXES = [
+      ['sk-', 16],
+      [['AI', 'za'].join(''), 20],
+      [['github_', 'pat_'].join(''), 16],
+      [['gh', 'p_'].join(''), 16],
+      [['xox', 'b-'].join(''), 16],
+      [['gs', 'k_'].join(''), 16],
+      [['nt', 'n_'].join(''), 16],
+    ];
+    function isLintDigit(c) { return c >= 48 && c <= 57; }
+    function isLintHex(c) { return isLintDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102); }
+    function isLintTok(c) { return isLintDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45; }
+    function isLintIdent(c) { return isLintDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95; }
+    function runHandoffLintClient(raw) {
+      const text = String(raw || '').replace(/\r\n/g, '\n');
+      const approxTokens = text.length ? Math.ceil(text.length / 4) : 0;
+      const findings = [];
+      if (!text.trim()) {
+        wbLintOut.textContent = 'WARN (score 90/100, ~0 tokens): Prompt is empty.';
+        return;
+      }
+      if (approxTokens > 8000) findings.push({ sev: 'error', line: 1, msg: `Bloated prompt (~${approxTokens} tokens > 8000)` });
+      else if (approxTokens > 4000) findings.push({ sev: 'warn', line: 1, msg: `Large prompt (~${approxTokens} tokens > 4000)` });
+      else if (approxTokens > 2000) findings.push({ sev: 'info', line: 1, msg: `Prompt exceeds 2000 tokens (~${approxTokens})` });
+
+      const lines = text.split('\n');
+      const prefixLimit = Math.ceil(text.length * 0.35);
+      const headers = ['current time:', 'session id:', 'timestamp:', 'request id:', 'run id:', 'trace id:'];
+      const uuidSegs = [8, 4, 4, 4, 12];
+      let offset = 0;
+      for (let idx = 0; idx < lines.length; idx += 1) {
+        const line = lines[idx];
+        const lineNum = idx + 1;
+        for (const [pref, minTail] of LINT_SECRET_PREFIXES) {
+          const hit = line.indexOf(pref);
+          if (hit !== -1 && (hit === 0 || !isLintIdent(line.charCodeAt(hit - 1)))) {
+            let tail = 0;
+            while (hit + pref.length + tail < line.length && isLintTok(line.charCodeAt(hit + pref.length + tail))) tail += 1;
+            if (tail >= minTail) {
+              findings.push({ sev: 'error', line: lineNum, msg: `Possible secret shape (${pref}*) detected; use secret NAME only.` });
+              break;
+            }
+          }
+        }
+        if (offset < prefixLimit) {
+          const lower = line.trim().toLowerCase().replace(/^[#\-*>\s]+/, '');
+          if (headers.some((h) => lower.startsWith(h))) {
+            findings.push({ sev: 'warn', line: lineNum, msg: 'Volatile header in first 35% of prompt; move to tail for KV cache hits.' });
+          }
+          const scanEnd = Math.min(line.length, prefixLimit - offset);
+          let tsHit = false;
+          let uuidHit = false;
+          for (let i = 0; i < scanEnd; i += 1) {
+            if (!tsHit && i + 16 <= line.length && isLintDigit(line.charCodeAt(i)) && isLintDigit(line.charCodeAt(i + 1)) && isLintDigit(line.charCodeAt(i + 2)) && isLintDigit(line.charCodeAt(i + 3)) && line.charCodeAt(i + 4) === 45 && isLintDigit(line.charCodeAt(i + 5)) && isLintDigit(line.charCodeAt(i + 6)) && line.charCodeAt(i + 7) === 45 && isLintDigit(line.charCodeAt(i + 8)) && isLintDigit(line.charCodeAt(i + 9)) && (line.charCodeAt(i + 10) === 84 || line.charCodeAt(i + 10) === 116) && isLintDigit(line.charCodeAt(i + 11)) && isLintDigit(line.charCodeAt(i + 12)) && line.charCodeAt(i + 13) === 58 && isLintDigit(line.charCodeAt(i + 14)) && isLintDigit(line.charCodeAt(i + 15))) {
+              tsHit = true;
+              findings.push({ sev: 'warn', line: lineNum, msg: 'ISO timestamp in first 35% of prompt; move to tail.' });
+            }
+            if (!uuidHit && i + 36 <= line.length && (i === 0 || !isLintIdent(line.charCodeAt(i - 1)))) {
+              let p = i;
+              let okUuid = true;
+              for (let s = 0; s < uuidSegs.length && okUuid; s += 1) {
+                for (let k = 0; k < uuidSegs[s]; k += 1) { if (!isLintHex(line.charCodeAt(p + k))) { okUuid = false; break; } }
+                p += uuidSegs[s];
+                if (s < uuidSegs.length - 1 && line.charCodeAt(p++) !== 45) okUuid = false;
+              }
+              if (okUuid) {
+                uuidHit = true;
+                findings.push({ sev: 'warn', line: lineNum, msg: 'UUID in first 35% of prompt; move to tail.' });
+              }
+            }
+            if (tsHit && uuidHit) break;
+          }
+        }
+        offset += line.length + 1;
+      }
+      const lowerAll = text.toLowerCase();
+      if (!['scope', 'do not', "don't", 'must not', 'only edit'].some((c) => lowerAll.includes(c))) {
+        findings.push({ sev: 'info', line: 1, msg: 'Missing scope boundary cue (e.g., "Scope", "Do NOT").' });
+      }
+      if (!['stop', 'blocked', 'escalat', 'fail closed', 'done when'].some((c) => lowerAll.includes(c))) {
+        findings.push({ sev: 'info', line: 1, msg: 'Missing stop condition cue (e.g., "Stop when", "Blocked").' });
+      }
+      if (!['verify', 'verification', 'npm test', 'node --test', 'pytest', 'cargo test'].some((c) => lowerAll.includes(c))) {
+        findings.push({ sev: 'info', line: 1, msg: 'Missing verification command cue (e.g., "npm test", "Verify").' });
+      }
+      let score = 100;
+      let errs = 0;
+      for (const f of findings) {
+        if (f.sev === 'error') { score -= 25; errs += 1; }
+        else if (f.sev === 'warn') score -= 10;
+        else score -= 3;
+      }
+      score = Math.max(0, Math.min(100, score));
+      const linesOut = [`${errs === 0 ? 'OK' : 'FAIL'} · Score: ${score}/100 · ~${approxTokens} tokens · ${findings.length} finding(s)`];
+      for (const f of findings.slice(0, 12)) linesOut.push(`L${f.line} [${f.sev.toUpperCase()}] ${f.msg}`);
+      wbLintOut.textContent = linesOut.join('\n');
+    }
+    document.getElementById('wbLintBtn')?.addEventListener('click', () => runHandoffLintClient(wbLintInput?.value));
+    document.getElementById('wbLintPresetClean')?.addEventListener('click', () => {
+      if (wbLintInput) {
+        wbLintInput.value = '# AGENTS.md\n\n## Scope & Rules\n- Edit only files strictly in scope.\n- Reference secret NAMES only.\n\n## Stop Conditions\n- Stop when blocked and report the exact blocker.\n\n## Verification\n- Run node --test before finishing.\n\n---\n## Volatile Tail\n- Notes: per-run metadata goes here.';
+      }
+      runHandoffLintClient(wbLintInput?.value);
+    });
+
+    // ==================== Interactive Workbench Tool 6: $0 Free-Tier Quota Estimator ====================
+    const wbQuotaOut = document.getElementById('wbQuotaOut');
+    document.getElementById('wbQuotaBtn')?.addEventListener('click', () => {
+      const clamp = (id, def, max) => {
+        const n = Number(document.getElementById(id)?.value);
+        return Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : def;
+      };
+      const dailyUsers = clamp('qtUsers', 50, 1000000);
+      const msgsPerUser = clamp('qtMsgs', 10, 10000);
+      const toolCallsPerMsg = clamp('qtTools', 2, 50);
+      const mediaMsgsPerUser = clamp('qtMedia', 1, 1000);
+      const flags = clamp('qtFlags', 20, 200);
+      const totalMsgs = dailyUsers * msgsPerUser;
+      const totalMedia = dailyUsers * mediaMsgsPerUser;
+      const totalTools = totalMsgs * toolCallsPerMsg;
+      const requests = Math.ceil(totalMsgs * 1.15 + totalMedia * 2 + totalTools * 0.25 + dailyUsers * 0.5);
+      const rowsWritten = Math.ceil(totalMsgs * 3 + totalMedia * 2 + totalTools * 1.5);
+      const rowsRead = Math.ceil(totalMsgs * 12 + totalMedia * 8 + totalTools * 5 + dailyUsers * 4);
+      const neurons = Math.ceil(totalMsgs * 8 + totalMedia * 35 + totalTools * 4);
+      const bindingUsed = 20 + flags;
+      const pct = (u, l) => ((u / l) * 100).toFixed(1);
+      const bottlenecks = [];
+      if (requests > 100000) bottlenecks.push('requests');
+      if (rowsWritten > 100000) bottlenecks.push('DO rowsWritten');
+      if (rowsRead > 5000000) bottlenecks.push('DO rowsRead');
+      if (neurons > 10000) bottlenecks.push('Workers AI Neurons');
+      if (bindingUsed > 64) bottlenecks.push('Worker bindings (64 cap)');
+      const packed = {};
+      const sampleCount = Math.min(flags, 6);
+      for (let i = 0; i < sampleCount; i += 1) packed[`FLAG_${i + 1}`] = '1';
+      wbQuotaOut.textContent = [
+        `Fits $0 Free Tier: ${bottlenecks.length === 0 ? 'YES' : 'NO (' + bottlenecks.join(', ') + ')'}`,
+        `Requests:   ${requests.toLocaleString()} / 100,000 (${pct(requests, 100000)}%)`,
+        `DO Writes:  ${rowsWritten.toLocaleString()} / 100,000 (${pct(rowsWritten, 100000)}%)`,
+        `DO Reads:   ${rowsRead.toLocaleString()} / 5,000,000 (${pct(rowsRead, 5000000)}%)`,
+        `Neurons:    ${neurons.toLocaleString()} / 10,000 (${pct(neurons, 10000)}%)`,
+        `Bindings:   ${bindingUsed} / 64 (pack saves ${Math.max(0, flags - 1)} slots)`,
+        `BRIDGE_FEATURE_FLAGS_JSON snippet: ${JSON.stringify(packed)}${flags > sampleCount ? ' ...' : ''}`,
+      ].join('\n');
     });
   </script>
 </body>
