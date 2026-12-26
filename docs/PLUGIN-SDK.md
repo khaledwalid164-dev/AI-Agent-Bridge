@@ -27,7 +27,7 @@ Every plugin is validated by `validatePluginManifest(manifest)` (or `defineBridg
 ## Security Boundaries
 
 1. **`$0` Free-Tier Enforcement**: Paid plugins (`costTier !== 'free'`) are rejected by default (`allowPaid: false`).
-2. **Reserved Command Protection**: Plugins cannot override core Telegram commands (`start`, `help`, `status`, `agents`, `agent`, `enable`, `time`, `mydata`, `remind`, `reminders`). Command names must match `/^[a-z][a-z0-9_-]{1,23}$/`.
+2. **Reserved Command Protection**: Plugins cannot override any of the **91 reserved commands** exported in `RESERVED_COMMANDS` from `sdk/plugin-sdk.mjs` (core commands such as `start`, `help`, `demo`, `status`, `agents`, `agent`, `enable`, `time`, `mydata`, `remind`, `reminders`, `weather`, `council`, `profile`, `remember`, `memory`, plus public-API, media, and agent-routing aliases including `chem`, `pubchem`, `arxiv`, `hn`, `hackernews`, `wiki`, `wikipedia`). Command names must match `/^[a-z][a-z0-9_-]{1,23}$/`.
 3. **Owner-Only Guard**: Commands with `ownerOnly: true` reject execution unless `ctx.isOwner === true`.
 4. **Bounded Execution Timeout**: `createPluginRegistry({ maxTimeoutMs = 10_000 })` wraps every command and skill run in `Promise.race` with deterministic `clearTimeout` cleanup.
 5. **SSRF & Permission Allowlist**: Only declared permissions in `['net:public', 'ai:read', 'storage:chat', 'media:generate']` are accepted; internal/private network access is never granted.

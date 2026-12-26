@@ -575,7 +575,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
   if (target === 'chatgpt-cloud') {
     const errors = [];
     const openaiKey = typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
-    const allowPaidOpenai = String(env?.ALLOW_PAID_OPENAI ?? '') === '1';
+    const allowPaidOpenai = env?.ALLOW_PAID_OPENAI === '1';
     const msgs = enrichedMessages ?? [
       { role: 'system', content: augmentedAwareness },
       { role: 'user', content: String(job.task ?? '') },

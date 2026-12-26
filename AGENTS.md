@@ -20,11 +20,11 @@
 
 ## Current state (2026-12-14 historical anchor — live ledger in docs/OWNER-CHANGE-LOG.md)
 - Historical baseline: pin `014b835` (`49095077`); PR #165 merged `0a99960` (`ci`+`evals`+`guardian`, 0 approvals) green at `a27fad8` (49209896832/…893/…741).
-- Current live state (`2026-12-18`): `origin/main` at `584a0eb` (PRs `#121..#204`); live Worker `5203060d` (`2026-12-17T22:28:37Z`, pre-`#203`/`#204`); `SCOPED_TOKENS_STRICT=1` (`8/8` distinct) + `MUSE_ENABLED=1` (executor/self-reported, `UNVERIFIED` independently by Instinct; Stage 2+ gates off); Telegram `/muse` & downstream agent handoffs `LIVE-UNPROVEN` (pending live canary), media creation `CODE-ONLY` (`PR #203` `6521d8d`); Notion webhook HOLD; B4 open (ceiling 99); DOT-3 pending. See [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md).
+- Current live state (`2026-12-18`, branch hardening toward `v3.21.0`): `package.json` baseline remains `3.20.0` (pinned by tests); `origin/main` at `584a0eb` (PRs `#121..#204`); live Worker `5203060d` (`2026-12-17T22:28:37Z`, pre-`#203`/`#204`); `SCOPED_TOKENS_STRICT=1` (`8/8` distinct) + `MUSE_ENABLED=1` opt-in (executor/self-reported, `UNVERIFIED` independently by Instinct; Stage 2+ gates off); Telegram `/muse` & downstream agent handoffs `LIVE-UNPROVEN` (pending live canary), media creation `CODE-ONLY` (`PR #203` `6521d8d`); Notion webhook HOLD; B4 open (ceiling 99); DOT-3 pending. See [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md).
 
 ## Exact Verification Commands (Run Before Any Completion Claim)
 - Tests: `node --test` | Evals: `node evals/run-zero-cost-evals.mjs`
-- Secret scan (Windows): `E:\AI-Workspace\bin\gitleaks.exe detect --source . --log-opts="--all" --exit-code 1`
+- Secret scan: `E:\AI-Workspace\bin\gitleaks.exe detect --source . --log-opts="--all" --exit-code 1` (Windows) or `gitleaks detect --source . --log-opts="--all" --exit-code 1` (Linux/macOS/CI portable fallback)
 - Worker deploy: **Khaled/Codex only**, explicitly pinned SHA (detached), after tests+evals+secret scan pass on it; newer `main` needs joint re-pin — never ad hoc. `npx.cmd --no-install wrangler deploy`. Muse/Instinct never deploy.
 
 ## Parallel File Ownership

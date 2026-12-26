@@ -2250,7 +2250,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     return { consensus, failOutbox };
   }
 
-  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null, executor = null, artifacts = undefined }) {
+  completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null, executor = null, artifacts = undefined, cloud_failover_eligible = false, retry_on_cloud = false }) {
     const now = Date.now();
     const result = this.tx(() => {
       this.sweepExpiredLeases(now);
@@ -2439,6 +2439,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         : (isTerminalFailure({ error, error_details, output, terminal }) || classification.deterministic);
       const dead = row.attempts >= 3 || terminalFailure;
       const status = blocked ? 'blocked' : dead ? 'dead_letter' : 'retry_wait';
+      const cloudFailoverRequested = cloud_failover_eligible === true || retry_on_cloud === true
+        || error_details?.cloud_failover_eligible === true || error_details?.retry_on_cloud === true;
+      const failoverToCloud = status === 'retry_wait' && cloudFailoverRequested && !blocked && !terminalFailure && row.attempts < 3;
+      const targetPlane = failoverToCloud ? 'cloud-fallback' : plane;
       const errorCode = isTransientCloudRate
         ? 'TRANSIENT_RATE_LIMIT'
         : (classification.code || (terminalFailure ? 'TERMINAL_FAILURE' : 'TRANSIENT_FAILURE'));
@@ -2447,23 +2451,23 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         attempt: row.attempts,
         at: now,
         provider: provider ?? row.target_agent ?? 'auto',
-        plane,
+        plane: targetPlane,
         code: errorCode,
         status,
       });
       const nextRunAt = status === 'retry_wait'
-        ? now + (plane === 'cloudflare-edge' ? cloudRetryDelayMs(row.attempts, key) : row.attempts * 60000)
+        ? (failoverToCloud ? now : now + (plane === 'cloudflare-edge' ? cloudRetryDelayMs(row.attempts, key) : row.attempts * 60000))
         : null;
       this.ctx.storage.sql.exec(
         'UPDATE jobs SET status=?,exit_code=?,provider=?,execution_plane=?,last_error=?,error_details=?,last_error_code=?,attempts_summary=?,next_run_at=?,lease_until=NULL,updated_at=? WHERE idempotency_key=?',
-        status, exit_code, provider, plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextRunAt, now, key,
+        status, exit_code, provider, targetPlane, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextRunAt, now, key,
       );
       this.trackJobStatusTransition(row.status, status);
-      this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure, last_error_code: errorCode } }, now);
+      this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: targetPlane, extra: { is_terminal_failure: terminalFailure, last_error_code: errorCode, ...(failoverToCloud ? { cloud_failover_eligible: true } : {}) } }, now);
       // Terminal-failure notice is a delivery too: durable intent in
       // the same txn (retry_wait gets none; a later attempt replies).
       const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: status, errorCode, outboxPayload: output || error || '', now });
-      return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, target_agent: row.target_agent ?? null, execution_plane: plane, ...(consensus ? { consensus } : {}), delivery_outbox: failOutbox ? [failOutbox] : [] };
+      return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, target_agent: row.target_agent ?? null, execution_plane: targetPlane, ...(failoverToCloud ? { cloud_failover_eligible: true } : {}), ...(consensus ? { consensus } : {}), delivery_outbox: failOutbox ? [failOutbox] : [] };
     });
     // Retry wakeup must fire for false-success rejections too
     // (updated:false but status retry_wait), not only clean failures.

@@ -14,14 +14,16 @@ export function isBlockedTarget({
   isOwner = true,
   consensus = false,
   source = null,
+  optedIn = false,
+  humanApproved = false,
 } = {}) {
   const normTarget = String(target ?? '').trim().toLowerCase();
   if (!normTarget) return { blocked: false, reason: null };
   const policyEval = evaluateTaskPolicy(consensus ? 'external_review_consensus' : taskClass, {
     target: normTarget,
     isOwner,
-    optedIn: true,
-    humanApproved: true,
+    optedIn: optedIn === true,
+    humanApproved: humanApproved === true,
   });
   if (policyEval.allowed) return { blocked: false, reason: null };
   if (normTarget === 'muse' && source === 'telegram' && isOwner && env?.MUSE_ENABLED === '1' && env?.MUSE_POLICY_LOCKED !== '1') {
@@ -88,11 +90,13 @@ export async function handleEmailWebhookDispatch({ payload, eventId, emailSender
     if (dispatched.conflict) return Response.json({ error: 'event_conflict' }, { status: 409 });
     const pending = scheduleCloudExecutionIfEligible({ env, ctx, state, key: emailReplayKey, decision, dispatchResult: dispatched });
     if (!ctx?.waitUntil) await pending;
-    if (!dispatched.deduplicated) {
+    if (!dispatched.deduplicated && emailSenderCheck.authorized) {
+      const rawChannel = String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase();
+      const channel = rawChannel === 'outlook' ? 'outlook' : 'gmail';
       await doState.recordCrossChannelActivity?.({
-        channel: String(payload.provider || (payload.sender === 'outlook' ? 'outlook' : 'gmail')).toLowerCase(),
+        channel,
         source: 'email-webhook',
-        user_id: String(payload.original_sender || payload.sender || payload.from || eventId),
+        user_id: String(emailSenderCheck.sender || eventId),
         text,
         event_id: emailReplayKey,
       });

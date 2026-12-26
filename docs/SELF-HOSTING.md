@@ -28,7 +28,7 @@ For a completely neutral starting point, copy [`wrangler.selfhost.example.jsonc`
 
 ## 2. Clean Self-Hosted Deployment Steps
 
-Prerequisites: Node.js `>= 24`, a free Cloudflare account, and `npx wrangler login`.
+Prerequisites: Node.js `>= 24`, a free Cloudflare account, `npx wrangler login`, and **`compatibility_flags: ["nodejs_compat"]`** (already configured in both `wrangler.jsonc` and `wrangler.selfhost.example.jsonc` — required for `node:crypto` and runtime compatibility).
 
 1. **Try the offline demo first (zero accounts, zero API keys):**
    ```sh
@@ -38,7 +38,7 @@ Prerequisites: Node.js `>= 24`, a free Cloudflare account, and `npx wrangler log
    ```sh
    cp wrangler.selfhost.example.jsonc wrangler.local.jsonc
    ```
-   Edit `name` and any non-secret `vars` you intend to use (`SLACK_CHANNEL_ID`, `NOTION_DB_*`, `GITHUB_REPO`). Leave unused integrations as placeholders.
+   Edit `name` and any non-secret `vars` you intend to use (`SLACK_CHANNEL_ID`, `NOTION_DB_*`, `GITHUB_REPO`). Leave unused integrations as placeholders. To stay well under Cloudflare's 64 vars+secrets binding ceiling, pack the 20 boolean feature gates into the single `BRIDGE_FEATURE_FLAGS_JSON` var (see [`.env.example`](../.env.example) for the complete list of allowed keys; direct env bindings still override JSON entries).
 3. **Generate scoped per-purpose tokens (8 distinct random values recommended):**
    Bind each secret name with `npx wrangler secret put <NAME> --config wrangler.local.jsonc`:
    - Core operator & internal boundary: `BRIDGE_MASTER_TOKEN`, `BRIDGE_INTERNAL_DO_TOKEN`, `BRIDGE_INTERNAL_MCP_TOKEN`

@@ -1113,13 +1113,195 @@ fn fetch_country(agent: &ureq::Agent, country: &str) -> Result<PublicApiResponse
     }
     url.query_pairs_mut()
         .append_pair("fields", "name,capital,region,population,currencies");
-    let json = get_json_safe(
+
+    let rc_res = get_json_safe(
         agent,
         url.as_str(),
         &["restcountries.com", ".restcountries.com"],
         MAX_PUBLIC_API_REDIRECTS,
-    )?;
-    parse_country_summary(&json, trimmed)
+    )
+    .and_then(|json| {
+        if json.get("success").and_then(Value::as_bool) == Some(false) {
+            Err("RestCountries returned success=false".to_string())
+        } else {
+            parse_country_summary(&json, trimmed)
+        }
+    });
+
+    match rc_res {
+        Ok(resp) => Ok(resp),
+        Err(_) => {
+            let wb_json = get_json_safe(
+                agent,
+                "https://api.worldbank.org/v2/country?format=json&per_page=300",
+                &["api.worldbank.org"],
+                MAX_PUBLIC_API_REDIRECTS,
+            )?;
+            parse_worldbank_country_summary(&wb_json, trimmed)
+        }
+    }
+}
+
+/// Parse a World Bank v2 country list JSON payload, matching `name`, `iso2Code`, or `id` (case-insensitive).
+pub fn parse_worldbank_country_summary(
+    json: &Value,
+    query: &str,
+) -> Result<PublicApiResponse, String> {
+    let clean_query = strip_bidi_controls(query.trim());
+    let needle = clean_query.to_ascii_lowercase();
+    if needle.is_empty() {
+        return Err("query must not be empty".to_string());
+    }
+    let entries = json
+        .as_array()
+        .and_then(|arr| arr.get(1))
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("No country data found for '{clean_query}'"))?;
+
+    let is_real_country = |e: &Value| {
+        let reg_id = e
+            .get("region")
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let cap = e
+            .get("capitalCity")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        reg_id != "NA" || !cap.is_empty()
+    };
+
+    let matched = entries
+        .iter()
+        .find(|e| {
+            let name = e
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let iso2 = e
+                .get("iso2Code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let id = e
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            iso2 == needle || id == needle || name == needle
+        })
+        .or_else(|| {
+            entries.iter().find(|e| {
+                is_real_country(e)
+                    && e.get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase()
+                        .starts_with(&needle)
+            })
+        })
+        .or_else(|| {
+            entries.iter().find(|e| {
+                is_real_country(e)
+                    && e.get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase()
+                        .contains(&needle)
+            })
+        })
+        .or_else(|| {
+            entries.iter().find(|e| {
+                e.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .contains(&needle)
+            })
+        })
+        .ok_or_else(|| format!("No country data found for '{clean_query}'"))?;
+
+    let name = strip_bidi_controls(
+        matched
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&clean_query)
+            .trim(),
+    );
+    let iso2 = strip_bidi_controls(
+        matched
+            .get("iso2Code")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim(),
+    );
+    let id = strip_bidi_controls(
+        matched
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim(),
+    );
+    let capital = strip_bidi_controls(
+        matched
+            .get("capitalCity")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("N/A"),
+    );
+    let region = strip_bidi_controls(
+        matched
+            .get("region")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("N/A"),
+    );
+    let income_level = strip_bidi_controls(
+        matched
+            .get("incomeLevel")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("N/A"),
+    );
+
+    let code_label = match (!iso2.is_empty(), !id.is_empty()) {
+        (true, true) => format!(" ({iso2}/{id})"),
+        (true, false) => format!(" ({iso2})"),
+        (false, true) => format!(" ({id})"),
+        (false, false) => String::new(),
+    };
+    let summary = format!(
+        "{name}{code_label} | Capital: {capital} | Region: {region} | Income: {income_level}"
+    );
+
+    Ok(PublicApiResponse {
+        ok: true,
+        provider: "country".to_string(),
+        query: clean_query,
+        summary,
+        data: serde_json::json!({
+            "source": "worldbank",
+            "name": name,
+            "iso2Code": iso2,
+            "id": id,
+            "capital": capital,
+            "region": region,
+            "incomeLevel": income_level,
+        }),
+    })
 }
 
 pub fn parse_country_summary(json: &Value, query: &str) -> Result<PublicApiResponse, String> {
@@ -1443,5 +1625,58 @@ mod tests {
         );
         assert!(c_res.summary.contains("EGP (Egyptian pound)"));
         assert!(!c_res.summary.contains('\u{202e}'));
+
+        let deprecated = json!({
+            "success": false,
+            "errors": [{ "code": "countries.version_deprecated" }]
+        });
+        assert!(parse_country_summary(&deprecated, "Egypt").is_err());
+
+        let wb = json!([
+            { "page": 1, "pages": 1, "per_page": "300", "total": 3 },
+            [
+                {
+                    "id": "MEA",
+                    "iso2Code": "ZQ",
+                    "name": "Middle East & North Africa (Egypt aggregate)",
+                    "region": { "id": "NA", "value": "Aggregates" },
+                    "incomeLevel": { "id": "NA", "value": "Aggregates" },
+                    "capitalCity": ""
+                },
+                {
+                    "id": "EGY",
+                    "iso2Code": "EG",
+                    "name": "Egypt, Arab Rep.\u{202e}",
+                    "region": { "id": "MEA", "value": "Middle East & North Africa\x07" },
+                    "incomeLevel": { "id": "LMC", "value": "Lower middle income" },
+                    "capitalCity": "Cairo\u{200f}"
+                },
+                {
+                    "id": "JPN",
+                    "iso2Code": "JP",
+                    "name": "Japan",
+                    "region": { "id": "EAS", "value": "East Asia & Pacific" },
+                    "incomeLevel": { "id": "HIC", "value": "High income" },
+                    "capitalCity": "Tokyo"
+                }
+            ]
+        ]);
+        let wb_egy = parse_worldbank_country_summary(&wb, "Egypt").expect("wb Egypt");
+        assert!(wb_egy.ok);
+        assert_eq!(wb_egy.data["source"], "worldbank");
+        assert_eq!(wb_egy.data["iso2Code"], "EG");
+        assert_eq!(wb_egy.data["id"], "EGY");
+        assert_eq!(wb_egy.data["capital"], "Cairo");
+        assert_eq!(wb_egy.data["region"], "Middle East & North Africa");
+        assert!(!wb_egy.summary.contains('\u{202e}'));
+        assert!(!wb_egy.summary.contains('\u{200f}'));
+        assert!(!wb_egy.summary.contains('\x07'));
+
+        let wb_iso2 = parse_worldbank_country_summary(&wb, "jp").expect("wb iso2");
+        assert_eq!(wb_iso2.data["name"], "Japan");
+        let wb_iso3 = parse_worldbank_country_summary(&wb, "egy").expect("wb iso3");
+        assert_eq!(wb_iso3.data["capital"], "Cairo");
+        assert!(parse_worldbank_country_summary(&wb, "Atlantis").is_err());
+        assert!(parse_worldbank_country_summary(&json!({}), "Egypt").is_err());
     }
 }

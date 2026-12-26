@@ -25,7 +25,9 @@ Use today's date for new Workers. Encourage periodic updates for existing Worker
 
 ## Enable Observability
 
-Enable [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/index.md) and [Traces](https://developers.cloudflare.com/workers/observability/traces/index.md) when creating or preparing a Worker for production. Set `observability.enabled` and `observability.traces.enabled` to `true`; the top-level setting alone does not enable traces. Use structured JSON logging and configure sampling for the workload. During reviews, flag missing logs or traces. See the [configuration example](references/configuration.md#enable-workers-logs-and-traces).
+Enable [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/index.md) and [Traces](https://developers.cloudflare.com/workers/observability/traces/index.md) when creating or preparing a Worker for production on a paid plan. Set `observability.enabled` and `observability.traces.enabled` to `true`; the top-level setting alone does not enable traces. Use structured JSON logging and configure sampling for the workload. See the [configuration example](references/configuration.md#enable-workers-logs-and-traces).
+
+> **`$0` Budget Hard-Stop (Workers Free Plans):** On Cloudflare Workers Free plans (including AI-Agent-Bridge), keep `observability.traces.enabled = false` (`traces.persist = false`) and `logs.invocation_logs = false` to avoid exceeding free telemetry quotas or triggering paid overages. Do **not** flag disabled traces as a defect on `$0` Free-tier Workers.
 
 ## Place Compute Near Regional Databases
 

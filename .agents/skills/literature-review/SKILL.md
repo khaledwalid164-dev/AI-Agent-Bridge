@@ -46,6 +46,7 @@ Run reviews in seven phases (commands and templates in [references/core_workflow
 - **DOI != Claim Support**: A registered DOI can still identify the wrong work; verify identity, claim support, corrections, and retractions against the actual source.
 - **No Shortcuts**: Search multiple databases + preprints, document every query/date, assess study quality, and never use citation counts as eligibility criteria.
 - **PRISMA & Schematics**: Use deterministic tables/plots for exact numbers and PRISMA 2020 flow counts. Optional AI schematics (`scripts/generate_schematic.py`, requires `OPENROUTER_API_KEY`) require manual verification of labels, counts, and arrows (see [references/guidelines-and-setup.md](references/guidelines-and-setup.md)).
+- **`$0` Budget Hard-Stop**: Paid OpenRouter schematic generation is blocked by default; pass `--allow-paid` explicitly only when the owner approves paid spend. Never scan ancestor directories for `.env` files — pass `OPENROUTER_API_KEY` via `os.environ` or an explicit `--env-file`. Default to free deterministic charts, Markdown tables, and PRISMA counts.
 - **`gget search` boundary**: `gget search` queries Ensembl identifiers, not PubMed/bioRxiv; biological entity databases do not replace bibliographic search.
 
 ## Integration with Other Skills

@@ -26,11 +26,13 @@ import {
 } from '../src/public-apis-toolkit.mjs';
 
 import {
-  collectDueReminders,
+  claimReminderWithLease,
   createReminder,
   deleteReminder,
   ensureRemindersSchema,
+  listDuePendingReminders,
   listReminders,
+  markReminderFired,
   parseNaturalReminderExpression,
   parseTelegramReminderCommand,
 } from '../src/telegram-reminders.mjs';
@@ -284,7 +286,7 @@ test('reminders: DO sql.exec + Node DatabaseSync CRUD, B25 guest privacy, and ze
 
   // Zero idle writes when no reminders are due
   const writesBefore = sql.writes;
-  assert.deepEqual(collectDueReminders(sql, { now: FIXED_NOW }), []);
+  assert.deepEqual(listDuePendingReminders(sql, { now: FIXED_NOW }), []);
   // ensureRemindersSchema runs CREATE IF NOT EXISTS (idempotent DDL); verify no row mutations:
   const countBefore = db.prepare('SELECT COUNT(*) AS n FROM telegram_reminders').get().n;
   assert.equal(countBefore, 0);
@@ -334,11 +336,14 @@ test('reminders: DO sql.exec + Node DatabaseSync CRUD, B25 guest privacy, and ze
   assert.equal(listReminders(sql, { userId: 'guest-1', chatId: 'chat-g1' }).length, 1);
   assert.equal(deleteReminder(sql, { userId: 'guest-1', chatId: 'chat-g1', id: 'rem-owner-1' }).deleted, false);
 
-  // collectDueReminders claims only due rows and fires them once
-  const due1 = collectDueReminders(sql, { now: FIXED_NOW + 15_000 });
+  // Safe leased delivery claims only due rows and fires them once
+  const due1 = listDuePendingReminders(sql, { now: FIXED_NOW + 15_000 });
   assert.equal(due1.length, 1);
   assert.equal(due1[0].id, 'rem-owner-1');
-  const due2 = collectDueReminders(sql, { now: FIXED_NOW + 15_000 });
+  const claim = claimReminderWithLease(sql, { id: due1[0].id, now: FIXED_NOW + 15_000, expectedDueAt: due1[0].due_at });
+  assert.equal(claim.claimed, true);
+  assert.equal(markReminderFired(sql, { id: due1[0].id, now: FIXED_NOW + 15_000, leaseGeneration: claim.leaseGeneration }), true);
+  const due2 = listDuePendingReminders(sql, { now: FIXED_NOW + 15_000 });
   assert.equal(due2.length, 0);
 
   // Guest deletes their own reminder cleanly

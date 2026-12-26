@@ -17,6 +17,7 @@ export const PUBLIC_API_ALLOWED_HOSTS = Object.freeze([
   'api.dictionaryapi.dev',
   'date.nager.at',
   'restcountries.com',
+  'api.worldbank.org',
   'pubchem.ncbi.nlm.nih.gov',
   'export.arxiv.org',
   'hacker-news.firebaseio.com',
@@ -52,11 +53,13 @@ const EXTRA_API_CACHE_TTL_MS = 5 * 60 * 1000;
 const EXTRA_API_CACHE_MAX_ENTRIES = 64;
 const HN_CACHE_TTL_MS = 90 * 1000;
 const HN_CACHE_MAX_ENTRIES = 32;
+const WORLD_BANK_CACHE_TTL_MS = 60 * 60 * 1000;
 const WIKIMEDIA_USER_AGENT = 'AI-Agent-Bridge/3.21 (+https://github.com/khaledwalid164-dev/AI-Agent-Bridge)';
 const chemCache = new Map();
 const arxivCache = new Map();
 const wikiCache = new Map();
 const hnCache = new Map();
+const worldBankCountryCache = new Map();
 
 export function clearNasaApodCache() {
   apodCache.clear();
@@ -68,6 +71,7 @@ export function clearExtraPublicApiCaches() {
   arxivCache.clear();
   wikiCache.clear();
   hnCache.clear();
+  worldBankCountryCache.clear();
 }
 
 function readBoundedTtlCache(cache, key, now) {
@@ -1139,12 +1143,73 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
   };
 }
 
+async function fetchCountryFromWorldBank(q, opts = {}) {
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const ttlMs = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs >= 0 ? opts.cacheTtlMs : WORLD_BANK_CACHE_TTL_MS;
+  let rows = null;
+  if (opts.bypassCache !== true) {
+    const cached = worldBankCountryCache.get('all');
+    if (cached && now < cached.expiresAt) rows = cached.rows;
+    else if (cached) worldBankCountryCache.delete('all');
+  }
+  if (!rows) {
+    const wbUrl = 'https://api.worldbank.org/v2/country?format=json&per_page=300';
+    const wbRes = await safePublicApiFetch(wbUrl, { ...opts, maxBytes: Math.max(opts.maxBytes ?? 0, 512_000) });
+    if (!wbRes.ok) return { kind: 'country', ok: false, error: wbRes.error };
+    if (!Array.isArray(wbRes.data) || !Array.isArray(wbRes.data[1])) {
+      return { kind: 'country', ok: false, error: 'invalid_upstream_payload' };
+    }
+    rows = wbRes.data[1]
+      .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+      .map(item => ({
+        id: cleanUpstreamString(item.id, 8) || '',
+        iso2Code: cleanUpstreamString(item.iso2Code, 8) || '',
+        name: cleanUpstreamString(item.name, 120) || '',
+        capital: cleanUpstreamString(item.capitalCity, 120) || '',
+        region: cleanUpstreamString(item.region?.value, 80) || '',
+        regionId: cleanUpstreamString(item.region?.id, 16) || '',
+        incomeLevel: cleanUpstreamString(item.incomeLevel?.value, 80) || '',
+      }))
+      .filter(row => row.name || row.id || row.iso2Code);
+    if (ttlMs > 0) worldBankCountryCache.set('all', { rows, expiresAt: now + ttlMs });
+  }
+  const qLower = q.toLowerCase();
+  const match = rows.find(r => r.id.toLowerCase() === qLower || r.iso2Code.toLowerCase() === qLower || r.name.toLowerCase() === qLower)
+    ?? rows.find(r => r.name.split(',')[0].trim().toLowerCase() === qLower)
+    ?? rows.find(r => r.regionId !== 'NA' && r.name.toLowerCase().includes(qLower))
+    ?? rows.find(r => r.name.toLowerCase().includes(qLower));
+  if (!match) return { kind: 'country', ok: false, error: `Country not found: ${q}` };
+  return {
+    kind: 'country',
+    ok: true,
+    source: 'api.worldbank.org',
+    name: match.name || q,
+    code: match.iso2Code || match.id || '',
+    capital: match.capital || 'N/A',
+    region: match.region || 'N/A',
+    incomeLevel: match.incomeLevel || 'N/A',
+    population: null,
+    currencies: [],
+  };
+}
+
 export async function fetchCountryInfo({ query } = {}, opts = {}) {
   const q = cleanUpstreamString(query) ?? '';
   if (!q) return { kind: 'country', ok: false, error: 'Country name required' };
   const url = `https://restcountries.com/v3.1/name/${encodeURIComponent(q)}?fields=name,capital,population,region,currencies,cca2`;
   const res = await safePublicApiFetch(url, opts);
-  if (!res.ok) return { kind: 'country', ok: false, error: res.error };
+  const errText = res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    ? String(res.data.error?.type ?? res.data.error?.code ?? res.data.error ?? res.data.message ?? '')
+    : '';
+  const restDeprecated = Boolean(
+    res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    && (res.data.success === false || errText.includes('countries.version_deprecated')),
+  );
+  if (!res.ok || restDeprecated) {
+    const wb = await fetchCountryFromWorldBank(q, opts);
+    if (wb.ok || restDeprecated) return wb;
+    return { kind: 'country', ok: false, error: res.error || wb.error };
+  }
   if (!Array.isArray(res.data)) return { kind: 'country', ok: false, error: 'invalid_upstream_payload' };
   if (res.data.length === 0) return { kind: 'country', ok: false, error: `Country not found: ${q}` };
   const c = res.data[0];
@@ -1628,13 +1693,21 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
       const codeStr = cleanUpstreamString(result.code, 8) || '';
       const capital = cleanUpstreamString(result.capital, 120) || 'N/A';
       const region = cleanUpstreamString(result.region, 80) || 'N/A';
-      const pop = typeof result.population === 'number' && Number.isFinite(result.population)
-        ? Math.trunc(result.population).toLocaleString('en-US')
-        : 'n/a';
+      const hasPop = typeof result.population === 'number' && Number.isFinite(result.population);
+      const pop = hasPop ? Math.trunc(result.population).toLocaleString('en-US') : null;
       const currencies = Array.isArray(result.currencies)
         ? result.currencies.map(item => cleanUpstreamString(item, 80)).filter(Boolean).join(', ')
         : '';
-      return stripUpstreamBidi(`${name} (${codeStr}) | ${labels.capital}: ${capital} | ${labels.region}: ${region} | ${labels.population}: ${pop} | ${labels.currencies}: ${currencies}\n${labels.source}: ${result.source}`);
+      const incomeLevel = cleanUpstreamString(result.incomeLevel, 80);
+      const parts = [
+        `${name} (${codeStr})`,
+        `${labels.capital}: ${capital}`,
+        `${labels.region}: ${region}`,
+        ...(pop !== null ? [`${labels.population}: ${pop}`] : []),
+        ...(currencies ? [`${labels.currencies}: ${currencies}`] : []),
+        ...(incomeLevel ? [`${labels.incomeLevel ?? (isAr ? 'مستوى الدخل' : 'Income')}: ${incomeLevel}`] : []),
+      ];
+      return stripUpstreamBidi(`${parts.join(' | ')}\n${labels.source}: ${result.source}`);
     }
     case 'chem': {
       const q = cleanUpstreamString(result.query, 160) || '';

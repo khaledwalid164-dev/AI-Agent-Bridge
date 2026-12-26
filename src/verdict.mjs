@@ -488,7 +488,6 @@ export const STRUCTURED_VERDICT_EXECUTION_MODES = Object.freeze(['ops', 'code', 
 export function structuredVerdictGate(output, { mode = null, expectedJobId = null, expectedAgent = null, requireStructured = false } = {}) {
   const parsed = parseStructuredVerdict(output);
   const review = parseBridgeReviewVerdict(output);
-  const isPrivileged = ['builder-reviewer', 'autonomous-pipeline'].includes(String(mode ?? '').toLowerCase());
 
   if (parsed.kind !== 'absent' && review.kind !== 'absent') {
     if (parsed.kind === 'malformed' || review.kind === 'malformed') return 'structured_verdict_conflict';
@@ -523,7 +522,7 @@ export function structuredVerdictGate(output, { mode = null, expectedJobId = nul
     if (status === 'failed' || status === 'blocked') return 'structured_verdict_failed';
     if (status === 'unknown') return 'structured_verdict_unknown';
     if (status === 'partial') return 'structured_verdict_partial';
-    if (isPrivileged && detectArabicRejection(output).rejected) return 'structured_verdict_rejected';
+    if (detectArabicRejection(output).rejected) return 'structured_verdict_rejected';
     return 'structured_ok';
   }
   return privilegedUnmarkedVerdictGate(output, mode);

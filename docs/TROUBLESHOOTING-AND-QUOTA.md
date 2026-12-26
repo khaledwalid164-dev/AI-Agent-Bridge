@@ -50,7 +50,7 @@ When quota headroom, request budgets, or upstream free-provider limits tighten, 
 1. **Cache** — serve status, profile, and repeated lookups from in-memory/SQLite cache and stop unnecessary reads.
 2. **Skip background recommendations** — omit proactive digests, recommendation scoring, and non-essential enrichment to protect foreground replies.
 3. **Defer non-critical alarms** — postpone reminder/alarm delivery ticks that are not due now; preserve durable rows so they fire after recovery.
-4. **503 `Retry-After` load-shed** — reject excess load with HTTP `503` and an explicit `Retry-After` header instead of corrupting state or exceeding `$0` limits. Clients retry after the stated delay.
+4. **503 `Retry-After` load-shed** — reject excess load with HTTP `503` and an explicit `Retry-After` header instead of corrupting state or exceeding `$0` limits. Upstream/provider or per-client rate limits similarly emit **`HTTP 429` with `Retry-After`**, which callers and the outbox honor deterministically before retrying.
 
 All stages are observable and reversible: once usage drops, normal behavior resumes on the next tick with no data loss.
 

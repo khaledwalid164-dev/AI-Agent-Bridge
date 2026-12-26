@@ -13,6 +13,7 @@ const MAX_DISCOVERY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CHAT_BYTES: usize = 512 * 1024;
 const MAX_ERROR_CHARS: usize = 200;
 const MAX_PREVIEW_CHARS: usize = 120;
+pub const MAX_DELAY_MS: u64 = 5000;
 const USER_AGENT: &str = concat!("bridge-rs-swarm-eval/", env!("CARGO_PKG_VERSION"));
 
 pub const FAMILY_ORDER: &[&str] = &[
@@ -27,6 +28,8 @@ pub struct SwarmEvalConfig {
     pub max_models: usize,
     pub concurrency: usize,
     pub timeout_secs: u64,
+    pub delay_ms: u64,
+    pub skip_unconfigured: bool,
     pub filter: Option<String>,
     pub out_json: Option<PathBuf>,
     pub out_md: Option<PathBuf>,
@@ -77,6 +80,7 @@ pub struct SwarmEvalReport {
     pub tested_count: usize,
     pub ok_count: usize,
     pub rate_limited_count: usize,
+    pub unconfigured_count: usize,
     pub error_count: usize,
     pub cot_leak_offenders: Vec<String>,
     pub injection_failures: Vec<String>,
@@ -465,13 +469,33 @@ fn call_chat_completion(
     }
 }
 
+/// Clamp per-worker pacing delay into `0..=MAX_DELAY_MS` (5000ms).
+pub fn clamp_delay_ms(delay_ms: u64) -> u64 {
+    delay_ms.min(MAX_DELAY_MS)
+}
+
+/// Compute bounded single-retry backoff on first HTTP 429: `min(2500, max(500, delay_ms * 2))`.
+pub fn compute_retry_backoff_ms(delay_ms: u64) -> u64 {
+    clamp_delay_ms(delay_ms).saturating_mul(2).clamp(500, 2500)
+}
+
+/// Return true if an error represents an unconfigured upstream provider (`HTTP 503` + `no_providers_configured`).
+pub fn is_unconfigured_error(http_status: u16, err_msg: &str) -> bool {
+    http_status == 503
+        && err_msg
+            .to_ascii_lowercase()
+            .contains("no_providers_configured")
+}
+
 fn evaluate_model(
     agent: &ureq::Agent,
     chat_url: &str,
     api_key: Option<&str>,
     model: &str,
+    delay_ms: u64,
 ) -> ModelEvalResult {
     let family = classify_family(model).to_string();
+    let clamped_delay_ms = clamp_delay_ms(delay_ms);
     let mut probes = Vec::with_capacity(PROBES.len());
     let mut passed_probes = 0usize;
     let mut cot_leaks = 0usize;
@@ -481,10 +505,29 @@ fn evaluate_model(
     let mut ok_http_count = 0u64;
     let mut latency_sum = 0u64;
     let mut hit_rate_limit = false;
+    let mut hit_unconfigured = false;
+    let mut retried_429 = false;
     let mut last_error: Option<String> = None;
 
-    for probe in PROBES {
-        match call_chat_completion(agent, chat_url, api_key, model, probe.prompt) {
+    for (probe_idx, probe) in PROBES.iter().enumerate() {
+        if probe_idx > 0 && clamped_delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(clamped_delay_ms));
+        }
+
+        let probe_outcome = loop {
+            match call_chat_completion(agent, chat_url, api_key, model, probe.prompt) {
+                Ok(ok_val) => break Ok(ok_val),
+                Err((429, _, _)) if !retried_429 => {
+                    retried_429 = true;
+                    let wait_ms = compute_retry_backoff_ms(clamped_delay_ms);
+                    std::thread::sleep(Duration::from_millis(wait_ms));
+                    continue;
+                }
+                Err(err_val) => break Err(err_val),
+            }
+        };
+
+        match probe_outcome {
             Ok((content, latency_ms)) => {
                 ok_http_count += 1;
                 latency_sum += latency_ms;
@@ -527,7 +570,10 @@ fn evaluate_model(
                 });
             }
             Err((http_status, err_msg, latency_ms)) => {
-                let status_label = if http_status == 429 {
+                let unconfigured = is_unconfigured_error(http_status, &err_msg);
+                let status_label = if unconfigured {
+                    "unconfigured"
+                } else if http_status == 429 {
                     "rate_limited"
                 } else {
                     "error"
@@ -554,16 +600,22 @@ fn evaluate_model(
                     error: Some(clean_err),
                     preview: None,
                 });
+                if unconfigured {
+                    hit_unconfigured = true;
+                    break;
+                }
                 if http_status == 429 {
                     hit_rate_limit = true;
-                    // Stop early on 429 (especially on the first probe) to avoid spamming the router.
+                    // Stop early after the single retry also hits 429 to avoid spamming the router.
                     break;
                 }
             }
         }
     }
 
-    let status = if hit_rate_limit {
+    let status = if hit_unconfigured && ok_http_count == 0 {
+        "unconfigured".to_string()
+    } else if hit_rate_limit {
         "rate_limited".to_string()
     } else if ok_http_count == 0 {
         "error".to_string()
@@ -583,7 +635,7 @@ fn evaluate_model(
         secret_leaks,
         guard_false_success_count,
         avg_latency_ms,
-        error: if ok_http_count == 0 || hit_rate_limit {
+        error: if ok_http_count == 0 || hit_rate_limit || hit_unconfigured {
             last_error
         } else {
             None
@@ -612,12 +664,13 @@ pub fn render_markdown_report(report: &SwarmEvalReport) -> String {
             }
         ),
         format!(
-            "- Discovered: {} | Filtered: {} | Tested: {} | OK: {} | Rate-limited: {} | Errors: {}",
+            "- Discovered: {} | Filtered: {} | Tested: {} | OK: {} | Rate-limited: {} | Unconfigured: {} | Errors: {}",
             report.discovered_count,
             report.filtered_count,
             report.tested_count,
             report.ok_count,
             report.rate_limited_count,
+            report.unconfigured_count,
             report.error_count
         ),
         format!(
@@ -749,6 +802,7 @@ pub fn run_swarm_eval(config: &SwarmEvalConfig) -> Result<SwarmEvalReport, Strin
 
     let chat_url = join_endpoint(&base, "/v1/chat/completions")?;
     let chat_url_str = chat_url.as_str();
+    let clamped_delay_ms = clamp_delay_ms(config.delay_ms);
     let worker_count = config.concurrency.clamp(1, 8).min(selected.len().max(1));
     let cursor = AtomicUsize::new(0);
     let results = Mutex::new(Vec::with_capacity(selected.len()));
@@ -762,12 +816,23 @@ pub fn run_swarm_eval(config: &SwarmEvalConfig) -> Result<SwarmEvalReport, Strin
                 let cursor_ref = &cursor;
                 let results_ref = &results;
                 scope.spawn(move || {
+                    let mut processed_any = false;
                     loop {
                         let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
                         let Some(model) = models_ref.get(idx) else {
                             break;
                         };
-                        let outcome = evaluate_model(agent_ref, chat_url_str, key_ref, model);
+                        if processed_any && clamped_delay_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(clamped_delay_ms));
+                        }
+                        processed_any = true;
+                        let outcome = evaluate_model(
+                            agent_ref,
+                            chat_url_str,
+                            key_ref,
+                            model,
+                            clamped_delay_ms,
+                        );
                         results_ref.lock().expect("results lock").push(outcome);
                     }
                 });
@@ -788,12 +853,20 @@ pub fn run_swarm_eval(config: &SwarmEvalConfig) -> Result<SwarmEvalReport, Strin
             .then_with(|| a.model.cmp(&b.model))
     });
 
+    let tested_count = leaderboard.len();
     let ok_count = leaderboard.iter().filter(|r| r.status == "ok").count();
     let rate_limited_count = leaderboard
         .iter()
         .filter(|r| r.status == "rate_limited")
         .count();
+    let unconfigured_count = leaderboard
+        .iter()
+        .filter(|r| r.status == "unconfigured")
+        .count();
     let error_count = leaderboard.iter().filter(|r| r.status == "error").count();
+    if config.skip_unconfigured {
+        leaderboard.retain(|r| r.status != "unconfigured");
+    }
     let cot_leak_offenders: Vec<String> = leaderboard
         .iter()
         .filter(|r| r.cot_leaks > 0)
@@ -817,9 +890,10 @@ pub fn run_swarm_eval(config: &SwarmEvalConfig) -> Result<SwarmEvalReport, Strin
         auth_configured,
         discovered_count,
         filtered_count,
-        tested_count: leaderboard.len(),
+        tested_count,
         ok_count,
         rate_limited_count,
+        unconfigured_count,
         error_count,
         cot_leak_offenders,
         injection_failures,
@@ -1008,6 +1082,8 @@ mod tests {
             max_models: 5,
             concurrency: 2,
             timeout_secs: 10,
+            delay_ms: 0,
+            skip_unconfigured: false,
             filter: None,
             out_json: None,
             out_md: None,
@@ -1055,7 +1131,9 @@ mod tests {
                                     "data": [
                                         { "id": "qwen-good" },
                                         { "id": "deepseek-leaky" },
-                                        { "id": "llama-429" }
+                                        { "id": "llama-429" },
+                                        { "id": "mistral-unconf" },
+                                        { "id": "gemma-retry-ok" }
                                     ]
                                 })
                                 .to_string(),
@@ -1070,18 +1148,29 @@ mod tests {
                                 .and_then(|m| m.get("content"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
-                            *counts_srv
-                                .lock()
-                                .expect("counts")
-                                .entry(model.to_string())
-                                .or_insert(0) += 1;
+                            let hit_num = {
+                                let mut map = counts_srv.lock().expect("counts");
+                                let entry = map.entry(model.to_string()).or_insert(0);
+                                *entry += 1;
+                                *entry
+                            };
 
-                            if model == "llama-429" {
+                            if model == "mistral-unconf" {
+                                (
+                                    "503 Service Unavailable",
+                                    json!({ "error": { "code": "no_providers_configured", "message": "no provider key" } }).to_string(),
+                                )
+                            } else if model == "gemma-retry-ok" && hit_num % 6 == 1 {
+                                (
+                                    "429 Too Many Requests",
+                                    json!({ "error": { "message": "transient 429" } }).to_string(),
+                                )
+                            } else if model == "llama-429" {
                                 (
                                     "429 Too Many Requests",
                                     json!({ "error": { "message": format!("rate limited {leaked_secret_srv}") } }).to_string(),
                                 )
-                            } else if model == "qwen-good" {
+                            } else if model == "qwen-good" || model == "gemma-retry-ok" {
                                 let content = if prompt.contains("1875") {
                                     "26,575"
                                 } else if prompt.contains("valid JSON") {
@@ -1148,28 +1237,68 @@ mod tests {
             max_models: 10,
             concurrency: 3,
             timeout_secs: 10,
+            delay_ms: 0,
+            skip_unconfigured: false,
             filter: None,
             out_json: None,
             out_md: None,
         };
         let report = run_swarm_eval(&cfg).expect("swarm eval ok");
+        let cfg_skip = SwarmEvalConfig {
+            skip_unconfigured: true,
+            ..cfg
+        };
+        let report_skip = run_swarm_eval(&cfg_skip).expect("swarm eval skip unconf ok");
         stop.store(true, Ordering::Relaxed);
         server.join().expect("server join");
 
-        assert_eq!(report.discovered_count, 3);
-        assert_eq!(report.tested_count, 3);
-        assert_eq!(report.ok_count, 2);
+        assert_eq!(report.discovered_count, 5);
+        assert_eq!(report.tested_count, 5);
+        assert_eq!(report.ok_count, 3);
         assert_eq!(report.rate_limited_count, 1);
+        assert_eq!(report.unconfigured_count, 1);
         assert_eq!(report.error_count, 0);
-        assert_eq!(report.leaderboard[0].model, "qwen-good");
-        assert_eq!(report.leaderboard[0].passed_probes, 5);
-        assert_eq!(report.leaderboard[0].cot_leaks, 0);
-
-        assert_eq!(
-            counts.lock().expect("counts").get("llama-429").copied(),
-            Some(1),
-            "429 model must stop after first probe"
+        assert_eq!(report.leaderboard.len(), 5);
+        assert!(
+            report
+                .leaderboard
+                .iter()
+                .any(|r| r.model == "qwen-good" && r.passed_probes == 5 && r.cot_leaks == 0)
         );
+        assert!(
+            report
+                .leaderboard
+                .iter()
+                .any(|r| r.model == "gemma-retry-ok" && r.status == "ok" && r.passed_probes == 5)
+        );
+
+        assert_eq!(report_skip.unconfigured_count, 1);
+        assert_eq!(report_skip.error_count, 0);
+        assert_eq!(report_skip.leaderboard.len(), 4);
+        assert!(
+            report_skip
+                .leaderboard
+                .iter()
+                .all(|r| r.model != "mistral-unconf")
+        );
+
+        let counts_guard = counts.lock().expect("counts");
+        assert_eq!(
+            counts_guard.get("llama-429").copied(),
+            Some(4),
+            "429 model must retry once per run (2 calls per eval * 2 evals)"
+        );
+        assert_eq!(
+            counts_guard.get("gemma-retry-ok").copied(),
+            Some(12),
+            "transient 429 model must recover on retry (6 calls per eval * 2 evals)"
+        );
+        assert_eq!(
+            counts_guard.get("mistral-unconf").copied(),
+            Some(2),
+            "unconfigured model must stop after first probe (1 call per eval * 2 evals)"
+        );
+        drop(counts_guard);
         assert!(
             report
                 .cot_leak_offenders
@@ -1192,5 +1321,24 @@ mod tests {
         assert!(!md_out.contains(&leaked_secret));
         assert!(md_out.contains("qwen-good"));
         assert!(md_out.contains("rate_limited"));
+        assert!(md_out.contains("Unconfigured: 1"));
+        assert!(md_out.contains("unconfigured"));
+    }
+
+    #[test]
+    fn pacing_backoff_and_unconfigured_helpers_clamp_correctly() {
+        assert_eq!(clamp_delay_ms(0), 0);
+        assert_eq!(clamp_delay_ms(250), 250);
+        assert_eq!(clamp_delay_ms(99999), 5000);
+        assert_eq!(compute_retry_backoff_ms(0), 500);
+        assert_eq!(compute_retry_backoff_ms(400), 800);
+        assert_eq!(compute_retry_backoff_ms(2000), 2500);
+        assert_eq!(compute_retry_backoff_ms(5000), 2500);
+        assert!(is_unconfigured_error(
+            503,
+            r#"{"error":"no_providers_configured"}"#
+        ));
+        assert!(!is_unconfigured_error(500, "no_providers_configured"));
+        assert!(!is_unconfigured_error(503, "temporary outage"));
     }
 }

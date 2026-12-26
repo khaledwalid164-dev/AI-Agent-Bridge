@@ -750,31 +750,18 @@ export function deleteReminder(sql, { userId, chatId, id } = {}) {
 
 export function listAmbiguousReminders(sql, { userId, chatId = null, limit = 20 } = {}) {
   const uid = String(userId ?? '').trim();
-  if (!uid) return [];
+  const cid = String(chatId ?? '').trim();
+  if (!uid || !cid) return [];
   ensureRemindersSchema(sql);
   const cap = Math.max(1, Math.min(100, Number(limit) || 20));
-  const cid = chatId === null || chatId === undefined || String(chatId).trim() === ''
-    ? null
-    : String(chatId).trim();
-  if (cid) {
-    return sqlExec(
-      sql,
-      `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, updated_at, retry_count, next_retry_at, thread_id, lease_generation
-       FROM telegram_reminders
-       WHERE user_id = ? AND chat_id = ? AND status = 'ambiguous'
-       ORDER BY due_at ASC, id ASC
-       LIMIT ?`,
-      [uid, cid, cap],
-    );
-  }
   return sqlExec(
     sql,
     `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, fired_at, updated_at, retry_count, next_retry_at, thread_id, lease_generation
      FROM telegram_reminders
-     WHERE user_id = ? AND status = 'ambiguous'
+     WHERE user_id = ? AND chat_id = ? AND status = 'ambiguous'
      ORDER BY due_at ASC, id ASC
      LIMIT ?`,
-    [uid, cap],
+    [uid, cid, cap],
   );
 }
 
@@ -786,17 +773,16 @@ export function resolveAmbiguousReminder(sql, {
   now = Date.now(),
 } = {}) {
   const uid = String(userId ?? '').trim();
+  const cid = String(chatId ?? '').trim();
   const rid = String(id ?? '').trim();
   const mode = String(resolution ?? '').trim().toLowerCase();
+  if (!cid) return { ok: false, error: 'missing_chat_id' };
   if (!uid || !rid) return { ok: false, reason: 'missing_params' };
   if (mode !== 'retry' && mode !== 'cancel') return { ok: false, reason: 'invalid_resolution' };
   ensureRemindersSchema(sql);
   const nowMs = Math.floor(now);
-  const cid = chatId === null || chatId === undefined || String(chatId).trim() === ''
-    ? null
-    : String(chatId).trim();
-  const ownerFilter = cid ? ' AND chat_id = ?' : '';
-  const ownerParams = cid ? [rid, uid, cid] : [rid, uid];
+  const ownerFilter = ' AND chat_id = ?';
+  const ownerParams = [rid, uid, cid];
   const nextStatus = mode === 'retry' ? 'pending' : 'cancelled';
   const res = mode === 'retry'
     ? sqlExec(
@@ -938,21 +924,20 @@ export function selectAndPaceRemindersForFlush(sql, candidateDue, { now = Date.n
   let deferred = 0;
   let nextWakeMs = null;
   let hasOverflow = false;
+  const pacedBatches = new Map();
   for (const [, queue] of queues.entries()) {
     if (picked.length < cap) {
       picked.push(queue.shift());
       for (let idx = 0; idx < queue.length; idx += 1) {
         const row = queue[idx];
         const pacedAt = nowMs + paceStep * (idx + 1);
-        if (sql) {
-          sqlExec(
-            sql,
-            `UPDATE telegram_reminders
-             SET next_retry_at = CASE WHEN next_retry_at IS NULL OR next_retry_at < ? THEN ? ELSE next_retry_at END,
-                 updated_at = ?
-             WHERE id = ? AND status = 'pending'`,
-            [pacedAt, pacedAt, nowMs, row.id],
-          );
+        if (sql && row.id !== null && row.id !== undefined && String(row.id) !== '') {
+          let ids = pacedBatches.get(pacedAt);
+          if (!ids) {
+            ids = [];
+            pacedBatches.set(pacedAt, ids);
+          }
+          ids.push(row.id);
         }
         deferred += 1;
         if (nextWakeMs === null || pacedAt < nextWakeMs) {
@@ -961,6 +946,23 @@ export function selectAndPaceRemindersForFlush(sql, candidateDue, { now = Date.n
       }
     } else if (queue.length > 0) {
       hasOverflow = true;
+    }
+  }
+  if (sql && pacedBatches.size > 0) {
+    const IN_CHUNK = 100;
+    for (const [pacedAt, ids] of pacedBatches.entries()) {
+      for (let i = 0; i < ids.length; i += IN_CHUNK) {
+        const batch = ids.slice(i, i + IN_CHUNK);
+        const placeholders = batch.map(() => '?').join(', ');
+        sqlExec(
+          sql,
+          `UPDATE telegram_reminders
+           SET next_retry_at = CASE WHEN next_retry_at IS NULL OR next_retry_at < ? THEN ? ELSE next_retry_at END,
+               updated_at = ?
+           WHERE status = 'pending' AND id IN (${placeholders})`,
+          [pacedAt, pacedAt, nowMs, ...batch],
+        );
+      }
     }
   }
   if (hasOverflow) {
@@ -1001,24 +1003,17 @@ export function claimReminderForSend(sql, opts = {}) {
 export function markReminderFired(sql, { id, now = Date.now(), leaseGeneration = null } = {}) {
   const rid = String(id ?? '').trim();
   if (!rid) return false;
+  const gen = typeof leaseGeneration === 'boolean' || leaseGeneration === '' ? NaN : Number(leaseGeneration);
+  if (!Number.isInteger(gen) || gen <= 0) return false;
   ensureRemindersSchema(sql);
   const nowMs = Math.floor(now);
-  const hasGen = leaseGeneration !== null && leaseGeneration !== undefined;
-  const res = hasGen
-    ? sqlExec(
-        sql,
-        `UPDATE telegram_reminders
-         SET status = 'fired', fired_at = ?, updated_at = ?, next_retry_at = NULL
-         WHERE id = ? AND status = 'sending' AND lease_generation = ?`,
-        [nowMs, nowMs, rid, Number(leaseGeneration)],
-      )
-    : sqlExec(
-        sql,
-        `UPDATE telegram_reminders
-         SET status = 'fired', fired_at = ?, updated_at = ?, next_retry_at = NULL
-         WHERE id = ? AND status = 'sending'`,
-        [nowMs, nowMs, rid],
-      );
+  const res = sqlExec(
+    sql,
+    `UPDATE telegram_reminders
+     SET status = 'fired', fired_at = ?, updated_at = ?, next_retry_at = NULL
+     WHERE id = ? AND status = 'sending' AND lease_generation = ?`,
+    [nowMs, nowMs, rid, gen],
+  );
   return changedRowCount(res) === 1;
 }
 
@@ -1033,39 +1028,28 @@ export function markReminderSendFailed(sql, {
 } = {}) {
   const rid = String(id ?? '').trim();
   if (!rid) return { ok: false, status: 'missing', retryCount: 0, nextRetryAt: null };
+  const gen = typeof leaseGeneration === 'boolean' || leaseGeneration === '' ? NaN : Number(leaseGeneration);
+  if (!Number.isInteger(gen) || gen <= 0) {
+    return { ok: false, status: 'missing_lease_generation', fenced: true, retryCount: 0, nextRetryAt: null };
+  }
   ensureRemindersSchema(sql);
   const nowMs = Math.floor(now);
-  const hasGen = leaseGeneration !== null && leaseGeneration !== undefined;
-  const rows = hasGen
-    ? sqlExec(
-        sql,
-        `SELECT retry_count FROM telegram_reminders WHERE id = ? AND status = 'sending' AND lease_generation = ? LIMIT 1`,
-        [rid, Number(leaseGeneration)],
-      )
-    : sqlExec(
-        sql,
-        `SELECT retry_count FROM telegram_reminders WHERE id = ? AND status = 'sending' LIMIT 1`,
-        [rid],
-      );
-  if (!rows.length) return { ok: false, status: hasGen ? 'fenced' : 'not_sending', fenced: hasGen, retryCount: 0, nextRetryAt: null };
+  const rows = sqlExec(
+    sql,
+    `SELECT retry_count FROM telegram_reminders WHERE id = ? AND status = 'sending' AND lease_generation = ? LIMIT 1`,
+    [rid, gen],
+  );
+  if (!rows.length) return { ok: false, status: 'fenced', fenced: true, retryCount: 0, nextRetryAt: null };
   const nextRetryCount = (Number(rows[0]?.retry_count) || 0) + 1;
   const maxAttempts = Math.max(1, Number(maxRetries) || MAX_REMINDER_RETRIES);
   if (permanent || nextRetryCount >= maxAttempts) {
-    const res = hasGen
-      ? sqlExec(
-          sql,
-          `UPDATE telegram_reminders
-           SET status = 'failed', retry_count = ?, next_retry_at = NULL, updated_at = ?
-           WHERE id = ? AND status = 'sending' AND lease_generation = ?`,
-          [nextRetryCount, nowMs, rid, Number(leaseGeneration)],
-        )
-      : sqlExec(
-          sql,
-          `UPDATE telegram_reminders
-           SET status = 'failed', retry_count = ?, next_retry_at = NULL, updated_at = ?
-           WHERE id = ? AND status = 'sending'`,
-          [nextRetryCount, nowMs, rid],
-        );
+    const res = sqlExec(
+      sql,
+      `UPDATE telegram_reminders
+       SET status = 'failed', retry_count = ?, next_retry_at = NULL, updated_at = ?
+       WHERE id = ? AND status = 'sending' AND lease_generation = ?`,
+      [nextRetryCount, nowMs, rid, gen],
+    );
     return { ok: changedRowCount(res) === 1, status: 'failed', retryCount: nextRetryCount, nextRetryAt: null };
   }
   const base = Math.max(1_000, Number(baseBackoffMs) || REMINDER_RETRY_BASE_MS);
@@ -1077,21 +1061,13 @@ export function markReminderSendFailed(sql, {
   // FIX-10: honor Telegram retry_after (e.g. 429 asked for 90s) instead of
   // retrying too early on the default 30s backoff.
   const nextRetryAt = nowMs + Math.max(backoffMs, retryAfterMs);
-  const res = hasGen
-    ? sqlExec(
-        sql,
-        `UPDATE telegram_reminders
-         SET status = 'pending', retry_count = ?, next_retry_at = ?, updated_at = ?
-         WHERE id = ? AND status = 'sending' AND lease_generation = ?`,
-        [nextRetryCount, nextRetryAt, nowMs, rid, Number(leaseGeneration)],
-      )
-    : sqlExec(
-        sql,
-        `UPDATE telegram_reminders
-         SET status = 'pending', retry_count = ?, next_retry_at = ?, updated_at = ?
-         WHERE id = ? AND status = 'sending'`,
-        [nextRetryCount, nextRetryAt, nowMs, rid],
-      );
+  const res = sqlExec(
+    sql,
+    `UPDATE telegram_reminders
+     SET status = 'pending', retry_count = ?, next_retry_at = ?, updated_at = ?
+     WHERE id = ? AND status = 'sending' AND lease_generation = ?`,
+    [nextRetryCount, nextRetryAt, nowMs, rid, gen],
+  );
   return { ok: changedRowCount(res) === 1, status: 'pending', retryCount: nextRetryCount, nextRetryAt };
 }
 
@@ -1109,44 +1085,6 @@ export function sweepStuckSendingReminders(sql, { now = Date.now(), staleMs = RE
     [nowMs, cutoff],
   );
   return { ambiguous: changedRowCount(res) };
-}
-
-export function resetStuckSendingReminders(sql, { now = Date.now(), staleMs = REMINDER_STUCK_SENDING_MS } = {}) {
-  ensureRemindersSchema(sql);
-  const nowMs = Math.floor(now);
-  const cutoff = nowMs - Math.max(1_000, Number(staleMs) || REMINDER_STUCK_SENDING_MS);
-  const res = sqlExec(
-    sql,
-    `UPDATE telegram_reminders
-     SET status = 'pending', lease_generation = COALESCE(lease_generation, 0) + 1, updated_at = ?
-     WHERE status = 'sending' AND (updated_at IS NULL OR updated_at <= ?)`,
-    [nowMs, cutoff],
-  );
-  return { reset: changedRowCount(res) };
-}
-
-export function collectDueReminders(sql, { now = Date.now(), limit = 25 } = {}) {
-  ensureRemindersSchema(sql);
-  const cap = Math.max(1, Math.min(100, Number(limit) || 25));
-  const due = sqlExec(
-    sql,
-    `SELECT id, user_id, chat_id, text, due_at, created_at, is_guest, status, thread_id
-     FROM telegram_reminders
-     WHERE status = 'pending' AND due_at <= ?
-     ORDER BY due_at ASC
-     LIMIT ?`,
-    [Math.floor(now), cap],
-  );
-  if (!due.length) return [];
-  // Mark claimed/fired only when due rows exist (zero idle rowsWritten!).
-  for (const row of due) {
-    sqlExec(
-      sql,
-      `UPDATE telegram_reminders SET status = 'fired', fired_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'`,
-      [Math.floor(now), Math.floor(now), row.id],
-    );
-  }
-  return due;
 }
 
 export function formatReminderUsage({ arabic = false } = {}) {

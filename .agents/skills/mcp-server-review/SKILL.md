@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # MCP Server Security Review
 
-Audit an MCP server by following the full procedure in `plays/mcp-server-review.md`.
+Audit an MCP server using the 7-step review checklist below (external `plays/mcp-server-review.md` and `templates/finding.md` templates are not bundled in this repository).
 
 ## Steps
 
@@ -26,7 +26,7 @@ Audit an MCP server by following the full procedure in `plays/mcp-server-review.
 
 ## Output
 
-Server overview, tool risk matrix, findings using `templates/finding.md`, and specific configuration recommendations.
+Server overview, tool risk matrix, structured findings (`ID`, `Severity`, `Location`, `Evidence`, `Impact`, `Remediation`), and specific configuration recommendations.
 
 ## OWASP References
 

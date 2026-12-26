@@ -4,7 +4,7 @@
 
 | Version / Branch | Support Status | Notes |
 |---|---|---|
-| `main` (`>= c5a17926`, Wave 6/7) | Supported | Active security patches and hardening |
+| `main` (`v3.20.x` / `v3.21.x` hardening) | Supported | Active security patches and hardening (`>= c5a17926`) |
 | Self-hosted forks from latest `main` | Supported (best effort) | Must use neutral [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) |
 | Legacy pre-Wave-3 commits (`< 78dd8c1f`) | End of life | Upgrade to latest `main` for B01–B38 and B25 privacy fixes |
 
@@ -28,9 +28,9 @@ For the full machine-readable rules and diagrams, see [docs/SYSTEM-FLOWSHEET-AND
 - **Fail-Closed Ingress & HMAC:** All webhook endpoints verify constant-time cryptographic HMAC signatures (`verifyBridgeHmac`, `verifySlackSignature`, `verifyNotionSignature`, Linear SHA-256 hex) **before** `JSON.parse()`, enforcing `32 KiB` ingress and `256 KiB` callback body caps prior to Durable Object storage.
 - **SSRF & Prompt-Injection Isolation:** `assertPublicUrl()` permits `https:` port `443` only, uses `redirect: 'manual'`, blocks private/loopback/link-local/metadata and IPv4-mapped IPv6 addresses, strips cookies/auth headers, and wraps fetched web text in `<untrusted_web_content>` tags.
 - **Monotonic Lease Fencing & B14 Conflict Rejection:** `claimNextJob()` issues monotonic `lease_token` and `lease_generation` values; stale completions and conflicting duplicate `output_fingerprint` submissions are rejected with `409`.
-- **Guest-First Privacy (B25):** Non-owner chats default to ephemeral mode with zero auto-save. Persistent memory and reminders require explicit opt-in (`/memory on`, `/remind`), and `/mydata delete` wipes all 10 user-scoped tables including `telegram_reminders`.
+- **Guest-First Privacy (B25):** Non-owner chats default to ephemeral mode with zero auto-save. Persistent memory and reminders require explicit opt-in (`/memory on`, `/remind`), and `/mydata delete` wipes all **15** user-scoped tables in `PRIVACY_DELETE_TABLES` (`telegram_reminders`, `telegram_user_events`, `telegram_user_interests`, `client_memory_notes`, `client_plans`, `sent_digests`, `conversation_turns`, `telegram_chat_context`, `telegram_users`, `client_profiles`, `user_preferences`, `cross_channel_interests`, `proactive_recommendations`, `telegram_album_buffer`, `telegram_inbox`).
 - **Per-Job Sandbox & Secret Hygiene:** Local daemon jobs execute in isolated per-job directories excluding `.env`, `.key`, `.pem`, and `.dpapi` artifacts. `redactSensitiveText()` strips tokens/keys from SQLite error records, outbound notifications, and logs.
-- **Enforceable Policy Blocks:** `src/task-taxonomy.mjs` hard-blocks `muse` (`paused_by_owner`) and `hex` (`temp_mic_locked`) and caps Codex at `<= gpt-6-luna` `medium` (prefer `low`).
+- **Enforceable Policy Blocks:** `src/task-taxonomy.mjs` enforces policy gates and caps Codex at `<= gpt-6-luna` `medium` (prefer `low`); `muse` is disabled by default and requires explicit `MUSE_ENABLED=1` opt-in (`hasMuseBacking()` fails closed when unset; `paused_by_owner` on the maintainer instance), and `hex` remains `temp_mic_locked`.
 
 ## Known Open Security / Operational Items
 

@@ -437,7 +437,7 @@ const trgStmt = (i, body) => `${i === 0 ? 'CREATE TRIGGER trg_no_false_success_u
 const groups = [];
 let cur = [], curBytes = 256, curOrs = 0;
 for (const clause of TRIGGER_CLAUSES) {
-  const cb = Buffer.byteLength(clause) + 1;
+  const cb = new TextEncoder().encode(clause).byteLength + 1;
   const co = (clause.match(/\bOR\b/g) || []).length + 1;
   if (cur.length && (curBytes + cb > MAX_TRIGGER_STMT_BYTES || curOrs + co > MAX_TRIGGER_OR_CLAUSES)) {
     groups.push(cur.join('\n'));

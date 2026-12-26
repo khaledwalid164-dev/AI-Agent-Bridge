@@ -61,9 +61,8 @@ function kahanSum(values) {
 export function normalizeDimension(dim) {
   if (typeof dim === 'string') {
     const key = dim.trim().toLowerCase();
-    const named = SI_DIMENSIONS[key];
-    if (!named) throw new Error(`unknown SI dimension '${dim}'`);
-    return { ...named };
+    if (!Object.hasOwn(SI_DIMENSIONS, key)) throw new Error(`unknown SI dimension '${dim}'`);
+    return { ...SI_DIMENSIONS[key] };
   }
   if (!dim || typeof dim !== 'object' || Array.isArray(dim)) {
     throw new Error('dimension must be a named string or SI exponent object');
@@ -223,11 +222,15 @@ export function verifyConservationLaws({
   const isVectorKind = k === 'momentum' || k === 'angular_momentum';
 
   if (isVectorKind && (Array.isArray(before) || Array.isArray(after) || Array.isArray(external))) {
-    const bList = Array.isArray(before) && Array.isArray(before[0]) ? before : [before];
-    const aList = Array.isArray(after) && Array.isArray(after[0]) ? after : [after];
+    const bList = Array.isArray(before) && before.length > 0 && Array.isArray(before[0]) ? before : [before];
+    const aList = Array.isArray(after) && after.length > 0 && Array.isArray(after[0]) ? after : [after];
+    if (bList.length === 0 || aList.length === 0) {
+      throw new Error('vector lists must be non-empty');
+    }
     const firstVec = asNumericArray(bList[0], 'before[0]');
     const extVec = external === 0 ? new Array(firstVec.length).fill(0) : asNumericArray(external, 'external');
     const dim = extVec.length;
+    if (dim === 0) throw new Error('vector dimension must be positive');
     const sumVec = (list, label) => {
       const acc = Array.from({ length: dim }, () => []);
       for (let i = 0; i < list.length; i += 1) {
@@ -489,7 +492,7 @@ export function roundHalfUp(value, decimals = 2) {
   if (targetPos >= digits.length) {
     scaled = BigInt(digits) * (10n ** BigInt(targetPos - digits.length));
   } else if (targetPos <= 0) {
-    scaled = (targetPos === 0 && digits[0] >= '5') ? 1n : 0n;
+    scaled = (targetPos === 0 && digits.length > 0 && digits[0] >= '5') ? 1n : 0n;
   } else {
     const keep = digits.slice(0, targetPos);
     const nextDigit = digits[targetPos];
@@ -577,6 +580,7 @@ export function evaluateSafeArithmeticExpression(expr) {
     if (left === null) return null;
     while (true) {
       skipWs();
+      if (pos >= len) break;
       const op = src[pos];
       if (op !== '+' && op !== '-') break;
       pos += 1;
@@ -594,6 +598,7 @@ export function evaluateSafeArithmeticExpression(expr) {
     if (left === null) return null;
     while (true) {
       skipWs();
+      if (pos >= len) break;
       const op = src[pos];
       if (op !== '*' && op !== '/') break;
       pos += 1;
@@ -613,6 +618,7 @@ export function evaluateSafeArithmeticExpression(expr) {
   function parseUnary(depth) {
     if (depth > MAX_ARITH_PARSE_DEPTH) return null;
     skipWs();
+    if (pos >= len) return null;
     const ch = src[pos];
     if (ch === '+' || ch === '-') {
       pos += 1;
@@ -629,7 +635,7 @@ export function evaluateSafeArithmeticExpression(expr) {
     const base = parsePostfix(depth + 1);
     if (base === null) return null;
     skipWs();
-    if (src[pos] === '^') {
+    if (pos < len && src[pos] === '^') {
       pos += 1;
       const exp = parseUnary(depth + 1);
       if (exp === null) return null;
@@ -646,7 +652,7 @@ export function evaluateSafeArithmeticExpression(expr) {
     if (val === null) return null;
     while (true) {
       skipWs();
-      if (src[pos] !== '%') break;
+      if (pos >= len || src[pos] !== '%') break;
       pos += 1;
       val /= 100;
       if (!Number.isFinite(val)) return null;
@@ -657,12 +663,12 @@ export function evaluateSafeArithmeticExpression(expr) {
   function parsePrimary(depth) {
     if (depth > MAX_ARITH_PARSE_DEPTH) return null;
     skipWs();
-    if (src[pos] === '(') {
+    if (pos < len && src[pos] === '(') {
       pos += 1;
       const inner = parseExpr(depth + 1);
       if (inner === null) return null;
       skipWs();
-      if (src[pos] !== ')') return null;
+      if (pos >= len || src[pos] !== ')') return null;
       pos += 1;
       return inner;
     }

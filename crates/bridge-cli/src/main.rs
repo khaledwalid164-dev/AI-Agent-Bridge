@@ -75,6 +75,12 @@ enum Commands {
         /// Per-request HTTP timeout in seconds (clamped 5..=120)
         #[arg(long, default_value_t = 25)]
         timeout_secs: u64,
+        /// Per-worker delay in milliseconds between probes/requests (clamped 0..=5000)
+        #[arg(long, default_value_t = 0)]
+        delay_ms: u64,
+        /// Omit unconfigured (HTTP 503 no_providers_configured) models from leaderboard output
+        #[arg(long)]
+        skip_unconfigured: bool,
         /// Optional case-insensitive substring filter on model ID
         #[arg(long)]
         filter: Option<String>,
@@ -195,6 +201,8 @@ fn main() -> ExitCode {
             max_models,
             concurrency,
             timeout_secs,
+            delay_ms,
+            skip_unconfigured,
             filter,
             out_json,
             out_md,
@@ -205,6 +213,8 @@ fn main() -> ExitCode {
                 max_models,
                 concurrency,
                 timeout_secs,
+                delay_ms,
+                skip_unconfigured,
                 filter,
                 out_json,
                 out_md,

@@ -292,7 +292,8 @@ test('LOC-12: chemeng_physics_grader rejects non-finite outputs and server.py us
   assert.match(graderSrc, /math\.isfinite\(limit\)/);
   assert.match(graderSrc, /math\.isfinite\(s_gen\)/);
 
-  const pyRes = spawnSync('python', [
+  const pyBin = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const pyRes = spawnSync(pyBin, [
     '-c',
     [
       'import sys; sys.path.insert(0, "plugins/chemeng-core-mcp")',

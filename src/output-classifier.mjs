@@ -652,7 +652,8 @@ function detectFalseSuccessOutputInner(output, { mode = null, expectedJobId = nu
   // Expand-2051 D: whole-output base64 envelope decodes to the same verdict.
   if (!__b64 && /^[A-Za-z0-9+/=_-]{16,}$/.test(prose.replace(/\s/g, ''))) {
     try {
-      const decoded = Buffer.from(prose.replace(/\s/g, ''), 'base64').toString('utf8');
+      const b64 = prose.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = new TextDecoder().decode(Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), ch => ch.charCodeAt(0)));
       if (/^\s*[{[]/.test(decoded) && /[:=]/.test(decoded)
         || /^[\x09\x0a\x0d\x20-\x7e]+$/.test(decoded) && /\b(?:success|ok|status|verdict|result|outcome|error|failed|failure|approved|passed|completed)\b\s*[:=]/i.test(decoded)) { // expand-2203 base64 of a plain pair, not only JSON
         const inner = detectFalseSuccessOutputInner(decoded, { mode, expectedJobId, expectedAgent, requireStructured, __b64: true });

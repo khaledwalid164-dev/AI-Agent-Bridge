@@ -1,7 +1,7 @@
 [tool.ruff]
 line-length = 100
-# Third-party skill samples and legacy helper scripts predate ruff enforcement.
-exclude = [".agents", "local", "scripts"]
+# Third-party skill samples predate ruff enforcement.
+exclude = [".agents"]
 
 [tool.ruff.lint]
 select = ["S", "E", "F", "B"]
@@ -11,4 +11,5 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 "**/tests/*.py" = ["S101"]
 "plugins/chemeng-core-mcp/chemeng_physics_grader.py" = ["S101"]
-"plugins/chemeng-core-mcp/server.py" = ["S110"]
+# Runs the resolved node binary with shell=False and explicit argument list.
+"scripts/mutation-test.py" = ["S603"]

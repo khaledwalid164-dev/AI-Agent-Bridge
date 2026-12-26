@@ -176,12 +176,23 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
     ) || null;
     if (prior?.content_redacted != null) contentRedacted = prior.content_redacted;
 
-    let base64 = prior?.base64 ?? null;
     const withinCap = byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
+    const priorBase64 = typeof prior?.base64 === 'string' && withinCap
+      ? (() => {
+          const decodedPrior = decodeArtifactBase64(prior.base64);
+          return decodedPrior && decodedPrior.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES ? prior.base64 : null;
+        })()
+      : null;
+    let base64 = priorBase64;
     if (base64 == null && withinCap) {
       base64 = bytesToBase64(finalBytes);
     }
     const persisted = base64 !== null;
+    // Keep content_redacted bounded under MAX_PERSISTED_ARTIFACT_BYTES (required by wave4b test).
+    const safeContentRedacted = persisted && contentRedacted !== null
+      && new TextEncoder().encode(String(contentRedacted)).byteLength <= MAX_PERSISTED_ARTIFACT_BYTES
+      ? String(contentRedacted)
+      : null;
 
     return {
       part,
@@ -198,7 +209,7 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
       message_id: prior?.message_id ?? null,
       error: prior?.error ?? null,
       ...(persisted ? {} : { persisted_reason: 'exceeds_inline_cap' }),
-      ...(contentRedacted !== null ? { content_redacted: contentRedacted } : {}),
+      ...(safeContentRedacted !== null ? { content_redacted: safeContentRedacted } : {}),
       ...(base64 !== null ? { base64 } : {}),
     };
   });
@@ -279,6 +290,27 @@ export function parsePersistedOutboxState(row) {
           missing_payload: true,
         };
       }
+      const encodedFallback = typeof a.base64 === 'string'
+        ? null
+        : new TextEncoder().encode(String(a.content_redacted ?? ''));
+      const fallbackWithinCap = encodedFallback !== null && encodedFallback.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
+      if (encodedFallback !== null && !fallbackWithinCap) {
+        return {
+          part,
+          part_index,
+          filename: a.filename,
+          mimeType: a.mimeType || 'application/octet-stream',
+          kind: a.kind || 'document',
+          required: a.required !== false,
+          sha256: a.sha256 ?? null,
+          byteLength: a.byteLength ?? encodedFallback.byteLength,
+          fingerprint: a.fingerprint ?? null,
+          status: a.status ?? 'pending',
+          error: a.error ?? null,
+          persisted: false,
+          missing_payload: true,
+        };
+      }
       return {
         part,
         part_index,
@@ -291,7 +323,7 @@ export function parsePersistedOutboxState(row) {
         persisted: a.persisted !== false,
         base64: typeof a.base64 === 'string'
           ? a.base64
-          : bytesToBase64(new TextEncoder().encode(String(a.content_redacted ?? ''))),
+          : bytesToBase64(encodedFallback),
       };
     });
   return {
@@ -521,8 +553,9 @@ export function mergeResubmittedArtifactParts(existingEntries = [], resubmittedA
       finalBytes = new TextEncoder().encode(redactSensitiveText(decodedText, secretList, safeMax));
     }
 
+    const finalSha256 = sha256HexSync(finalBytes);
     const withinCap = finalBytes.byteLength <= MAX_PERSIST_BYTES;
-    const verifiedSha = expectedSha ?? rawSha256;
+    const verifiedSha = finalSha256;
     const part = entry.part ?? null;
     const partIndex = entry.part_index ?? (part != null ? part - 1 : null);
     acceptedIndices.add(matchIdx);
@@ -547,14 +580,14 @@ export function mergeResubmittedArtifactParts(existingEntries = [], resubmittedA
       delete nextEntry.content_redacted;
       nextEntry.persisted = false;
       nextEntry.persisted_reason = 'exceeds_inline_cap';
-      nextEntry.sha256 = nextEntry.sha256 ?? rawSha256;
+      nextEntry.sha256 = finalSha256;
       nextEntry.byteLength = nextEntry.byteLength ?? finalBytes.byteLength;
       entries[matchIdx] = nextEntry;
     } else if (typeof entry.base64 !== 'string') {
       entries[matchIdx] = {
         ...entry,
         persisted: true,
-        sha256: verifiedSha,
+        sha256: finalSha256,
         byteLength: finalBytes.byteLength,
         base64: bytesToBase64(finalBytes),
       };
@@ -603,9 +636,10 @@ export async function executeDrainPendingDeliveries(state, {
   limit = 10,
   selectEligibleOutboxBatch,
   deliverReplyTarget,
-  redactSensitiveText,
+  redactSensitiveText: redactOpt = redactSensitiveText,
   safeJsonParse,
 } = {}) {
+  const redact = typeof redactOpt === 'function' ? redactOpt : redactSensitiveText;
   if (state.controlMode() !== 'RUNNING') {
     return { drained: 0, sent: 0, failed: 0, ambiguous: 0, skipped: 0, resubmit_required_parts: [] };
   }
@@ -620,12 +654,12 @@ export async function executeDrainPendingDeliveries(state, {
     if (!claimed) continue;
     const payload = safeJsonParse(row.payload_json, {});
     const rawTask = payload?.task ?? row.job_key;
-    const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), state.sensitiveValues ?? []).slice(0, 180);
+    const taskSummary = redact(String(rawTask).replace(/[\r\n]+/g, ' '), state.sensitiveValues ?? []).slice(0, 180);
     const parsedRes = safeJsonParse(row.result_json, row.result_json);
     const rawOutput = typeof parsedRes === 'string'
       ? parsedRes
       : (parsedRes != null ? JSON.stringify(parsedRes) : (row.last_error || ''));
-    const resultSummary = redactSensitiveText(String(rawOutput), state.sensitiveValues ?? [], 16000);
+    const resultSummary = redact(String(rawOutput), state.sensitiveValues ?? [], 16000);
     const persisted = parsePersistedOutboxState(row);
     const retryBody = {
       ...(persisted.artifacts.length ? { artifacts: persisted.artifacts } : {}),
@@ -650,7 +684,11 @@ export async function executeDrainPendingDeliveries(state, {
         state,
       });
     } catch (err) {
-      replyStatus = { delivered: false, ambiguous: true, error: String(err?.message ?? err).slice(0, 200) };
+      replyStatus = {
+        delivered: false,
+        ambiguous: true,
+        error: redact(String(err?.message ?? err), state.sensitiveValues ?? [], 200),
+      };
     }
     const mergedStates = mergeArtifactStates(persisted.artifactStates, replyStatus?.artifact_states ?? []);
     const requiredResubmit = getRequiredResubmitParts(mergedStates);
@@ -660,9 +698,12 @@ export async function executeDrainPendingDeliveries(state, {
     const hasAmbiguousPart = mergedStates.some(s => s && s.required !== false && s.status === 'ambiguous');
     const allSent = replyStatus?.delivered === true && allRequiredPartsSent(mergedStates, nextTextSent);
     const mark = allSent ? 'sent' : (replyStatus?.ambiguous || hasAmbiguousPart) ? 'ambiguous' : 'failed';
+    const safeError = mark === 'sent'
+      ? null
+      : (replyStatus?.error != null ? redact(String(replyStatus.error), state.sensitiveValues ?? [], 200) : null);
     state.saveDeliveryProgress(row.id, {
       status: mark,
-      error: mark === 'sent' ? null : (replyStatus?.error ?? null),
+      error: safeError,
       artifactStates: mergedStates,
       artifactsFingerprint: persisted.artifactsFingerprint,
       textSent: nextTextSent,

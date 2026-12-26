@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+
+const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
+assert.ok(nodeMajor >= 24, `Node.js >=24 required for zero-cost evals (found ${process.versions.node})`);
 import { handleIngress } from '../src/ingress.mjs';
 import { hmacSha256Hex } from '../src/security.mjs';
 import { RUNTIME_FAILURE_RE } from '../scripts/bridge-router.mjs';
@@ -38,23 +41,42 @@ const env = {
 
 let passed = 0;
 for (const c of traces.cases) {
-  if (c.provider_output) {
+  if (c.provider_output !== undefined) {
     const runtimeFailure = new RegExp(RUNTIME_FAILURE_RE.source, RUNTIME_FAILURE_RE.flags.replace(/[gy]/g, ''));
     assert.equal(runtimeFailure.test(c.provider_output), c.expected.rejected_false_success, c.id);
     passed += 1;
     continue;
   }
-  const ts = String(Math.floor(Date.now() / 1000));
   const rawBody = JSON.stringify(c.input);
-  const sig = `sha256=${await hmacSha256Hex(hmacSecret, `${ts}.${rawBody}`)}`;
+  const headers = { 'content-type': 'application/json' };
+  if (c.auth_mode === 'stale') {
+    const staleTs = '1000000000';
+    headers['x-bridge-timestamp'] = staleTs;
+    headers['x-bridge-signature'] = `sha256=${await hmacSha256Hex(hmacSecret, `${staleTs}.${rawBody}`)}`;
+  } else if (c.auth_mode === 'invalid_hmac') {
+    const ts = String(Math.floor(Date.now() / 1000));
+    headers['x-bridge-timestamp'] = ts;
+    headers['x-bridge-signature'] = `sha256=${await hmacSha256Hex('wrong-secret', `${ts}.${rawBody}`)}`;
+  } else if (c.auth_mode !== 'missing') {
+    const ts = String(Math.floor(Date.now() / 1000));
+    headers['x-bridge-timestamp'] = ts;
+    headers['x-bridge-signature'] = `sha256=${await hmacSha256Hex(hmacSecret, `${ts}.${rawBody}`)}`;
+  }
   const res = await handleIngress(new Request('https://eval.test/inbox', {
     method: 'POST',
-    headers: { 'x-bridge-timestamp': ts, 'x-bridge-signature': sig, 'content-type': 'application/json' },
+    headers,
     body: rawBody,
   }), env);
   assert.equal(res.status, c.expected.status, `${c.id} status`);
+  const bodyText = await res.text();
+  if (c.expected.error_contains) {
+    assert.ok(
+      bodyText.includes(c.expected.error_contains),
+      `${c.id} expected error containing ${JSON.stringify(c.expected.error_contains)}, got ${JSON.stringify(bodyText)}`,
+    );
+  }
   if (c.expected.mode) {
-    const json = await res.json();
+    const json = JSON.parse(bodyText);
     assert.equal(json.decision.mode, c.expected.mode, `${c.id} mode`);
   }
   passed += 1;
@@ -65,7 +87,9 @@ const catalog = await loadCatalog();
 const fullCatalogBytes = Buffer.byteLength(JSON.stringify(catalog));
 const gatewayTools = await handleGatewayRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
 const gatewayBytes = Buffer.byteLength(JSON.stringify(gatewayTools));
+const gatewayCompressionRatio = gatewayBytes / fullCatalogBytes;
 assert.ok(gatewayBytes < fullCatalogBytes, 'Dynamic gateway schema should be smaller than full catalog');
+assert.ok(gatewayCompressionRatio <= 0.5, `Dynamic gateway schema compression ratio ${gatewayCompressionRatio.toFixed(4)} must be <= 0.5`);
 assert.ok(!catalog.some(t => t.name === 'bridge_muse_handoff'), 'Catalog must not advertise nonexistent bridge_muse_handoff (N147)');
 
 const telegramSearchRes = await handleGatewayRpc({
@@ -81,14 +105,33 @@ assert.ok(
   'search_tools telegram should return bridge_telegram_user_analytics',
 );
 
-// Verify Slack signature/replay rejection without external credentials
-const slackRes = await handleIngress(new Request('https://eval.test/webhooks/slack', {
+// Verify Slack stale-timestamp replay rejection and invalid-HMAC rejection independently
+const slackEnv = { SLACK_SIGNING_SECRET: 'x', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1', BRIDGE_STATE: { getByName: () => ({}) } };
+const slackStaleTs = '1000000000';
+const slackStaleRes = await handleIngress(new Request('https://eval.test/webhooks/slack', {
   method: 'POST',
-  headers: { 'x-slack-request-timestamp': '1000000000', 'x-slack-signature': `v0=${createHmac('sha256', 'x').update('y').digest('hex')}` },
+  headers: {
+    'x-slack-request-timestamp': slackStaleTs,
+    'x-slack-signature': `v0=${createHmac('sha256', 'x').update(`v0:${slackStaleTs}:{}`).digest('hex')}`,
+  },
   body: '{}',
-}), { SLACK_SIGNING_SECRET: 'x', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_ID: 'C1', SLACK_APP_ID: 'A1', BRIDGE_STATE: { getByName: () => ({}) } });
-assert.equal(slackRes.status, 401);
-assert.equal(await slackRes.text(), 'Invalid signature', 'rejected Slack invalid signature returns 401');
+}), slackEnv);
+assert.equal(slackStaleRes.status, 401, 'Slack stale timestamp with valid HMAC must return 401');
+assert.equal(await slackStaleRes.text(), 'Invalid signature', 'rejected Slack stale timestamp returns Invalid signature');
+passed += 1;
+
+const slackFreshTs = String(Math.floor(Date.now() / 1000));
+const slackBadHmacRes = await handleIngress(new Request('https://eval.test/webhooks/slack', {
+  method: 'POST',
+  headers: {
+    'x-slack-request-timestamp': slackFreshTs,
+    'x-slack-signature': `v0=${createHmac('sha256', 'x').update('tampered-payload').digest('hex')}`,
+  },
+  body: '{}',
+}), slackEnv);
+assert.equal(slackBadHmacRes.status, 401, 'Slack fresh timestamp with invalid HMAC must return 401');
+assert.equal(await slackBadHmacRes.text(), 'Invalid signature', 'rejected Slack invalid HMAC returns Invalid signature');
+passed += 1;
 
 // Verify Telegram onboarding, contact share, and captionless multimodal updates (zero-cost)
 const tgSecret = 'eval-telegram-secret';
@@ -123,4 +166,4 @@ for (const trace of tgTraces) {
   }
 }
 
-console.log(JSON.stringify({ ok: true, eval_cases_passed: passed, fullCatalogBytes, gatewayBytes }));
+console.log(JSON.stringify({ ok: true, eval_cases_passed: passed, fullCatalogBytes, gatewayBytes, gatewayCompressionRatio: Number(gatewayCompressionRatio.toFixed(4)) }));

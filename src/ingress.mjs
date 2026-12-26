@@ -68,11 +68,17 @@ import { deliverDirectCommandReply } from './telegram-receipts.mjs';
 import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 import { runWorkersAiGuarded, secondsUntilNextUtcDay } from './workers-ai-budget.mjs';
 
+const AGENT_CARD_CACHE_MAX = 8;
+const agentCardCache = new Map();
+
 export function withSecurityHeaders(response, request) {
   if (!response || response.status === 101 || response.webSocket) return response;
   let isHttps = false;
+  let reqPath = '';
   try {
-    isHttps = new URL(request?.url || 'http://localhost').protocol === 'https:';
+    const parsedUrl = new URL(request?.url || 'http://localhost');
+    isHttps = parsedUrl.protocol === 'https:';
+    reqPath = parsedUrl.pathname;
   } catch { /* non-fatal */ }
   const applyHeaders = headers => {
     if (!headers.has('x-content-type-options')) headers.set('x-content-type-options', 'nosniff');
@@ -82,8 +88,16 @@ export function withSecurityHeaders(response, request) {
       headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
     }
     const ct = (headers.get('content-type') || '').toLowerCase();
-    if (!headers.has('content-security-policy') && ct && !ct.includes('text/html')) {
+    if (!headers.has('content-security-policy') && !ct.includes('text/html')) {
       headers.set('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    }
+    if (!headers.has('cache-control') && (
+      response.status >= 400
+      || reqPath === '/' || reqPath === '/robots.txt'
+      || reqPath === '/health' || reqPath === '/mcp' || reqPath === '/status'
+      || reqPath.startsWith('/jobs/') || reqPath.startsWith('/admin/')
+    )) {
+      headers.set('cache-control', 'no-store');
     }
     if (ct.includes('text/html') && !headers.has('permissions-policy')) {
       headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
@@ -909,7 +923,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
     if (dualCommand) {
       const { participants, note: rosterNote } = resolveConsensusCommandRoster(dualCommand, env);
-      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => isBlockedTarget({ target: a, env, consensus: true, isOwner, source: 'telegram' }).blocked || !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
+      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => isBlockedTarget({ target: a, env, consensus: true, isOwner, optedIn: isOwner, humanApproved: isOwner, source: 'telegram' }).blocked || !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
         await dReply(dualCommand.mode, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }));
         return;
       }
@@ -1674,6 +1688,19 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
   if (oauthResponse) return oauthResponse;
 
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/') {
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
+    return Response.json({
+      ok: true, service: 'AI-Agent-Bridge', version: '3.21.0',
+      dashboard: '/dashboard', health: '/health',
+      agent_card: '/.well-known/agent-card.json',
+      docs: 'https://khaledwalid164-dev.github.io/AI-Agent-Bridge/',
+    });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/robots.txt') {
+    const robots = 'User-agent: *\nDisallow: /admin/\nDisallow: /webhooks/\nAllow: /dashboard\nAllow: /.well-known/\n';
+    return new Response(request.method === 'HEAD' ? null : robots, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
   if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -1710,7 +1737,16 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
       skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [{ bearerAuth: [] }] }],
     };
     if (env.A2A_JWS_PRIVATE_JWK && env.A2A_JWS_PUBLIC_JWK) {
-      card.signatures = [await signAgentCard(card, env.A2A_JWS_PRIVATE_JWK, env.A2A_JWS_PUBLIC_JWK)];
+      const wv = workerVersionMetadata(env);
+      const cacheKey = `${url.origin}|${String(env.A2A_JWS_PUBLIC_JWK)}|${wv?.id ?? ''}`;
+      let cachedBody = agentCardCache.get(cacheKey);
+      if (!cachedBody) {
+        card.signatures = [await signAgentCard(card, env.A2A_JWS_PRIVATE_JWK, env.A2A_JWS_PUBLIC_JWK)];
+        cachedBody = JSON.stringify(card);
+        if (agentCardCache.size >= AGENT_CARD_CACHE_MAX) agentCardCache.delete(agentCardCache.keys().next().value);
+        agentCardCache.set(cacheKey, cachedBody);
+      }
+      return new Response(cachedBody, { headers: { 'content-type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
     }
     return Response.json(card, { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
   }
@@ -1983,6 +2019,8 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
       latency_ms: body.latency_ms ?? null,
       execution_plane: body.execution_plane ?? null,
       executor: (body.executor && typeof body.executor === 'object') ? body.executor : null,
+      cloud_failover_eligible: body.cloud_failover_eligible === true,
+      retry_on_cloud: body.retry_on_cloud === true,
       ...(Array.isArray(body.artifacts) ? { artifacts: body.artifacts } : {}),
     });
     if (result.substitution_forbidden) return Response.json({ error: `Substitution forbidden: ${result.reason}`, substitution_forbidden: true, reason: result.reason }, { status: 409 });

@@ -19,24 +19,24 @@ Overlap routing (Gemini P5Hn verify): security-audit-skill = whole-repo security
 - workers-best-practices — .agents/skills/workers-best-practices/SKILL.md
 - wrangler — .agents/skills/wrangler/SKILL.md
 
-## Size budget (measured 2026-12-14, enforced by test/code-wave-0847.test.mjs)
+## Size budget (measured 2026-12-26, LF bytes, enforced by test/code-wave-0847.test.mjs)
 
 | Skill | Files | Bytes |
 |---|---:|---:|
-| ai-agent-bridge-live | 1 | 6271 |
-| cantera | 5 | 23081 |
-| caveman | 2 | 7708 |
+| ai-agent-bridge-live | 1 | 6306 |
+| cantera | 5 | 23097 |
+| caveman | 2 | 8011 |
 | coolprop-db | 5 | 50937 |
-| database-lookup | 87 | 399890 |
+| database-lookup | 87 | 400481 |
 | design-doc-mermaid | 25 | 321593 |
 | differential-review | 8 | 35307 |
-| literature-review | 14 | 128941 |
-| mcp-server-review | 2 | 2355 |
-| pycalphad | 6 | 30546 |
+| literature-review | 14 | 131266 |
+| mcp-server-review | 2 | 2493 |
+| pycalphad | 6 | 30570 |
 | scientific-visualization | 20 | 201574 |
 | security-audit-skill | 21 | 314723 |
-| workers-best-practices | 5 | 33745 |
+| workers-best-practices | 5 | 34075 |
 | wrangler | 2 | 14594 |
-| **Total** | **203** | **1571265** |
+| **Total** | **203** | **1575027** |
 
 Budget ceilings: total <= 1750000 bytes and <= 220 files; per-skill <= 450000 bytes. Growth beyond a ceiling fails CI; pruning remains an owner decision (no automatic deletion).

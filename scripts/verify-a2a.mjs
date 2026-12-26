@@ -133,14 +133,19 @@ async function verifyEs256SignatureEntry(sigObj, payloadB64, jwksKeys) {
   if (candidates.length === 0) {
     return { ok: false, error: `No matching ES256 P-256 key in JWKS for kid "${kid}"` };
   }
+  if (typeof crypto?.subtle?.importKey !== 'function') {
+    return { ok: false, error: 'WebCrypto crypto.subtle.importKey is unavailable (requires Node.js >=24; see .nvmrc)' };
+  }
   const signingInput = new TextEncoder().encode(`${sigObj.protected}.${payloadB64}`);
   let importedAny = false;
+  let lastImportError = null;
   for (const jwk of candidates) {
     const publicJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true };
     let cryptoKey;
     try {
       cryptoKey = await crypto.subtle.importKey('jwk', publicJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    } catch {
+    } catch (err) {
+      lastImportError = err;
       continue;
     }
     importedAny = true;
@@ -150,7 +155,8 @@ async function verifyEs256SignatureEntry(sigObj, payloadB64, jwksKeys) {
     }
   }
   if (!importedAny) {
-    return { ok: false, error: `Invalid EC P-256 JWK for kid "${kid}"` };
+    const detail = lastImportError?.message ? `: ${lastImportError.message}` : '';
+    return { ok: false, error: `Invalid EC P-256 JWK for kid "${kid}"${detail}` };
   }
   return { ok: false, error: `ES256 JWS signature verification failed for kid "${kid}"` };
 }
@@ -311,6 +317,12 @@ export async function verifyA2aEndpoints(rawBaseUrl = DEFAULT_BASE_URL, { fetchI
 }
 
 async function main() {
+  const nodeMajor = Number(String(process.versions?.node || '0').split('.')[0]);
+  if (!Number.isFinite(nodeMajor) || nodeMajor < 24) {
+    process.stderr.write(`Error: Node.js >=24 is required to run scripts/verify-a2a.mjs (detected ${process.versions?.node || 'unknown'}). See .nvmrc.\n`);
+    process.exitCode = 1;
+    return;
+  }
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     process.stdout.write('Usage: node scripts/verify-a2a.mjs [--json] [--require-signature] [baseUrl]\n');
