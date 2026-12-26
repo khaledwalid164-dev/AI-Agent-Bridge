@@ -354,7 +354,11 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsCo
   const task = String(job?.task ?? '');
   const resolvedDepth = depthPlan ?? classifyResponseDepth(task, { preferredFormat: userContext?.preferred_format ?? null });
   const isOwner = Boolean(userContext?.is_owner || job?.is_owner);
-  const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const quantHint = buildQuantitativeReasoningDirective(task);
+  const resolvedAwarenessBase = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const resolvedAwareness = quantHint && !resolvedAwarenessBase.includes(quantHint)
+    ? `${resolvedAwarenessBase} ${quantHint}`.trim()
+    : resolvedAwarenessBase;
   const preferredName = cleanContextValue(userContext.preferred_name, 100);
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);

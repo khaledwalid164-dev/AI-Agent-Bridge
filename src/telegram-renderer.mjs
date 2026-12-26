@@ -112,6 +112,49 @@ function unmaskCodeSpans(text, spans) {
   return String(text ?? '').replace(/\u0005(\d+)\u0006/g, (_, i) => spans[Number(i)] ?? '');
 }
 
+const DANGLING_FRAGMENT_END_RE = /\b(?:for|of|to|in|on|with|and|or|the|a|an|is|are|was|were|be|as|at|by|from|that|this|which|because|so|but|equals?)\s*$/i;
+const COT_META_WORD_RE = /\b(?:need|should|let'?s|user|step|compute|calculate|answer|output|check|wait|next|then|first|second|now|because|therefore|respond|draft|think|analyze|identify|determine|formulate|goal|dialect|tone|constraints?)\b/i;
+
+function isLikelyConciseAnswerLine(line, { requireNumeric = false } = {}) {
+  const s = String(line || '').trim();
+  if (!s || s.length > (requireNumeric ? 48 : 160)) return false;
+  if (/^(?:\d+[.)]|[-*+•])\s+/.test(s)) return false;
+  if (COT_OPENER_RE.test(s) || COT_STEP_LINE_RE.test(s) || ENGLISH_META_REASONING_RE.test(s)) return false;
+  if (TRUNCATED_ARITHMETIC_TAIL_RE.test(s) || DANGLING_FRAGMENT_END_RE.test(s)) return false;
+  const hasDigit = /[\d\u0660-\u0669]/.test(s);
+  if (requireNumeric) {
+    if (!hasDigit || COT_META_WORD_RE.test(s)) return false;
+    return /^[A-Za-z0-9\u0600-\u06FF\s.,/%+\-=()°^:×÷]+$/.test(s);
+  }
+  return hasDigit || (!COT_META_WORD_RE.test(s) && s.split(/\s+/).length <= 4 && s.length <= 40);
+}
+
+function extractTrailingConciseAnswer(lines, { requireNumeric = false } = {}) {
+  const collected = [];
+  for (let i = lines.length - 1; i >= 0 && collected.length < 4; i -= 1) {
+    const line = lines[i].trim();
+    if (!line) {
+      if (collected.length > 0) break;
+      continue;
+    }
+    if (!isLikelyConciseAnswerLine(line, { requireNumeric })) break;
+    collected.unshift(line);
+  }
+  if (collected.length === 0 || collected.length >= lines.filter((l) => l.trim()).length) return '';
+  const joined = collected.join('\n').trim();
+  if (!joined || DANGLING_FRAGMENT_END_RE.test(joined)) return '';
+  return joined;
+}
+
+function finalizeCotCandidate(candidate, lines, masked) {
+  const trimmedCandidate = String(candidate ?? '').trim();
+  if (!trimmedCandidate || (trimmedCandidate.length < 12 && DANGLING_FRAGMENT_END_RE.test(trimmedCandidate) && !/[\d\u0660-\u0669]/.test(trimmedCandidate))) {
+    const rescued = extractTrailingConciseAnswer(lines, { requireNumeric: true }) || extractTrailingConciseAnswer(lines);
+    return rescued || masked;
+  }
+  return trimmedCandidate;
+}
+
 function stripLeadingCotScratchpad(masked, { userLang = null } = {}) {
   const trimmed = masked.trimStart();
   if (!COT_OPENER_RE.test(trimmed)) return masked;
@@ -147,7 +190,7 @@ function stripLeadingCotScratchpad(masked, { userLang = null } = {}) {
       // Line begins directly with Arabic (ignoring optional markdown heading/bullet/bold punctuation)
       if (/^[#>*\-•\d.)_`"'\s]*[\u0600-\u06FF]/u.test(line) && !ENGLISH_META_REASONING_RE.test(line)) {
         const candidate = lines.slice(i).join('\n').trim();
-        if (candidate) return candidate;
+        if (candidate) return finalizeCotCandidate(candidate, lines, masked);
       }
     }
   }
@@ -167,9 +210,13 @@ function stripLeadingCotScratchpad(masked, { userLang = null } = {}) {
     }
     if (firstAnswerPara > 0) {
       const candidate = paragraphs.slice(firstAnswerPara).join('\n\n').trim();
-      if (candidate) return candidate;
+      if (candidate) return finalizeCotCandidate(candidate, lines, masked);
     }
   }
+
+  // 4. Concise numeric trailing answer lines after single-paragraph CoT scratchpad (no blank line)
+  const trailingNumeric = extractTrailingConciseAnswer(lines, { requireNumeric: true });
+  if (trailingNumeric) return trailingNumeric;
 
   return masked;
 }

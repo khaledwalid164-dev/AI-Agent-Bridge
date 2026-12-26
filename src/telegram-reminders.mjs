@@ -237,6 +237,16 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
     }
   }
 
+  // EN bare relative duration: "in 20 minutes", "in 2h"
+  const enRelBare = raw.match(/^in\s+(\d{1,4})\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/i);
+  if (enRelBare) {
+    const qty = Number(enRelBare[1]);
+    const unitMs = parseUnitMs(enRelBare[2]);
+    if (qty > 0 && unitMs && qty * unitMs <= MAX_REMINDER_LEAD_MS) {
+      return { dueAt: now + qty * unitMs, text: 'Reminder', scheduleLabel: `in ${qty}${enRelBare[2].toLowerCase()[0]}`, lang: 'en' };
+    }
+  }
+
   // EN: "tomorrow 09:00 <text>" or "tomorrow at 9:30 <text>"
   const enTom = raw.match(/^tomorrow(?:\s+at)?\s+(\d{1,2}):(\d{2})\s+([\s\S]+)$/i);
   if (enTom) {
@@ -267,6 +277,18 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
     }
   }
 
+  // AR bare word duration: "بعد ساعتين", "بعد ساعة", "بعد نص ساعة", "بعد ربع ساعة"
+  const arWordBare = raw.match(/^بعد\s+(دقيقتين|دقيقة|دقيقه|ساعتين|ساعة|ساعه|يومين|يوم|نص\s+ساع[ةه]|نصف\s+ساع[ةه]|ربع\s+ساع[ةه])$/);
+  if (arWordBare) {
+    const key = arWordBare[1].replace(/\s+/g, ' ');
+    const delta = key === 'نص ساعة' || key === 'نص ساعه' || key === 'نصف ساعة' || key === 'نصف ساعه'
+      ? 30 * 60_000
+      : (key === 'ربع ساعة' || key === 'ربع ساعه' ? 15 * 60_000 : ARABIC_DURATION_MS[key]);
+    if (delta) {
+      return { dueAt: now + delta, text: 'تذكير', scheduleLabel: `بعد ${key}`, lang: 'ar' };
+    }
+  }
+
   // AR: "بعد 30 دقيقة <نص>", "بعد 3 ساعات <نص>"
   const arNum = raw.match(/^بعد\s+(\d{1,4})\s*(ثانية|ثانيه|ثوان|ثواني|دقيقة|دقيقه|دقائق|ساعة|ساعه|ساعات|يوم|ايام|أيام)\s+([\s\S]+)$/);
   if (arNum) {
@@ -275,6 +297,16 @@ export function parseNaturalReminderExpression(arg, { now = Date.now(), timeZone
     const reminderText = sliceCodePointsSafe(arNum[3].trim(), MAX_REMINDER_TEXT_LEN);
     if (qty > 0 && unitMs && reminderText && qty * unitMs <= MAX_REMINDER_LEAD_MS) {
       return { dueAt: now + qty * unitMs, text: reminderText, scheduleLabel: `بعد ${qty} ${arNum[2]}`, lang: 'ar' };
+    }
+  }
+
+  // AR bare numeric relative duration: "بعد 20 دقيقة", "بعد 3 ساعات"
+  const arNumBare = raw.match(/^بعد\s+(\d{1,4})\s*(ثانية|ثانيه|ثوان|ثواني|دقيقة|دقيقه|دقائق|ساعة|ساعه|ساعات|يوم|ايام|أيام)$/);
+  if (arNumBare) {
+    const qty = Number(arNumBare[1]);
+    const unitMs = parseUnitMs(arNumBare[2]);
+    if (qty > 0 && unitMs && qty * unitMs <= MAX_REMINDER_LEAD_MS) {
+      return { dueAt: now + qty * unitMs, text: 'تذكير', scheduleLabel: `بعد ${qty} ${arNumBare[2]}`, lang: 'ar' };
     }
   }
 

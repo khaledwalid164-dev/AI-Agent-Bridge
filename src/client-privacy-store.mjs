@@ -337,6 +337,25 @@ export function setClientMemoryOptIn(target, userId, chatId, enabled, {
   return { ...(rows?.[0] ?? { user_id: uid, chat_id: cid, memory_opt_in: optVal, retention_days: safeDays }), ok: true, persisted: true };
 }
 
+function formatOwnedAlbumPayloadExcerpt(row, uid, cid) {
+  const raw = String(row?.payload_json ?? '');
+  if (!raw) return '';
+  const items = safeJsonParse(raw, null);
+  if (Array.isArray(items) && items.length > 0) {
+    const owned = items.filter((item) => {
+      const msg = item?.message ?? item;
+      const fromId = msg?.from?.id != null ? String(msg.from.id) : null;
+      const msgChatId = msg?.chat?.id != null ? String(msg.chat.id) : null;
+      if (fromId !== null) return fromId === uid && (msgChatId === null || msgChatId === cid);
+      if (msgChatId !== null) return msgChatId === cid && uid === cid;
+      return false;
+    });
+    if (owned.length === items.length) return raw.slice(0, 4096);
+    return JSON.stringify(owned).slice(0, 4096);
+  }
+  return raw.slice(0, 4096);
+}
+
 const EXPORT_ROW_LIMIT = 1000;
 const EXPORT_REMINDERS_LIMIT = 1000;
 
@@ -422,12 +441,14 @@ export function exportClientPrivacyData(target, userId, chatId) {
     album_key: r.album_key,
     status: r.status,
     item_count: r.item_count,
+    payload_excerpt: formatOwnedAlbumPayloadExcerpt(r, uid, cid),
     created_at: r.created_at,
     updated_at: r.updated_at,
   }));
   const telegramInbox = (inboxRows ?? []).map(r => ({
     update_id: r.update_id,
     status: r.status,
+    payload_excerpt: String(r.payload_json ?? '').slice(0, 4096),
     created_at: r.created_at,
     updated_at: r.updated_at,
   }));

@@ -32,7 +32,7 @@ import {
   callGeminiInline,
   callGeminiInlineDetailed,
   describeMediaWithFreeVision,
-  extractPdfTextFromBytes,
+  extractPdfTextFromBytesAsync,
   formatStickerDescription,
   getTelegramMediaBytes,
   mediaAttempt,
@@ -363,7 +363,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       const geminiText = env.GEMINI_API_KEY ? await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt) : null;
       if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       if (!result.document_excerpt) {
-        const pdfText = extractPdfTextFromBytes(bytes, 12000);
+        const pdfText = await extractPdfTextFromBytesAsync(bytes, 12000);
         if (pdfText) result.document_excerpt = redactSensitiveText(pdfText, envSecrets(env), 12000);
       }
     } else if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp|epub)$/i.test(fileName) || /wordprocessingml|spreadsheetml|presentationml|opendocument|epub/i.test(type)) {

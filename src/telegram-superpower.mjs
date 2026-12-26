@@ -82,6 +82,18 @@ export function isSelfContainedQuantitativeOrFilePrompt(prompt) {
     || SELF_CONTAINED_CUE_RE.test(body);
 }
 
+const LITERAL_URL_ECHO_EN_RE = /\b(?:keep|include|echo|return|format|preserve|repeat|copy|with)\b[\s\S]{0,40}\b(?:link|url)\b|\b(?:exact|verbatim)\s+(?:link|url)\b|\bno\s+(?:extra|other|additional)\s+(?:links?|urls?)\b/i;
+const LITERAL_URL_ECHO_AR_RE = /الرابط\s+المطلوب|كما\s+هو|نفس\s+الرابط|بدون\s+روابط\s+(?:إضافية|أخرى)|لا\s+تضف\s+روابط\s+(?:أخرى|إضافية)/u;
+const WEB_INSPECTION_VERB_RE = /\b(?:open|read|visit|fetch|browse|summarize|audit|analyze|inspect|review|explain|check|compare|verify|search|research)\b|افتح|اقرأ|لخص|لخّص|افحص|حلل|حلّل|راجع|اشرح|قارن|ابحث|تحقق/iu;
+
+export function isLiteralUrlEchoOnlyPrompt(prompt) {
+  const body = stripQuotedLines(prompt).trim();
+  if (!body || extractSafeUrls(body).length === 0) return false;
+  if (/^\/(?:deep|research)\b/i.test(body)) return false;
+  if (WEB_INSPECTION_VERB_RE.test(body)) return false;
+  return LITERAL_URL_ECHO_EN_RE.test(body) || LITERAL_URL_ECHO_AR_RE.test(body);
+}
+
 export function shouldAutoSearchWeb(prompt, { depthMode = 'balanced' } = {}) {
   const sample = stripQuotedLines(prompt).trim();
   if (!sample) return false;
@@ -91,6 +103,7 @@ export function shouldAutoSearchWeb(prompt, { depthMode = 'balanced' } = {}) {
   if (PURE_MATH_RE.test(sample)) return false;
   if (PERSONAL_SCHEDULE_RE.test(sample)) return false;
   if (depthMode === 'exact' && (CODE_ONLY_EXACT_RE.test(sample) || sample.length < 60)) return false;
+  if (isLiteralUrlEchoOnlyPrompt(sample)) return false;
   if (extractSafeUrls(sample).length > 0) return true;
   if (!LIVE_WEB_CUE_RE.test(sample) && isSelfContainedQuantitativeOrFilePrompt(sample)) return false;
   return LIVE_SEARCH_HINT_RE.test(sample);
@@ -102,6 +115,7 @@ export function shouldAttachWebImages(prompt, { depthMode = 'balanced' } = {}) {
   const constraints = parseTelegramNegativeConstraints(sample);
   if (constraints.noSearch || constraints.noLinks || constraints.noAttachments || constraints.jsonOnly) return false;
   if (GREETING_OR_TRIVIAL_RE.test(sample) || PURE_MATH_RE.test(sample) || PERSONAL_SCHEDULE_RE.test(sample)) return false;
+  if (isLiteralUrlEchoOnlyPrompt(sample)) return false;
   if (isSelfContainedQuantitativeOrFilePrompt(sample)) return false;
   return IMAGE_REQUEST_RE.test(sample) || VISUAL_TOPIC_RE.test(sample);
 }
@@ -912,7 +926,10 @@ export async function runTelegramSuperpower({
   const reportConstraints = parseTelegramNegativeConstraints(cleanPrompt);
   const allowReportArtifact = !reportConstraints.noAttachments
     && !reportConstraints.jsonOnly
-    && hasExplicitArtifactCreationRequest(cleanPrompt);
+    && (
+      hasExplicitArtifactCreationRequest(cleanPrompt)
+      || ((depthMode === 'document' || depthMode === 'deep') && !isSelfContainedQuantitativeOrFilePrompt(cleanPrompt))
+    );
   const safeAttachedImages = (reportConstraints.noAttachments || reportConstraints.jsonOnly) ? [] : attachedImages;
   const reportArtifact = allowReportArtifact
     ? maybeBuildResearchReportArtifact(finalWithSources, {
