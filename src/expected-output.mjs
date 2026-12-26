@@ -286,6 +286,7 @@ function analyzeSeq(items, underRepeating = false) {
   let leading = createCharSet(false);
   let trailing = createCharSet(false);
   let canLead = true;
+  const itemInfos = [];
   for (const item of items) {
     const q = item.quant;
     const itemRepeating = Boolean(q?.repeating);
@@ -308,21 +309,27 @@ function analyzeSeq(items, underRepeating = false) {
     if (!itemEmpty) canLead = false;
     trailing = itemEmpty ? mergeCharSets(trailing, atomInfo.trailing) : atomInfo.trailing;
     if (!itemEmpty) canMatchEmpty = false;
+    itemInfos.push({
+      repeating: itemRepeating || atomInfo.hasRepeating,
+      nullable: itemEmpty,
+      leading: atomInfo.leading,
+      trailing: atomInfo.trailing,
+      fullSet: itemCharSet(item.atom),
+    });
   }
 
   // Reject sequential repeating items reachable across nullable gaps whose char sets overlap.
-  for (let i = 0; i < items.length; i += 1) {
-    const left = items[i];
-    if (!left.quant?.repeating) continue;
-    const leftSet = itemCharSet(left.atom);
-    for (let j = i + 1; j < items.length; j += 1) {
-      const right = items[j];
-      const rightSet = itemCharSet(right.atom);
-      if (right.quant?.repeating && charSetsOverlap(leftSet, rightSet)) {
+  for (let i = 0; i < itemInfos.length; i += 1) {
+    const leftInfo = itemInfos[i];
+    if (!leftInfo.repeating) continue;
+    const leftSet = mergeCharSets(leftInfo.trailing, leftInfo.fullSet);
+    for (let j = i + 1; j < itemInfos.length; j += 1) {
+      const rightInfo = itemInfos[j];
+      const rightSet = mergeCharSets(rightInfo.leading, rightInfo.fullSet);
+      if (rightInfo.repeating && charSetsOverlap(leftSet, rightSet)) {
         return { unsafe: true };
       }
-      const rightNullable = Boolean(right.quant?.nullable || (right.atom.kind === 'group' && analyzeAlt(right.atom.branches, false).canMatchEmpty));
-      if (!rightNullable) break;
+      if (!rightInfo.nullable) break;
     }
   }
 
@@ -331,8 +338,13 @@ function analyzeSeq(items, underRepeating = false) {
 
 function itemCharSet(atom) {
   if (atom.kind !== 'group') return atom.charSet;
-  const info = analyzeAlt(atom.branches, false);
-  return mergeCharSets(info.leading, info.trailing);
+  let set = createCharSet(false);
+  for (const branch of atom.branches) {
+    for (const item of branch) {
+      set = mergeCharSets(set, itemCharSet(item.atom));
+    }
+  }
+  return set;
 }
 
 function analyzeAlt(branches, quantifiedRepeating) {

@@ -48,9 +48,51 @@ const APOD_CACHE_MAX_ENTRIES = 16;
 const apodCache = new Map();
 const apodInFlight = new Map();
 
+const EXTRA_API_CACHE_TTL_MS = 5 * 60 * 1000;
+const EXTRA_API_CACHE_MAX_ENTRIES = 64;
+const HN_CACHE_TTL_MS = 90 * 1000;
+const HN_CACHE_MAX_ENTRIES = 32;
+const WIKIMEDIA_USER_AGENT = 'AI-Agent-Bridge/3.21 (+https://github.com/khaledwalid164-dev/AI-Agent-Bridge)';
+const chemCache = new Map();
+const arxivCache = new Map();
+const wikiCache = new Map();
+const hnCache = new Map();
+
 export function clearNasaApodCache() {
   apodCache.clear();
   apodInFlight.clear();
+}
+
+export function clearExtraPublicApiCaches() {
+  chemCache.clear();
+  arxivCache.clear();
+  wikiCache.clear();
+  hnCache.clear();
+}
+
+function readBoundedTtlCache(cache, key, now) {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (now >= entry.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  return { ...entry.value, cached: true };
+}
+
+function writeBoundedTtlCache(cache, key, value, now, ttlMs, maxEntries) {
+  if (!value?.ok || ttlMs <= 0) return;
+  if (cache.size >= maxEntries) {
+    for (const [k, entry] of cache) {
+      if (now >= entry.expiresAt) cache.delete(k);
+    }
+    while (cache.size >= maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, { value, expiresAt: now + ttlMs });
 }
 
 function hashCacheTag(raw) {
@@ -63,7 +105,7 @@ function hashCacheTag(raw) {
   return (h >>> 0).toString(16);
 }
 
-const UPSTREAM_BIDI_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
+const UPSTREAM_BIDI_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200D\uFEFF\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
 
 function stripUpstreamBidi(value) {
   return String(value ?? '').replace(UPSTREAM_BIDI_RE, '');
@@ -751,9 +793,9 @@ export function parsePublicApiCommand(text, expectedBotUsername) {
 export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
   let targetLat = lat;
   let targetLon = lon;
-  let resolvedName = city || `${lat}, ${lon}`;
+  let resolvedName = cleanUpstreamString(city, 120) || `${lat}, ${lon}`;
   if (!Number.isFinite(targetLat) || !Number.isFinite(targetLon)) {
-    const q = String(city ?? '').trim();
+    const q = cleanUpstreamString(city) ?? '';
     if (!q) return { kind: 'weather', ok: false, error: 'City or coordinates required' };
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=en&format=json`;
     const geo = await safePublicApiFetch(geoUrl, opts);
@@ -765,7 +807,9 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     if (!first) return { kind: 'weather', ok: false, error: `Location not found: ${q}` };
     targetLat = first.latitude;
     targetLon = first.longitude;
-    resolvedName = [first.name, first.country_code].filter(Boolean).join(', ');
+    const placeName = cleanUpstreamString(first.name, 120);
+    const countryCode = cleanUpstreamString(first.country_code, 16);
+    resolvedName = [placeName, countryCode].filter(Boolean).join(', ');
   }
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(targetLat)}&longitude=${encodeURIComponent(targetLon)}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
   const res = await safePublicApiFetch(url, opts);
@@ -788,7 +832,7 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     kind: 'weather',
     ok: true,
     source: 'api.open-meteo.com',
-    location: resolvedName,
+    location: cleanUpstreamString(resolvedName, 160) || `${targetLat}, ${targetLon}`,
     latitude: targetLat,
     longitude: targetLon,
     temperatureC: cur.temperature_2m,
@@ -1080,8 +1124,8 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
   const totalCount = matching.length;
   const items = matching.slice(0, 8).map(h => ({
     date: h.date,
-    name: h.name ?? h.localName ?? '',
-    localName: h.localName ?? '',
+    name: cleanUpstreamString(h.name, 160) || cleanUpstreamString(h.localName, 160) || '',
+    localName: cleanUpstreamString(h.localName, 160) || '',
   }));
   return {
     kind: 'holiday',
@@ -1257,6 +1301,13 @@ export async function fetchChemCompound(name, opts = {}) {
   const rawName = typeof name === 'object' && name !== null ? (name.name ?? name.query) : name;
   const q = cleanUpstreamString(rawName, 160) ?? '';
   if (!q) return { kind: 'chem', ok: false, error: 'Compound name required' };
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const ttlMs = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs >= 0 ? opts.cacheTtlMs : EXTRA_API_CACHE_TTL_MS;
+  const cacheKey = collapseWhitespaceLinear(q).toLowerCase();
+  if (opts.bypassCache !== true) {
+    const cached = readBoundedTtlCache(chemCache, cacheKey, now);
+    if (cached) return cached;
+  }
   const url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(q)}/property/MolecularFormula,MolecularWeight,IUPACName,CanonicalSMILES/JSON`;
   const res = await safePublicApiFetch(url, opts);
   if (!res.ok) return { kind: 'chem', ok: false, status: res.status, error: res.error };
@@ -1280,7 +1331,7 @@ export async function fetchChemCompound(name, opts = {}) {
     return { kind: 'chem', ok: false, error: 'invalid_upstream_payload' };
   }
   const cid = typeof first.CID === 'number' && Number.isInteger(first.CID) && first.CID > 0 ? first.CID : null;
-  return {
+  const value = {
     kind: 'chem',
     ok: true,
     source: 'pubchem.ncbi.nlm.nih.gov',
@@ -1291,6 +1342,8 @@ export async function fetchChemCompound(name, opts = {}) {
     iupacName: iupacName || 'n/a',
     smiles: smiles || 'n/a',
   };
+  writeBoundedTtlCache(chemCache, cacheKey, value, now, ttlMs, EXTRA_API_CACHE_MAX_ENTRIES);
+  return { ...value, cached: false };
 }
 
 export async function fetchArxivPapers(query, opts = {}) {
@@ -1300,6 +1353,13 @@ export async function fetchArxivPapers(query, opts = {}) {
   const q = cleanUpstreamString(rawQuery, 160) ?? '';
   if (!q) return { kind: 'arxiv', ok: false, error: 'Search query required' };
   const maxResults = Math.max(1, Math.min(5, Math.trunc(Number(rawLimit) || 3)));
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const ttlMs = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs >= 0 ? opts.cacheTtlMs : EXTRA_API_CACHE_TTL_MS;
+  const cacheKey = `${maxResults}:${collapseWhitespaceLinear(q).toLowerCase()}`;
+  if (opts.bypassCache !== true) {
+    const cached = readBoundedTtlCache(arxivCache, cacheKey, now);
+    if (cached) return cached;
+  }
   const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&max_results=${maxResults}`;
   const res = await safePublicApiFetch(url, { ...opts, responseType: 'text' });
   if (!res.ok) return { kind: 'arxiv', ok: false, status: res.status, error: res.error };
@@ -1337,13 +1397,15 @@ export async function fetchArxivPapers(query, opts = {}) {
     });
   }
 
-  return {
+  const value = {
     kind: 'arxiv',
     ok: true,
     source: 'export.arxiv.org',
     query: q,
     items,
   };
+  writeBoundedTtlCache(arxivCache, cacheKey, value, now, ttlMs, EXTRA_API_CACHE_MAX_ENTRIES);
+  return { ...value, cached: false };
 }
 
 export async function fetchHackerNews(limit = 5, opts = {}) {
@@ -1351,6 +1413,13 @@ export async function fetchHackerNews(limit = 5, opts = {}) {
   const rawLimit = isObj ? (limit.limit ?? 5) : limit;
   const mergedOpts = isObj ? { ...limit, ...opts } : opts;
   const maxItems = Math.max(1, Math.min(5, Math.trunc(Number(rawLimit) || 5)));
+  const now = typeof mergedOpts.now === 'number' ? mergedOpts.now : Date.now();
+  const ttlMs = Number.isFinite(mergedOpts.cacheTtlMs) && mergedOpts.cacheTtlMs >= 0 ? mergedOpts.cacheTtlMs : HN_CACHE_TTL_MS;
+  const cacheKey = `top:${maxItems}`;
+  if (mergedOpts.bypassCache !== true) {
+    const cached = readBoundedTtlCache(hnCache, cacheKey, now);
+    if (cached) return cached;
+  }
 
   const idsUrl = 'https://hacker-news.firebaseio.com/v0/topstories.json';
   const listRes = await safePublicApiFetch(idsUrl, mergedOpts);
@@ -1363,9 +1432,19 @@ export async function fetchHackerNews(limit = 5, opts = {}) {
     .filter(id => typeof id === 'number' && Number.isInteger(id) && id > 0)
     .slice(0, maxItems);
 
-  const itemResults = await Promise.all(
-    storyIds.map(id => safePublicApiFetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, mergedOpts)),
-  );
+  const itemResults = new Array(storyIds.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(2, storyIds.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIdx < storyIds.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      itemResults[idx] = await safePublicApiFetch(
+        `https://hacker-news.firebaseio.com/v0/item/${storyIds[idx]}.json`,
+        mergedOpts,
+      );
+    }
+  }));
 
   const items = [];
   for (let i = 0; i < itemResults.length; i += 1) {
@@ -1385,12 +1464,14 @@ export async function fetchHackerNews(limit = 5, opts = {}) {
     });
   }
 
-  return {
+  const value = {
     kind: 'hn',
     ok: true,
     source: 'hacker-news.firebaseio.com',
     items,
   };
+  writeBoundedTtlCache(hnCache, cacheKey, value, now, ttlMs, HN_CACHE_MAX_ENTRIES);
+  return { ...value, cached: false };
 }
 
 export async function fetchWikipediaSummary(topic, lang = 'en', opts = {}) {
@@ -1410,8 +1491,19 @@ export async function fetchWikipediaSummary(topic, lang = 'en', opts = {}) {
   }
 
   const slug = collapseWhitespaceLinear(q).replace(/ /g, '_');
+  const now = typeof mergedOpts.now === 'number' ? mergedOpts.now : Date.now();
+  const ttlMs = Number.isFinite(mergedOpts.cacheTtlMs) && mergedOpts.cacheTtlMs >= 0 ? mergedOpts.cacheTtlMs : EXTRA_API_CACHE_TTL_MS;
+  const cacheKey = `${normalizedLang}:${slug.toLowerCase()}`;
+  if (mergedOpts.bypassCache !== true) {
+    const cached = readBoundedTtlCache(wikiCache, cacheKey, now);
+    if (cached) return cached;
+  }
+
   const url = `https://${normalizedLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(slug)}`;
-  const res = await safePublicApiFetch(url, mergedOpts);
+  const res = await safePublicApiFetch(url, {
+    ...mergedOpts,
+    headers: { 'User-Agent': WIKIMEDIA_USER_AGENT, ...(mergedOpts.headers ?? {}) },
+  });
   if (!res.ok) return { kind: 'wiki', ok: false, status: res.status, error: res.error };
   const data = res.data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -1422,7 +1514,7 @@ export async function fetchWikipediaSummary(topic, lang = 'en', opts = {}) {
   if (!title || !extract) {
     return { kind: 'wiki', ok: false, error: 'invalid_upstream_payload' };
   }
-  return {
+  const value = {
     kind: 'wiki',
     ok: true,
     source: `${normalizedLang}.wikipedia.org`,
@@ -1432,6 +1524,8 @@ export async function fetchWikipediaSummary(topic, lang = 'en', opts = {}) {
     extract,
     pageUrl: sanitizeHttpsPublicUrl(data.content_urls?.desktop?.page),
   };
+  writeBoundedTtlCache(wikiCache, cacheKey, value, now, ttlMs, EXTRA_API_CACHE_MAX_ENTRIES);
+  return { ...value, cached: false };
 }
 
 export async function runPublicApiCommand(parsed, opts = {}) {
@@ -1470,10 +1564,11 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
       return [labels.timeHeader, ...lines, `UTC ISO: ${result.iso}`].join('\n');
     }
     case 'weather': {
+      const safeLoc = cleanUpstreamString(result.location, 160) || '';
       const range = result.tempMinC !== null && result.tempMaxC !== null
         ? ` | ${labels.minMax}: ${result.tempMinC}° / ${result.tempMaxC}°C`
         : '';
-      return `${labels.weatherLabel(result.location)}: ${result.temperatureC}°C | ${labels.humidity}: ${result.humidityPct}% | ${labels.wind}: ${result.windKmh} km/h${range}\n${labels.source}: ${result.source}`;
+      return stripUpstreamBidi(`${labels.weatherLabel(safeLoc)}: ${result.temperatureC}°C | ${labels.humidity}: ${result.humidityPct}% | ${labels.wind}: ${result.windKmh} km/h${range}\n${labels.source}: ${result.source}`);
     }
     case 'fx': {
       const unitRate = result.unitRate ?? result.rate ?? (result.amount ? result.converted / result.amount : result.converted);
@@ -1516,15 +1611,17 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
       return stripUpstreamBidi([header, ...lines, `${labels.source}: ${result.source}`].join('\n'));
     }
     case 'holiday': {
-      if (!result.items.length) {
-        return labels.holidayEmpty(result.countryCode, result.year);
+      const safeCode = cleanUpstreamString(result.countryCode, 8) || '';
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) {
+        return stripUpstreamBidi(labels.holidayEmpty(safeCode, result.year));
       }
-      const lines = result.items.map(h => `- ${h.date}: ${h.name}`);
-      const total = typeof result.totalCount === 'number' ? result.totalCount : result.items.length;
-      const truncatedNote = result.truncated || total > result.items.length
-        ? [(labels.holidayShowing ?? API_LABELS.en.holidayShowing)(result.items.length, total)]
+      const lines = items.map(h => `- ${cleanUpstreamString(h?.date, 32) || ''}: ${cleanUpstreamString(h?.name, 160) || ''}`);
+      const total = typeof result.totalCount === 'number' ? result.totalCount : items.length;
+      const truncatedNote = result.truncated || total > items.length
+        ? [(labels.holidayShowing ?? API_LABELS.en.holidayShowing)(items.length, total)]
         : [];
-      return [labels.holidayHeader(result.countryCode, result.year), ...lines, ...truncatedNote, `${labels.source}: ${result.source}`].join('\n');
+      return stripUpstreamBidi([labels.holidayHeader(safeCode, result.year), ...lines, ...truncatedNote, `${labels.source}: ${result.source}`].join('\n'));
     }
     case 'country': {
       const name = cleanUpstreamString(result.name, 120) || '';

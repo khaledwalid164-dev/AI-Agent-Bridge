@@ -7,6 +7,21 @@ export const WORKERS_AI_DAILY_SOFT_CAP = 8_500;
 
 const isolateDayCounters = new Map();
 const envDayCounters = new WeakMap();
+const mapDayQueues = new WeakMap();
+
+function runSerialized(map, day, fn) {
+  let queues = mapDayQueues.get(map);
+  if (!queues) {
+    queues = new Map();
+    mapDayQueues.set(map, queues);
+  }
+  const prev = queues.get(day) ?? Promise.resolve();
+  const task = prev.catch(() => {}).then(fn);
+  queues.set(day, task);
+  return task.finally(() => {
+    if (queues.get(day) === task) queues.delete(day);
+  });
+}
 
 export function utcDayKey(nowMs = Date.now()) {
   const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
@@ -15,8 +30,9 @@ export function utcDayKey(nowMs = Date.now()) {
 
 export function resolveWorkersAiSoftCap(env = {}) {
   const raw = Number(env?.WORKERS_AI_DAILY_NEURON_CAP);
-  if (Number.isFinite(raw) && raw > 0) {
-    return Math.min(WORKERS_AI_DAILY_SOFT_CAP, Math.trunc(raw));
+  const parsed = Math.trunc(raw);
+  if (Number.isFinite(raw) && parsed > 0) {
+    return Math.min(WORKERS_AI_DAILY_SOFT_CAP, parsed);
   }
   return WORKERS_AI_DAILY_SOFT_CAP;
 }
@@ -96,62 +112,104 @@ export function secondsUntilNextUtcDay(now = Date.now()) {
 export async function reserveWorkersAiNeurons({ env = {}, model = '', input = {}, neurons = null, state = null, now = Date.now() } = {}) {
   const day = utcDayKey(now);
   const cap = resolveWorkersAiSoftCap(env);
-  const estimated = Number.isFinite(Number(neurons)) && Number(neurons) > 0
-    ? Math.trunc(Number(neurons))
+  const rawNeurons = Number(neurons);
+  const parsedNeurons = Math.trunc(rawNeurons);
+  const estimated = Number.isFinite(rawNeurons) && parsedNeurons > 0
+    ? parsedNeurons
     : estimateWorkersAiNeurons(model, input);
   const map = getBucketMap(env);
-  pruneOldDays(map, day);
 
-  let used = Math.max(0, Number(map.get(day)) || 0);
-  if (typeof state?.getWorkersAiUsage === 'function') {
-    const persisted = await Promise.resolve(state.getWorkersAiUsage(day)).catch(() => null);
-    if (Number.isFinite(Number(persisted)) && Number(persisted) > used) {
-      used = Math.trunc(Number(persisted));
+  return runSerialized(map, day, async () => {
+    pruneOldDays(map, day);
+    let used = Math.max(0, Number(map.get(day)) || 0);
+
+    if (env?.WORKERS_AI_ENABLED === '0' || !env?.AI || typeof env.AI.run !== 'function') {
+      if (typeof state?.getWorkersAiUsage === 'function' && typeof state?.reserveWorkersAiUsage !== 'function') {
+        const persisted = await Promise.resolve(state.getWorkersAiUsage(day)).catch(() => null);
+        if (Number.isFinite(Number(persisted)) && Number(persisted) > used) {
+          used = Math.trunc(Number(persisted));
+        }
+      }
+      return {
+        allowed: false,
+        reason: env?.WORKERS_AI_ENABLED === '0' ? 'workers_ai_disabled' : 'workers_ai_unavailable',
+        utc_day: day,
+        used,
+        estimated,
+        cap,
+        remaining: Math.max(0, cap - used),
+      };
     }
-  }
 
-  if (env?.WORKERS_AI_ENABLED === '0' || !env?.AI || typeof env.AI.run !== 'function') {
+    if (typeof state?.reserveWorkersAiUsage === 'function') {
+      const rpc = await Promise.resolve(state.reserveWorkersAiUsage({ day, estimated, cap })).catch(() => null);
+      if (rpc && typeof rpc.allowed === 'boolean') {
+        const rpcUsed = Math.max(0, Math.trunc(Number(rpc.used) || 0));
+        if (rpcUsed > used) map.set(day, rpcUsed);
+        const remaining = Number.isFinite(Number(rpc.remaining))
+          ? Math.max(0, Math.trunc(Number(rpc.remaining)))
+          : Math.max(0, cap - rpcUsed);
+        if (!rpc.allowed) {
+          return {
+            allowed: false,
+            reason: rpc.reason || 'workers_ai_daily_budget_exceeded',
+            utc_day: day,
+            used: rpcUsed,
+            estimated,
+            cap,
+            remaining,
+            retry_after_sec: secondsUntilNextUtcDay(now),
+          };
+        }
+        return {
+          allowed: true,
+          utc_day: day,
+          used: rpcUsed,
+          estimated,
+          cap,
+          remaining,
+        };
+      }
+    }
+
+    if (typeof state?.getWorkersAiUsage === 'function') {
+      const persisted = await Promise.resolve(state.getWorkersAiUsage(day)).catch(() => null);
+      if (Number.isFinite(Number(persisted)) && Number(persisted) > used) {
+        used = Math.trunc(Number(persisted));
+      }
+    }
+
+    if (used + estimated > cap) {
+      return {
+        allowed: false,
+        reason: 'workers_ai_daily_budget_exceeded',
+        utc_day: day,
+        used,
+        estimated,
+        cap,
+        remaining: Math.max(0, cap - used),
+        retry_after_sec: secondsUntilNextUtcDay(now),
+      };
+    }
+
+    const nextUsed = used + estimated;
+    map.set(day, nextUsed);
+    if (typeof state?.recordWorkersAiUsage === 'function') {
+      await Promise.resolve(state.recordWorkersAiUsage({ day, estimated, total: nextUsed })).catch(() => {});
+    }
+
     return {
-      allowed: false,
-      reason: env?.WORKERS_AI_ENABLED === '0' ? 'workers_ai_disabled' : 'workers_ai_unavailable',
+      allowed: true,
       utc_day: day,
-      used,
+      used: nextUsed,
       estimated,
       cap,
-      remaining: Math.max(0, cap - used),
+      remaining: Math.max(0, cap - nextUsed),
     };
-  }
-
-  if (used + estimated > cap) {
-    return {
-      allowed: false,
-      reason: 'workers_ai_daily_budget_exceeded',
-      utc_day: day,
-      used,
-      estimated,
-      cap,
-      remaining: Math.max(0, cap - used),
-      retry_after_sec: secondsUntilNextUtcDay(now),
-    };
-  }
-
-  const nextUsed = used + estimated;
-  map.set(day, nextUsed);
-  if (typeof state?.recordWorkersAiUsage === 'function') {
-    await Promise.resolve(state.recordWorkersAiUsage({ day, estimated, total: nextUsed })).catch(() => {});
-  }
-
-  return {
-    allowed: true,
-    utc_day: day,
-    used: nextUsed,
-    estimated,
-    cap,
-    remaining: Math.max(0, cap - nextUsed),
-  };
+  });
 }
 
-export async function runWorkersAiGuarded({ env = {}, model, input, neurons = null, state = null, now = Date.now(), fallback = null } = {}) {
+export async function runWorkersAiGuarded({ env = {}, model, input, options = undefined, neurons = null, state = null, now = Date.now(), fallback = null } = {}) {
   const reservation = await reserveWorkersAiNeurons({ env, model, input, neurons, state, now });
   if (!reservation.allowed) {
     if (typeof fallback === 'function') {
@@ -160,6 +218,8 @@ export async function runWorkersAiGuarded({ env = {}, model, input, neurons = nu
     }
     return { ok: false, blocked: true, fallback_used: false, reason: reservation.reason, budget: reservation, result: null };
   }
-  const result = await env.AI.run(model, input);
+  const result = options !== undefined
+    ? await env.AI.run(model, input, options)
+    : await env.AI.run(model, input);
   return { ok: true, blocked: false, budget: reservation, result };
 }

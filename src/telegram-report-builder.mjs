@@ -447,7 +447,7 @@ export function buildOrganizedHtmlDocument({
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'nonce-${cspNonce}'; script-src 'nonce-${cspNonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'nonce-${cspNonce}'; script-src 'nonce-${cspNonce}'; base-uri 'none'; form-action 'none';">
 <title>${escapeHtml(safeTitle)}</title>
 <style nonce="${cspNonce}">
 :root {

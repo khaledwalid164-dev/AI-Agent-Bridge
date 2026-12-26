@@ -191,12 +191,14 @@ async function isolatedGetText(url, { timeoutMs = MAX_TIMEOUT_MS, maxBytes = MAX
     });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers?.get?.('location');
+      await res?.body?.cancel?.().catch(() => {});
       if (!location) throw new Error('Redirect without location');
       if (hop === MAX_REDIRECTS) throw new Error('Too many redirects');
       currentUrl = assertPublicUrl(new URL(location, currentUrl).toString());
       continue;
     }
     if (!res.ok) {
+      await res?.body?.cancel?.().catch(() => {});
       throw new Error(`HTTP ${res.status}`);
     }
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
@@ -310,6 +312,7 @@ async function runGeminiGroundedSearch(query, env, { fetchImpl = fetch, timeoutM
     });
     if (!res.ok) {
       lastError = new Error(`Gemini search HTTP ${res.status}`);
+      await res?.body?.cancel?.().catch(() => {});
       if (res.status === 400 || res.status === 404 || res.status === 429) {
         continue;
       }
@@ -828,11 +831,15 @@ async function fetchVerifiedImageBytes(rawUrl, { fetchImpl = fetch, timeoutMs = 
     });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers?.get?.('location');
+      await res?.body?.cancel?.().catch(() => {});
       if (!location || hop === MAX_REDIRECTS) return null;
       currentUrl = assertPublicUrl(new URL(location, currentUrl).toString());
       continue;
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res?.body?.cancel?.().catch(() => {});
+      return null;
+    }
     const ct = String(res.headers?.get?.('content-type') || '').toLowerCase().split(';')[0].trim();
     if (ct && ct !== 'application/octet-stream' && !['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(ct)) {
       await res.body?.cancel?.().catch(() => {});

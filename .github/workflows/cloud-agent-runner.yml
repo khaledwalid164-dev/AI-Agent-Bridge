@@ -15,6 +15,10 @@ on:
         type: choice
         options: [goose, gemini, github-runner, antigravity-runner, chemeng-cloud]
 
+concurrency:
+  group: cloud-agent-runner-${{ github.event.client_payload.idempotency_key || github.run_id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 

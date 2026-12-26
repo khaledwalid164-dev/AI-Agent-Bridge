@@ -158,7 +158,7 @@ export function buildPersistedArtifactEntries(rawArtifacts, { secrets = [], prio
     const originalWithinCap = art.bytes.byteLength <= MAX_PERSISTED_ARTIFACT_BYTES;
     let finalBytes = art.bytes;
     let contentRedacted = null;
-    if (originalWithinCap && isTextArtifact(art.filename, art.mimeType) && secrets.length > 0) {
+    if (originalWithinCap && isTextArtifact(art.filename, art.mimeType)) {
       const decoded = new TextDecoder().decode(art.bytes);
       const redacted = redactSensitiveText(decoded, secrets, MAX_PERSISTED_ARTIFACT_BYTES);
       contentRedacted = redacted;

@@ -20,9 +20,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          components: clippy
+          components: clippy, rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
       - name: Run Rust unit tests
-        run: cargo test --locked
+        run: cargo test --locked --all-targets
+      - name: Run Rust doc tests
+        run: cargo test --locked --doc
       - name: Run Rust clippy lint gate
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build release binary

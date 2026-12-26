@@ -1,6 +1,7 @@
 import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
 import { orderProvidersWithHalfOpen, providerCooldownMs } from './resilience.mjs';
 import { isCorruptedReasoningOutput, stripReasoningLeak } from './telegram-renderer.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 function inferMeshUserLang(userLang = null, task = '', messages = null) {
   if (typeof userLang === 'string' && userLang.trim()) return userLang.trim().toLowerCase();
@@ -191,7 +192,7 @@ export const MESH_PROVIDER_CONFIGS = Object.freeze({
   agnes: Object.freeze({ id: 'agnes', costTier: 'unknown', envKey: 'AGNES_API_KEY', allowedHost: 'apihub.agnes-ai.com', endpoint: 'https://apihub.agnes-ai.com/v1/chat/completions', modelsUrl: 'https://apihub.agnes-ai.com/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
   longcat: Object.freeze({ id: 'longcat', costTier: 'unknown', envKey: 'LONGCAT_API_KEY', allowedHost: 'api.longcat.chat', endpoint: 'https://api.longcat.chat/openai/v1/chat/completions', modelsUrl: 'https://api.longcat.chat/openai/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['LongCat-Flash-Chat']), coding: Object.freeze(['LongCat-Flash-Thinking']), reasoning: Object.freeze(['LongCat-Flash-Thinking']) }), timeoutMs: 60_000 }),
   cheapllm: Object.freeze({ id: 'cheapllm', costTier: 'unknown', envKey: 'CHEAPLLM_API_KEY', allowedHost: 'cheapllm.shop', endpoint: 'https://cheapllm.shop/v1/chat/completions', modelsUrl: 'https://cheapllm.shop/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['openai/gpt-oss-120b']), coding: Object.freeze(['qwen/qwen3-coder']), reasoning: Object.freeze(['deepseek/deepseek-r1']) }), timeoutMs: 45_000 }),
-  kilo: Object.freeze({ id: 'kilo', costTier: 'free', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free', 'nvidia/nemotron-3.5-lightning:free']), coding: Object.freeze(['recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3.5-lightning:free']), reasoning: Object.freeze(['recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3.5-lightning:free', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free']) }), timeoutMs: 45_000 }),
+  kilo: Object.freeze({ id: 'kilo', costTier: 'free', envKey: 'KILO_API_KEY', allowKeyless: true, keylessFlag: 'ENABLE_KILO_KEYLESS', allowedHost: 'api.kilo.ai', endpoint: 'https://api.kilo.ai/api/gateway/v1/chat/completions', modelsUrl: 'https://api.kilo.ai/api/gateway/v1/models', defaultModels: Object.freeze({ text: Object.freeze(['meta/muse-ember-1.1:free', 'recursive/flint-v1.1:free', 'nvidia/nemotron-3.5-lightning:free']), coding: Object.freeze(['recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3.5-lightning:free']), reasoning: Object.freeze(['recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free']) }), timeoutMs: 45_000 }),
 });
 
 export const TASK_CLASS_CASCADES = Object.freeze({
@@ -216,6 +217,57 @@ export function assertMeshProviderUrl(rawUrl, expectedHost) {
   return parsed.toString();
 }
 
+function isStructuredReasoningTask(sample) {
+  // Normalize Arabic-Indic / Eastern Arabic-Indic digits to ASCII for uniform matching.
+  const norm = sample
+    .replace(/[\u0660-\u0669]/g, ch => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, ch => String(ch.charCodeAt(0) - 0x06F0));
+  const hasDigit = /\d/.test(norm);
+  const withoutIsoDates = norm.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+
+  // 1) Multi-step arithmetic expressions & calculations (EN + AR)
+  if (/\d+(?:\.\d+)?\s*[+*×÷^]\s*\d+(?:\.\d+)?/.test(withoutIsoDates)) return true;
+  if (/\d+(?:\.\d+)?\s*[-/]\s*\d+(?:\.\d+)?\s*[-/+*×÷=]\s*\d+(?:\.\d+)?/.test(withoutIsoDates)) return true;
+  if (hasDigit && /\b(?:calculate|compute|evaluate|total|sum|average|percent(?:age)?|ratio|compound\s+interest|add|subtract|multiply|divide|minus|plus|remaining|left\s+over|split\s+equally|per\s+unit|multi-step|step[- ]by[- ]step)\b/i.test(norm)) return true;
+  if (hasDigit && /(احسب|حساب|ناتج|اجمالي|الإجمالي|مجموع|الباقي|متبقي|النسبه\s+المئويه|نسبه|الفرق|المتوسط|اضرب|اقسم|اطرح|اجمع|ضعف|نصف|كم\s+(?:يتبقى|تبقى|باقي|السعر|التكلفه|المجموع|الإجمالي|الاجمالي|الناتج|العدد))/.test(norm)) return true;
+
+  // 2) Invoice / discount / tax / shipping (EN + AR)
+  const financeEnHits = norm.match(/\b(?:invoice|subtotal|discount|vat|sales\s+tax|tax\s+rate|taxable|tax|shipping|freight|tariff|rebate|coupon|promo\s+code|net\s+total|grand\s+total|unit\s+price|line\s+item|markup|margin|commission|interest\s+rate)\b/gi) || [];
+  if (financeEnHits.length >= 2 || (financeEnHits.length >= 1 && (hasDigit || /\b(?:calculate|compute|total|final|after|before|apply|how\s+much)\b/i.test(norm)))) return true;
+  const financeArHits = norm.match(/(?:فاتور[ه]?|الفاتور[ه]?|خصم|ضريب[ه]?|القيم[ه]?\s+المضاف[ه]?|شحن|توصيل|سعر\s+الوحد[ه]?|صافي|الاجمالي|الإجمالي|اجمالي|تكلف[ه]?\s+نهائي[ه]?|هامش\s+ربح|عمول[ه]?|فائد[ه]?|كوبون|قسيم[ه]?|قبل\s+الضريب[ه]?|بعد\s+الخصم|بعد\s+الضريب[ه]?)/g) || [];
+  if (financeArHits.length >= 2 || (financeArHits.length >= 1 && (hasDigit || /(احسب|حساب|كم|كام|صافي|النهائي)/.test(norm)))) return true;
+
+  // 3) Inventory / stock deltas (EN + AR)
+  if (/\b(?:inventory|stock\s+level|opening\s+stock|closing\s+stock|restock|reorder\s+(?:point|level)|backorder|shrinkage|sku|units?\s+(?:sold|received|returned|damaged|shipped|in\s+stock|left|remaining))\b/i.test(norm)) return true;
+  if (hasDigit && /\b(?:stock|warehouse|units?)\b/i.test(norm) && /\b(?:sold|received|returned|damaged|shipped|added|removed|delta|change|net|left|remaining)\b/i.test(norm)) return true;
+  if (/(مخزون|المخزون|جرد|مستودع|رصيد\s+(?:اول|أول|اخر|آخر|المخزون)|عجز\s+المخزون|وحد[ه]?\s+(?:مباع[ه]?|مستلم[ه]?|مرتجع[ه]?|متبقي[ه]?|تالف[ه]?)|وارد.{0,20}منصرف|منصرف.{0,20}وارد)/.test(norm)) return true;
+
+  // 4) Precedence / scheduling / parallel durations (EN + AR)
+  const hasDurationOrStep = hasDigit || /\b(?:hours?|hrs?|minutes?|mins?|days?|weeks?|tasks?|steps?|phases?|jobs?|stages?)\b/i.test(norm);
+  if (hasDurationOrStep && /\b(?:critical\s+path|precedence|depends\s+on|prerequisite|before\s+starting|after\s+(?:completing|finishing)|in\s+parallel|parallel|concurrently|simultaneously|overlap(?:ping)?|makespan|gantt|lead\s+time|slack|earliest\s+(?:start|finish)|latest\s+(?:start|finish)|total\s+duration|elapsed\s+time|schedule)\b/i.test(norm)) return true;
+  const hasDurationAr = hasDigit || /(ساع[ه]?|دقيق[ه]?|يوم|أيام|ايام|اسبوع|أسبوع|مده|مدة|وقت)/.test(norm);
+  if (hasDurationAr && /(المسار\s+الحرج|توازي|بالتوازي|في\s+نفس\s+الوقت|متزامن|قبل\s+(?:بدء|ما\s+تبدأ)|بعد\s+(?:انتهاء|اكتمال|ما\s+يخلص)|تعتمد?\s+على|معتمد[ه]?\s+على|يسبق|تسبق|المدة\s+الاجمالي[ه]?|اقصر\s+(?:وقت|مده)|أقصر\s+(?:وقت|مده)|جدول[ه]?\s+زمني[ه]?|ترتيب\s+المهام)/.test(norm)) return true;
+
+  // 5) Timezone conversions (EN + AR)
+  if (/\b(?:time\s*zone|timezone)\b/i.test(norm)) return true;
+  if (/\b(?:UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|CET|CEST|EET|EEST|IST|JST|KST|AEST|BST)\b/.test(norm)
+    && (/(?:\d{1,2}:\d{2}|[+-]\s*\d|\b(?:am|pm|convert|time|what\s+time)\b)/i.test(norm)
+      || (norm.match(/\b(?:UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|CET|CEST|EET|EEST|IST|JST|KST|AEST|BST)\b/g) || []).length >= 2)) return true;
+  if (/(فرق\s+التوقيت|تحويل\s+(?:الوقت|الساع[ه]?|التوقيت)|منطق[ه]?\s+زمني[ه]?|توقيت\s+(?:القاهر[ه]?|الرياض|دبي|لندن|نيويورك|طوكيو|جرينتش|محلي|عالمي)|بتوقيت\s+(?:القاهر[ه]?|الرياض|دبي|لندن|نيويورك|طوكيو|جرينتش|utc|gmt)|(?:الساع[ه]?\s+كام|كم\s+الساع[ه]?)\s+في)/i.test(norm)) return true;
+
+  // 6) Rounding rules (EN + AR)
+  if (/\b(?:round(?:ed|ing)?\s+(?:up|down|off|to|half)|nearest\s+(?:\d+|cent|penny|dollar|integer|whole|tenth|hundredth|multiple|ten|hundred)|decimal\s+places?|significant\s+figures?|sig\s*figs?|banker'?s?\s+rounding|half[- ]up|half[- ]even|ceil(?:ing)?|truncate\s+to)\b/i.test(norm)) return true;
+  if (/(قرب|تقريب|لأقرب|لاقرب|خانتين\s+عشريتين|خانات\s+عشري[ه]?|منزل[ه]?\s+عشري[ه]?|منازل\s+عشري[ه]?|أرقام\s+معنوي[ه]?|ارقام\s+معنوي[ه]?|عدد\s+صحيح|بدون\s+كسور)/.test(norm)) return true;
+
+  // 7) Numeric follow-up constraint tasks (EN + AR)
+  if (/\b(?:recalculate|recompute|redo\s+the\s+calculation|return\s+only\s+the\s+number|output\s+only\s+the\s+(?:final\s+)?number|strictly\s+numeric)\b/i.test(norm)) return true;
+  if (hasDigit && /\b(?:what\s+if|now\s+assume|instead|change\s+.{1,30}\s+to|update\s+.{1,30}\s+to|at\s+most|at\s+least|no\s+more\s+than|no\s+less\s+than|budget\s+of|cap\s+of|limit\s+of|constraint|maximum|minimum|double\s+that|half\s+of\s+that|previous\s+result)\b/i.test(norm)) return true;
+  if (/(أعد\s+الحساب|اعد\s+الحساب|احسب\s+(?:تاني|ثاني|مجددا|مرة\s+أخرى|مره\s+اخرى)|بناء\s+على\s+(?:النتيج[ه]?|الرقم|الحساب)\s+السابق|(?:الرقم|الناتج)\s+النهائي|فقط\s+(?:الرقم|الناتج)|رقم\s+فقط)/.test(norm)) return true;
+  if (hasDigit && /(لو\s+غيرنا|لو\s+خلينا|لو\s+فرضنا|بافتراض|افترض\s+(?:ان|أن)|بدل\s+(?:من\s+)?\d|بحد\s+(?:اقصى|أقصى|ادنى|أدنى)|لا\s+يزيد\s+عن|لا\s+يقل\s+عن|ميزاني[ه]?|قيد|قيود)/.test(norm)) return true;
+
+  return false;
+}
+
 export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = false } = {}) {
   if (hasImages) return 'vision';
   const normalizedMode = String(mode || '').toLowerCase();
@@ -229,6 +281,7 @@ export function classifyMeshTaskClass({ task = '', mode = 'router', hasImages = 
     || /\b(?:eshra7|sal7|code)\b/i.test(sample)) {
     return 'coding';
   }
+  if (isStructuredReasoningTask(sample)) return 'reasoning';
   return 'high-volume';
 }
 
@@ -286,7 +339,10 @@ export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFe
     // api/authentication: api_key param OR Authorization: Bearer,
     // identical). Fail-closed to '' on any non-OK response.
     const response = await fetchImpl(url.toString(), { method: 'GET', redirect: 'manual', headers: { authorization: `Bearer ${env.OPENALEX_API_KEY.trim()}` }, signal: AbortSignal.timeout(6000) });
-    if (!response?.ok) return '';
+    if (!response?.ok) {
+      await response?.body?.cancel?.().catch(() => {});
+      return '';
+    }
     const data = JSON.parse(new TextDecoder().decode(await safeResponseBytes(response, 256 * 1024)));
     if (!Array.isArray(data?.results)) return '';
     return data.results.slice(0, 3).flatMap(item => {
@@ -391,6 +447,7 @@ export async function discoverSambaNovaModels({
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
+    await res?.body?.cancel?.().catch(() => {});
     throw createMeshError(`sambanova /models HTTP ${res.status}`, { provider: 'sambanova', httpStatus: res.status });
   }
   const payload = await readBoundedJson(res); // N139 capped body
@@ -412,7 +469,10 @@ export function clearMeshDiscoveryCache() {
 async function readBoundedText(res, cap = 256 * 1024) {
   if (res?.body?.getReader) return new TextDecoder().decode(await safeResponseBytes(res, cap));
   const declared = Number(res?.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit'); // round13w fallback cap precheck
+  if (Number.isFinite(declared) && declared > cap) {
+    await res?.body?.cancel?.().catch(() => {});
+    throw new Error('Response exceeds size limit');
+  } // round13w fallback cap precheck
   const text = await res.text().catch(() => '');
   if (typeof text === 'string' && text.length > cap) throw new Error('Response exceeds size limit');
   return text ?? '';
@@ -954,7 +1014,10 @@ export async function executeLlmMeshCascade({
 
 async function safeResponseBytes(response, cap = 128 * 1024) {
   const declared = Number(response.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit');
+  if (Number.isFinite(declared) && declared > cap) {
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error('Response exceeds size limit');
+  }
   const reader = response.body?.getReader?.();
   if (response.body == null) return new Uint8Array();
   if (!reader) throw new Error('Response body is not safely readable');
@@ -978,18 +1041,114 @@ async function safeResponseBytes(response, cap = 128 * 1024) {
   return bytes;
 }
 
-export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch } = {}) {
-  if (env.AI?.run) {
+const MAX_FREE_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_FREE_IMAGE_BASE64_CHARS = Math.ceil(MAX_FREE_IMAGE_BYTES / 3) * 4 + 1024;
+const FREE_IMAGE_DATA_URL_PREFIX_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,/i;
+const WORKERS_AI_FREE_IMAGE_MODELS = Object.freeze([
+  '@cf/black-forest-labs/flux-1-schnell',
+  '@cf/bytedance/stable-diffusion-xl-lightning',
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+]);
+
+async function readBoundedImageStream(reader, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array
+        ? value
+        : value instanceof ArrayBuffer
+          ? new Uint8Array(value)
+          : ArrayBuffer.isView(value)
+            ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+            : null;
+      if (!chunk?.byteLength) continue;
+      if (total + chunk.byteLength > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  if (!total) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
+
+async function extractFreeWorkersAiImageBytes(result, maxBytes = MAX_FREE_IMAGE_BYTES) {
+  if (result == null || maxBytes <= 0) return null;
+  if (result instanceof Uint8Array) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes ? result.slice() : null;
+  }
+  if (result instanceof ArrayBuffer) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes ? new Uint8Array(result.slice(0)) : null;
+  }
+  if (ArrayBuffer.isView(result)) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes
+      ? new Uint8Array(result.buffer, result.byteOffset, result.byteLength).slice()
+      : null;
+  }
+  if (typeof result?.getReader === 'function') {
+    return readBoundedImageStream(result.getReader(), maxBytes);
+  }
+  if (typeof result?.body?.getReader === 'function') {
+    return readBoundedImageStream(result.body.getReader(), maxBytes);
+  }
+  if (typeof result?.image === 'string' && result.image.length > 0) {
+    if (result.image.length > MAX_FREE_IMAGE_BASE64_CHARS + 64) return null;
+    const stripped = result.image.replace(FREE_IMAGE_DATA_URL_PREFIX_RE, '');
+    if (!stripped || stripped.length > MAX_FREE_IMAGE_BASE64_CHARS) return null;
+    const cleaned = /\s/.test(stripped) ? stripped.replace(/\s+/g, '') : stripped;
+    if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
     try {
-      const result = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt ?? '') });
-      const bytes = result instanceof Uint8Array ? result : result?.image ? Uint8Array.from(atob(result.image), c => c.charCodeAt(0)) : null;
-      if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
-    } catch { /* non-fatal: fall through to AI Horde image provider */ }
+      const bin = atob(cleaned);
+      if (!bin.length || bin.length > maxBytes) return null;
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch, state = null } = {}) {
+  const kind = mode === 'sticker' ? 'sticker' : 'photo';
+  if (env.AI?.run) {
+    for (const model of WORKERS_AI_FREE_IMAGE_MODELS) {
+      try {
+        const guarded = await runWorkersAiGuarded({
+          env,
+          model,
+          input: { prompt: String(prompt ?? '') },
+          state,
+        });
+        if (guarded.blocked) {
+          if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+          continue;
+        }
+        const bytes = await extractFreeWorkersAiImageBytes(guarded.result, MAX_FREE_IMAGE_BYTES);
+        if (bytes?.byteLength) {
+          return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', model, kind };
+        }
+      } catch { /* non-fatal: try next Workers AI model or fall through to AI Horde */ }
+    }
   }
   if (env.ENABLE_AI_HORDE !== '1') return { ok: false, error: 'image_provider_unavailable', bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   const url = assertMeshProviderUrl('https://aihorde.net/api/v2/generate/async', 'aihorde.net');
   const response = await fetchImpl(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', apikey: '0000000000' }, body: JSON.stringify({ prompt: String(prompt ?? ''), params: { n: 1, width: 512, height: 512 }, models: ['stable_diffusion'] }), signal: AbortSignal.timeout(8000) });
-  if (!response.ok) return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  if (!response.ok) {
+    await response?.body?.cancel?.().catch(() => {});
+    return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  }
   const contentType = response.headers.get('content-type') || '';
   if (/^application\/json\b/i.test(contentType)) {
     const metadata = await readBoundedJson(response, 13 * 1024 * 1024); // round5/6 cap (base64 img <=12M chars)
@@ -1002,7 +1161,10 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
     }
     return { ok: false, error: 'async_image_pending', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   }
-  if (!/^image\//i.test(contentType)) return { ok: false, error: 'invalid_image_content_type', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  if (!/^image\//i.test(contentType)) {
+    await response?.body?.cancel?.().catch(() => {});
+    return { ok: false, error: 'invalid_image_content_type', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  }
   return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
 }
 
@@ -1034,7 +1196,7 @@ export function wrapPcm16ToWav(pcmBytes, sampleRate = 24000, channels = 1) {
   return out;
 }
 
-export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch } = {}) {
+export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch, state = null } = {}) {
   const doFetch = fetchImpl === fetch ? safeFetch : fetchImpl;
   if (typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
     const geminiKey = env.GEMINI_API_KEY.trim();
@@ -1088,7 +1250,17 @@ export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImp
   if (env.AI?.run) {
     for (const model of ['@cf/myshell-ai/melotts', '@cf/deepgram/aura-1']) {
       try {
-        const result = await env.AI.run(model, { text: String(text ?? ''), lang });
+        const guarded = await runWorkersAiGuarded({
+          env,
+          model,
+          input: { text: String(text ?? ''), lang },
+          state,
+        });
+        if (guarded.blocked) {
+          if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+          continue;
+        }
+        const result = guarded.result;
         const bytes = result instanceof Uint8Array ? result : result?.audio ? Uint8Array.from(atob(result.audio), c => c.charCodeAt(0)) : null;
         if (bytes?.byteLength) return { ok: true, bytes, contentType: 'audio/mpeg', provider: `workers-ai:${model}` };
       } catch { /* non-fatal: try next Workers AI TTS model or Groq */ }
@@ -1128,11 +1300,15 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
       const response = await fetchImpl(current, { method: 'GET', redirect: 'manual', headers: { accept: 'text/html,text/plain,application/json', ...(useJina && new URL(current).hostname === 'r.jina.ai' ? { authorization: `Bearer ${env.JINA_API_KEY.trim()}` } : {}) }, signal: AbortSignal.timeout(8000) });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
+        await response?.body?.cancel?.().catch(() => {});
         if (!location || hop === 3) throw new Error('Redirect limit exceeded');
         current = assertPublicUrl(new URL(location, current).toString());
         continue;
       }
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        await response?.body?.cancel?.().catch(() => {});
+        throw new Error(`HTTP ${response.status}`);
+      }
       const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       const isTextual = !contentType || /^(text\/|application\/(json|xml|xhtml\+xml|javascript|csv|yaml|x-yaml))/.test(contentType);
       if (!isTextual) {
@@ -1143,6 +1319,7 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
           const fileBytes = await safeResponseBytes(response, maxBytes);
           return { ok: true, url: current, title: '', text: '', bytes: fileBytes, contentType };
         }
+        await response?.body?.cancel?.().catch(() => {});
         throw new Error(`unsupported_content_type:${contentType}`);
       }
       const bytes = await safeResponseBytes(response);

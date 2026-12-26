@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/bridge-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "3.20.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/khaledwalid164-dev/AI-Agent-Bridge"

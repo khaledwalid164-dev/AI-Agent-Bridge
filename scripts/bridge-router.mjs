@@ -53,12 +53,35 @@ export function codexArgs(_task, mode = 'ask') {
   return [...CODEX_CAP_ARGS, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-'];
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function validateBridgeEndpointUrl(rawUrl, label = 'BRIDGE_WORKER_URL') {
+  const trimmed = String(rawUrl ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${label}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not contain embedded credentials`);
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLoopbackHttp = parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error(`${label} must use https: or strict loopback http://`);
+  }
+  return trimmed;
+}
+
 export async function runGeminiApi(task, options = {}) {
   const apiKey = options.apiKey ?? process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
   const request = options.fetch ?? fetch;
   const response = await request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({ contents: [{ parts: [{ text: task }] }] }),
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 120_000),
@@ -74,6 +97,7 @@ export async function runLocalLlm(task, options = {}) {
   const request = options.fetch ?? fetch;
   const response = await request('http://127.0.0.1:1234/v1/chat/completions', {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model: options.model ?? 'local-model', messages: [{ role: 'user', content: task }], stream: false }),
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 120_000),
@@ -93,11 +117,13 @@ export async function runWorkersAi(task, options = {}) {
     try { secret = readDaemonSecret({ env: runtimeEnv, platform: options.platform ?? process.platform }); } catch {}
   }
   if (!secret) throw new Error('workers-ai bridge secret is not configured');
-  const endpoint = String(options.endpoint ?? DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
-  if (!endpoint) throw new Error('BRIDGE_WORKER_URL or BRIDGE_URL is required for workers-ai requests');
+  const rawEndpoint = String(options.endpoint ?? DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
+  if (!rawEndpoint) throw new Error('BRIDGE_WORKER_URL or BRIDGE_URL is required for workers-ai requests');
+  const endpoint = validateBridgeEndpointUrl(rawEndpoint, 'BRIDGE_WORKER_URL');
   const request = options.fetch ?? fetch;
   const response = await request(`${endpoint}/ai/complete`, {
     method: 'POST',
+    redirect: 'error',
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
     body: JSON.stringify({ task, model: options.model }),
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 60_000),

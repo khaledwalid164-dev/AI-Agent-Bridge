@@ -386,7 +386,7 @@ export function evaluateDispatchPreflight({ targetAgent = null, fallback = true,
   }
 
   if (target === 'gemini' || target === 'gemini-api' || target === 'antigravity-cloud') {
-    if ((typeof env?.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) || env?.AI) {
+    if (typeof env?.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
       return { eligible: true, missing_condition: null, reason: null };
     }
     return { eligible: false, missing_condition: 'GEMINI_API_KEY', reason: 'missing_provider_key', provider: target };
@@ -772,6 +772,7 @@ export function exportClientPrivacyData(sql, userId, chatId) {
     memory_notes: res.memory_notes ?? [],
     conversation_turns: res.conversation_turns ?? [],
     chat_context: res.chat_context ?? null,
+    ...(res.telegram_chat_context_memory ? { telegram_chat_context_memory: res.telegram_chat_context_memory } : {}),
     reminders: res.reminders ?? [],
     ...(res.reminders_has_more
       ? {

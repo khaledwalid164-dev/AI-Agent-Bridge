@@ -7,8 +7,9 @@ import importlib.util
 import json
 import logging
 import math
+import multiprocessing
 import os
-import threading
+import queue
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,32 +99,52 @@ def _validate_mechanism_name(mechanism: Any) -> str:
 
 
 def _verify_mechanism_path_confined(clean_mechanism: str, cantera_mod: Any) -> None:
-    """Reject symlink/path escapes if the mechanism resolves on disk outside Cantera data dirs."""
+    """Reject symlink/path escapes or missing canonical roots for Cantera mechanisms."""
     allowed_dirs: list[Path] = []
     get_dirs = getattr(cantera_mod, "get_data_directories", None)
     if callable(get_dirs):
         try:
             for d in get_dirs():
                 if isinstance(d, (str, os.PathLike)):
-                    allowed_dirs.append(Path(d).resolve(strict=False))
+                    try:
+                        resolved_root = Path(d).resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        continue
+                    if resolved_root.is_dir():
+                        allowed_dirs.append(resolved_root)
         except Exception as exc:
             logger.debug("Ignoring Cantera get_data_directories error: %s", exc)
     ct_file = getattr(cantera_mod, "__file__", None)
     if isinstance(ct_file, (str, os.PathLike)):
-        allowed_dirs.append(
-            (Path(ct_file).resolve(strict=False).parent / "data").resolve(strict=False)
-        )
+        try:
+            pkg_data = (Path(ct_file).resolve(strict=True).parent / "data").resolve(
+                strict=True
+            )
+            if pkg_data.is_dir():
+                allowed_dirs.append(pkg_data)
+        except (OSError, RuntimeError) as exc:
+            logger.debug("Ignoring Cantera package data dir error: %s", exc)
 
     if not allowed_dirs:
-        logger.warning(
-            "Cantera data directories unavailable; skipping mechanism path confinement check"
+        raise ValueError(
+            "Cantera data directories unavailable; cannot verify mechanism path confinement"
         )
-        return
     for base in allowed_dirs:
         candidate = base / clean_mechanism
-        if candidate.exists() or candidate.is_symlink():
-            resolved = candidate.resolve(strict=False)
-            if not any(resolved.is_relative_to(root) for root in allowed_dirs):
+        if candidate.is_symlink() or candidate.exists():
+            try:
+                resolved = candidate.resolve(strict=True)
+                parent_resolved = resolved.parent.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise ValueError(
+                    f"Mechanism path cannot be resolved safely: {clean_mechanism!r}"
+                ) from exc
+            if (
+                not resolved.is_file()
+                or not parent_resolved.is_dir()
+                or not any(resolved.is_relative_to(root) for root in allowed_dirs)
+                or not any(parent_resolved.is_relative_to(root) for root in allowed_dirs)
+            ):
                 raise ValueError(
                     f"Mechanism path escapes allowed Cantera directories: {clean_mechanism!r}"
                 )
@@ -518,6 +539,112 @@ def thermo_flash(
     return result
 
 
+def _cantera_ignition_worker(
+    clean_mechanism: str,
+    t_val: float,
+    p_val: float,
+    composition: str,
+    end_t: float,
+    max_steps: int,
+    out_queue: Any,
+) -> None:
+    """Isolated Cantera ODE integration worker safe for multiprocessing spawn."""
+    try:
+        import cantera as ct  # type: ignore
+
+        _verify_mechanism_path_confined(clean_mechanism, ct)
+        gas = ct.Solution(clean_mechanism)
+        gas.TPX = t_val, p_val, composition
+        try:
+            reactor = ct.IdealGasConstPressureReactor(gas, clone=True)
+        except TypeError:
+            reactor = ct.IdealGasConstPressureReactor(gas)
+        sim = ct.ReactorNet([reactor])
+        min_progress = min(1e-24, end_t * 1e-15)
+        t_peak = 0.0
+        max_dtemp_dt = 0.0
+        prev_t = _finite_number(float(reactor.phase.T), "reactor_temp_k")
+        prev_time = 0.0
+        final_temp = prev_t
+        steps = 0
+        while _finite_number(float(sim.time), "sim_time_s") < end_t:
+            steps += 1
+            if steps > max_steps:
+                raise RuntimeError(
+                    "[REACTOR_STALLED] Reactor integration exceeded "
+                    f"{max_steps} solver steps"
+                )
+            t_now = _finite_number(sim.step(), "sim_time_s")
+            if t_now <= prev_time + min_progress:
+                raise RuntimeError(
+                    "[REACTOR_STALLED] Reactor integrator failed to advance simulation time"
+                )
+            dt = t_now - prev_time
+            reactor_temp = _finite_number(float(reactor.phase.T), "reactor_temp_k")
+            if reactor_temp <= 0.0:
+                raise RuntimeError(
+                    "[REACTOR_INVALID_STATE] Reactor temperature became non-positive"
+                )
+            d_temp_dt = (reactor_temp - prev_t) / dt
+            if not math.isfinite(d_temp_dt):
+                raise RuntimeError("[REACTOR_INVALID_STATE] Non-finite dT/dt encountered")
+            if t_now > end_t:
+                frac = (end_t - prev_time) / dt
+                final_temp = prev_t + frac * (reactor_temp - prev_t)
+                if d_temp_dt > max_dtemp_dt:
+                    max_dtemp_dt = d_temp_dt
+                    t_peak = end_t
+                prev_t = final_temp
+                prev_time = end_t
+                break
+            if d_temp_dt > max_dtemp_dt:
+                max_dtemp_dt = d_temp_dt
+                t_peak = t_now
+            prev_t = reactor_temp
+            prev_time = t_now
+            final_temp = reactor_temp
+
+        out_queue.put(
+            (
+                "ok",
+                {
+                    "t_peak": t_peak,
+                    "max_dtemp_dt": max_dtemp_dt,
+                    "prev_time": prev_time,
+                    "final_temp": final_temp,
+                    "steps": steps,
+                    "ct_version": getattr(ct, "__version__", None),
+                },
+            )
+        )
+    except Exception as exc:
+        out_queue.put(("err", type(exc).__name__, str(exc)))
+
+
+def _drain_and_close_queue(out_queue: Any, cancel_join: bool = False) -> None:
+    try:
+        while True:
+            try:
+                out_queue.get_nowait()
+            except queue.Empty:
+                break
+            except Exception as exc:
+                logger.debug("Ignoring queue drain error: %s", exc)
+                break
+    finally:
+        if cancel_join:
+            cancel_fn = getattr(out_queue, "cancel_join_thread", None)
+            if callable(cancel_fn):
+                cancel_fn()
+        close_fn = getattr(out_queue, "close", None)
+        if callable(close_fn):
+            close_fn()
+        if not cancel_join:
+            join_fn = getattr(out_queue, "join_thread", None)
+            if callable(join_fn):
+                join_fn()
+
+
 def reactor_ignition_delay(
     mechanism: str,
     composition: str,
@@ -553,99 +680,71 @@ def reactor_ignition_delay(
         ) from exc
 
     _verify_mechanism_path_confined(clean_mechanism, ct)
-    gas = ct.Solution(clean_mechanism)
-    gas.TPX = t_val, p_val, composition
-    try:
-        reactor = ct.IdealGasConstPressureReactor(gas, clone=True)
-    except TypeError:
-        reactor = ct.IdealGasConstPressureReactor(gas)
-    sim = ct.ReactorNet([reactor])
-    min_progress = min(1e-24, end_t * 1e-15)
     deadline = _started + wall_budget
-    cancel_event = threading.Event()
-    worker_out: dict[str, Any] = {}
-    worker_err: list[BaseException] = []
-
-    def _integrate() -> None:
+    mp_ctx = multiprocessing.get_context("spawn")
+    out_queue = mp_ctx.Queue(maxsize=1)
+    proc = mp_ctx.Process(
+        target=_cantera_ignition_worker,
+        args=(
+            clean_mechanism,
+            t_val,
+            p_val,
+            composition,
+            end_t,
+            MAX_REACTOR_STEPS,
+            out_queue,
+        ),
+        daemon=True,
+    )
+    timed_out = False
+    payload: Any = None
+    try:
+        proc.start()
+        remaining = max(0.001, deadline - time.perf_counter())
+        proc.join(remaining)
+        if proc.is_alive():
+            timed_out = True
+            proc.terminate()
+            proc.join(1.0)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(1.0)
+            raise RuntimeError(
+                f"[REACTOR_TIMEOUT] Reactor integration exceeded {wall_budget:g}s wall-clock limit"
+            )
         try:
-            t_peak = 0.0
-            max_dtemp_dt = 0.0
-            prev_t = _finite_number(float(reactor.phase.T), "reactor_temp_k")
-            prev_time = 0.0
-            final_temp = prev_t
-            steps = 0
-            while _finite_number(float(sim.time), "sim_time_s") < end_t:
-                if cancel_event.is_set() or time.perf_counter() > deadline:
-                    raise RuntimeError(
-                        "[REACTOR_TIMEOUT] Reactor integration exceeded "
-                        f"{wall_budget:g}s wall-clock limit"
-                    )
-                steps += 1
-                if steps > MAX_REACTOR_STEPS:
-                    raise RuntimeError(
-                        "[REACTOR_STALLED] Reactor integration exceeded "
-                        f"{MAX_REACTOR_STEPS} solver steps"
-                    )
-                t_now = _finite_number(sim.step(), "sim_time_s")
-                if cancel_event.is_set() or time.perf_counter() > deadline:
-                    raise RuntimeError(
-                        "[REACTOR_TIMEOUT] Reactor integration exceeded "
-                        f"{wall_budget:g}s wall-clock limit"
-                    )
-                if t_now <= prev_time + min_progress:
-                    raise RuntimeError(
-                        "[REACTOR_STALLED] Reactor integrator failed to advance simulation time"
-                    )
-                dt = t_now - prev_time
-                reactor_temp = _finite_number(float(reactor.phase.T), "reactor_temp_k")
-                if reactor_temp <= 0.0:
-                    raise RuntimeError(
-                        "[REACTOR_INVALID_STATE] Reactor temperature became non-positive"
-                    )
-                d_temp_dt = (reactor_temp - prev_t) / dt
-                if not math.isfinite(d_temp_dt):
-                    raise RuntimeError("[REACTOR_INVALID_STATE] Non-finite dT/dt encountered")
-                if t_now > end_t:
-                    frac = (end_t - prev_time) / dt
-                    final_temp = prev_t + frac * (reactor_temp - prev_t)
-                    if d_temp_dt > max_dtemp_dt:
-                        max_dtemp_dt = d_temp_dt
-                        t_peak = end_t
-                    prev_t = final_temp
-                    prev_time = end_t
-                    break
-                if d_temp_dt > max_dtemp_dt:
-                    max_dtemp_dt = d_temp_dt
-                    t_peak = t_now
-                prev_t = reactor_temp
-                prev_time = t_now
-                final_temp = reactor_temp
+            payload = out_queue.get_nowait()
+        except queue.Empty as exc:
+            exit_code = proc.exitcode
+            raise RuntimeError(
+                f"[REACTOR_CRASHED] Reactor worker exited without result (exitcode={exit_code})"
+            ) from exc
+    finally:
+        if proc.pid is not None and proc.is_alive():
+            proc.kill()
+            proc.join(1.0)
+        _drain_and_close_queue(out_queue, cancel_join=timed_out)
+        if proc.pid is not None:
+            proc.close()
 
-            worker_out["t_peak"] = t_peak
-            worker_out["max_dtemp_dt"] = max_dtemp_dt
-            worker_out["prev_time"] = prev_time
-            worker_out["final_temp"] = final_temp
-            worker_out["steps"] = steps
-        except BaseException as exc:
-            worker_err.append(exc)
+    if not isinstance(payload, tuple) or not payload:
+        raise RuntimeError("[REACTOR_INVALID_STATE] Malformed worker response")
+    if payload[0] == "err":
+        exc_name = payload[1] if len(payload) > 1 else "RuntimeError"
+        exc_msg = payload[2] if len(payload) > 2 else "Reactor integration failed"
+        if exc_name == "ValueError":
+            raise ValueError(exc_msg)
+        raise RuntimeError(exc_msg)
+    if payload[0] != "ok" or len(payload) < 2 or not isinstance(payload[1], dict):
+        raise RuntimeError("[REACTOR_INVALID_STATE] Malformed worker result payload")
 
-    worker = threading.Thread(target=_integrate, name="chemeng-cantera-ode", daemon=True)
-    worker.start()
-    remaining = max(0.001, deadline - time.perf_counter())
-    worker.join(timeout=remaining)
-    if worker.is_alive():
-        cancel_event.set()
-        raise RuntimeError(
-            f"[REACTOR_TIMEOUT] Reactor integration exceeded {wall_budget:g}s wall-clock limit"
-        )
-    if worker_err:
-        raise worker_err[0]
-
+    worker_out = payload[1]
     t_peak = float(worker_out["t_peak"])
     max_dtemp_dt = float(worker_out["max_dtemp_dt"])
     prev_time = float(worker_out["prev_time"])
     final_temp = float(worker_out["final_temp"])
     steps = int(worker_out["steps"])
+    ct_version = worker_out.get("ct_version") or getattr(ct, "__version__", None)
 
     ignited = bool(max_dtemp_dt > 100.0 or (final_temp - t_val) >= 200.0)
     result = {
@@ -673,7 +772,7 @@ def reactor_ignition_delay(
             },
             _started,
             "Cantera",
-            getattr(ct, "__version__", None),
+            ct_version,
         ),
     }
     result["artifact_path"] = _write_run_artifact("reactor", result)

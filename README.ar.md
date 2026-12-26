@@ -17,7 +17,7 @@
 **ابدأ من هنا:**
 - **لوحة تحكم الحافة الحية (`$0`):** [https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
 - **العرض التفاعلي ومنصة الأدوات الحية (`$0` GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench)
-- **دراسة حالة Codeforces 2291 والتقييم الهندسي الصريح:** [docs/CODEFORCES-2291-CASE-STUDY.md](docs/CODEFORCES-2291-CASE-STUDY.md) · [`cp-challenges`](https://github.com/khaledwalid164-dev/cp-challenges)
+- **دراسة حالة Codeforces 2291 والتقييم الهندسي الصريح:** [docs/CODEFORCES-2291-CASE-STUDY.md](docs/CODEFORCES-2291-CASE-STUDY.md) · [`codeforces-2291-solver`](https://github.com/khaledwalid164-dev/codeforces-2291-solver)
 - **أداة `bridge-rs` (Rust CLI):** [إصدارات GitHub](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases)
 - **الاستضافة الذاتية في 60 ثانية:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md))
 - **العرض المحلي بدون مفاتيح:** `node examples/demo.mjs`
@@ -136,7 +136,7 @@ flowchart LR
 - **مركز تحكّم موجّه:** `/demo` يعرض جولة آمنة داخل المحادثة، و`/help` يشرح الأوامر بلغة المستخدم.
 - **تذكيرات عربية/إنجليزية بنطاق محدود:** `/remind` و`/reminders` و`/remind delete <id>` تُحفظ في SQLite الخاصة بـ DO. عند وجود غموض في الوقت أو المنطقة الزمنية أو صيغة تاريخ ماضية أو غير واضحة، يعرض البوت **مراجعة الغموض (ambiguous review)** بدل التخمين الصامت. ويمسح `/mydata delete` التذكيرات المؤكّدة.
 - **ملصقات SVG حتمية آمنة:** `/sticker` يولّد ملصقًا `512x512` مع تهريب XML صارم ضد XSS.
-- **خصوصية الضيوف أولًا (B25):** الجلسات مؤقتة افتراضيًا، مع `/memory on` و`/memory off` و`/mydata export` و`/mydata delete` التي تشمل الجداول العشرة المرتبطة بالمستخدم. لا يُحفظ أي تذكير للضيف دون أمر صريح.
+- **خصوصية الضيوف أولًا (B25):** الجلسات مؤقتة افتراضيًا، مع `/memory on` و`/memory off` و`/mydata export` و`/mydata delete` التي تشمل الجداول الـ 15 المرتبطة بالمستخدم. لا يُحفظ أي تذكير للضيف دون أمر صريح.
 
 ---
 
@@ -158,7 +158,7 @@ flowchart LR
 
 - **العرض المحلي:** `node examples/demo.mjs` لا يجري أي طلب شبكة ولا يكتب على القرص ولا يرسل شيئًا خارج جهازك.
 - **العامل المستضاف ذاتيًا:** الحالة ومعرّفات التكرار وبيانات التأجير ونوايا التسليم وآخر 1,000 صف تدقيق تبقى في **SQLite Durable Objects الخاصة بك**. التتبّع وسجلات الاستدعاء معطّلة افتراضيًا (`traces.enabled: false` و`invocation_logs: false`).
-- **الاحتفاظ والحذف (GDPR / B25):** سجلّ التدقيق محدود النطاق؛ `/mydata export` يصدّر بيانات المستخدم، و`/mydata delete` يمسح بياناته من الجداول العشرة، مع خطوات تشغيلية لحذف العامل ومسح مساحة العمل المحلية وإلغاء الرموز وخطّافات الويب. راجع [SECURITY.md](SECURITY.md).
+- **الاحتفاظ والحذف (GDPR / B25):** سجلّ التدقيق محدود النطاق؛ `/mydata export` يصدّر بيانات المستخدم، و`/mydata delete` يمسح بياناته من الجداول الـ 15، مع خطوات تشغيلية لحذف العامل ومسح مساحة العمل المحلية وإلغاء الرموز وخطّافات الويب. راجع [SECURITY.md](SECURITY.md).
 - **المزوّدون الخارجيون:** لا يغادر النصّ العاملَ إلا إلى قناة أو مزوّد مجاني فعّلته صراحةً. رموز النطاق المنفصلة تحلّ محلّ الأسرار المشتركة.
 - **سلّم التدهور الآمن:** عند تضييق حصص `$0` يتدهور النظام بالترتيب: خدمة من الذاكرة المؤقتة (cache) ثم تخطّي التوصيات الخلفية ثم تأجيل التنبيهات غير الحرجة ثم الرد بـ `503 Retry-After` لتخفيف الحمل. لا تُفرض تكاليف مدفوعة بصمت.
 

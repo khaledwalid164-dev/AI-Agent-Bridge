@@ -8,6 +8,7 @@ import { enforceNoSubstitution, validateTelegramRoutingTarget } from './telegram
 import { isTelegramSuperpowerEnabled, runTelegramSuperpower, shouldUseSuperpowerMode } from './telegram-superpower.mjs';
 import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram-language.mjs';
 import {
+  buildQuantitativeReasoningDirective,
   checkDimensionalConsistency,
   evaluateMedicalSafety,
   guardMedicalResponse,
@@ -16,6 +17,7 @@ import {
 } from './domain-reasoning.mjs';
 import { extractSafeUrls } from './telegram-web-research.mjs';
 import { buildLiveSelfAwarenessDirective, classifyResponseDepth } from './telegram-response-depth.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 export {
   checkDimensionalConsistency,
@@ -200,22 +202,34 @@ const WORKERS_AI_MODELS = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ];
 
-async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500 }) {
+async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500, state = null }) {
   if (!env.AI) throw new Error('Workers AI binding not configured');
   const safeMax = Math.max(256, Math.min(2800, Number(maxTokens) || 2500));
   const errors = [];
   for (const model of WORKERS_AI_MODELS) {
     try {
-      const res = await env.AI.run(model, {
-        messages: Array.isArray(messages) && messages.length ? messages : [
-          {
-            role: 'system',
-            content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
-          },
-          { role: 'user', content: String(task) },
-        ],
-        max_tokens: safeMax,
-      }, signal ? { signal } : undefined);
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model,
+        input: {
+          messages: Array.isArray(messages) && messages.length ? messages : [
+            {
+              role: 'system',
+              content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
+            },
+            { role: 'user', content: String(task) },
+          ],
+          max_tokens: safeMax,
+        },
+        options: signal ? { signal } : undefined,
+        state,
+      });
+      if (guarded.blocked) {
+        errors.push(`${model}: ${guarded.reason || 'workers_ai_daily_budget_exceeded'}`);
+        if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+        continue;
+      }
+      const res = guarded.result;
       const output = String(res?.response ?? res?.result?.response ?? '').trim();
       if (!output) {
         errors.push(`${model}: empty output`);
@@ -340,7 +354,11 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsCo
   const task = String(job?.task ?? '');
   const resolvedDepth = depthPlan ?? classifyResponseDepth(task, { preferredFormat: userContext?.preferred_format ?? null });
   const isOwner = Boolean(userContext?.is_owner || job?.is_owner);
-  const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const quantHint = buildQuantitativeReasoningDirective(task);
+  const resolvedAwarenessBase = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const resolvedAwareness = quantHint && !resolvedAwarenessBase.includes(quantHint)
+    ? `${resolvedAwarenessBase} ${quantHint}`.trim()
+    : resolvedAwarenessBase;
   const preferredName = cleanContextValue(userContext.preferred_name, 100);
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);
@@ -508,6 +526,10 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
   const resolvedDepth = depthPlan ?? classifyResponseDepth(job?.task ?? '', { preferredFormat: job?.userContext?.preferred_format ?? null });
   const isOwner = Boolean(job?.userContext?.is_owner || job?.is_owner);
   const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const quantDirective = buildQuantitativeReasoningDirective(job?.task ?? '');
+  const augmentedAwareness = quantDirective
+    ? [resolvedAwareness, quantDirective].filter(Boolean).join('\n')
+    : resolvedAwareness;
   // No mesh impersonation of external-handoff agents (terminal class).
   const isChatgptConsensusJob = target === 'chatgpt'
     && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');
@@ -537,7 +559,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
           fetchImpl,
           budget: activeBudget,
           depthPlan: resolvedDepth,
-          liveAwareness: resolvedAwareness,
+          liveAwareness: augmentedAwareness,
         });
         return spRes ? { ...spRes, depth_plan: resolvedDepth } : spRes;
       } catch {
@@ -545,14 +567,14 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
       }
     }
   }
-  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: resolvedAwareness }) : null;
+  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: augmentedAwareness }) : null;
 
   if (target === 'chatgpt-cloud') {
     const errors = [];
     const openaiKey = typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
     const allowPaidOpenai = String(env?.ALLOW_PAID_OPENAI ?? '') === '1';
     const msgs = enrichedMessages ?? [
-      { role: 'system', content: resolvedAwareness },
+      { role: 'system', content: augmentedAwareness },
       { role: 'user', content: String(job.task ?? '') },
     ];
     if (openaiKey && allowPaidOpenai) {

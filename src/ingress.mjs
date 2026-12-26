@@ -32,7 +32,7 @@ import {
   callGeminiInline,
   callGeminiInlineDetailed,
   describeMediaWithFreeVision,
-  extractPdfTextFromBytes,
+  extractPdfTextFromBytesAsync,
   formatStickerDescription,
   getTelegramMediaBytes,
   mediaAttempt,
@@ -84,6 +84,9 @@ export function withSecurityHeaders(response, request) {
     const ct = (headers.get('content-type') || '').toLowerCase();
     if (!headers.has('content-security-policy') && ct && !ct.includes('text/html')) {
       headers.set('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    }
+    if (ct.includes('text/html') && !headers.has('permissions-policy')) {
+      headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
     }
   };
   try {
@@ -363,7 +366,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       const geminiText = env.GEMINI_API_KEY ? await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt) : null;
       if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       if (!result.document_excerpt) {
-        const pdfText = extractPdfTextFromBytes(bytes, 12000);
+        const pdfText = await extractPdfTextFromBytesAsync(bytes, 12000);
         if (pdfText) result.document_excerpt = redactSensitiveText(pdfText, envSecrets(env), 12000);
       }
     } else if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp|epub)$/i.test(fileName) || /wordprocessingml|spreadsheetml|presentationml|opendocument|epub/i.test(type)) {
@@ -452,7 +455,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const st = (await Promise.resolve().then(() => doState?.status?.()).catch(() => null)) ?? null;
   const daemonsConnected = typeof st?.daemons_connected === 'number' ? st.daemons_connected : null;
   const deps = { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart };
-  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps }); if (g.handled || g.routeToLocalVideo) return g; }
+  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps, state: doState }); if (g.handled || g.routeToLocalVideo) return g; }
   { const f = await handleTelegramCloudFileGen({ text: sample, env, chatId, threadId, arabic, isOwner, daemonsConnected: daemonsConnected ?? 0, expectedBotUsername: env.TELEGRAM_BOT_USERNAME, deps }); if (f.handled) return f; }
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
@@ -1044,10 +1047,31 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   const effectiveText = nameIntent && !nameIntent.standalone ? nameIntent.remainder : text;
   const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME, { tzOffsetMin: Number(existingProfile?.timezone_offset_min) || 120 }) : null;
-  if (planIntent?.kind === 'one_shot_reminder' && await executeTelegramLifeCommand({ text: `/remind ${planIntent.prompt}`, env, doState, userId, chatId, threadId, arabic: arabicUser, isOwner, sendReply: sendTelegramReply })) {
-    typingHeartbeat?.stop();
-    await recAct({ media_type: 'text', text: effectiveText });
-    return;
+  if (planIntent?.kind === 'one_shot_reminder') {
+    const remRes = await executeTelegramLifeCommand({
+      text: `/remind ${planIntent.prompt}`,
+      env,
+      doState,
+      userId,
+      chatId,
+      threadId,
+      messageId: message.message_id,
+      update,
+      arabic: arabicUser,
+      isOwner,
+      sendReply: sendTelegramReply,
+    });
+    if (remRes?.handled === true) {
+      typingHeartbeat?.stop();
+      await recAct({ media_type: 'text', text: effectiveText });
+      if (remRes.delivered === false) {
+        await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: 'remind', reason: remRes?.deliveryError || (remRes?.ambiguous === true ? 'ambiguous' : 'rejected') } })).catch(() => {});
+        if (!remRes.permanent && remRes.ambiguous !== true && env?.TELEGRAM_BOT_TOKEN) {
+          throw Object.assign(new Error('telegram_life_reply_failed'), { status: remRes?.status ?? null, retryAfterSec: remRes?.retryAfterSec ?? 0, transient: true });
+        }
+      }
+      return;
+    }
   }
   if (planIntent?.kind === 'digest_toggle') {
     typingHeartbeat?.stop();
@@ -1653,7 +1677,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
     try { jwk = JSON.parse(env.A2A_JWS_PUBLIC_JWK); } catch { return Response.json({ error: 'A2A signing misconfigured' }, { status: 503 }); }
     // N149: allowlist public fields only.
     const publicJwk = Object.fromEntries(['kty','crv','x','y','kid','use','alg','n','e'].filter(k => typeof jwk?.[k] === 'string').map(k => [k, jwk[k]]));
-    return Response.json({ keys: [publicJwk] });
+    return Response.json({ keys: [publicJwk] }, { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
   }
   if (request.method === 'GET' && (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json')) {
     const card = {
@@ -1672,7 +1696,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
     if (env.A2A_JWS_PRIVATE_JWK && env.A2A_JWS_PUBLIC_JWK) {
       card.signatures = [await signAgentCard(card, env.A2A_JWS_PRIVATE_JWK, env.A2A_JWS_PUBLIC_JWK)];
     }
-    return Response.json(card);
+    return Response.json(card, { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
   }
   if (request.method === 'GET' && path === '/status') {
     const workerVersion = workerVersionMetadata(env);
@@ -1755,6 +1779,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
     const guarded = await runWorkersAiGuarded({
       env,
       model,
+      state: env.BRIDGE_STATE ? state() : null,
       input: { messages: [{ role: 'system', content: 'Follow the user prompt formatting instructions literally and concisely.' }, { role: 'user', content: parsed.data.task }] },
     });
     if (guarded.blocked) {

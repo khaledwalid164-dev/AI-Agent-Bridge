@@ -2,15 +2,30 @@
 // Scans regex literals in src/*.mjs using recheck (when available) or a
 // deterministic nested-quantifier heuristic, failing ONLY on exponential ReDoS.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolveWorkspaceRoot } from '../local/lib/job-sandbox.mjs';
 
 const REPO_ROOT = resolve(join(fileURLToPath(new URL('.', import.meta.url)), '..'));
 const SRC_DIR = join(REPO_ROOT, 'src');
-const SURGICAL_TOOLS_DIR = process.env.SURGICAL_AUDIT_TOOLS_DIR
-  ? resolve(process.env.SURGICAL_AUDIT_TOOLS_DIR)
-  : resolve(REPO_ROOT, 'node_modules');
+
+function collectToolDirs() {
+  const dirs = [];
+  if (process.env.SURGICAL_AUDIT_TOOLS_DIR) {
+    dirs.push(resolve(process.env.SURGICAL_AUDIT_TOOLS_DIR));
+  }
+  dirs.push(resolve(REPO_ROOT, 'node_modules'));
+  try {
+    const wsRoot = resolveWorkspaceRoot();
+    if (wsRoot) {
+      dirs.push(resolve(wsRoot, 'surgical-audit', 'tools', 'node_modules'));
+    }
+  } catch { /* portable CI fallback when workspace root is unavailable */ }
+  return [...new Set(dirs.filter((dir) => existsSync(dir)))];
+}
+
+const TOOL_DIRS = collectToolDirs();
 
 async function loadOptional(specifiers) {
   for (const spec of specifiers) {
@@ -22,17 +37,21 @@ async function loadOptional(specifiers) {
   return null;
 }
 
-const acorn = await loadOptional([
-  'acorn',
-  pathToFileURL(resolve(REPO_ROOT, 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href,
-  pathToFileURL(resolve(SURGICAL_TOOLS_DIR, 'acorn', 'dist', 'acorn.mjs')).href,
-]);
+function buildToolSpecifiers(pkgName, relParts) {
+  const specs = [];
+  for (const dir of TOOL_DIRS) {
+    const candidate = resolve(dir, ...relParts);
+    if (existsSync(candidate)) {
+      specs.push(pathToFileURL(resolve(dir, ...relParts)).href);
+    }
+  }
+  specs.push(pkgName);
+  return [...new Set(specs)];
+}
 
-const recheck = await loadOptional([
-  'recheck',
-  pathToFileURL(resolve(REPO_ROOT, 'node_modules', 'recheck', 'index.mjs')).href,
-  pathToFileURL(resolve(SURGICAL_TOOLS_DIR, 'recheck', 'index.mjs')).href,
-]);
+const acorn = await loadOptional(buildToolSpecifiers('acorn', ['acorn', 'dist', 'acorn.mjs']));
+
+const recheck = await loadOptional(buildToolSpecifiers('recheck', ['recheck', 'index.mjs']));
 
 function extractRegexLiteralsWithAcorn(code) {
   const literals = [];
