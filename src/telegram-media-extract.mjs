@@ -249,9 +249,15 @@ export async function describeMediaWithFreeVision(bytes, media, env, prompt = nu
 }
 
 export async function readBoundedBytes(response, limit) {
-  if (!response.ok || response.status >= 300) return null;
+  if (!response.ok || response.status >= 300) {
+    await response?.body?.cancel?.().catch(() => {});
+    return null;
+  }
   const declared = Number(response.headers.get('content-length') ?? 0);
-  if (declared > limit) return null;
+  if (declared > limit) {
+    await response?.body?.cancel?.().catch(() => {});
+    return null;
+  }
   const reader = response.body?.getReader();
   if (!reader) return null;
   const parts = [];
@@ -287,7 +293,12 @@ export async function getTelegramMediaBytes(mediaOrFileId, env, maxMediaBytes = 
     if (![429, 500, 502, 503, 504].includes(metaResponse.status) || attempt === 1) break;
     try { await metaResponse.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
   }
-  const meta = metaResponse.ok && metaResponse.status < 300 ? await readBoundedJsonBody(metaResponse).catch(() => null) : null;
+  let meta = null;
+  if (metaResponse.ok && metaResponse.status < 300) {
+    meta = await readBoundedJsonBody(metaResponse).catch(() => null);
+  } else {
+    try { await metaResponse?.body?.cancel?.(); } catch { /* best-effort stream cancel */ }
+  }
   const filePath = meta?.result?.file_path;
   const size = Number(meta?.result?.file_size ?? 0);
   const cap = (isMediaObject && TELEGRAM_MEDIA_CAPS[mediaOrFileId.type]) || maxMediaBytes;

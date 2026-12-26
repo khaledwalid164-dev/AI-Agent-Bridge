@@ -19,6 +19,7 @@ const EXT_TO_MIME = Object.freeze({
   json: 'application/json; charset=utf-8',
   csv: 'text/csv; charset=utf-8',
   html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
   css: 'text/css; charset=utf-8',
   svg: 'image/svg+xml',
   yaml: 'text/yaml; charset=utf-8',
@@ -91,7 +92,7 @@ function extractWorkersAiText(result) {
 }
 
 async function generateCloudFileContent({ filename, spec, env = {}, fetchImpl = fetch, state = null }) {
-  const isPdfOrHtmlDoc = /\.(?:pdf|html)$/i.test(filename);
+  const isPdfOrHtmlDoc = /\.(?:pdf|html?)$/i.test(filename);
   const systemPrompt = isPdfOrHtmlDoc
     ? `You generate well-structured Markdown content (headings, bullet points, tables, concise code blocks) for a document named "${filename}". Output ONLY the Markdown content with no conversational preamble or apology.`
     : `You generate the exact raw file content for "${filename}". Output ONLY the raw content for ${filename} with no conversational preamble, no apology, no explanation, and no outer markdown code fences.`;
@@ -204,7 +205,7 @@ export async function handleTelegramCloudFileGen({
   }
 
   const isPdfCommand = req.command === 'pdf' || filename.toLowerCase().endsWith('.pdf');
-  const isHtmlCommand = req.command === 'html' || filename.toLowerCase().endsWith('.html');
+  const isHtmlCommand = req.command === 'html' || /\.html?$/i.test(filename);
   const genTargetName = isPdfCommand ? `${filename.replace(/\.pdf$/i, '') || 'document'}.md` : filename;
   const generated = await generateCloudFileContent({ filename: genTargetName, spec: req.spec, env, fetchImpl });
   if (!generated.ok) {
@@ -253,19 +254,46 @@ export async function handleTelegramCloudFileGen({
       }
       bytes = pdfRes.bytes;
     }
-  } else if (isHtmlCommand && !/^(?:<!doctype\s+html|<html\b)/i.test(generated.content.trim())) {
-    let md = generated.content;
+  } else if (isHtmlCommand) {
+    if (/\.svg$/i.test(outFilename)) {
+      outFilename = sanitizeArtifactFilename(`${outFilename}.html`, 'document.html');
+    }
+    mimeType = 'text/html; charset=utf-8';
+    const rawContent = generated.content;
+    const isRawHtml = /^(?:<!doctype\s+html|<html\b)/i.test(rawContent.trim());
+    let rawSlice = rawContent;
+    let fence = '';
+    if (isRawHtml) {
+      const backtickRuns = rawContent.match(/`+/g) || [];
+      const maxRun = backtickRuns.reduce((m, s) => Math.max(m, s.length), 2);
+      fence = '`'.repeat(maxRun + 1);
+    }
+    let md = isRawHtml ? `${fence}html\n${rawSlice}\n${fence}` : rawContent;
     let html = buildOrganizedHtmlDocument({ title: docTitle, markdownBody: md, arabic });
     bytes = new TextEncoder().encode(html);
-    while (bytes.byteLength > MAX_CLOUD_FILE_BYTES && md.length > 256) {
-      md = md.slice(0, Math.floor(md.length * 0.7));
+    while (bytes.byteLength > MAX_CLOUD_FILE_BYTES && (isRawHtml ? rawSlice.length > 128 : md.length > 256)) {
+      if (isRawHtml) {
+        rawSlice = rawSlice.slice(0, Math.floor(rawSlice.length * 0.7));
+        md = `${fence}html\n${rawSlice}\n${fence}`;
+      } else {
+        md = md.slice(0, Math.floor(md.length * 0.7));
+      }
       html = buildOrganizedHtmlDocument({ title: docTitle, markdownBody: md, arabic });
       bytes = new TextEncoder().encode(html);
     }
     if (bytes.byteLength > MAX_CLOUD_FILE_BYTES) {
       bytes = truncateUtf8Bytes(html, MAX_CLOUD_FILE_BYTES);
     }
+    caption = arabic ? `تم إنشاء الملف: ${outFilename}` : `Generated file: ${outFilename}`;
   } else {
+    if (/\.svg$/i.test(outFilename) || /^image\/svg\+xml\b/i.test(mimeType)) {
+      outFilename = sanitizeArtifactFilename(
+        /\.svg$/i.test(outFilename) ? `${outFilename}.txt` : `${outFilename}.svg.txt`,
+        'drawing.svg.txt',
+      );
+      mimeType = 'text/plain; charset=utf-8';
+      caption = arabic ? `تم إنشاء الملف: ${outFilename}` : `Generated file: ${outFilename}`;
+    }
     bytes = truncateUtf8Bytes(generated.content, MAX_CLOUD_FILE_BYTES);
   }
 

@@ -1,6 +1,7 @@
 use bridge_cli::a2a::{probe_status, verify_a2a_with_options};
 use bridge_cli::guard::run_guard;
 use bridge_cli::public_api::{PublicApiProvider, query_public_api};
+use bridge_cli::swarm_eval::{SwarmEvalConfig, render_markdown_report, run_swarm_eval};
 use clap::{Parser, Subcommand};
 use std::fs::File;
 use std::io::Read;
@@ -45,7 +46,7 @@ enum Commands {
         #[arg(long)]
         file: Option<PathBuf>,
     },
-    /// Query $0 keyless public APIs (weather, fx, pubchem, arxiv, wiki, hn)
+    /// Query $0 keyless public APIs (weather, fx, pubchem, arxiv, wiki, hn, openalex, crossref, define, country)
     PublicApi {
         /// Provider name
         #[arg(value_enum)]
@@ -56,6 +57,33 @@ enum Commands {
         /// Output structured JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Parallel multi-model Telegram probe evaluator against an OpenAI-compatible router
+    SwarmEval {
+        /// Base URL of OpenAI-compatible router (loopback HTTP or HTTPS, no embedded credentials)
+        #[arg(long, default_value = "http://127.0.0.1:3131")]
+        base_url: String,
+        /// Environment variable name holding optional Bearer API key (never pass raw keys)
+        #[arg(long, default_value = "FREELLMAPI_UNIFIED_KEY")]
+        api_key_env: String,
+        /// Maximum models to test via stratified family sampling (0 = all)
+        #[arg(long, default_value_t = 30)]
+        max_models: usize,
+        /// Concurrent model evaluation workers (clamped 1..=8)
+        #[arg(long, default_value_t = 3)]
+        concurrency: usize,
+        /// Per-request HTTP timeout in seconds (clamped 5..=120)
+        #[arg(long, default_value_t = 25)]
+        timeout_secs: u64,
+        /// Optional case-insensitive substring filter on model ID
+        #[arg(long)]
+        filter: Option<String>,
+        /// Optional path to write structured JSON report
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        /// Optional path to write Markdown leaderboard report
+        #[arg(long)]
+        out_md: Option<PathBuf>,
     },
     /// Fast native /health + /version probe
     Status {
@@ -157,6 +185,37 @@ fn main() -> ExitCode {
                 }
                 Err(err) => {
                     eprintln!("public-api error: {err}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Commands::SwarmEval {
+            base_url,
+            api_key_env,
+            max_models,
+            concurrency,
+            timeout_secs,
+            filter,
+            out_json,
+            out_md,
+        } => {
+            let cfg = SwarmEvalConfig {
+                base_url,
+                api_key_env,
+                max_models,
+                concurrency,
+                timeout_secs,
+                filter,
+                out_json,
+                out_md,
+            };
+            match run_swarm_eval(&cfg) {
+                Ok(report) => {
+                    println!("{}", render_markdown_report(&report));
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("swarm-eval error: {err}");
                     ExitCode::from(1)
                 }
             }

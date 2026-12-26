@@ -385,31 +385,74 @@ function boundedSet(map, key, value, maxSize) {
   map.set(key, value);
 }
 
-export function compactAuditExtra(extra, { maxKeys = 16, maxArrayItems = 5 } = {}) {
-  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return { compacted: extra ?? null, pruned: 0 };
-  const out = {};
-  let kept = 0;
-  let pruned = 0;
-  for (const [key, val] of Object.entries(extra)) {
-    if (kept >= maxKeys) { pruned += 1; continue; }
-    if (val === null || val === undefined || val === '') { pruned += 1; continue; }
-    if (Array.isArray(val)) {
-      if (val.length === 0) { pruned += 1; continue; }
-      if (val.length > maxArrayItems) pruned += val.length - maxArrayItems;
-      out[key] = val.slice(0, maxArrayItems);
-      kept += 1;
-      continue;
+export function compactAuditExtra(extra, { maxKeys = 16, maxArrayItems = 5, maxDepth = 2 } = {}) {
+  const seen = new WeakSet();
+  const state = { pruned: 0 };
+  const safeMaxDepth = Math.max(0, Math.trunc(Number(maxDepth) || 0));
+
+  function compactNode(node, depth) {
+    if (!node || typeof node !== 'object') return node ?? null;
+    if (seen.has(node)) { state.pruned += 1; return undefined; }
+    seen.add(node);
+    if (Array.isArray(node)) {
+      if (node.length === 0) { state.pruned += 1; return undefined; }
+      if (depth >= safeMaxDepth) { state.pruned += 1; return undefined; }
+      if (node.length > maxArrayItems) state.pruned += node.length - maxArrayItems;
+      const items = [];
+      for (const item of node.slice(0, maxArrayItems)) {
+        if (item && typeof item === 'object') {
+          const compactedItem = compactNode(item, depth + 1);
+          if (compactedItem !== undefined) items.push(compactedItem);
+        } else {
+          items.push(item);
+        }
+      }
+      return items.length ? items : undefined;
     }
-    if (typeof val === 'object') {
-      if (Object.keys(val).length === 0) { pruned += 1; continue; }
+    const entries = Object.entries(node);
+    if (entries.length === 0) { state.pruned += 1; return undefined; }
+    if (depth > safeMaxDepth) { state.pruned += 1; return undefined; }
+    const out = {};
+    let kept = 0;
+    for (const [key, val] of entries) {
+      if (kept >= maxKeys) { state.pruned += 1; continue; }
+      if (val === null || val === undefined || val === '') { state.pruned += 1; continue; }
+      if (Array.isArray(val)) {
+        if (val.length === 0) { state.pruned += 1; continue; }
+        if (val.length > maxArrayItems) state.pruned += val.length - maxArrayItems;
+        const items = [];
+        for (const item of val.slice(0, maxArrayItems)) {
+          if (item && typeof item === 'object') {
+            if (depth >= safeMaxDepth) { state.pruned += 1; continue; }
+            const compactedItem = compactNode(item, depth + 1);
+            if (compactedItem !== undefined) items.push(compactedItem);
+          } else {
+            items.push(item);
+          }
+        }
+        if (!items.length) { state.pruned += 1; continue; }
+        out[key] = items;
+        kept += 1;
+        continue;
+      }
+      if (typeof val === 'object') {
+        if (Object.keys(val).length === 0) { state.pruned += 1; continue; }
+        if (depth >= safeMaxDepth) { state.pruned += 1; continue; }
+        const compactedObj = compactNode(val, depth + 1);
+        if (compactedObj === undefined) { state.pruned += 1; continue; }
+        out[key] = compactedObj;
+        kept += 1;
+        continue;
+      }
       out[key] = val;
       kept += 1;
-      continue;
     }
-    out[key] = val;
-    kept += 1;
+    return kept ? out : undefined;
   }
-  return { compacted: kept ? out : null, pruned };
+
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return { compacted: extra ?? null, pruned: 0 };
+  const compacted = compactNode(extra, 0) ?? null;
+  return { compacted, pruned: state.pruned };
 }
 
 export function isProfileWriteNoop(existingProfile, {
@@ -718,10 +761,12 @@ export async function offloadTelemetryBatch({
     } catch { /* fall through */ }
   }
 
-  const tursoUrl = safeOffloadUrl(env.TURSO_DATABASE_URL);
+  const rawTursoUrl = String(env.TURSO_DATABASE_URL ?? '').trim();
+  const normalizedTursoUrl = rawTursoUrl.replace(/^libsql:\/\//i, 'https://');
+  const tursoUrl = safeOffloadUrl(normalizedTursoUrl);
   if (tursoUrl && env.TURSO_AUTH_TOKEN && typeof fetchImpl === 'function') {
     try {
-      let tursoHttps = tursoUrl.replace(/^libsql:/i, 'https:');
+      let tursoHttps = tursoUrl;
       while (tursoHttps.endsWith('/')) tursoHttps = tursoHttps.slice(0, -1);
       const endpoint = tursoHttps + '/v2/pipeline';
       const res = await fetchImpl(endpoint, {
@@ -739,6 +784,7 @@ export async function offloadTelemetryBatch({
         }),
         signal: AbortSignal.timeout(5000),
       });
+      await res?.body?.cancel?.().catch(() => {});
       if (res.ok) {
         guard?.recordOffloadBatch?.();
         return { offloaded: true, target: 'turso', key, count: batch.length };
@@ -756,6 +802,7 @@ export async function offloadTelemetryBatch({
         body,
         signal: AbortSignal.timeout(3000),
       });
+      await res?.body?.cancel?.().catch(() => {});
       if (res.ok) {
         guard?.recordOffloadBatch?.();
         return { offloaded: true, target: 'local-daemon', key, count: batch.length };

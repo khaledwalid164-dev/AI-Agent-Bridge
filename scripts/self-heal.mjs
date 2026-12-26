@@ -122,8 +122,30 @@ export function resolveBridgeMcpSecret({
   return readDaemonSecretImpl ? readDaemonSecretImpl({ env, platform }) : readDaemonSecret({ env, platform });
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function validateBridgeEndpointUrl(rawUrl, label = 'BRIDGE_WORKER_URL') {
+  const trimmed = String(rawUrl ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${label}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not contain embedded credentials`);
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLoopbackHttp = parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error(`${label} must use https: or strict loopback http://`);
+  }
+  return trimmed;
+}
+
 function resolveBridgeBaseUrl(env = process.env) {
-  return String(env?.BRIDGE_WORKER_URL || env?.BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  return validateBridgeEndpointUrl(env?.BRIDGE_WORKER_URL || env?.BRIDGE_URL || '', 'BRIDGE_WORKER_URL');
 }
 
 export async function probeBridgeDaemonStatus({
@@ -134,7 +156,12 @@ export async function probeBridgeDaemonStatus({
   readDaemonSecretImpl,
 } = {}) {
   if (platform !== 'win32') return { ok: true, skipped: true };
-  const baseUrl = resolveBridgeBaseUrl(env);
+  let baseUrl;
+  try {
+    baseUrl = resolveBridgeBaseUrl(env);
+  } catch {
+    return { ok: false, reason: 'invalid_bridge_url' };
+  }
   if (!baseUrl) return { ok: false, reason: 'missing_bridge_url' };
   let secret;
   try { secret = resolveBridgeMcpSecret({ env, platform, readVaultSecretImpl, readDaemonSecretImpl }); } // N133 + Phase 3 scoped MCP/master/daemon surface
@@ -142,6 +169,7 @@ export async function probeBridgeDaemonStatus({
   try {
     const response = await fetchImpl(`${baseUrl}/mcp`, {
       ...buildBridgeStatusRequest(secret),
+      redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) return { ok: false, reason: `mcp_http_${response.status}` };
@@ -156,7 +184,12 @@ export async function probeBridgeDaemonStatus({
 }
 
 async function probeHttp(pathname) {
-  const baseUrl = resolveBridgeBaseUrl(process.env);
+  let baseUrl;
+  try {
+    baseUrl = resolveBridgeBaseUrl(process.env);
+  } catch {
+    return { ok: false, status: 'invalid_bridge_url' };
+  }
   if (!baseUrl) return { ok: false, status: 'missing_bridge_url' };
   try {
     const response = await fetch(`${baseUrl}${pathname}`, { signal: AbortSignal.timeout(8000), redirect: 'error' });

@@ -16,6 +16,7 @@ import telegramAlbumBuffer from '../migrations/0014-telegram-album-buffer.sql';
 import telegramInbox from '../migrations/0015-telegram-inbox.sql';
 import telegramChatContext from '../migrations/0016-telegram-chat-context.sql';
 import missingIndexes from '../migrations/0017-missing-indexes.sql';
+import queryIndexes from '../migrations/0018-query-indexes.sql';
 import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
 import { flushDueTelegramReminders } from './telegram-life-handlers.mjs';
 import { countReminders, createReminder, deleteReminder, earliestReminderWakeMs, ensureRemindersSchema, listAmbiguousReminders, listReminders, resolveAmbiguousReminder } from './telegram-reminders.mjs';
@@ -79,8 +80,9 @@ export const MIGRATION_ORDER = [
   '0015-telegram-inbox.sql',
   '0016-telegram-chat-context.sql',
   '0017-missing-indexes.sql',
+  '0018-query-indexes.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox, telegramChatContext, missingIndexes];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox, telegramChatContext, missingIndexes, queryIndexes];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Dual stamps: see trigger-schema.mjs rollback contract.
 const LEGACY_CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps';
@@ -220,8 +222,6 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         if (this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name='jobs_status_updated'").toArray().length) {
           this.ctx.storage.sql.exec('DROP INDEX jobs_status_updated');
         }
-        this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS inbound_events_received ON inbound_events (received_at)');
-        this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS slack_inbox_received ON slack_inbox (received_at)');
         this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS email_leases_exp ON email_leases (expires_at, provider)');
         this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS idx_audit_event_seq ON audit_events (event_type, seq)');
         const auditCols = this.ctx.storage.sql.exec('PRAGMA table_info(audit_events)').toArray();

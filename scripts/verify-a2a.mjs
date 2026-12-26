@@ -159,7 +159,10 @@ async function verifyAgentCardSignatures(card, getJwks, { requireSignature = fal
   const hasSignaturesField = Object.prototype.hasOwnProperty.call(card, 'signatures');
   if (!hasSignaturesField) {
     const jwks = await getJwks();
-    const publishedKeys = jwks.ok && Array.isArray(jwks.json?.keys) ? jwks.json.keys : [];
+    if (!jwks.ok) {
+      return { ok: false, error: `Failed to fetch same-origin JWKS: ${jwks.error}` };
+    }
+    const publishedKeys = Array.isArray(jwks.json?.keys) ? jwks.json.keys : [];
     if (requireSignature || publishedKeys.length > 0) {
       return { ok: false, error: 'Missing required ES256 JWS signatures on agent card' };
     }

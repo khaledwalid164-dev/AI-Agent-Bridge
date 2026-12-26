@@ -214,6 +214,7 @@ fn verify_a2a_cli_require_signature_and_signed_happy_path() {
 }
 
 fn spawn_mock_a2a(listener: TcpListener, card: Value, jwks: Value) -> thread::JoinHandle<()> {
+    let origin = format!("http://{}", listener.local_addr().expect("mock addr"));
     thread::spawn(move || {
         for _ in 0..6 {
             let (mut stream, _) = listener.accept().expect("accept");
@@ -230,14 +231,14 @@ fn spawn_mock_a2a(listener: TcpListener, card: Value, jwks: Value) -> thread::Jo
                     serde_json::to_string(&card).expect("card")
                 }
                 "/.well-known/oauth-authorization-server" => json!({
-                    "issuer": "https://example.com",
-                    "authorization_endpoint": "https://example.com/auth",
-                    "token_endpoint": "https://example.com/token"
+                    "issuer": origin,
+                    "authorization_endpoint": format!("{origin}/auth"),
+                    "token_endpoint": format!("{origin}/token")
                 })
                 .to_string(),
                 "/.well-known/oauth-protected-resource" => json!({
-                    "resource": "https://example.com/mcp",
-                    "authorization_servers": ["https://example.com"]
+                    "resource": format!("{origin}/mcp"),
+                    "authorization_servers": [origin]
                 })
                 .to_string(),
                 "/.well-known/jwks.json" => serde_json::to_string(&jwks).expect("jwks"),

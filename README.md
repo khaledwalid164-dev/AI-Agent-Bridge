@@ -200,7 +200,7 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 - **Keyless daily-life commands (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, `/chem`, `/arxiv`, `/hn`, `/wiki`, and zero-network `/time`.
 - **Scoped EN/AR reminders with ambiguous review:** `/remind`, `/reminders`, `/remind delete <id>` persist in DO SQLite. Expressions that cannot be resolved deterministically (missing timezone, vague date, past time, or unclear locale) surface an explicit **ambiguous review** prompt instead of silently guessing; confirmed reminders are wiped by `/mydata delete`.
 - **Deterministic SVG stickers:** `/sticker` generates XSS-safe `512x512` SVG output with strict XML escaping.
-- **Guest-first privacy (B25):** Ephemeral by default; explicit `/memory on`, `/memory off`, `/mydata export`, and `/mydata delete` across all 10 user-scoped tables. No guest reminder is saved without an explicit command.
+- **Guest-first privacy (B25):** Ephemeral by default; explicit `/memory on`, `/memory off`, `/mydata export`, and `/mydata delete` across all 15 user-scoped tables. No guest reminder is saved without an explicit command.
 
 ---
 
@@ -222,7 +222,7 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 
 - **Offline demo:** `node examples/demo.mjs` makes zero network requests, stores nothing on disk, and sends nothing off your machine.
 - **Self-hosted Worker:** Task state, idempotency keys, lease metadata, delivery intents, and a rolling window of `1,000` audit rows reside in **your own** Cloudflare SQLite Durable Objects. Trace persistence and invocation logs are disabled by default (`traces.enabled: false`, `invocation_logs: false`).
-- **Retention:** Audit history is bounded; `/mydata delete` removes user-scoped rows across all 10 tables, and operator deletion steps cover Worker removal, local workspace cleanup, and token/webhook revocation.
+- **Retention:** Audit history is bounded; `/mydata delete` removes user-scoped rows across all 15 tables, and operator deletion steps cover Worker removal, local workspace cleanup, and token/webhook revocation.
 - **External providers:** Text leaves your Worker only to channels or `$0` LLM providers you explicitly configure and enable. Per-purpose scoped tokens replace shared secrets.
 - **Safe degradation ladder:** When `$0` quotas tighten, the system degrades in order — serve from cache -> skip background recommendations -> defer non-critical alarms -> return `503` with `Retry-After` load-shed. No paid overage is triggered silently.
 - **Capacity & runbooks:** Read [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) for the transparent `10` / `100` / `1,000` / `10,000`-user `$0` capacity model, degradation details, troubleshooting matrix, and multi-agent handoff cookbook. Report vulnerabilities per [SECURITY.md](SECURITY.md).

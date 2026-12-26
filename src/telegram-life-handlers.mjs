@@ -317,12 +317,20 @@ function resolveImplicitLifeCmdPlane({ text, env, arabic, now }) {
   return null;
 }
 
+const FALLBACK_CONTROL_BIDI_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
+function cleanFallbackText(value) {
+  return String(value ?? '').replace(FALLBACK_CONTROL_BIDI_RE, '');
+}
+
 function formatExtraPublicApiFallback(command, result, { arabic = false } = {}) {
-  if (!result || typeof result !== 'object') return String(result ?? '');
-  if (typeof result.summary === 'string' && result.summary.trim()) {
-    const title = typeof result.title === 'string' && result.title.trim() ? `${result.title.trim()}\n` : '';
-    const url = typeof result.url === 'string' && result.url.trim() ? `\n${result.url.trim()}` : '';
-    return `${title}${result.summary.trim()}${url}`;
+  if (!result || typeof result !== 'object') return cleanFallbackText(result);
+  const rawSummary = result.extract ?? result.summary;
+  const rawUrl = result.pageUrl ?? result.url;
+  if (typeof rawSummary === 'string' && rawSummary.trim()) {
+    const title = typeof result.title === 'string' && result.title.trim() ? `${cleanFallbackText(result.title.trim())}\n` : '';
+    const url = typeof rawUrl === 'string' && rawUrl.trim() ? `\n${cleanFallbackText(rawUrl.trim())}` : '';
+    return `${title}${cleanFallbackText(rawSummary.trim())}${url}`;
   }
   if (Array.isArray(result.items)) {
     if (result.items.length === 0) {
@@ -331,23 +339,25 @@ function formatExtraPublicApiFallback(command, result, { arabic = false } = {}) 
     return result.items
       .slice(0, 5)
       .map((item, idx) => {
-        const title = item?.title || item?.name || item?.label || String(item ?? '');
-        const link = item?.url || item?.link || item?.doi || '';
+        const title = cleanFallbackText(item?.title || item?.name || item?.label || String(item ?? ''));
+        const link = cleanFallbackText(item?.url || item?.link || item?.doi || '');
         return `${idx + 1}. ${title}${link ? ` — ${link}` : ''}`;
       })
       .join('\n');
   }
-  if (typeof result.name === 'string' || typeof result.formula === 'string') {
+  const compoundName = result.query ?? result.name;
+  const iupacVal = result.iupacName ?? result.iupac;
+  if (typeof compoundName === 'string' || typeof result.formula === 'string') {
     const parts = [
-      result.name ? `Compound: ${result.name}` : null,
-      result.formula ? `Formula: ${result.formula}` : null,
-      result.molecularWeight != null ? `MW: ${result.molecularWeight}` : null,
-      result.iupac ? `IUPAC: ${result.iupac}` : null,
-      result.url ? result.url : null,
+      compoundName ? `Compound: ${cleanFallbackText(compoundName)}` : null,
+      result.formula ? `Formula: ${cleanFallbackText(result.formula)}` : null,
+      result.molecularWeight != null ? `MW: ${cleanFallbackText(result.molecularWeight)}` : null,
+      iupacVal ? `IUPAC: ${cleanFallbackText(iupacVal)}` : null,
+      typeof rawUrl === 'string' && rawUrl.trim() ? cleanFallbackText(rawUrl.trim()) : null,
     ].filter(Boolean);
     if (parts.length) return parts.join('\n');
   }
-  return JSON.stringify(result);
+  return cleanFallbackText(JSON.stringify(result));
 }
 
 export async function executeTelegramLifeCommand({
@@ -514,14 +524,17 @@ export async function executeTelegramLifeCommand({
     if (formatted == null) {
       try {
         const extraFnName = EXTRA_PUBLIC_API_TOOLKIT_FNS[cmdPlane.command];
-        const extraHelper = extraFnName
-          ? (deps.publicApis?.[extraFnName] ?? publicApisToolkit[extraFnName] ?? null)
+        const injectedExtraHelper = extraFnName && typeof deps.publicApis?.[extraFnName] === 'function'
+          ? deps.publicApis[extraFnName]
           : null;
-        if (extraFnName && typeof extraHelper === 'function') {
-          result = await extraHelper(
-            { query: cmdPlane.parsed.query, limit: 5 },
-            { fetchImpl, now, env },
-          );
+        if (injectedExtraHelper) {
+          const extraArg = {
+            ...cmdPlane.parsed,
+            ...(cmdPlane.parsed?.query === undefined
+              ? { query: cmdPlane.parsed?.name ?? cmdPlane.parsed?.topic ?? cmdPlane.parsed?.arg ?? '' }
+              : {}),
+          };
+          result = await injectedExtraHelper(extraArg, { fetchImpl, now, env });
         } else if (typeof publicApisToolkit.runPublicApiCommand === 'function') {
           result = await publicApisToolkit.runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now, env });
         } else {

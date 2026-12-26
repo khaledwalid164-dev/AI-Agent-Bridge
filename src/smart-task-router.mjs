@@ -416,7 +416,7 @@ export function planSmartTaskRoute({
   const eligibleLocalBoosts = isLaptopUp
     ? entry.localHarnessBoost
         .map(id => LOCAL_HARNESS_BOOSTS[id])
-        .filter(h => h && (env?.LOCAL_AGENT_EXEC_ENABLED === '1' || env?.[h.gate] === '1' || (h.altGate && env?.[h.altGate] === '1')))
+        .filter(h => h && ((!h.read_only && env?.LOCAL_AGENT_EXEC_ENABLED === '1') || env?.[h.gate] === '1' || (h.altGate && env?.[h.altGate] === '1')))
         .map(h => h.id)
     : [];
   const hardReasoning = HARD_PROBLEM_REASONING[classified.domain] ?? null;

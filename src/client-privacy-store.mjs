@@ -356,6 +356,26 @@ function formatOwnedAlbumPayloadExcerpt(row, uid, cid) {
   return raw.slice(0, 4096);
 }
 
+function formatOwnedInboxPayloadExcerpt(row, uid, cid) {
+  const raw = String(row?.payload_json ?? '');
+  if (!raw) return '';
+  if (uid === cid) return raw.slice(0, 4096);
+  const parsed = safeJsonParse(raw, null);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return raw.slice(0, 4096);
+  let mutated = false;
+  const isOtherUserReply = (reply) => reply && typeof reply === 'object'
+    && reply.from?.id != null && String(reply.from.id) !== uid;
+  if (isOtherUserReply(parsed.message?.reply_to_message)) {
+    delete parsed.message.reply_to_message;
+    mutated = true;
+  }
+  if (isOtherUserReply(parsed.callback_query?.message?.reply_to_message)) {
+    delete parsed.callback_query.message.reply_to_message;
+    mutated = true;
+  }
+  return (mutated ? JSON.stringify(parsed) : raw).slice(0, 4096);
+}
+
 const EXPORT_ROW_LIMIT = 1000;
 const EXPORT_REMINDERS_LIMIT = 1000;
 
@@ -448,7 +468,7 @@ export function exportClientPrivacyData(target, userId, chatId) {
   const telegramInbox = (inboxRows ?? []).map(r => ({
     update_id: r.update_id,
     status: r.status,
-    payload_excerpt: String(r.payload_json ?? '').slice(0, 4096),
+    payload_excerpt: formatOwnedInboxPayloadExcerpt(r, uid, cid),
     created_at: r.created_at,
     updated_at: r.updated_at,
   }));

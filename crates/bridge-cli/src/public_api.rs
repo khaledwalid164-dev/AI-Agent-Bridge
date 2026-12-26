@@ -14,6 +14,10 @@ pub enum PublicApiProvider {
     Arxiv,
     Wiki,
     Hn,
+    Openalex,
+    Crossref,
+    Define,
+    Country,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,7 +45,10 @@ pub fn decode_xml_entities(input: &str) -> String {
         let amp = pos + rel;
         out.push_str(&input[pos..amp]);
         let after_amp = amp + 1;
-        let max_scan = (after_amp + 16).min(input.len());
+        let mut max_scan = (after_amp + 16).min(input.len());
+        while max_scan > after_amp && !input.is_char_boundary(max_scan) {
+            max_scan -= 1;
+        }
         if let Some(semi_rel) = input[after_amp..max_scan].find(';') {
             let entity = &input[after_amp..after_amp + semi_rel];
             let decoded = match entity {
@@ -86,6 +93,42 @@ fn upgrade_arxiv_https(url: &str) -> String {
     }
 }
 
+/// Return true if `raw` contains `.` / `..` path traversal segments or percent-encoded separators/dots.
+pub fn has_path_traversal_segment(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return true;
+    }
+    raw.split(['/', '\\']).any(|seg| {
+        let trimmed = seg.trim();
+        trimmed == "." || trimmed == ".."
+    })
+}
+
+fn reject_path_traversal(raw: &str, label: &str) -> Result<(), String> {
+    if has_path_traversal_segment(raw) {
+        return Err(format!(
+            "invalid {label}: path traversal segments are rejected"
+        ));
+    }
+    Ok(())
+}
+
+fn reject_single_segment_query(raw: &str, label: &str) -> Result<(), String> {
+    reject_path_traversal(raw, label)?;
+    if raw.contains('/')
+        || raw.contains('\\')
+        || raw.contains('?')
+        || raw.contains('#')
+        || raw.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "invalid {label}: slashes, query/fragment delimiters, and control chars are rejected"
+        ));
+    }
+    Ok(())
+}
+
 /// Sanitize a Hacker News item URL to public HTTPS only (dropping `http:`, `javascript:`, userinfo, and private targets).
 pub fn sanitize_hn_url(raw: &str) -> String {
     let cleaned = strip_bidi_controls(raw.trim());
@@ -108,6 +151,7 @@ pub fn query_public_api(
     if trimmed.is_empty() {
         return Err("query must not be empty".to_string());
     }
+    reject_path_traversal(trimmed, "query")?;
     let agent = build_agent(0);
 
     match provider {
@@ -117,6 +161,10 @@ pub fn query_public_api(
         PublicApiProvider::Arxiv => fetch_arxiv(&agent, trimmed),
         PublicApiProvider::Wiki => fetch_wiki(&agent, trimmed),
         PublicApiProvider::Hn => fetch_hn(&agent, trimmed),
+        PublicApiProvider::Openalex => fetch_openalex(&agent, trimmed),
+        PublicApiProvider::Crossref => fetch_crossref(&agent, trimmed),
+        PublicApiProvider::Define => fetch_define(&agent, trimmed),
+        PublicApiProvider::Country => fetch_country(&agent, trimmed),
     }
 }
 
@@ -312,10 +360,16 @@ pub fn parse_fx_summary(
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("target currency '{clean_tgt}' not found in rates"))?
         };
-        format!(
-            "{amount:.2} {clean_base} = {:.4} {clean_tgt} (rate {rate:.4})",
-            amount * rate
-        )
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(format!(
+                "FX rate for '{clean_tgt}' must be finite and positive"
+            ));
+        }
+        let converted = amount * rate;
+        if !converted.is_finite() {
+            return Err("FX conversion overflowed to a non-finite number".to_string());
+        }
+        format!("{amount:.2} {clean_base} = {converted:.4} {clean_tgt} (rate {rate:.4})")
     } else {
         let defaults = ["EGP", "EUR", "GBP", "SAR", "AED", "JPY"];
         let pairs: Vec<String> = defaults
@@ -325,6 +379,7 @@ pub fn parse_fx_summary(
                 rates
                     .get(*c)
                     .and_then(Value::as_f64)
+                    .filter(|r| r.is_finite() && *r > 0.0)
                     .map(|r| format!("{c}={r:.4}"))
             })
             .collect();
@@ -444,7 +499,7 @@ pub fn parse_arxiv_atom(xml: &str, query: &str) -> Result<PublicApiResponse, Str
             cursor = after_name;
             continue;
         }
-        let Some(open_end_rel) = xml[after_name..].find('>') else {
+        let Some(open_end_rel) = find_xml_tag_close(&xml[after_name..]) else {
             break;
         };
         let entry_start = after_name + open_end_rel + 1;
@@ -452,18 +507,16 @@ pub fn parse_arxiv_atom(xml: &str, query: &str) -> Result<PublicApiResponse, Str
             break;
         };
         let block = &xml[entry_start..entry_start + rel_end];
-        let title = strip_bidi_controls(&collapse_whitespace(&decode_xml_entities(
-            extract_xml_tag(block, "title").unwrap_or_default(),
-        )));
-        let id_raw = strip_bidi_controls(&decode_xml_entities(
-            extract_xml_tag(block, "id").unwrap_or_default().trim(),
+        let title = strip_bidi_controls(&collapse_whitespace(
+            &extract_xml_tag(block, "title").unwrap_or_default(),
         ));
+        let id_raw = strip_bidi_controls(extract_xml_tag(block, "id").unwrap_or_default().trim());
         let id = upgrade_arxiv_https(&id_raw);
-        let published = strip_bidi_controls(&decode_xml_entities(
+        let published = strip_bidi_controls(
             extract_xml_tag(block, "published")
                 .unwrap_or_default()
                 .trim(),
-        ));
+        );
 
         entries.push(serde_json::json!({
             "title": title,
@@ -501,7 +554,21 @@ pub fn parse_arxiv_atom(xml: &str, query: &str) -> Result<PublicApiResponse, Str
     })
 }
 
-fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+fn find_xml_tag_close(s: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in s.bytes().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+    }
+    None
+}
+
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open_prefix = format!("<{tag}");
     let close = format!("</{tag}>");
     let bytes = xml.as_bytes();
@@ -512,16 +579,19 @@ fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
         let after_name = start + open_prefix.len();
         if matches!(
             bytes.get(after_name).copied(),
-            Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+            Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
         ) {
-            let tag_close_rel = xml[after_name..].find('>')?;
+            let tag_close_rel = find_xml_tag_close(&xml[after_name..])?;
             let content_start = after_name + tag_close_rel + 1;
-            if tag_close_rel > 0 && bytes[after_name + tag_close_rel - 1] == b'/' {
+            let raw_attrs = &xml[after_name..after_name + tag_close_rel];
+            if raw_attrs.trim_end().ends_with('/') {
                 cursor = content_start;
                 continue;
             }
             let content_end = xml[content_start..].find(&close)?;
-            return Some(&xml[content_start..content_start + content_end]);
+            return Some(decode_xml_entities(
+                &xml[content_start..content_start + content_end],
+            ));
         }
         cursor = after_name;
     }
@@ -680,6 +750,447 @@ pub fn parse_hn_items(items: &[Value], query: &str) -> Result<PublicApiResponse,
     })
 }
 
+fn fetch_openalex(agent: &ureq::Agent, query: &str) -> Result<PublicApiResponse, String> {
+    let mut url = Url::parse("https://api.openalex.org/works").map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("search", query)
+        .append_pair("per-page", "3");
+    let json = get_json_safe(
+        agent,
+        url.as_str(),
+        &["api.openalex.org"],
+        MAX_PUBLIC_API_REDIRECTS,
+    )?;
+    parse_openalex_summary(&json, query)
+}
+
+pub fn parse_openalex_summary(json: &Value, query: &str) -> Result<PublicApiResponse, String> {
+    let results = json
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "OpenAlex response missing 'results' array".to_string())?;
+
+    let mut items = Vec::new();
+    for work in results.iter().take(3) {
+        let title = strip_bidi_controls(&collapse_whitespace(
+            work.get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled"),
+        ));
+        let year = work.get("publication_year").and_then(Value::as_i64);
+        let citations = work
+            .get("cited_by_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let doi_or_id = work
+            .get("doi")
+            .and_then(Value::as_str)
+            .or_else(|| work.get("id").and_then(Value::as_str))
+            .map(sanitize_hn_url)
+            .unwrap_or_default();
+
+        items.push(serde_json::json!({
+            "title": title,
+            "publication_year": year,
+            "cited_by_count": citations,
+            "doi": doi_or_id,
+        }));
+    }
+
+    let clean_query = strip_bidi_controls(query);
+    let summary = if items.is_empty() {
+        format!("No OpenAlex papers found for '{clean_query}'")
+    } else {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Untitled");
+                let year = item
+                    .get("publication_year")
+                    .and_then(Value::as_i64)
+                    .map(|y| y.to_string())
+                    .unwrap_or_else(|| "n/a".to_string());
+                let citations = item
+                    .get("cited_by_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let doi = item.get("doi").and_then(Value::as_str).unwrap_or("");
+                if doi.is_empty() {
+                    format!("{}. {title} ({year}, {citations} citations)", i + 1)
+                } else {
+                    format!("{}. {title} ({year}, {citations} citations) — {doi}", i + 1)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    Ok(PublicApiResponse {
+        ok: true,
+        provider: "openalex".to_string(),
+        query: clean_query,
+        summary,
+        data: Value::Array(items),
+    })
+}
+
+fn fetch_crossref(agent: &ureq::Agent, query: &str) -> Result<PublicApiResponse, String> {
+    let mut url = Url::parse("https://api.crossref.org/works").map_err(|e| e.to_string())?;
+    url.query_pairs_mut()
+        .append_pair("query", query)
+        .append_pair("rows", "3");
+    let json = get_json_safe(
+        agent,
+        url.as_str(),
+        &["api.crossref.org"],
+        MAX_PUBLIC_API_REDIRECTS,
+    )?;
+    parse_crossref_summary(&json, query)
+}
+
+fn extract_crossref_year(item: &Value) -> Option<i64> {
+    for key in [
+        "issued",
+        "published",
+        "published-print",
+        "published-online",
+        "created",
+    ] {
+        if let Some(year) = item
+            .get(key)
+            .and_then(|v| v.get("date-parts"))
+            .and_then(Value::as_array)
+            .and_then(|parts| parts.first())
+            .and_then(Value::as_array)
+            .and_then(|row| row.first())
+            .and_then(Value::as_i64)
+        {
+            return Some(year);
+        }
+    }
+    None
+}
+
+fn extract_crossref_author(item: &Value) -> String {
+    let Some(first) = item
+        .get("author")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+    else {
+        return String::new();
+    };
+    let given = first
+        .get("given")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let family = first
+        .get("family")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let name = first
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let combined = match (!given.is_empty(), !family.is_empty()) {
+        (true, true) => format!("{given} {family}"),
+        (false, true) => family.to_string(),
+        (true, false) => given.to_string(),
+        (false, false) => name.to_string(),
+    };
+    strip_bidi_controls(&collapse_whitespace(&combined))
+}
+
+pub fn parse_crossref_summary(json: &Value, query: &str) -> Result<PublicApiResponse, String> {
+    let raw_items = json
+        .get("message")
+        .and_then(|m| m.get("items"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Crossref response missing 'message.items' array".to_string())?;
+
+    let mut items = Vec::new();
+    for entry in raw_items.iter().take(3) {
+        let title_raw = entry
+            .get("title")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            .or_else(|| entry.get("title").and_then(Value::as_str))
+            .unwrap_or("Untitled");
+        let title = strip_bidi_controls(&collapse_whitespace(title_raw));
+        let year = extract_crossref_year(entry);
+        let author = extract_crossref_author(entry);
+        let doi_raw = entry
+            .get("DOI")
+            .and_then(Value::as_str)
+            .map(|s| strip_bidi_controls(s.trim()))
+            .unwrap_or_default();
+        let doi_url = if !doi_raw.is_empty() && doi_raw.starts_with("10.") {
+            sanitize_hn_url(&format!("https://doi.org/{doi_raw}"))
+        } else {
+            entry
+                .get("URL")
+                .and_then(Value::as_str)
+                .map(sanitize_hn_url)
+                .unwrap_or_default()
+        };
+
+        items.push(serde_json::json!({
+            "title": title,
+            "year": year,
+            "author": author,
+            "doi": doi_raw,
+            "url": doi_url,
+        }));
+    }
+
+    let clean_query = strip_bidi_controls(query);
+    let summary = if items.is_empty() {
+        format!("No Crossref DOI hits found for '{clean_query}'")
+    } else {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Untitled");
+                let year = item
+                    .get("year")
+                    .and_then(Value::as_i64)
+                    .map(|y| y.to_string())
+                    .unwrap_or_else(|| "n/a".to_string());
+                let author = item.get("author").and_then(Value::as_str).unwrap_or("");
+                let doi = item.get("doi").and_then(Value::as_str).unwrap_or("");
+                let meta = match (!author.is_empty(), !doi.is_empty()) {
+                    (true, true) => format!("{author}, {year} — DOI:{doi}"),
+                    (false, true) => format!("{year} — DOI:{doi}"),
+                    (true, false) => format!("{author}, {year}"),
+                    (false, false) => year,
+                };
+                format!("{}. {title} ({meta})", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    Ok(PublicApiResponse {
+        ok: true,
+        provider: "crossref".to_string(),
+        query: clean_query,
+        summary,
+        data: Value::Array(items),
+    })
+}
+
+fn fetch_define(agent: &ureq::Agent, word: &str) -> Result<PublicApiResponse, String> {
+    let trimmed = word.trim();
+    reject_single_segment_query(trimmed, "define word")?;
+    let mut url = Url::parse("https://api.dictionaryapi.dev/").map_err(|e| e.to_string())?;
+    {
+        let mut segs = url
+            .path_segments_mut()
+            .map_err(|_| "cannot build dictionaryapi URL".to_string())?;
+        segs.extend(["api", "v2", "entries", "en", trimmed]);
+    }
+    let json = get_json_safe(
+        agent,
+        url.as_str(),
+        &["api.dictionaryapi.dev"],
+        MAX_PUBLIC_API_REDIRECTS,
+    )?;
+    parse_define_summary(&json, trimmed)
+}
+
+pub fn parse_define_summary(json: &Value, query: &str) -> Result<PublicApiResponse, String> {
+    let clean_query = strip_bidi_controls(query);
+    let entry = json
+        .as_array()
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| format!("No dictionary entry found for '{clean_query}'"))?;
+
+    let word = strip_bidi_controls(entry.get("word").and_then(Value::as_str).unwrap_or(query));
+    let phonetic = entry
+        .get("phonetic")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            entry
+                .get("phonetics")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .find(|s| !s.trim().is_empty())
+                })
+        })
+        .map(|s| strip_bidi_controls(s.trim()))
+        .unwrap_or_default();
+
+    let mut definitions = Vec::new();
+    if let Some(meanings) = entry.get("meanings").and_then(Value::as_array) {
+        for meaning in meanings {
+            let pos = strip_bidi_controls(
+                meaning
+                    .get("partOfSpeech")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            );
+            if let Some(defs) = meaning.get("definitions").and_then(Value::as_array) {
+                for def_obj in defs.iter().take(2) {
+                    if let Some(def_text) = def_obj.get("definition").and_then(Value::as_str) {
+                        let clean_def = strip_bidi_controls(&collapse_whitespace(def_text));
+                        if !clean_def.is_empty() {
+                            definitions.push(serde_json::json!({
+                                "part_of_speech": pos,
+                                "definition": clean_def,
+                            }));
+                            if definitions.len() >= 3 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if definitions.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    let header = if phonetic.is_empty() {
+        word.clone()
+    } else {
+        format!("{word} [{phonetic}]")
+    };
+    let lines = definitions
+        .iter()
+        .map(|d| {
+            let pos = d
+                .get("part_of_speech")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let def = d.get("definition").and_then(Value::as_str).unwrap_or("");
+            if pos.is_empty() {
+                format!("- {def}")
+            } else {
+                format!("- ({pos}) {def}")
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut parts = vec![header];
+    parts.extend(lines);
+
+    Ok(PublicApiResponse {
+        ok: true,
+        provider: "define".to_string(),
+        query: clean_query,
+        summary: parts.join("\n"),
+        data: serde_json::json!({
+            "word": word,
+            "phonetic": phonetic,
+            "definitions": definitions,
+        }),
+    })
+}
+
+fn fetch_country(agent: &ureq::Agent, country: &str) -> Result<PublicApiResponse, String> {
+    let trimmed = country.trim();
+    reject_single_segment_query(trimmed, "country name")?;
+    let mut url = Url::parse("https://restcountries.com/").map_err(|e| e.to_string())?;
+    {
+        let mut segs = url
+            .path_segments_mut()
+            .map_err(|_| "cannot build restcountries URL".to_string())?;
+        segs.extend(["v3.1", "name", trimmed]);
+    }
+    url.query_pairs_mut()
+        .append_pair("fields", "name,capital,region,population,currencies");
+    let json = get_json_safe(
+        agent,
+        url.as_str(),
+        &["restcountries.com"],
+        MAX_PUBLIC_API_REDIRECTS,
+    )?;
+    parse_country_summary(&json, trimmed)
+}
+
+pub fn parse_country_summary(json: &Value, query: &str) -> Result<PublicApiResponse, String> {
+    let clean_query = strip_bidi_controls(query);
+    let entry = json
+        .as_array()
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| format!("No country data found for '{clean_query}'"))?;
+
+    let name = strip_bidi_controls(
+        entry
+            .get("name")
+            .and_then(|n| n.get("common").or_else(|| n.get("official")))
+            .and_then(Value::as_str)
+            .unwrap_or(query),
+    );
+    let capital = strip_bidi_controls(
+        entry
+            .get("capital")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            .unwrap_or("N/A"),
+    );
+    let region = strip_bidi_controls(entry.get("region").and_then(Value::as_str).unwrap_or("N/A"));
+    let population = entry.get("population").and_then(Value::as_u64).unwrap_or(0);
+    let currencies: Vec<String> = entry
+        .get("currencies")
+        .and_then(Value::as_object)
+        .map(|map| {
+            let mut list: Vec<String> = map
+                .iter()
+                .map(|(code, meta)| {
+                    let clean_code = strip_bidi_controls(code);
+                    match meta.get("name").and_then(Value::as_str) {
+                        Some(cname) if !cname.trim().is_empty() => {
+                            format!("{clean_code} ({})", strip_bidi_controls(cname.trim()))
+                        }
+                        _ => clean_code,
+                    }
+                })
+                .collect();
+            list.sort();
+            list
+        })
+        .unwrap_or_default();
+
+    let currencies_text = if currencies.is_empty() {
+        "N/A".to_string()
+    } else {
+        currencies.join(", ")
+    };
+    let summary = format!(
+        "{name} | Capital: {capital} | Region: {region} | Population: {population} | Currencies: {currencies_text}"
+    );
+
+    Ok(PublicApiResponse {
+        ok: true,
+        provider: "country".to_string(),
+        query: clean_query,
+        summary,
+        data: serde_json::json!({
+            "name": name,
+            "capital": capital,
+            "region": region,
+            "population": population,
+            "currencies": currencies,
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,5 +1329,119 @@ mod tests {
         assert!(!hres.summary.contains("javascript:"));
         assert!(!hres.summary.contains("http://example.com"));
         assert!(!hres.summary.contains("u:p@"));
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_fx_non_finite_overflow() {
+        for bad in [
+            ".",
+            "..",
+            "../secret",
+            "a/../b",
+            "foo/./bar",
+            "..\\etc",
+            "%2e%2e/x",
+        ] {
+            assert!(
+                has_path_traversal_segment(bad),
+                "expected traversal rejection for '{bad}'"
+            );
+            assert!(query_public_api(PublicApiProvider::Wiki, bad).is_err());
+        }
+        assert!(!has_path_traversal_segment("Node.js"));
+        assert!(!has_path_traversal_segment("100 USD to EGP"));
+        assert!(reject_single_segment_query("hello/world", "define word").is_err());
+        assert!(reject_single_segment_query("entropy", "define word").is_ok());
+
+        let fx = json!({
+            "result": "success",
+            "rates": { "EGP": 1e10 }
+        });
+        assert!(parse_fx_summary(&fx, 1e305, "USD", Some("EGP"), "1e305 USD to EGP").is_err());
+    }
+
+    #[test]
+    fn extract_xml_tag_handles_quoted_gt_attributes_self_closing_and_entities() {
+        let xml = r#"<doc><item/><item lang="en" note="a > b">A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39; &apos;F&apos;</item></doc>"#;
+        assert_eq!(
+            extract_xml_tag(xml, "item").as_deref(),
+            Some(r#"A & B <C> "D" 'E' 'F'"#)
+        );
+        let decoded = decode_xml_entities("x &مرحبا بالعالم الطويل جدا جدا");
+        assert_eq!(decoded, "x &مرحبا بالعالم الطويل جدا جدا");
+    }
+
+    #[test]
+    fn parses_openalex_crossref_define_and_country_fixtures() {
+        let oa = json!({
+            "results": [
+                {
+                    "title": "Distillation Control\u{202e}",
+                    "publication_year": 2024,
+                    "cited_by_count": 42,
+                    "doi": "https://doi.org/10.1000/test1"
+                },
+                {
+                    "title": "Unsafe Link",
+                    "publication_year": 2023,
+                    "cited_by_count": 5,
+                    "id": "javascript:alert(1)"
+                }
+            ]
+        });
+        let oa_res = parse_openalex_summary(&oa, "distillation").expect("openalex");
+        assert!(
+            oa_res
+                .summary
+                .contains("Distillation Control (2024, 42 citations)")
+        );
+        assert!(oa_res.summary.contains("https://doi.org/10.1000/test1"));
+        assert!(!oa_res.summary.contains('\u{202e}'));
+        assert!(!oa_res.summary.contains("javascript:"));
+
+        let cr = json!({
+            "message": {
+                "items": [{
+                    "title": ["Reactor\u{200f} Design"],
+                    "issued": { "date-parts": [[2025, 1]] },
+                    "author": [{ "given": "Ada", "family": "Lovelace" }],
+                    "DOI": "10.1016/j.cej.2025.001"
+                }]
+            }
+        });
+        let cr_res = parse_crossref_summary(&cr, "reactor").expect("crossref");
+        assert!(cr_res.summary.contains("Reactor Design"));
+        assert!(cr_res.summary.contains("Ada Lovelace, 2025"));
+        assert!(cr_res.summary.contains("DOI:10.1016/j.cej.2025.001"));
+        assert!(!cr_res.summary.contains('\u{200f}'));
+
+        let def = json!([{
+            "word": "entropy",
+            "phonetics": [{ "text": "/ˈɛntrəpi/" }],
+            "meanings": [{
+                "partOfSpeech": "noun",
+                "definitions": [{ "definition": "A measure of disorder.\u{2066}" }]
+            }]
+        }]);
+        let def_res = parse_define_summary(&def, "entropy").expect("define");
+        assert!(def_res.summary.contains("entropy [/ˈɛntrəpi/]"));
+        assert!(def_res.summary.contains("(noun) A measure of disorder."));
+        assert!(!def_res.summary.contains('\u{2066}'));
+
+        let country = json!([{
+            "name": { "common": "Egypt\u{202e}" },
+            "capital": ["Cairo"],
+            "region": "Africa",
+            "population": 110000000,
+            "currencies": { "EGP": { "name": "Egyptian pound" } }
+        }]);
+        let c_res = parse_country_summary(&country, "Egypt").expect("country");
+        assert!(
+            c_res
+                .summary
+                .contains("Egypt | Capital: Cairo | Region: Africa | Population: 110000000")
+        );
+        assert!(c_res.summary.contains("EGP (Egyptian pound)"));
+        assert!(!c_res.summary.contains('\u{202e}'));
     }
 }

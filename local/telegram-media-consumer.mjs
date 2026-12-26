@@ -57,9 +57,15 @@ export function assertLocalBotApiBase(baseUrl) {
 }
 
 async function streamBody(response, { maxBytes, chunkBytes, sink }) {
-  if (!response?.ok || !response.body?.getReader) throw new Error('queue_download_failed');
+  if (!response?.ok || !response.body?.getReader) {
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error('queue_download_failed');
+  }
   const declared = Number(response.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) throw new Error('queue_stream_over_cap');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error('queue_stream_over_cap');
+  }
   const reader = response.body.getReader();
   const hash = createHash('sha256');
   let total = 0; let pending = new Uint8Array(0);
@@ -114,7 +120,12 @@ export async function downloadQueuedTelegramMedia({ entry, baseUrl, token, fetch
   chunkPlan(entry.reference.file_size, chunkBytes);
   const base = assertLocalBotApiBase(baseUrl);
   const metaRes = await fetchImpl(`${base}/bot${token}/getFile?file_id=${encodeURIComponent(entry.reference.file_id)}`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
-  const meta = metaRes?.ok ? await metaRes.json().catch(() => null) : null;
+  let meta = null;
+  if (metaRes?.ok) {
+    meta = await metaRes.json().catch(() => null);
+  } else {
+    await metaRes?.body?.cancel?.().catch(() => {});
+  }
   const filePath = meta?.result?.file_path;
   if (!meta?.ok || !isSafeTelegramFilePath(filePath)) throw new Error('queue_getfile_failed');
   const res = await fetchImpl(`${base}/file/bot${token}/${filePath.replace(/^\/+/, '')}`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
@@ -137,6 +148,7 @@ export async function downloadQueuedTelegramLink({ entry, fetchImpl = fetch, sin
     const res = await fetchImpl(current, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
     if (res && [301, 302, 303, 307, 308].includes(res.status)) {
       const location = res.headers?.get?.('location');
+      await res?.body?.cancel?.().catch(() => {});
       if (!location || hop === 3) throw new Error('queue_redirect_limit');
       current = new URL(location, current).toString();
       continue;

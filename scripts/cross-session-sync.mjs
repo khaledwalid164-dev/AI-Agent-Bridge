@@ -73,9 +73,9 @@ async function safeReadTailLines(filePath, maxBytes = 65_536, maxLines = 80) {
     const readSize = Math.min(info.size, maxBytes);
     const fh = await open(filePath, 'r');
     try {
-      const buf = Buffer.allocUnsafe(readSize);
-      await fh.read(buf, 0, readSize, Math.max(0, info.size - readSize));
-      const text = buf.toString('utf8');
+      const buf = Buffer.alloc(readSize);
+      const { bytesRead } = await fh.read(buf, 0, readSize, Math.max(0, info.size - readSize));
+      const text = buf.subarray(0, bytesRead).toString('utf8');
       const lines = text.split(/\r?\n/).filter(Boolean);
       return info.size > readSize ? lines.slice(1).slice(-maxLines) : lines.slice(-maxLines);
     } finally {

@@ -339,7 +339,10 @@ export async function fetchOpenAlexContext({ query, env = {}, fetchImpl = safeFe
     // api/authentication: api_key param OR Authorization: Bearer,
     // identical). Fail-closed to '' on any non-OK response.
     const response = await fetchImpl(url.toString(), { method: 'GET', redirect: 'manual', headers: { authorization: `Bearer ${env.OPENALEX_API_KEY.trim()}` }, signal: AbortSignal.timeout(6000) });
-    if (!response?.ok) return '';
+    if (!response?.ok) {
+      await response?.body?.cancel?.().catch(() => {});
+      return '';
+    }
     const data = JSON.parse(new TextDecoder().decode(await safeResponseBytes(response, 256 * 1024)));
     if (!Array.isArray(data?.results)) return '';
     return data.results.slice(0, 3).flatMap(item => {
@@ -444,6 +447,7 @@ export async function discoverSambaNovaModels({
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
+    await res?.body?.cancel?.().catch(() => {});
     throw createMeshError(`sambanova /models HTTP ${res.status}`, { provider: 'sambanova', httpStatus: res.status });
   }
   const payload = await readBoundedJson(res); // N139 capped body
@@ -465,7 +469,10 @@ export function clearMeshDiscoveryCache() {
 async function readBoundedText(res, cap = 256 * 1024) {
   if (res?.body?.getReader) return new TextDecoder().decode(await safeResponseBytes(res, cap));
   const declared = Number(res?.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit'); // round13w fallback cap precheck
+  if (Number.isFinite(declared) && declared > cap) {
+    await res?.body?.cancel?.().catch(() => {});
+    throw new Error('Response exceeds size limit');
+  } // round13w fallback cap precheck
   const text = await res.text().catch(() => '');
   if (typeof text === 'string' && text.length > cap) throw new Error('Response exceeds size limit');
   return text ?? '';
@@ -1007,7 +1014,10 @@ export async function executeLlmMeshCascade({
 
 async function safeResponseBytes(response, cap = 128 * 1024) {
   const declared = Number(response.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > cap) throw new Error('Response exceeds size limit');
+  if (Number.isFinite(declared) && declared > cap) {
+    await response?.body?.cancel?.().catch(() => {});
+    throw new Error('Response exceeds size limit');
+  }
   const reader = response.body?.getReader?.();
   if (response.body == null) return new Uint8Array();
   if (!reader) throw new Error('Response body is not safely readable');
@@ -1135,7 +1145,10 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
   if (env.ENABLE_AI_HORDE !== '1') return { ok: false, error: 'image_provider_unavailable', bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   const url = assertMeshProviderUrl('https://aihorde.net/api/v2/generate/async', 'aihorde.net');
   const response = await fetchImpl(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', apikey: '0000000000' }, body: JSON.stringify({ prompt: String(prompt ?? ''), params: { n: 1, width: 512, height: 512 }, models: ['stable_diffusion'] }), signal: AbortSignal.timeout(8000) });
-  if (!response.ok) return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  if (!response.ok) {
+    await response?.body?.cancel?.().catch(() => {});
+    return { ok: false, bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  }
   const contentType = response.headers.get('content-type') || '';
   if (/^application\/json\b/i.test(contentType)) {
     const metadata = await readBoundedJson(response, 13 * 1024 * 1024); // round5/6 cap (base64 img <=12M chars)
@@ -1148,7 +1161,10 @@ export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetc
     }
     return { ok: false, error: 'async_image_pending', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
   }
-  if (!/^image\//i.test(contentType)) return { ok: false, error: 'invalid_image_content_type', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  if (!/^image\//i.test(contentType)) {
+    await response?.body?.cancel?.().catch(() => {});
+    return { ok: false, error: 'invalid_image_content_type', bytes: null, contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+  }
   return { ok: true, bytes: await safeResponseBytes(response, 8 * 1024 * 1024), contentType, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
 }
 
@@ -1284,11 +1300,15 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
       const response = await fetchImpl(current, { method: 'GET', redirect: 'manual', headers: { accept: 'text/html,text/plain,application/json', ...(useJina && new URL(current).hostname === 'r.jina.ai' ? { authorization: `Bearer ${env.JINA_API_KEY.trim()}` } : {}) }, signal: AbortSignal.timeout(8000) });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
+        await response?.body?.cancel?.().catch(() => {});
         if (!location || hop === 3) throw new Error('Redirect limit exceeded');
         current = assertPublicUrl(new URL(location, current).toString());
         continue;
       }
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        await response?.body?.cancel?.().catch(() => {});
+        throw new Error(`HTTP ${response.status}`);
+      }
       const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       const isTextual = !contentType || /^(text\/|application\/(json|xml|xhtml\+xml|javascript|csv|yaml|x-yaml))/.test(contentType);
       if (!isTextual) {
@@ -1299,6 +1319,7 @@ export async function fetchSafeUrlContent({ url, env = {}, fetchImpl = safeFetch
           const fileBytes = await safeResponseBytes(response, maxBytes);
           return { ok: true, url: current, title: '', text: '', bytes: fileBytes, contentType };
         }
+        await response?.body?.cancel?.().catch(() => {});
         throw new Error(`unsupported_content_type:${contentType}`);
       }
       const bytes = await safeResponseBytes(response);

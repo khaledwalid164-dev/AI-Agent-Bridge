@@ -225,7 +225,8 @@ export function verifyConservationLaws({
   if (isVectorKind && (Array.isArray(before) || Array.isArray(after) || Array.isArray(external))) {
     const bList = Array.isArray(before) && Array.isArray(before[0]) ? before : [before];
     const aList = Array.isArray(after) && Array.isArray(after[0]) ? after : [after];
-    const extVec = external === 0 ? new Array(bList[0].length).fill(0) : asNumericArray(external, 'external');
+    const firstVec = asNumericArray(bList[0], 'before[0]');
+    const extVec = external === 0 ? new Array(firstVec.length).fill(0) : asNumericArray(external, 'external');
     const dim = extVec.length;
     const sumVec = (list, label) => {
       const acc = Array.from({ length: dim }, () => []);

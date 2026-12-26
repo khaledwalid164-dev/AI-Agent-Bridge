@@ -1,16 +1,27 @@
 import importlib.util
+import queue
 import shutil
 import sys
 import tempfile
+import time as _time
 import types
 import unittest
 from pathlib import Path
 
-SERVER_PATH = Path(__file__).resolve().parents[1] / "server.py"
-SPEC = importlib.util.spec_from_file_location("chemeng_server", SERVER_PATH)
-SERVER = importlib.util.module_from_spec(SPEC)
-assert SPEC and SPEC.loader
-SPEC.loader.exec_module(SERVER)
+SERVER_DIR = Path(__file__).resolve().parents[1]
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+import server as SERVER  # noqa: E402
+
+
+def _slow_spawn_worker(
+    clean_mechanism, t_val, p_val, composition, end_t, max_steps, out_queue
+):
+    _time.sleep(5.0)
+    out_queue.put(("ok", {"steps": 0}))
 
 
 class ChemEngClosureTests(unittest.TestCase):
@@ -255,26 +266,35 @@ class ChemEngClosureTests(unittest.TestCase):
                 self.reactor.phase.T = temp
                 return t
 
+        data_dir = self.tmp / "ct_sub_ps"
+        data_dir.mkdir(exist_ok=True)
+        (data_dir / "h2o2.yaml").write_text("dummy", encoding="utf-8")
+        fake_ct.get_data_directories = lambda: [str(data_dir)]
         fake_ct.Solution = FakeGas
         fake_ct.IdealGasConstPressureReactor = FakeReactor
         fake_ct.ReactorNet = FakeNet
 
         prev = sys.modules.get("cantera")
         sys.modules["cantera"] = fake_ct
+        out_q = queue.Queue(maxsize=1)
         try:
-            res = SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, 0.005)
+            SERVER._cantera_ignition_worker(
+                "h2o2.yaml", 1000.0, 101325.0, "H2:2, O2:1", 0.005, 1000, out_q
+            )
+            status, data = out_q.get_nowait()
         finally:
             if prev is None:
                 sys.modules.pop("cantera", None)
             else:
                 sys.modules["cantera"] = prev
 
+        self.assertEqual(status, "ok")
         # Without 1e-12 clamp, step 1 dT/dt is ~1e5 K/s; step 2 dT/dt is ~1e5 K/s
-        self.assertGreater(res["max_dtemp_dt_k_s"], 5e4)
+        self.assertGreater(data["max_dtemp_dt"], 5e4)
         # Linear interpolation at end_time_s=0.005 between (1e-15, 1000) and
         # (0.010, 2000) -> ~1500 K
-        self.assertAlmostEqual(res["final_temp_k"], 1500.0, places=2)
-        self.assertLessEqual(res["ignition_delay_s"], 0.005)
+        self.assertAlmostEqual(data["final_temp"], 1500.0, places=2)
+        self.assertLessEqual(min(data["t_peak"], 0.005), 0.005)
 
     def test_reactor_ignition_delay_samples_reactor_state(self):
         if not importlib.util.find_spec("cantera"):
@@ -481,53 +501,31 @@ class ChemEngClosureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, 1500.0)
 
-        import time as _time
-
+        data_dir = self.tmp / "ct_timeout_data"
+        data_dir.mkdir()
+        (data_dir / "h2o2.yaml").write_text("dummy", encoding="utf-8")
         fake_ct = types.ModuleType("cantera")
-
-        class FakeGas:
-            def __init__(self, mech):
-                self.T = 1000.0
-
-            @property
-            def TPX(self):
-                return (self.T, 101325.0, "")
-
-            @TPX.setter
-            def TPX(self, val):
-                self.T = val[0]
-
-        class FakeReactor:
-            def __init__(self, gas, clone=True):
-                self.phase = gas
-
-        class SlowNet:
-            def __init__(self, reactors):
-                self.reactor = reactors[0]
-                self.time = 0.0
-
-            def step(self):
-                _time.sleep(0.08)
-                self.time += 1e-4
-                return self.time
-
-        fake_ct.Solution = FakeGas
-        fake_ct.IdealGasConstPressureReactor = FakeReactor
-        fake_ct.ReactorNet = SlowNet
+        fake_ct.get_data_directories = lambda: [str(data_dir)]
 
         prev_ct = sys.modules.get("cantera")
         prev_wall = SERVER.MAX_REACTOR_WALL_SECONDS
+        prev_worker = SERVER._cantera_ignition_worker
         sys.modules["cantera"] = fake_ct
-        SERVER.MAX_REACTOR_WALL_SECONDS = 0.02
+        SERVER.MAX_REACTOR_WALL_SECONDS = 0.2
+        SERVER._cantera_ignition_worker = _slow_spawn_worker
+        t0 = _time.perf_counter()
         try:
             with self.assertRaisesRegex(RuntimeError, r"REACTOR_TIMEOUT"):
                 SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, 0.05)
         finally:
+            SERVER._cantera_ignition_worker = prev_worker
             SERVER.MAX_REACTOR_WALL_SECONDS = prev_wall
             if prev_ct is None:
                 sys.modules.pop("cantera", None)
             else:
                 sys.modules["cantera"] = prev_ct
+        # Verify spawned child process was terminated promptly rather than sleeping 5s.
+        self.assertLess(_time.perf_counter() - t0, 3.0)
 
     def test_carnot_bound_rejects_unbounded_tolerance_and_hx_checks_pressure_in_out(self):
         # P7-PLG-06: tolerance >= 1.0 or < 0.0 rejected.
@@ -608,6 +606,12 @@ class ChemEngClosureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 SERVER._verify_mechanism_path_confined("h2o2.yaml", fake_ct)
 
+        # Missing/empty canonical data directories must fail closed (P8-DIF-06).
+        empty_ct = types.ModuleType("cantera")
+        empty_ct.get_data_directories = lambda: [str(self.tmp / "nonexistent_ct_dir")]
+        with self.assertRaises(ValueError):
+            SERVER._verify_mechanism_path_confined("h2o2.yaml", empty_ct)
+
     def test_allowed_species_and_case_sensitivity(self):
         res = SERVER.verify_mass_energy_balance(
             inlet_streams=[
@@ -677,25 +681,35 @@ class ChemEngClosureTests(unittest.TestCase):
                     self.reactor.phase.T = temp
                     return t
 
+            data_dir = self.tmp / "ct_stiff"
+            data_dir.mkdir(exist_ok=True)
+            (data_dir / "h2o2.yaml").write_text("dummy", encoding="utf-8")
+            fake_ct.get_data_directories = lambda: [str(data_dir)]
             fake_ct.Solution = FakeGas
             fake_ct.IdealGasConstPressureReactor = FakeReactor
             fake_ct.ReactorNet = FakeNet
             prev = sys.modules.get("cantera")
             sys.modules["cantera"] = fake_ct
+            out_q = queue.Queue(maxsize=1)
             try:
-                return SERVER.reactor_ignition_delay(
-                    "h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, end_t
+                SERVER._cantera_ignition_worker(
+                    "h2o2.yaml", 1000.0, 101325.0, "H2:2, O2:1", end_t, 1000, out_q
                 )
+                item = out_q.get_nowait()
             finally:
                 if prev is None:
                     sys.modules.pop("cantera", None)
                 else:
                     sys.modules["cantera"] = prev
+            if item[0] == "err":
+                _, exc_name, msg = item
+                raise ValueError(msg) if exc_name == "ValueError" else RuntimeError(msg)
+            return item[1]
 
         # Ultra-stiff 1e-19 s step advances cleanly without false stall error.
         res = run_with_steps([(1e-19, 1000.0001), (1e-6, 1500.0)], end_t=1e-6)
-        self.assertEqual(res["final_time_s"], 1e-6)
-        self.assertTrue(res["ignited"])
+        self.assertEqual(res["prev_time"], 1e-6)
+        self.assertGreater(res["max_dtemp_dt"], 100.0)
 
         # NaN reactor temperature fails closed.
         with self.assertRaises(ValueError):

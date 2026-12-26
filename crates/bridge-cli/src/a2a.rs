@@ -34,6 +34,64 @@ pub struct StatusReport {
     pub errors: Vec<String>,
 }
 
+use url::Url;
+
+fn normalize_origin_host(host: &str) -> String {
+    host.trim()
+        .to_ascii_lowercase()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_string()
+}
+
+fn is_loopback_origin_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// Validate OAuth authorization-server `issuer` against target origin and HTTPS/loopback policy.
+pub fn validate_oauth_issuer(issuer: &str, base: &Url) -> Result<(), String> {
+    let trimmed = issuer.trim();
+    if trimmed.is_empty() {
+        return Err("issuer must not be empty".to_string());
+    }
+    let issuer_url = Url::parse(trimmed).map_err(|e| format!("invalid issuer URL: {e}"))?;
+    if !issuer_url.username().is_empty() || issuer_url.password().is_some() {
+        return Err("issuer must not contain embedded credentials".to_string());
+    }
+
+    let base_host = base
+        .host_str()
+        .map(normalize_origin_host)
+        .ok_or_else(|| "target base URL is missing a host".to_string())?;
+    let issuer_host = issuer_url
+        .host_str()
+        .map(normalize_origin_host)
+        .ok_or_else(|| "issuer URL is missing a host".to_string())?;
+
+    let scheme_ok = issuer_url.scheme() == "https"
+        || (issuer_url.scheme() == "http"
+            && base.scheme() == "http"
+            && is_loopback_origin_host(&issuer_host)
+            && is_loopback_origin_host(&base_host));
+    if !scheme_ok {
+        return Err(format!(
+            "issuer scheme '{}' rejected (must be https:// or matching loopback http://)",
+            issuer_url.scheme()
+        ));
+    }
+    if issuer_url.scheme() != base.scheme()
+        || issuer_host != base_host
+        || issuer_url.port_or_known_default() != base.port_or_known_default()
+    {
+        return Err(format!(
+            "issuer origin does not match target origin (got '{}')",
+            trimmed
+        ));
+    }
+    Ok(())
+}
+
 /// Canonicalize a JSON value according to RFC 8785 (JCS) key ordering and number rules.
 pub fn canonical_jcs(value: &Value) -> Result<String, String> {
     match value {
@@ -475,6 +533,16 @@ pub fn verify_a2a_with_options(
                 );
             }
         }
+        if let Some(issuer) = oauth_as.get("issuer").and_then(Value::as_str)
+            && let Err(e) = validate_oauth_issuer(issuer, &base)
+        {
+            errors.push(format!("/.well-known/oauth-authorization-server: {e}"));
+            mark_endpoint_failed(
+                &mut endpoints,
+                "/.well-known/oauth-authorization-server",
+                &e,
+            );
+        }
     }
 
     if let Some(oauth_pr) = get_val("/.well-known/oauth-protected-resource") {
@@ -800,7 +868,46 @@ mod tests {
         assert!(!card_ep.ok);
         assert!(card_ep.detail.contains("supportedInterfaces"));
         assert!(card_ep.detail.contains("signatures"));
+        let oauth_ep = report
+            .endpoints
+            .iter()
+            .find(|e| e.path == "/.well-known/oauth-authorization-server")
+            .expect("oauth-as endpoint");
+        assert!(!oauth_ep.ok);
 
         server.join().expect("join");
+    }
+
+    #[test]
+    fn validates_oauth_issuer_scheme_and_origin() {
+        let https_base = Url::parse("https://bridge.example.com").expect("https base");
+        assert!(validate_oauth_issuer("https://bridge.example.com", &https_base).is_ok());
+        assert!(validate_oauth_issuer("https://bridge.example.com/", &https_base).is_ok());
+        assert!(validate_oauth_issuer("https://bridge.example.com:443", &https_base).is_ok());
+        assert!(validate_oauth_issuer("http://bridge.example.com", &https_base).is_err());
+        assert!(validate_oauth_issuer("https://evil.example.com", &https_base).is_err());
+        assert!(validate_oauth_issuer("https://bridge.example.com:8443", &https_base).is_err());
+        let creds = ["user", ":", "pass", "@"].concat();
+        assert!(
+            validate_oauth_issuer(&format!("https://{creds}bridge.example.com"), &https_base)
+                .is_err()
+        );
+
+        let local_base = Url::parse("http://127.0.0.1:8787").expect("local base");
+        assert!(validate_oauth_issuer("http://127.0.0.1:8787", &local_base).is_ok());
+        assert!(validate_oauth_issuer("http://127.0.0.1:9999", &local_base).is_err());
+        assert!(validate_oauth_issuer("http://localhost:8787", &local_base).is_err());
+        assert!(validate_oauth_issuer("https://127.0.0.1:8787", &local_base).is_err());
+
+        let localhost_base = Url::parse("http://localhost:3000").expect("localhost base");
+        assert!(validate_oauth_issuer("http://localhost:3000", &localhost_base).is_ok());
+
+        let ipv6_base = Url::parse("http://[::1]:9000").expect("ipv6 base");
+        assert!(validate_oauth_issuer("http://[::1]:9000", &ipv6_base).is_ok());
+        assert!(validate_oauth_issuer("http://127.0.0.1:9000", &ipv6_base).is_err());
+
+        let https_local = Url::parse("https://127.0.0.1:8443").expect("https local");
+        assert!(validate_oauth_issuer("http://127.0.0.1:8443", &https_local).is_err());
+        assert!(validate_oauth_issuer("https://127.0.0.1:8443", &https_local).is_ok());
     }
 }

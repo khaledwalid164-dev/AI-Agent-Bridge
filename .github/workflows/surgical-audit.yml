@@ -51,7 +51,7 @@ jobs:
       - name: Lint Python with ruff
         run: ruff check .
       - name: Security-scan Python with bandit (fail on HIGH)
-        run: bandit -r plugins/chemeng-core-mcp -lll --exclude "*/tests/*"
+        run: bandit -r plugins/chemeng-core-mcp local/lib/pillow-clip.py -ll --exclude "*/tests/*"
       - name: Run Hypothesis physics property tests
         run: |
           set -euo pipefail

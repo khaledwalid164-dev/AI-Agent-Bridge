@@ -1,6 +1,7 @@
 use regex::{Captures, Regex, RegexSet};
 use serde::Serialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 const MAX_JSON_DEPTH: usize = 64;
@@ -19,6 +20,7 @@ enum RedactAction {
     Replace(&'static str),
     AuthHeader,
     AuthJson,
+    KvSecret,
 }
 
 /// Single source of truth for linear-time O(n) redaction patterns and actions.
@@ -68,16 +70,8 @@ const REDACT_RULES: &[(&str, RedactAction)] = &[
         RedactAction::Replace("[TOKEN_REDACTED]"),
     ),
     (
-        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)"[^"\r\n]+""#,
-        RedactAction::Replace(r#"${1}"[REDACTED]""#),
-    ),
-    (
-        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)'[^'\r\n]+'"#,
-        RedactAction::Replace("${1}'[REDACTED]'"),
-    ),
-    (
-        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)[^\s,;}"']+"#,
-        RedactAction::Replace("${1}[REDACTED]"),
+        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}"']+)"#,
+        RedactAction::KvSecret,
     ),
 ];
 
@@ -191,7 +185,20 @@ fn is_bearer_or_basic_prefix(val: &str) -> bool {
     false
 }
 
-/// Redact leaked credentials in strictly linear time O(n).
+fn is_redacted_placeholder(val: &str) -> bool {
+    matches!(
+        val.trim(),
+        "[REDACTED]"
+            | "[API_KEY_REDACTED]"
+            | "[TOKEN_REDACTED]"
+            | "[JWT_REDACTED]"
+            | "[AWS_KEY_REDACTED]"
+            | "[PRIVATE_KEY_REDACTED]"
+    )
+}
+
+/// Redact leaked credentials in strictly linear time O(n), consolidating quoted/unquoted
+/// key-value redaction and skipping already-redacted placeholders to avoid 2-pass artifacts.
 pub fn redact_secrets(input: &str) -> (String, usize) {
     let (mut current, mut total_hits) = redact_url_credentials_linear(input);
 
@@ -202,50 +209,56 @@ pub fn redact_secrets(input: &str) -> (String, usize) {
 
     for idx in matches.iter() {
         let re = &REDACT_REGEXES[idx];
-        match REDACT_RULES[idx].1 {
+        let mut rule_hits = 0usize;
+        let replaced = match REDACT_RULES[idx].1 {
             RedactAction::Replace(replacement) => {
-                let mut rule_hits = 0usize;
-                let replaced = re.replace_all(&current, |caps: &Captures<'_>| {
+                re.replace_all(&current, |caps: &Captures<'_>| {
                     rule_hits += 1;
                     let mut dst = String::new();
                     caps.expand(replacement, &mut dst);
                     dst
-                });
-                if rule_hits > 0 {
-                    total_hits += rule_hits;
-                    current = replaced.into_owned();
-                }
+                })
             }
-            RedactAction::AuthHeader => {
-                let mut rule_hits = 0usize;
-                let replaced = re.replace_all(&current, |caps: &Captures<'_>| {
-                    if is_bearer_or_basic_prefix(&caps[2]) {
-                        caps[0].to_string()
-                    } else {
-                        rule_hits += 1;
-                        format!("{}[REDACTED]", &caps[1])
-                    }
-                });
-                if rule_hits > 0 {
-                    total_hits += rule_hits;
-                    current = replaced.into_owned();
+            RedactAction::AuthHeader => re.replace_all(&current, |caps: &Captures<'_>| {
+                if is_bearer_or_basic_prefix(&caps[2]) || is_redacted_placeholder(&caps[2]) {
+                    Cow::Owned(caps[0].to_string())
+                } else {
+                    rule_hits += 1;
+                    Cow::Owned(format!("{}[REDACTED]", &caps[1]))
                 }
-            }
-            RedactAction::AuthJson => {
-                let mut rule_hits = 0usize;
-                let replaced = re.replace_all(&current, |caps: &Captures<'_>| {
-                    if is_bearer_or_basic_prefix(&caps[2]) {
-                        caps[0].to_string()
-                    } else {
-                        rule_hits += 1;
-                        format!("{}[REDACTED]{}", &caps[1], &caps[3])
-                    }
-                });
-                if rule_hits > 0 {
-                    total_hits += rule_hits;
-                    current = replaced.into_owned();
+            }),
+            RedactAction::AuthJson => re.replace_all(&current, |caps: &Captures<'_>| {
+                if is_bearer_or_basic_prefix(&caps[2]) || is_redacted_placeholder(&caps[2]) {
+                    Cow::Owned(caps[0].to_string())
+                } else {
+                    rule_hits += 1;
+                    Cow::Owned(format!("{}[REDACTED]{}", &caps[1], &caps[3]))
                 }
-            }
+            }),
+            RedactAction::KvSecret => re.replace_all(&current, |caps: &Captures<'_>| {
+                let raw_val = &caps[2];
+                let (quote, inner) = if raw_val.len() >= 2
+                    && raw_val.starts_with('"')
+                    && raw_val.ends_with('"')
+                {
+                    ("\"", &raw_val[1..raw_val.len() - 1])
+                } else if raw_val.len() >= 2 && raw_val.starts_with('\'') && raw_val.ends_with('\'')
+                {
+                    ("'", &raw_val[1..raw_val.len() - 1])
+                } else {
+                    ("", raw_val)
+                };
+                if is_redacted_placeholder(inner) {
+                    Cow::Owned(caps[0].to_string())
+                } else {
+                    rule_hits += 1;
+                    Cow::Owned(format!("{}{quote}[REDACTED]{quote}", &caps[1]))
+                }
+            }),
+        };
+        if rule_hits > 0 {
+            total_hits += rule_hits;
+            current = replaced.into_owned();
         }
     }
 
@@ -582,5 +595,25 @@ mod tests {
             adversarial.len()
         );
         assert!(!report.false_success);
+    }
+
+    #[test]
+    fn avoids_redundant_two_pass_artifact_on_typed_kv_secrets() {
+        let sk = ["sk", "-", &"c3d4".repeat(6)].concat();
+        let line = format!("api_key=\"{sk}\"");
+        let (redacted, count) = redact_secrets(&line);
+        assert_eq!(redacted, r#"api_key="[API_KEY_REDACTED]""#);
+        assert_eq!(count, 1);
+
+        let mixed = format!("api_key=\"prefixval {sk}\"");
+        let (redacted_mixed, _) = redact_secrets(&mixed);
+        assert_eq!(redacted_mixed, r#"api_key="[REDACTED]""#);
+        assert!(!redacted_mixed.contains("prefixval"));
+        assert!(!redacted_mixed.contains(&sk));
+
+        let single_q = "secret='mysecretval'";
+        let (redacted_sq, count_sq) = redact_secrets(single_q);
+        assert_eq!(redacted_sq, "secret='[REDACTED]'");
+        assert_eq!(count_sq, 1);
     }
 }

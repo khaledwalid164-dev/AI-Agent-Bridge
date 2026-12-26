@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src https://ai-agent-bridge.khaledwalid164.workers.dev https://geocoding-api.open-meteo.com https://api.open-meteo.com https://open.er-api.com https://pubchem.ncbi.nlm.nih.gov https://en.wikipedia.org https://ar.wikipedia.org https://hacker-news.firebaseio.com https://api.openalex.org https://api.crossref.org; base-uri 'none'; form-action 'none';">
   <title>AI Agent Bridge — Cloudflare Edge $0 Always-On</title>
   <style>
     :root {
@@ -701,7 +703,7 @@
 
     <div class="ready-badge">
       <span class="tier" data-i18n="readyTier">READY</span>
-      <span class="version">96.5 / 100 Grade S · v3.20.0</span>
+      <span class="version">96.5 / 100 Grade S (v3.19.1 audited) · v3.20.0</span>
     </div>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 2rem; width: fit-content;">
@@ -743,7 +745,7 @@
         </div>
         <div class="wb-row">
           <button type="button" class="wb-btn" data-api="weather">Weather</button>
-          <button type="button" class="wb-btn-sec" data-api="fx">100 USD→EGP</button>
+          <button type="button" class="wb-btn-sec" data-api="fx">FX Convert</button>
           <button type="button" class="wb-btn-sec" data-api="chem">PubChem</button>
           <button type="button" class="wb-btn-sec" data-api="wiki">Wikipedia</button>
           <button type="button" class="wb-btn-sec" data-api="hn">HN Top 5</button>
@@ -831,7 +833,7 @@
       <div class="skill-card">
         <h3>bridge-rs Rust CLI Quickstart</h3>
         <p>Lightweight Rust companion CLI for terminal status checks, lease-safe job dispatch, and live sync from Windows/Linux/macOS.</p>
-        <pre class="wb-code">cargo install --git https://github.com/khaledwalid164-dev/AI-Agent-Bridge bridge-rs
+        <pre class="wb-code">cargo install --git https://github.com/khaledwalid164-dev/AI-Agent-Bridge --package bridge-cli
 bridge-rs status --url https://ai-agent-bridge.khaledwalid164.workers.dev
 bridge-rs dispatch --task "Verify A2A discovery"</pre>
         <div class="skill-path"><a href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases" target="_blank" rel="noopener noreferrer">Download Releases</a></div>
@@ -1338,8 +1340,9 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
       let base;
       try {
         const parsed = new URL(rawUrl);
-        if (parsed.protocol !== 'https:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
-          throw new Error('HTTPS URL required');
+        const isLoopbackHttp = parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
+        if (parsed.protocol !== 'https:' && !isLoopbackHttp) {
+          throw new Error('HTTPS URL required (HTTP allowed only for localhost/127.0.0.1/[::1])');
         }
         base = parsed.origin;
       } catch (err) {
@@ -1349,9 +1352,11 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
       wbA2aOut.textContent = `Probing ${base}...`;
       const fetchJsonSafe = async (path) => {
         try {
-          const res = await fetch(`${base}${path}`, { headers: { accept: 'application/json' } });
-          const data = res.ok ? await res.json().catch(() => null) : null;
-          return { ok: res.ok, status: res.status, data };
+          const res = await fetch(`${base}${path}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+          if (!res.ok) return { ok: false, status: res.status, data: null };
+          const data = await res.json().catch(() => null);
+          const validObj = data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+          return { ok: Boolean(validObj), status: res.status, data: validObj };
         } catch (e) {
           return { ok: false, status: 0, error: e.message };
         }
@@ -1391,6 +1396,13 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
 
     // ==================== Interactive Workbench Tool 2: Live $0 Public APIs ====================
     const wbApiOut = document.getElementById('wbApiOut');
+    const fetchJsonWithTimeout = async (url) => {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') throw new Error('HTTPS URL required');
+      const res = await fetch(parsed.toString(), { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    };
     document.getElementById('wbApisCard')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-api]');
       if (!btn) return;
@@ -1401,39 +1413,64 @@ bridge-rs dispatch --task "Verify A2A discovery"</pre>
       try {
         if (api === 'weather') {
           const city = q || 'Cairo';
-          const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`);
-          const geo = await geoRes.json();
-          const hit = geo?.results?.[0];
-          if (!hit) { wbApiOut.textContent = `Location not found: ${city}`; return; }
-          const wRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m&timezone=auto`);
-          const w = await wRes.json();
-          wbApiOut.textContent = `${hit.name}, ${hit.country_code || ''}: ${w.current.temperature_2m}°C | Humidity: ${w.current.relative_humidity_2m}% | Wind: ${w.current.wind_speed_10m} km/h\nSource: api.open-meteo.com`;
+          const geo = await fetchJsonWithTimeout(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`);
+          const hit = Array.isArray(geo?.results) ? geo.results[0] : null;
+          if (!hit || !Number.isFinite(hit.latitude) || !Number.isFinite(hit.longitude)) {
+            wbApiOut.textContent = `Location not found: ${city}`;
+            return;
+          }
+          const w = await fetchJsonWithTimeout(`https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(hit.latitude)}&longitude=${encodeURIComponent(hit.longitude)}&current=temperature_2m,relative_humidity_2m,wind_speed_10m&timezone=auto`);
+          if (!w?.current || !Number.isFinite(w.current.temperature_2m)) {
+            wbApiOut.textContent = `Weather unavailable for: ${city}`;
+            return;
+          }
+          const hum = Number.isFinite(w.current.relative_humidity_2m) ? `${w.current.relative_humidity_2m}%` : 'n/a';
+          const wind = Number.isFinite(w.current.wind_speed_10m) ? `${w.current.wind_speed_10m} km/h` : 'n/a';
+          wbApiOut.textContent = `${hit.name || city}, ${hit.country_code || ''}: ${w.current.temperature_2m}°C | Humidity: ${hum} | Wind: ${wind}\nSource: api.open-meteo.com`;
         } else if (api === 'fx') {
-          const fxRes = await fetch('https://open.er-api.com/v6/latest/USD');
-          const fx = await fxRes.json();
-          const rate = fx?.rates?.EGP;
-          wbApiOut.textContent = typeof rate === 'number'
-            ? `100 USD = ${(100 * rate).toFixed(2)} EGP (1 USD = ${rate.toFixed(4)} EGP)\nUpdated: ${fx.time_last_update_utc || 'latest'}\nSource: open.er-api.com`
-            : 'FX rate unavailable.';
+          const fxMatch = q.match(/^(?:(\d+(?:\.\d+)?)\s*)?([A-Za-z]{3})\s*(?:to|in|->|=>|\s)\s*([A-Za-z]{3})$/i);
+          const amount = fxMatch && fxMatch[1] ? Number(fxMatch[1]) : 100;
+          const from = fxMatch ? fxMatch[2].toUpperCase() : 'USD';
+          const to = fxMatch ? fxMatch[3].toUpperCase() : 'EGP';
+          if (!Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to)) {
+            wbApiOut.textContent = 'Invalid FX input. Try e.g. "100 USD to EGP" or "50 EUR GBP".';
+            return;
+          }
+          const fx = await fetchJsonWithTimeout(`https://open.er-api.com/v6/latest/${encodeURIComponent(from)}`);
+          const rate = fx?.rates && typeof fx.rates === 'object' ? fx.rates[to] : null;
+          wbApiOut.textContent = typeof rate === 'number' && Number.isFinite(rate) && rate > 0
+            ? `${amount} ${from} = ${(amount * rate).toFixed(2)} ${to} (1 ${from} = ${rate.toFixed(4)} ${to})\nUpdated: ${fx.time_last_update_utc || 'latest'}\nSource: open.er-api.com`
+            : `FX rate unavailable for ${from} -> ${to}.`;
         } else if (api === 'chem') {
           const compound = q && q.toLowerCase() !== 'cairo' ? q : 'aspirin';
-          const pRes = await fetch(`https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(compound)}/property/MolecularFormula,MolecularWeight,IUPACName,CanonicalSMILES/JSON`);
-          const p = await pRes.json();
-          const prop = p?.PropertyTable?.Properties?.[0];
-          if (!prop) { wbApiOut.textContent = `Compound not found: ${compound}`; return; }
-          wbApiOut.textContent = `PubChem (${compound}) | CID: ${prop.CID}\nFormula: ${prop.MolecularFormula} | MW: ${prop.MolecularWeight}\nIUPAC: ${prop.IUPACName}\nSMILES: ${prop.CanonicalSMILES || prop.SMILES || prop.ConnectivitySMILES || 'n/a'}`;
+          const p = await fetchJsonWithTimeout(`https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(compound)}/property/MolecularFormula,MolecularWeight,IUPACName,CanonicalSMILES/JSON`);
+          const props = p?.PropertyTable?.Properties;
+          const prop = Array.isArray(props) ? props[0] : null;
+          if (!prop || typeof prop !== 'object') { wbApiOut.textContent = `Compound not found: ${compound}`; return; }
+          wbApiOut.textContent = `PubChem (${compound}) | CID: ${prop.CID ?? 'n/a'}\nFormula: ${prop.MolecularFormula || 'n/a'} | MW: ${prop.MolecularWeight ?? 'n/a'}\nIUPAC: ${prop.IUPACName || 'n/a'}\nSMILES: ${prop.CanonicalSMILES || prop.SMILES || prop.ConnectivitySMILES || 'n/a'}`;
         } else if (api === 'wiki') {
           const topic = q || (wikiLang === 'ar' ? 'القاهرة' : 'Cairo');
-          const wRes = await fetch(`https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topic.replace(/\s+/g, '_'))}`);
-          const w = await wRes.json();
-          wbApiOut.textContent = w?.title && w?.extract
+          const w = await fetchJsonWithTimeout(`https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topic.replace(/\s+/g, '_'))}`);
+          wbApiOut.textContent = w && typeof w === 'object' && typeof w.title === 'string' && typeof w.extract === 'string'
             ? `Wikipedia (${wikiLang}) — ${w.title}\n${w.extract}\nSource: ${wikiLang}.wikipedia.org`
             : `Summary not found for "${topic}".`;
         } else if (api === 'hn') {
-          const idsRes = await fetch('https://hacker-news.firebaseio.com/v0/topstories.json');
-          const ids = (await idsRes.json()).slice(0, 5);
-          const stories = await Promise.all(ids.map(id => fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`).then(r => r.json())));
-          wbApiOut.textContent = stories.map((s, idx) => `${idx + 1}. ${s.title} (${s.score} pts)`).join('\n') + '\nSource: hacker-news.firebaseio.com';
+          const rawIds = await fetchJsonWithTimeout('https://hacker-news.firebaseio.com/v0/topstories.json');
+          if (!Array.isArray(rawIds)) { wbApiOut.textContent = 'Hacker News payload unavailable.'; return; }
+          const ids = rawIds.filter(id => Number.isInteger(id) && id > 0).slice(0, 5);
+          const stories = new Array(ids.length);
+          let nextIdx = 0;
+          await Promise.all(Array.from({ length: Math.min(2, ids.length) }, async () => {
+            while (nextIdx < ids.length) {
+              const idx = nextIdx;
+              nextIdx += 1;
+              stories[idx] = await fetchJsonWithTimeout(`https://hacker-news.firebaseio.com/v0/item/${ids[idx]}.json`).catch(() => null);
+            }
+          }));
+          const valid = stories.filter(s => s && typeof s === 'object' && typeof s.title === 'string');
+          wbApiOut.textContent = valid.length
+            ? valid.map((s, idx) => `${idx + 1}. ${s.title} (${Number.isFinite(s.score) ? s.score : 0} pts)`).join('\n') + '\nSource: hacker-news.firebaseio.com'
+            : 'No Hacker News stories available.';
         }
       } catch (err) {
         wbApiOut.textContent = `Request failed: ${err.message}`;

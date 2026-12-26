@@ -58,7 +58,7 @@ export function ensureTelegramInboxPhaseColumns(sql) {
   } catch { /* table missing or mocked */ }
 }
 
-function extractInboxUserChat(update) {
+export function extractInboxUserChat(update) {
   const m = update?.message;
   if (m?.from?.id != null && m?.chat?.id != null) {
     return { userId: String(m.from.id), chatId: String(m.chat.id) };
@@ -70,20 +70,42 @@ function extractInboxUserChat(update) {
   return null;
 }
 
+const PURGE_PAGE_SIZE = 100;
+const PURGE_MAX_PAGES = 250;
+
 export function purgeUserTelegramInbox(sql, userId, chatId, now = Date.now()) {
   const uid = String(userId ?? '').trim();
   const cid = String(chatId ?? '').trim();
   if (!sql || !uid || !cid) return { deleted: 0 };
   let deleted = 0;
   try {
-    const rows = sql.exec('SELECT update_id, payload_json FROM telegram_inbox').toArray();
-    for (const row of rows) {
-      const parsed = safeJsonParse(row.payload_json, null);
-      const owner = extractInboxUserChat(parsed);
-      if (owner && owner.userId === uid && owner.chatId === cid) {
-        const res = sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', row.update_id);
-        deleted += Number(res?.rowsWritten ?? res?.changes ?? 0) || 0;
+    let hasCursor = false;
+    let cursor = null;
+    for (let page = 0; page < PURGE_MAX_PAGES; page += 1) {
+      const rows = hasCursor
+        ? sql.exec(
+          'SELECT update_id, payload_json FROM telegram_inbox WHERE update_id > ? ORDER BY update_id ASC LIMIT ?',
+          cursor,
+          PURGE_PAGE_SIZE,
+        ).toArray()
+        : sql.exec(
+          'SELECT update_id, payload_json FROM telegram_inbox ORDER BY update_id ASC LIMIT ?',
+          PURGE_PAGE_SIZE,
+        ).toArray();
+      if (!rows.length) break;
+      for (const row of rows) {
+        const parsed = safeJsonParse(row.payload_json, null);
+        const owner = extractInboxUserChat(parsed);
+        if (owner && owner.userId === uid && owner.chatId === cid) {
+          const res = sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', row.update_id);
+          deleted += Number(res?.rowsWritten ?? res?.changes ?? 0) || 0;
+        }
       }
+      if (rows.length < PURGE_PAGE_SIZE) break;
+      const lastId = rows[rows.length - 1]?.update_id;
+      if (lastId == null || (hasCursor && lastId === cursor)) break;
+      cursor = lastId;
+      hasCursor = true;
     }
   } catch { /* telegram_inbox missing */ }
   try {
@@ -211,6 +233,7 @@ export function sanitizeTelegramInboxUpdate(update) {
     };
   }
   if (!out.message && !out.callback_query) return null;
+  if (extractInboxUserChat(out) === null) return null;
   return out;
 }
 
