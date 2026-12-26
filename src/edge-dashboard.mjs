@@ -16,6 +16,8 @@ export const EDGE_DASHBOARD_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 const REPO_URL = 'https://github.com/khaledwalid164-dev/AI-Agent-Bridge';
+const PAGES_URL = 'https://khaledwalid164-dev.github.io/AI-Agent-Bridge/';
+const CP_CHALLENGES_URL = 'https://github.com/khaledwalid164-dev/codeforces-2291-solver';
 
 function escapeHtml(value) {
   return String(value)
@@ -439,13 +441,17 @@ node examples/custom-plugin-demo.mjs</pre>
       </article>
 
       <article class="card">
-        <h2 data-en="MCP, A2A &amp; Documentation" data-ar="روابط MCP و A2A والتوثيق">MCP, A2A &amp; Documentation</h2>
+        <h2 data-en="MCP, A2A &amp; $0 User Products" data-ar="روابط MCP و A2A والمنتجات المجانية">MCP, A2A &amp; $0 User Products</h2>
         <div class="links-row">
           <a class="link-chip" href="/health">/health</a>
           <a class="link-chip" href="/status">/status</a>
           <a class="link-chip" href="/.well-known/agent-card.json">/.well-known/agent-card.json</a>
           <a class="link-chip" href="/mcp">/mcp</a>
           <a class="link-chip" href="/a2a">/a2a</a>
+          <a class="link-chip" href="${PAGES_URL}#workbench" target="_blank" rel="noopener noreferrer">Interactive Workbench</a>
+          <a class="link-chip" href="${REPO_URL}/releases" target="_blank" rel="noopener noreferrer">bridge-rs Rust CLI</a>
+          <a class="link-chip" href="${REPO_URL}/blob/main/docs/CODEFORCES-2291-CASE-STUDY.md" target="_blank" rel="noopener noreferrer">CF-2291 Case Study</a>
+          <a class="link-chip" href="${CP_CHALLENGES_URL}" target="_blank" rel="noopener noreferrer">codeforces-2291-solver</a>
           <a class="link-chip" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
           <a class="link-chip" href="${REPO_URL}/blob/main/docs/PLUGIN-SDK.md" target="_blank" rel="noopener noreferrer">Plugin SDK Docs</a>
         </div>
@@ -555,7 +561,7 @@ node examples/custom-plugin-demo.mjs</pre>
 
     <footer class="footer-note">
       <span data-en="Strict read-only edge view · CSP locked · Zero PII or secrets" data-ar="عرض للقراءة فقط · سياسة أمان صارمة · بدون بيانات شخصية أو أسرار">Strict read-only edge view · CSP locked · Zero PII or secrets</span>
-      <span>AI-Agent-Bridge v3.19.1</span>
+      <span>AI-Agent-Bridge v3.20.0</span>
     </footer>
   </div>
 

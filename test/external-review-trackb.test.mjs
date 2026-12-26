@@ -228,8 +228,8 @@ test('delivery outbox: intent in completion txn, duplicate complete recovers, am
   assert.equal(done.delivery_outbox.length, 1);
   assert.equal(done.delivery_outbox[0].status, 'pending');
   assert.equal(done.executor_identity.identity_mismatch, false);
-  // Crash window: duplicate completion returns outbox, not bare 409 state.
-  const dup = f.state.completeJob('job-outbox-1', { ok: true, output: 'the answer', provider: 'codex' });
+  // Crash window: lease-authenticated duplicate completion returns outbox, not bare 409 state.
+  const dup = f.state.completeJob('job-outbox-1', { ok: true, output: 'the answer', provider: 'codex', lease_token: claimed.lease_token, lease_generation: claimed.lease_generation });
   assert.equal(dup.already_succeeded, true);
   assert.equal(dup.delivery_outbox[0].status, 'pending');
   const intentId = done.delivery_outbox[0].id;

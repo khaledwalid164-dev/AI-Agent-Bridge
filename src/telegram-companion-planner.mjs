@@ -330,6 +330,64 @@ function formatCadenceLabel(cadenceMinutes, arabic) {
   return arabic ? `كل ${m} دقيقة` : `every ${m}m`;
 }
 
+function resolvePlannerSql(target) {
+  if (!target) return null;
+  if (typeof target.exec === 'function') return target;
+  if (typeof target?.ctx?.storage?.sql?.exec === 'function') return target.ctx.storage.sql;
+  if (typeof target?.storage?.sql?.exec === 'function') return target.storage.sql;
+  if (typeof target?.sql?.exec === 'function') return target.sql;
+  return null;
+}
+
+/**
+ * List scheduled client plans strictly scoped to a non-empty (user_id, chat_id) pair.
+ * Fails closed (returns []) whenever either tenant identifier is blank or missing.
+ */
+export function listClientPlans(target, userIdOrFilter = null, chatIdArg = null) {
+  const isObj = userIdOrFilter && typeof userIdOrFilter === 'object' && !Array.isArray(userIdOrFilter);
+  const opts = isObj ? userIdOrFilter : { user_id: userIdOrFilter, chat_id: chatIdArg, limit: 20 };
+  const uid = String(opts.user_id ?? '').trim().slice(0, 128);
+  const cid = String(opts.chat_id ?? '').trim().slice(0, 128);
+  if (!uid || !cid) return [];
+
+  const safeLimit = Math.max(1, Math.min(200, Math.trunc(Number(opts.limit) || (isObj ? 200 : 20))));
+  const validStatuses = ['active', 'paused', 'completed', 'cancelled', 'deleted'];
+  const statusFilter = opts.status != null && validStatuses.includes(String(opts.status).trim())
+    ? String(opts.status).trim()
+    : null;
+
+  const sql = resolvePlannerSql(target);
+  if (sql) {
+    const clauses = ['user_id=?', 'chat_id=?'];
+    const params = [uid, cid];
+    if (statusFilter) {
+      clauses.push('status=?');
+      params.push(statusFilter);
+    } else {
+      clauses.push("status!='deleted'");
+    }
+    const res = sql.exec(
+      `SELECT id, user_id, chat_id, title, task_prompt, cadence_minutes, next_run_at, status, last_run_at, created_at, updated_at FROM client_plans WHERE ${clauses.join(' AND ')} ORDER BY next_run_at ASC LIMIT ?`,
+      ...params,
+      safeLimit,
+    );
+    return typeof res?.toArray === 'function' ? res.toArray() : (Array.isArray(res) ? res : []);
+  }
+
+  if (typeof target?.listClientPlans === 'function') {
+    const raw = target.listClientPlans({ ...opts, user_id: uid, chat_id: cid, limit: safeLimit });
+    if (raw && typeof raw.then === 'function') {
+      return raw.then(rows => (Array.isArray(rows) ? rows : []).filter(
+        p => p && (!p.user_id || String(p.user_id) === uid) && (!p.chat_id || String(p.chat_id) === cid),
+      ));
+    }
+    return (Array.isArray(raw) ? raw : []).filter(
+      p => p && (!p.user_id || String(p.user_id) === uid) && (!p.chat_id || String(p.chat_id) === cid),
+    );
+  }
+  return [];
+}
+
 export async function handleTelegramPlansAndStudyCommand({
   text,
   env = {},
@@ -354,13 +412,20 @@ export async function handleTelegramPlansAndStudyCommand({
     const sub = (parts[0] || 'list').toLowerCase();
 
     if (sub === 'list' || sub === 'عرض' || sub === 'قائمة') {
-      const [plansRes, clientProfile] = await Promise.all([
-        safeDoCall(() => doState?.listClientPlans?.(userId, chatId)),
-        safeDoCall(() => doState?.getClientProfile?.(userId, chatId)),
-      ]);
+      const uid = String(userId ?? '').trim();
+      const cid = String(chatId ?? '').trim();
+      const [plansRes, clientProfile] = (uid && cid)
+        ? await Promise.all([
+          safeDoCall(() => doState?.listClientPlans?.(uid, cid)),
+          safeDoCall(() => doState?.getClientProfile?.(uid, cid)),
+        ])
+        : [[], null];
       const tzInfo = resolveProfileTimezone(clientProfile, 120, nowMs);
       const rows = (Array.isArray(plansRes) ? plansRes : (Array.isArray(plansRes?.plans) ? plansRes.plans : []))
-        .filter(p => p && String(p.status || '').toLowerCase() !== 'deleted');
+        .filter(p => p
+          && String(p.status || '').toLowerCase() !== 'deleted'
+          && (!p.user_id || String(p.user_id) === uid)
+          && (!p.chat_id || String(p.chat_id) === cid));
       if (!rows.length) {
         const emptyMsg = arabic
           ? 'لا توجد لديك خطط مجدولة حالياً.\nأنشئ واحدة عبر: /plan ملخص أخبار الذكاء الاصطناعي كل يوم الساعة 9\nأو ابدأ هدفاً دراسياً عبر: /study ديناميكا حرارية كل يوم الساعة 8'

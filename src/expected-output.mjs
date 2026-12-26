@@ -12,7 +12,7 @@
 export const MAX_SCHEMA_NODES = 128;
 export const MAX_SCHEMA_DEPTH = 8;
 export const MAX_SCHEMA_BYTES = 8192;
-export const MAX_PATTERN_LENGTH = 200;
+export const MAX_PATTERN_LENGTH = 128;
 export const MAX_ITEMS_VALIDATED = 256;
 export const MAX_PATTERN_SUBJECT_LENGTH = 4096;
 
@@ -50,102 +50,330 @@ const KNOWN_KEYS = new Set([
   'description', 'title',
 ]);
 
-// Overlapping-alternation ReDoS (P1): (a|aa)+ has no nested quantifier
-// yet backtracks exponentially because the alternatives can match the
-// same prefix. Reject a quantified group (or a group nested inside
-// one) whose top-level alternatives overlap: same first literal, one
-// alternative a literal prefix of another, an empty-matching
-// alternative, or a class/dot/escape-class first token that could
-// match the other alternative's first character (conservative).
-function splitTopLevelAlternatives(body) {
-  const parts = [];
-  let depth = 0; let inClass = false; let current = '';
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (ch === '\\') { current += body.slice(i, i + 2); i += 1; continue; }
-    if (inClass) { current += ch; if (ch === ']') inClass = false; continue; }
-    if (ch === '[') inClass = true;
-    else if (ch === '(') depth += 1;
-    else if (ch === ')') depth -= 1;
-    else if (ch === '|' && depth === 0) { parts.push(current); current = ''; continue; }
-    current += ch;
-  }
-  parts.push(current);
-  return parts;
+function createCharSet(any = false) {
+  return { asciiLow: 0n, asciiHigh: 0n, nonAscii: any, any };
 }
 
-function firstToken(alt) {
-  const a = alt.replace(/^\(\?:/, '');
-  if (!a) return { kind: 'empty' };
-  if (a[0] === '.') return { kind: 'any' };
-  if (a[0] === '[') return { kind: 'class', body: a.slice(1, a.indexOf(']') === -1 ? undefined : a.indexOf(']')) };
-  if (a[0] === '\\') {
-    return /[dwsDWS]/.test(a[1] ?? '') ? { kind: 'escape-class', code: a[1] } : { kind: 'literal', ch: a[1] ?? '' };
-  }
-  if (a[0] === '(') return { kind: 'group' };
-  return { kind: 'literal', ch: a[0] };
+function addCharToSet(set, code) {
+  if (code < 0) return;
+  if (code < 64) set.asciiLow |= (1n << BigInt(code));
+  else if (code < 128) set.asciiHigh |= (1n << BigInt(code - 64));
+  else set.nonAscii = true;
 }
 
-function alternativesOverlap(alts) {
-  for (const alt of alts) {
-    if (alt === '' || /^[\s\S][?*]/.test(alt)) return true; // empty-matching alternative
+function addRangeToSet(set, from, to) {
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  if (hi < 128) {
+    for (let c = lo; c <= hi; c += 1) addCharToSet(set, c);
+  } else {
+    for (let c = lo; c < 128; c += 1) addCharToSet(set, c);
+    set.nonAscii = true;
   }
-  for (let i = 0; i < alts.length; i += 1) {
-    for (let j = i + 1; j < alts.length; j += 1) {
-      const a = alts[i]; const b = alts[j];
-      if (a && b && (a.startsWith(b) || b.startsWith(a))) return true;
-      const ta = firstToken(a); const tb = firstToken(b);
-      if (ta.kind === 'any' || tb.kind === 'any' || ta.kind === 'group' || tb.kind === 'group') return true;
-      if (ta.kind === 'literal' && tb.kind === 'literal' && ta.ch === tb.ch) return true;
-      const classVsLiteral = (cls, lit) => cls.kind !== 'literal' && lit.kind === 'literal';
-      if (classVsLiteral(ta, tb) || classVsLiteral(tb, ta)) return true; // conservative
-      if (ta.kind !== 'literal' && tb.kind !== 'literal') return true; // class vs class: conservative
-    }
-  }
+}
+
+function mergeCharSets(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    asciiLow: a.asciiLow | b.asciiLow,
+    asciiHigh: a.asciiHigh | b.asciiHigh,
+    nonAscii: a.nonAscii || b.nonAscii,
+    any: a.any || b.any,
+  };
+}
+
+function charSetsOverlap(a, b) {
+  if (!a || !b) return true;
+  if (a.any || b.any) return true;
+  if ((a.asciiLow & b.asciiLow) !== 0n) return true;
+  if ((a.asciiHigh & b.asciiHigh) !== 0n) return true;
+  if (a.nonAscii && b.nonAscii) return true;
   return false;
 }
 
-function hasOverlappingQuantifiedAlternation(pattern) {
-  // Collect group spans; a group is dangerous if it is quantified
-  // itself or nested inside a quantified group.
-  const groups = [];
-  const stack = [];
-  let inClass = false;
-  for (let i = 0; i < pattern.length; i += 1) {
+function escapeClassCharSet(code) {
+  const set = createCharSet(false);
+  if (code === 'd') { addRangeToSet(set, 48, 57); return set; }
+  if (code === 'w') {
+    addRangeToSet(set, 48, 57);
+    addRangeToSet(set, 65, 90);
+    addRangeToSet(set, 97, 122);
+    addCharToSet(set, 95);
+    return set;
+  }
+  if (code === 's') {
+    for (const c of [9, 10, 11, 12, 13, 32]) addCharToSet(set, c);
+    set.nonAscii = true;
+    return set;
+  }
+  if (code === 'D' || code === 'W' || code === 'S') {
+    const pos = escapeClassCharSet(code.toLowerCase());
+    set.asciiLow = (~pos.asciiLow) & ((1n << 64n) - 1n);
+    set.asciiHigh = (~pos.asciiHigh) & ((1n << 64n) - 1n);
+    set.nonAscii = true;
+    return set;
+  }
+  set.any = true;
+  return set;
+}
+
+function parseCharClass(pattern, startIdx) {
+  let i = startIdx + 1;
+  let negated = false;
+  if (pattern[i] === '^') { negated = true; i += 1; }
+  const set = createCharSet(false);
+  const tokens = [];
+  let hasOverlap = false;
+  const markChar = (code) => {
+    const single = createCharSet(false);
+    addCharToSet(single, code);
+    if (charSetsOverlap(set, single)) hasOverlap = true;
+    addCharToSet(set, code);
+  };
+  while (i < pattern.length && pattern[i] !== ']') {
     const ch = pattern[i];
-    if (ch === '\\') { i += 1; continue; }
-    if (inClass) { if (ch === ']') inClass = false; continue; }
-    if (ch === '[') inClass = true;
-    else if (ch === '(') stack.push(i);
-    else if (ch === ')') {
-      const start = stack.pop();
-      if (start === undefined) return true;
-      const rest = pattern.slice(i + 1);
-      const exactMatch = rest.match(/^\{(\d+)\}/);
-      const quantified = /^[+*]/.test(rest) || /^\{\d+,\d*\}/.test(rest) || (exactMatch !== null && Number(exactMatch[1]) >= 2);
-      groups.push({ start, end: i, quantified });
+    if (ch === '\\' && i + 1 < pattern.length) {
+      const esc = pattern[i + 1];
+      if (/[dwsDWS]/.test(esc)) {
+        const es = escapeClassCharSet(esc);
+        if (charSetsOverlap(set, es)) hasOverlap = true;
+        set.asciiLow |= es.asciiLow;
+        set.asciiHigh |= es.asciiHigh;
+        set.nonAscii = set.nonAscii || es.nonAscii;
+        set.any = set.any || es.any;
+        tokens.push({ isEscapeClass: true });
+        i += 2;
+        continue;
+      }
+      const code = esc === 'n' ? 10 : esc === 'r' ? 13 : esc === 't' ? 9 : esc.charCodeAt(0);
+      tokens.push({ code });
+      i += 2;
+    } else {
+      tokens.push({ code: ch.charCodeAt(0) });
+      i += 1;
+    }
+    if (tokens.length >= 3 && tokens[tokens.length - 2].code === 45 && !tokens[tokens.length - 2].isEscapeClass
+      && tokens[tokens.length - 3].code !== undefined && tokens[tokens.length - 1].code !== undefined) {
+      const from = tokens[tokens.length - 3].code;
+      const to = tokens[tokens.length - 1].code;
+      tokens.splice(tokens.length - 3, 3);
+      const rangeSet = createCharSet(false);
+      addRangeToSet(rangeSet, from, to);
+      if (charSetsOverlap(set, rangeSet)) hasOverlap = true;
+      addRangeToSet(set, from, to);
     }
   }
-  const quantifiedSpans = groups.filter(g => g.quantified);
-  for (const group of groups) {
-    const insideQuantified = quantifiedSpans.some(q => group.start >= q.start && group.end <= q.end);
-    if (!insideQuantified) continue;
-    let body = pattern.slice(group.start + 1, group.end);
-    body = body.replace(/^\?[:=!<]/, '');
-    const alts = splitTopLevelAlternatives(body);
-    if (alts.length > 1 && alternativesOverlap(alts)) return true;
+  for (const tok of tokens) {
+    if (tok.code !== undefined) markChar(tok.code);
   }
-  return false;
+  const endIdx = i < pattern.length && pattern[i] === ']' ? i + 1 : i;
+  const finalSet = negated
+    ? {
+      asciiLow: (~set.asciiLow) & ((1n << 64n) - 1n),
+      asciiHigh: (~set.asciiHigh) & ((1n << 64n) - 1n),
+      nonAscii: true,
+      any: set.any,
+    }
+    : set;
+  return { endIdx, charSet: finalSet, hasOverlap };
+}
+
+function parseQuantifier(pattern, idx) {
+  if (idx >= pattern.length) return null;
+  const ch = pattern[idx];
+  let min = 1;
+  let max = 1;
+  let nextIdx = idx;
+  if (ch === '*') { min = 0; max = Infinity; nextIdx = idx + 1; }
+  else if (ch === '+') { min = 1; max = Infinity; nextIdx = idx + 1; }
+  else if (ch === '?') { min = 0; max = 1; nextIdx = idx + 1; }
+  else if (ch === '{') {
+    const m = pattern.slice(idx).match(/^\{(\d+)(?:,(\d*))?\}/);
+    if (!m) return null;
+    min = Number(m[1]);
+    max = m[2] === undefined ? min : (m[2] === '' ? Infinity : Number(m[2]));
+    nextIdx = idx + m[0].length;
+  } else {
+    return null;
+  }
+  if (pattern[nextIdx] === '?') nextIdx += 1;
+  return { min, max, repeating: max >= 2, nullable: min === 0, nextIdx };
+}
+
+function parseRegexAst(pattern) {
+  let pos = 0;
+  const parseSeq = () => {
+    const items = [];
+    while (pos < pattern.length && pattern[pos] !== '|' && pattern[pos] !== ')') {
+      const ch = pattern[pos];
+      if (ch === '^' || ch === '$') {
+        pos += 1;
+        continue;
+      }
+      let atom;
+      if (ch === '(') {
+        pos += 1;
+        if (pattern[pos] === '?') {
+          if (pattern[pos + 1] !== ':') throw new Error('unsupported_group');
+          pos += 2;
+        }
+        const branches = parseAlt();
+        if (pattern[pos] !== ')') throw new Error('unclosed_group');
+        pos += 1;
+        atom = { kind: 'group', branches };
+      } else if (ch === '[') {
+        const cls = parseCharClass(pattern, pos);
+        pos = cls.endIdx;
+        atom = { kind: 'class', charSet: cls.charSet, hasClassOverlap: cls.hasOverlap };
+      } else if (ch === '.') {
+        pos += 1;
+        atom = { kind: 'dot', charSet: createCharSet(true) };
+      } else if (ch === '\\') {
+        pos += 1;
+        if (pos >= pattern.length) throw new Error('dangling_escape');
+        const esc = pattern[pos];
+        pos += 1;
+        if (esc === 'b' || esc === 'B') continue;
+        if (/[dwsDWS]/.test(esc)) {
+          atom = { kind: 'class', charSet: escapeClassCharSet(esc), hasClassOverlap: false };
+        } else if (esc === 'p' || esc === 'P') {
+          if (pattern[pos] === '{') {
+            const end = pattern.indexOf('}', pos);
+            if (end === -1) throw new Error('unclosed_unicode_prop');
+            pos = end + 1;
+          }
+          atom = { kind: 'dot', charSet: createCharSet(true) };
+        } else {
+          const code = esc === 'n' ? 10 : esc === 'r' ? 13 : esc === 't' ? 9 : esc.charCodeAt(0);
+          const set = createCharSet(false);
+          addCharToSet(set, code);
+          atom = { kind: 'literal', charSet: set };
+        }
+      } else if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
+        throw new Error('unexpected_quantifier');
+      } else {
+        pos += 1;
+        const set = createCharSet(false);
+        addCharToSet(set, ch.charCodeAt(0));
+        atom = { kind: 'literal', charSet: set };
+      }
+      const quant = parseQuantifier(pattern, pos);
+      if (quant) {
+        pos = quant.nextIdx;
+        if (parseQuantifier(pattern, pos)) throw new Error('stacked_quantifier');
+      }
+      items.push({ atom, quant });
+    }
+    return items;
+  };
+  const parseAlt = () => {
+    const branches = [parseSeq()];
+    while (pos < pattern.length && pattern[pos] === '|') {
+      pos += 1;
+      branches.push(parseSeq());
+    }
+    return branches;
+  };
+  const branches = parseAlt();
+  if (pos !== pattern.length) throw new Error('trailing_tokens');
+  return branches;
+}
+
+function analyzeSeq(items, underRepeating = false) {
+  let hasRepeating = false;
+  let canMatchEmpty = true;
+  let leading = createCharSet(false);
+  let trailing = createCharSet(false);
+  let canLead = true;
+  for (const item of items) {
+    const q = item.quant;
+    const itemRepeating = Boolean(q?.repeating);
+    const childUnderRepeating = itemRepeating || underRepeating;
+    const atomInfo = item.atom.kind === 'group'
+      ? analyzeAlt(item.atom.branches, childUnderRepeating)
+      : {
+        unsafe: Boolean(childUnderRepeating && item.atom.hasClassOverlap),
+        hasRepeating: false,
+        canMatchEmpty: false,
+        leading: item.atom.charSet,
+        trailing: item.atom.charSet,
+      };
+    if (atomInfo.unsafe) return { unsafe: true };
+    if (itemRepeating && (atomInfo.hasRepeating || atomInfo.canMatchEmpty)) return { unsafe: true };
+    const itemEmpty = Boolean(q?.nullable || atomInfo.canMatchEmpty);
+    if (itemRepeating) hasRepeating = true;
+    if (atomInfo.hasRepeating) hasRepeating = true;
+    if (canLead) leading = mergeCharSets(leading, atomInfo.leading);
+    if (!itemEmpty) canLead = false;
+    trailing = itemEmpty ? mergeCharSets(trailing, atomInfo.trailing) : atomInfo.trailing;
+    if (!itemEmpty) canMatchEmpty = false;
+  }
+
+  // Reject sequential repeating items reachable across nullable gaps whose char sets overlap.
+  for (let i = 0; i < items.length; i += 1) {
+    const left = items[i];
+    if (!left.quant?.repeating) continue;
+    const leftSet = itemCharSet(left.atom);
+    for (let j = i + 1; j < items.length; j += 1) {
+      const right = items[j];
+      const rightSet = itemCharSet(right.atom);
+      if (right.quant?.repeating && charSetsOverlap(leftSet, rightSet)) {
+        return { unsafe: true };
+      }
+      const rightNullable = Boolean(right.quant?.nullable || (right.atom.kind === 'group' && analyzeAlt(right.atom.branches, false).canMatchEmpty));
+      if (!rightNullable) break;
+    }
+  }
+
+  return { unsafe: false, hasRepeating, canMatchEmpty, leading, trailing };
+}
+
+function itemCharSet(atom) {
+  if (atom.kind !== 'group') return atom.charSet;
+  const info = analyzeAlt(atom.branches, false);
+  return mergeCharSets(info.leading, info.trailing);
+}
+
+function analyzeAlt(branches, quantifiedRepeating) {
+  let hasRepeating = false;
+  let canMatchEmpty = false;
+  let leading = createCharSet(false);
+  let trailing = createCharSet(false);
+  const branchInfos = [];
+  for (const seq of branches) {
+    const info = analyzeSeq(seq, quantifiedRepeating);
+    if (info.unsafe) return { unsafe: true };
+    if (info.hasRepeating) hasRepeating = true;
+    if (info.canMatchEmpty) canMatchEmpty = true;
+    leading = mergeCharSets(leading, info.leading);
+    trailing = mergeCharSets(trailing, info.trailing);
+    branchInfos.push(info);
+  }
+  if (quantifiedRepeating && branches.length > 1) {
+    if (canMatchEmpty) return { unsafe: true };
+    for (let i = 0; i < branchInfos.length; i += 1) {
+      for (let j = i + 1; j < branchInfos.length; j += 1) {
+        if (charSetsOverlap(branchInfos[i].leading, branchInfos[j].leading)) {
+          return { unsafe: true };
+        }
+      }
+    }
+  }
+  return { unsafe: false, hasRepeating, canMatchEmpty, leading, trailing };
 }
 
 export function isSafePattern(pattern) {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > MAX_PATTERN_LENGTH) return false;
   if (/\\[1-9]|\(\?<?[=!]|\(\?<|\(\?P/.test(pattern)) return false; // backrefs / lookaround / named groups
-  if (/(\([^)]*[+*][^)]*\))[+*]/.test(pattern)) return false; // nested quantifiers
-  if (/\{\d+,\d*\}\s*[+*]|[+*]\s*[+*]/.test(pattern)) return false; // stacked quantifiers
-  if (hasOverlappingQuantifiedAlternation(pattern)) return false; // (a|aa)+ class
   try { new RegExp(pattern); } catch { return false; }
-  return true;
+  try {
+    const ast = parseRegexAst(pattern);
+    const analysis = analyzeAlt(ast, false);
+    return !analysis.unsafe;
+  } catch {
+    return false;
+  }
 }
 
 // Validate a schema document itself. Returns {ok, errors[]}.

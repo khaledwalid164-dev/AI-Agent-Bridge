@@ -20,6 +20,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: Parse every workflow YAML file
         run: |
           ruby -e 'require "yaml"; Dir.glob(".github/workflows/*.{yml,yaml}").sort.each { |path| YAML.parse_file(path); puts "valid YAML: #{path}" }'
@@ -43,9 +46,6 @@ jobs:
       - run: npm test
       - run: node scripts/fuzz-endpoints.mjs
       - run: python3 scripts/mutation-test.py
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
       - run: python3 -m unittest discover -s plugins/chemeng-core-mcp/tests
       - run: node scripts/bridge-doctor.mjs --lint
       - run: npm run self-check -- --ci

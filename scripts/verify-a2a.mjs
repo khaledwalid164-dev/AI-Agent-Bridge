@@ -1,17 +1,26 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
+import { assertPublicUrl, canonicalJcs, readBoundedJsonBody } from '../src/security.mjs';
 
 const DEFAULT_BASE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 const REQUEST_TIMEOUT_MS = 8_000;
+const MAX_A2A_BODY_BYTES = 131_072;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 function parseArgs(argv) {
   let baseUrl = process.env.BRIDGE_BASE_URL || DEFAULT_BASE_URL;
+  let json = false;
+  let requireSignature = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
-      return { help: true, baseUrl };
+      return { help: true, baseUrl, json, requireSignature };
     }
-    if (arg.startsWith('--url=')) {
+    if (arg === '--json') {
+      json = true;
+    } else if (arg === '--require-signature') {
+      requireSignature = true;
+    } else if (arg.startsWith('--url=')) {
       baseUrl = arg.slice('--url='.length);
     } else if (arg === '--url' && argv[i + 1]) {
       baseUrl = argv[i + 1];
@@ -20,7 +29,22 @@ function parseArgs(argv) {
       baseUrl = arg;
     }
   }
-  return { help: false, baseUrl };
+  return { help: false, baseUrl, json, requireSignature };
+}
+
+function assertSafeTargetUrl(rawUrl) {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol === 'https:') {
+    assertPublicUrl(parsed.toString());
+    return parsed;
+  }
+  if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    if (parsed.username || parsed.password) {
+      throw new Error('SSRF_BLOCKED: credentials in URL are not allowed');
+    }
+    return parsed;
+  }
+  throw new Error(`SSRF_BLOCKED: https required for non-loopback host "${parsed.hostname}"`);
 }
 
 function normalizeBaseUrl(raw) {
@@ -33,12 +57,125 @@ function normalizeBaseUrl(raw) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Unsupported URL protocol "${parsed.protocol}" (must be http or https)`);
   }
-  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  assertSafeTargetUrl(parsed.toString());
+  return {
+    baseUrl: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
+    origin: parsed.origin,
+  };
+}
+
+async function fetchSameOriginJson(url, baseOrigin, fetchImpl, timeoutMs) {
+  const target = assertSafeTargetUrl(url);
+  if (target.origin !== baseOrigin) {
+    throw new Error(`Origin mismatch: expected ${baseOrigin}, got ${target.origin}`);
+  }
+  const response = await fetchImpl(target.toString(), {
+    method: 'GET',
+    headers: { accept: 'application/json' },
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status !== 200) {
+    await response.body?.cancel?.().catch(() => {});
+    return { ok: false, status: response.status, error: `Expected HTTP 200, got ${response.status}` };
+  }
+  let json;
+  try {
+    json = await readBoundedJsonBody(response, MAX_A2A_BODY_BYTES);
+  } catch (err) {
+    return {
+      ok: false,
+      status: response.status,
+      error: err?.code === 'PAYLOAD_TOO_LARGE' ? 'Response exceeded byte limit' : 'Invalid JSON response',
+    };
+  }
+  return { ok: true, status: response.status, json };
+}
+
+async function verifyEs256SignatureEntry(sigObj, payloadB64, jwksKeys) {
+  if (!sigObj || typeof sigObj !== 'object' || Array.isArray(sigObj)) {
+    return { ok: false, error: 'Malformed JWS signature entry' };
+  }
+  if (typeof sigObj.protected !== 'string' || !sigObj.protected || typeof sigObj.signature !== 'string' || !sigObj.signature) {
+    return { ok: false, error: 'Missing JWS protected header or signature' };
+  }
+  let header;
+  try {
+    header = JSON.parse(Buffer.from(sigObj.protected, 'base64url').toString('utf8'));
+  } catch {
+    return { ok: false, error: 'Invalid JWS protected header JSON' };
+  }
+  if (!header || typeof header !== 'object' || header.alg !== 'ES256') {
+    return { ok: false, error: `Unsupported JWS alg "${header?.alg ?? 'missing'}" (expected ES256)` };
+  }
+  const kid = typeof header.kid === 'string' ? header.kid.trim() : '';
+  if (!kid) {
+    return { ok: false, error: 'Missing JWS protected header kid' };
+  }
+  const sigBytes = Buffer.from(sigObj.signature, 'base64url');
+  if (sigBytes.length !== 64) {
+    return { ok: false, error: `Invalid ES256 signature byte length (${sigBytes.length}, expected 64)` };
+  }
+  const jwk = jwksKeys.find(
+    (k) => k && typeof k === 'object' && k.kid === kid && k.kty === 'EC' && k.crv === 'P-256'
+      && (!k.alg || k.alg === 'ES256') && (!k.use || k.use === 'sig')
+      && typeof k.x === 'string' && typeof k.y === 'string',
+  );
+  if (!jwk) {
+    return { ok: false, error: `No matching ES256 P-256 key in JWKS for kid "${kid}"` };
+  }
+  const publicJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true };
+  let cryptoKey;
+  try {
+    cryptoKey = await crypto.subtle.importKey('jwk', publicJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  } catch {
+    return { ok: false, error: `Invalid EC P-256 JWK for kid "${kid}"` };
+  }
+  const signingInput = new TextEncoder().encode(`${sigObj.protected}.${payloadB64}`);
+  const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, cryptoKey, sigBytes, signingInput);
+  if (!valid) {
+    return { ok: false, error: `ES256 JWS signature verification failed for kid "${kid}"` };
+  }
+  return { ok: true, kid };
+}
+
+async function verifyAgentCardSignatures(card, getJwks, { requireSignature = false } = {}) {
+  const hasSignaturesField = Object.prototype.hasOwnProperty.call(card, 'signatures');
+  if (!hasSignaturesField) {
+    const jwks = await getJwks();
+    const publishedKeys = jwks.ok && Array.isArray(jwks.json?.keys) ? jwks.json.keys : [];
+    if (requireSignature || publishedKeys.length > 0) {
+      return { ok: false, error: 'Missing required ES256 JWS signatures on agent card' };
+    }
+    return { ok: true, checked: false, verified: false, kids: [] };
+  }
+  if (!Array.isArray(card.signatures) || card.signatures.length === 0) {
+    return { ok: false, error: 'Agent card signatures must be a non-empty array' };
+  }
+  const jwks = await getJwks();
+  if (!jwks.ok) {
+    return { ok: false, error: `Failed to fetch same-origin JWKS: ${jwks.error}` };
+  }
+  const jwksKeys = Array.isArray(jwks.json?.keys) ? jwks.json.keys : null;
+  if (!jwksKeys || jwksKeys.length === 0) {
+    return { ok: false, error: 'JWKS response contains no signing keys' };
+  }
+  const unsigned = { ...card };
+  delete unsigned.signatures;
+  const payloadB64 = Buffer.from(canonicalJcs(unsigned), 'utf8').toString('base64url');
+  const kids = [];
+  for (const sigObj of card.signatures) {
+    const verdict = await verifyEs256SignatureEntry(sigObj, payloadB64, jwksKeys);
+    if (!verdict.ok) return { ok: false, error: verdict.error };
+    kids.push(verdict.kid);
+  }
+  return { ok: true, checked: true, verified: true, kids };
 }
 
 const CHECKS = [
   {
     path: '/.well-known/agent-card.json',
+    verifySignature: true,
     validate(data) {
       if (!data || typeof data !== 'object' || Array.isArray(data)) return 'Expected JSON object';
       if (typeof data.name !== 'string' || !data.name.trim()) return 'Missing non-empty "name"';
@@ -51,6 +188,7 @@ const CHECKS = [
   },
   {
     path: '/.well-known/agent.json',
+    verifySignature: true,
     validate(data) {
       if (!data || typeof data !== 'object' || Array.isArray(data)) return 'Expected JSON object';
       if (typeof data.name !== 'string' || !data.name.trim()) return 'Missing non-empty "name"';
@@ -97,40 +235,50 @@ const CHECKS = [
 ];
 
 /**
- * Verify A2A v1.0, OAuth 2.1 discovery, and health endpoints against a base URL.
+ * Verify A2A v1.0, OAuth 2.1 discovery, ES256 JWS signatures, and health endpoints against a base URL.
  * @param {string} rawBaseUrl
- * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number }} [options]
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number, requireSignature?: boolean }} [options]
  */
-export async function verifyA2aEndpoints(rawBaseUrl = DEFAULT_BASE_URL, { fetchImpl = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const baseUrl = normalizeBaseUrl(rawBaseUrl);
+export async function verifyA2aEndpoints(rawBaseUrl = DEFAULT_BASE_URL, { fetchImpl = fetch, timeoutMs = REQUEST_TIMEOUT_MS, requireSignature = false } = {}) {
+  const { baseUrl, origin } = normalizeBaseUrl(rawBaseUrl);
   const results = [];
+  let cachedJwksPromise = null;
+  const getJwks = () => {
+    if (!cachedJwksPromise) {
+      cachedJwksPromise = fetchSameOriginJson(`${origin}/.well-known/jwks.json`, origin, fetchImpl, timeoutMs)
+        .catch((err) => ({ ok: false, status: 0, error: err?.message || 'JWKS fetch failed' }));
+    }
+    return cachedJwksPromise;
+  };
 
   for (const check of CHECKS) {
     const url = `${baseUrl}${check.path}`;
     try {
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        results.push({ path: check.path, ok: false, status: response.status, error: `Expected HTTP 200, got ${response.status}` });
+      const fetched = await fetchSameOriginJson(url, origin, fetchImpl, timeoutMs);
+      if (!fetched.ok) {
+        results.push({ path: check.path, ok: false, status: fetched.status, error: fetched.error });
         continue;
       }
-      let json;
-      try {
-        json = await response.json();
-      } catch {
-        results.push({ path: check.path, ok: false, status: response.status, error: 'Invalid JSON response' });
-        continue;
-      }
-      const fieldError = check.validate(json);
+      const fieldError = check.validate(fetched.json);
       if (fieldError) {
-        results.push({ path: check.path, ok: false, status: response.status, error: fieldError });
+        results.push({ path: check.path, ok: false, status: fetched.status, error: fieldError });
         continue;
       }
-      results.push({ path: check.path, ok: true, status: response.status });
+      if (check.verifySignature) {
+        const sigVerdict = await verifyAgentCardSignatures(fetched.json, getJwks, { requireSignature });
+        if (!sigVerdict.ok) {
+          results.push({ path: check.path, ok: false, status: fetched.status, signatureVerified: false, error: sigVerdict.error });
+          continue;
+        }
+        results.push({
+          path: check.path,
+          ok: true,
+          status: fetched.status,
+          ...(sigVerdict.checked ? { signatureVerified: sigVerdict.verified, signatureKids: sigVerdict.kids } : {}),
+        });
+        continue;
+      }
+      results.push({ path: check.path, ok: true, status: fetched.status });
     } catch (err) {
       results.push({ path: check.path, ok: false, status: 0, error: err?.message || 'Request failed' });
     }
@@ -146,14 +294,19 @@ export async function verifyA2aEndpoints(rawBaseUrl = DEFAULT_BASE_URL, { fetchI
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    process.stdout.write('Usage: node scripts/verify-a2a.mjs [baseUrl]\n');
+    process.stdout.write('Usage: node scripts/verify-a2a.mjs [--json] [--require-signature] [baseUrl]\n');
     return;
   }
-  const report = await verifyA2aEndpoints(args.baseUrl);
-  for (const entry of report.results) {
-    const mark = entry.ok ? 'PASS' : 'FAIL';
-    const detail = entry.ok ? `HTTP ${entry.status}` : `${entry.error}`;
-    process.stdout.write(`${mark}  ${entry.path} (${detail})\n`);
+  const report = await verifyA2aEndpoints(args.baseUrl, { requireSignature: args.requireSignature });
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    for (const entry of report.results) {
+      const mark = entry.ok ? 'PASS' : 'FAIL';
+      const sigTag = entry.signatureVerified ? ', ES256 verified' : '';
+      const detail = entry.ok ? `HTTP ${entry.status}${sigTag}` : `${entry.error}`;
+      process.stdout.write(`${mark}  ${entry.path} (${detail})\n`);
+    }
   }
   process.exitCode = report.ok ? 0 : 1;
 }

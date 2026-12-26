@@ -81,7 +81,8 @@ export function testReportFailure(normalized, text) {
   }
   if (/<testsuites?\b[^>]*\b(?:failures|errors)="[1-9]\d*"/i.test(raw)) return true;
   if (/<failure(?:\s[^>]*)?>/i.test(raw) && /<test(?:suite|case)\b/i.test(raw)) return true;
-  if (/^\s*\S?\s*\d+\s+problems?\s+\([1-9]\d*\s+errors?\b/im.test(raw)) return true;
+  const boundedRaw = raw.length > 65_536 ? raw.slice(-65_536) : raw;
+  if (/^[ \t]*(?:[^\s\d][ \t]+)?\d+[ \t]+problems?[ \t]+\([1-9]\d*[ \t]+errors?\b/im.test(boundedRaw)) return true;
   return false;
 }
 

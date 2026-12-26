@@ -141,7 +141,24 @@ async function deliverReply(sendReply, env, chatId, text, threadId) {
   }
 }
 
+function hasExplicitMemoryOptOut(profile, optInRes = null) {
+  if (isExplicitMemoryOptOut(profile, optInRes)) return true;
+  if (optInRes === false || optInRes === 0) return true;
+  if (optInRes && typeof optInRes === 'object' && optInRes.exists !== false) {
+    if (optInRes.memory_opt_in === false || optInRes.memory_opt_in === 0) return true;
+    if (optInRes.opted_in === false && optInRes.exists === true) return true;
+  }
+  return false;
+}
+
 function resolveMemoryState(optInRes, clientProfile) {
+  if (hasExplicitMemoryOptOut(clientProfile, optInRes)) {
+    const profDays = Number(optInRes?.retention_days ?? clientProfile?.retention_days);
+    return {
+      memoryOn: false,
+      retentionDays: Number.isFinite(profDays) && profDays > 0 ? Math.trunc(profDays) : DEFAULT_RETENTION_DAYS,
+    };
+  }
   let memoryOn = null;
   let retentionDays = null;
 
@@ -400,7 +417,7 @@ async function handleRememberCommand({ arg, env, doState, userId, chatId, thread
       ? doState.getClientMemoryOptIn(userId, chatId)
       : doState?.getMemoryOptIn?.(userId, chatId))),
   ]);
-  if (isExplicitMemoryOptOut(existing, optInRes)) {
+  if (hasExplicitMemoryOptOut(existing, optInRes)) {
     const optOutMsg = arabic
       ? 'الذاكرة السحابية متوقفة حالياً. قم بتفعيلها أولاً عبر /memory on ثم أعد إرسال /remember.'
       : 'Cloud memory is currently turned off. Run /memory on first, then try /remember again.';

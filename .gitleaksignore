@@ -19,3 +19,5 @@
 # Round13w parity: narrow fingerprints unioned across .gitleaksignore/.betterleaksignore.
 # Never widen allowlists beyond a single exact path + exact dummy value.
 546a895e390accce449638a201fb8eb9dd0d9d73:.github/workflows/test.yml:github-pat:24
+# Historical pre-split synthetic .env fixture in omega15 (already split in HEAD; exposed once SURF-01 set condition="AND")
+c41053758d087e89d821cad428f940086dd4140f:test/omega15-security-wave.test.mjs:generic-api-key:230

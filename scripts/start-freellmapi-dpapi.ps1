@@ -7,14 +7,15 @@ Zero plaintext secrets are stored on disk or printed to stdout.
 [CmdletBinding()]
 param(
   [switch]$Detached,
-  [int]$Port = 3131
+  [ValidateRange(1, 65535)][int]$Port = 3131
 )
 
 $ErrorActionPreference = 'Stop'
-$freellmapiRoot = 'E:\AI-Workspace\tools\freellmapi'
+$wsRoot = if ($env:AI_BRIDGE_WORKSPACE) { $env:AI_BRIDGE_WORKSPACE } elseif (Test-Path -LiteralPath 'E:\AI-Workspace') { 'E:\AI-Workspace' } else { Join-Path ($env:LOCALAPPDATA) 'AI-Bridge-Workspace' }
+$freellmapiRoot = Join-Path $wsRoot 'tools\freellmapi'
 $entry = Join-Path $freellmapiRoot 'server\dist\index.js'
-$dbPath = 'E:\AI-Workspace\state\freellmapi\freeapi.db'
-$vaultPath = 'E:\AI-Workspace\secrets\master-keys.dpapi'
+$dbPath = Join-Path $wsRoot 'state\freellmapi\freeapi.db'
+$vaultPath = Join-Path $wsRoot 'secrets\master-keys.dpapi'
 
 if (-not (Test-Path -LiteralPath $entry)) {
   throw "FreeLLMAPI server entry not found at $entry"
@@ -117,7 +118,9 @@ try {
   if ($vault.CLOUDFLARE_AI_API_TOKEN -and $vault.CLOUDFLARE_ACCOUNT_ID) {
     $keysArr += @{ platform = 'cloudflare'; key = "$($vault.CLOUDFLARE_ACCOUNT_ID):$($vault.CLOUDFLARE_AI_API_TOKEN)"; label = 'dpapi-cloudflare'; enabled = $true }
   }
-  if ($vault.NVIDIA_NIM_API_KEY)  { $keysArr += @{ platform = 'nvidia';      key = [string]$vault.NVIDIA_NIM_API_KEY;  label = 'dpapi-nvidia';      enabled = $true } }
+  if ($vault.NVIDIA_NIM_API_KEY -and -not [string]::IsNullOrWhiteSpace([string]$vault.NVIDIA_NIM_API_KEY) -and ($env:DSH_NVIDIA_NIM_FREE_ENDPOINT -eq '1')) {
+    $keysArr += @{ platform = 'nvidia'; key = [string]$vault.NVIDIA_NIM_API_KEY; label = 'dpapi-nvidia'; enabled = $true }
+  }
   if ($vault.SILICONFLOW_API_KEY) { $keysArr += @{ platform = 'siliconflow'; key = [string]$vault.SILICONFLOW_API_KEY; label = 'dpapi-siliconflow'; enabled = $true } }
   if ($vault.MODELSCOPE_API_KEY -and ($vault.MODELSCOPE_BOUND -eq '1')) {
     $keysArr += @{ platform = 'modelscope'; key = [string]$vault.MODELSCOPE_API_KEY; label = 'dpapi-modelscope'; enabled = $true }

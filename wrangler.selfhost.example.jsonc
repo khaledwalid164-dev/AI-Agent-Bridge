@@ -1,6 +1,6 @@
-// Neutral self-hosted Cloudflare Worker configuration template.
-// Copy this file to wrangler.local.jsonc (gitignored) or edit your own fork,
-// then replace placeholder values before running `npx wrangler deploy`.
+// Neutral self-hosted Cloudflare Worker configuration template (SURF-02 verified).
+// Zero personal Slack/Notion IDs or secrets — safe for one-click Deploy to Cloudflare
+// or `npm run init` (generates gitignored wrangler.local.jsonc).
 // Do NOT put secrets in this file — bind secrets with `npx wrangler secret put <NAME>`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -22,7 +22,8 @@
     "NOTION_DB_DAILY_OPS": "REPLACE_WITH_NOTION_DB_ID",
     "NOTION_DB_CONTENT_PIPELINE": "REPLACE_WITH_NOTION_DB_ID",
     "NOTION_DB_AGENT_LEDGER": "REPLACE_WITH_NOTION_DB_ID",
-    "GITHUB_REPO": "REPLACE_WITH_OWNER/REPO"
+    "GITHUB_REPO": "REPLACE_WITH_OWNER/REPO",
+    "BRIDGE_FEATURE_FLAGS_JSON": "{\"TELEGRAM_ALLOW_PUBLIC_USERS\":\"0\",\"TELEGRAM_SUPERPOWER_ENABLED\":\"1\"}"
   },
   "durable_objects": {
     "bindings": [

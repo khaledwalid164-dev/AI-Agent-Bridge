@@ -1,7 +1,11 @@
 // Pure SQLite privacy helpers for Telegram opt-in memory, export, and deletion (B25).
 // Tolerates missing tables and works with both real Durable Object storage and test mocks.
 
+import { telegramChatContextStore } from './telegram-context.mjs';
+import { safeJsonParse } from './worker-helpers.mjs';
+
 export const DEFAULT_PRIVACY_RETENTION_DAYS = 30;
+const PRIVACY_CHANNEL = 'telegram';
 
 function resolveSql(target) {
   if (!target) return null;
@@ -15,6 +19,11 @@ function resolveSql(target) {
 function isMissingTableError(err) {
   const msg = String(err?.message ?? err ?? '');
   return /no such table|no such column/i.test(msg);
+}
+
+function isMissingTableOnly(err) {
+  const msg = String(err?.message ?? err ?? '');
+  return /no such table/i.test(msg);
 }
 
 function queryRows(sql, query, ...params) {
@@ -38,7 +47,7 @@ function execSafe(sql, query, ...params) {
   }
 }
 
-const PRIVACY_DELETE_TABLES = Object.freeze([
+const STANDARD_USER_CHAT_TABLES = Object.freeze([
   'telegram_reminders',
   'telegram_user_events',
   'telegram_user_interests',
@@ -49,6 +58,19 @@ const PRIVACY_DELETE_TABLES = Object.freeze([
   'telegram_chat_context',
   'telegram_users',
   'client_profiles',
+]);
+
+const CHANNEL_USER_SCOPED_TABLES = Object.freeze([
+  'user_preferences',
+  'cross_channel_interests',
+  'proactive_recommendations',
+]);
+
+export const PRIVACY_DELETE_TABLES = Object.freeze([
+  ...STANDARD_USER_CHAT_TABLES,
+  ...CHANNEL_USER_SCOPED_TABLES,
+  'telegram_album_buffer',
+  'telegram_inbox',
 ]);
 
 const ALLOWED_PRIVACY_TABLES = Object.freeze(new Set(PRIVACY_DELETE_TABLES));
@@ -62,6 +84,67 @@ function assertAllowedPrivacyTable(table) {
   if (!ALLOWED_PRIVACY_TABLES.has(table)) {
     throw new Error(`Disallowed privacy SQL table: ${String(table)}`);
   }
+}
+
+function toRowArray(res) {
+  if (res && typeof res.toArray === 'function') return res.toArray();
+  if (Array.isArray(res)) return res;
+  return [];
+}
+
+function escapeSqlLike(value) {
+  return String(value ?? '').replace(/[%_\\]/g, ch => `\\${ch}`);
+}
+
+function albumRowBelongsToUser(row, uid, cid) {
+  const key = String(row?.album_key ?? '');
+  const items = safeJsonParse(row?.payload_json, null);
+  if (Array.isArray(items) && items.length > 0) {
+    return items.some((item) => {
+      const msg = item?.message ?? item;
+      const fromId = msg?.from?.id != null ? String(msg.from.id) : null;
+      const msgChatId = msg?.chat?.id != null ? String(msg.chat.id) : null;
+      if (fromId !== null) {
+        return fromId === uid && (msgChatId === null || msgChatId === cid);
+      }
+      if (msgChatId !== null) {
+        return msgChatId === cid && uid === cid;
+      }
+      return false;
+    });
+  }
+  return key.startsWith(`${cid}:`) && uid === cid;
+}
+
+function inboxRowBelongsToUser(row, uid, cid) {
+  const parsed = safeJsonParse(row?.payload_json, null);
+  const m = parsed?.message;
+  if (m?.from?.id != null && m?.chat?.id != null) {
+    return String(m.from.id) === uid && String(m.chat.id) === cid;
+  }
+  const cb = parsed?.callback_query;
+  if (cb?.from?.id != null && cb?.message?.chat?.id != null) {
+    return String(cb.from.id) === uid && String(cb.message.chat.id) === cid;
+  }
+  return false;
+}
+
+function readUserAlbumRows(sql, uid, cid, limit = EXPORT_ROW_LIMIT) {
+  const prefix = `${escapeSqlLike(cid)}:%`;
+  const rows = toRowArray(sql.exec(
+    "SELECT album_key, status, item_count, payload_json, created_at, updated_at FROM telegram_album_buffer WHERE album_key LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT ?",
+    prefix,
+    Math.max(1, limit * 4),
+  ));
+  return rows.filter(r => albumRowBelongsToUser(r, uid, cid)).slice(0, limit);
+}
+
+function readUserInboxRows(sql, uid, cid, limit = EXPORT_ROW_LIMIT) {
+  const rows = toRowArray(sql.exec(
+    'SELECT update_id, status, payload_json, created_at, updated_at FROM telegram_inbox ORDER BY created_at DESC LIMIT ?',
+    Math.max(1, limit * 4),
+  ));
+  return rows.filter(r => inboxRowBelongsToUser(r, uid, cid)).slice(0, limit);
 }
 
 function countRows(sql, table, userId, chatId) {
@@ -208,11 +291,19 @@ const EXPORT_REMINDERS_LIMIT = 1000;
 function readExportTable(sql, table, query, params, failedTables) {
   try {
     const res = sql.exec(query, ...params);
-    if (res && typeof res.toArray === 'function') return res.toArray();
-    if (Array.isArray(res)) return res;
-    return [];
+    return toRowArray(res);
   } catch (err) {
-    if (isMissingTableError(err)) return [];
+    if (isMissingTableOnly(err)) return [];
+    failedTables.push({ table, error: String(err?.message ?? err).slice(0, 200) });
+    return null;
+  }
+}
+
+function readExportCustom(table, readerFn, failedTables) {
+  try {
+    return readerFn();
+  } catch (err) {
+    if (isMissingTableOnly(err)) return [];
     failedTables.push({ table, error: String(err?.message ?? err).slice(0, 200) });
     return null;
   }
@@ -226,7 +317,9 @@ export function exportClientPrivacyData(target, userId, chatId) {
   try {
     ensurePrivacySchema(sql);
   } catch (err) {
-    return { ok: false, error: 'export_read_failed', failed_tables: ['client_profiles'], message: String(err?.message ?? err).slice(0, 200), user_id: uid, chat_id: cid };
+    if (!isMissingTableOnly(err)) {
+      return { ok: false, error: 'export_read_failed', failed_tables: ['client_profiles'], message: String(err?.message ?? err).slice(0, 200), user_id: uid, chat_id: cid };
+    }
   }
 
   const failedTables = [];
@@ -246,6 +339,11 @@ export function exportClientPrivacyData(target, userId, chatId) {
   const userInterestsRows = readExportTable(sql, 'telegram_user_interests', 'SELECT user_id, chat_id, topic, category, score, hit_count, last_seen_at FROM telegram_user_interests WHERE user_id=? AND chat_id=? ORDER BY last_seen_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
   const clientPlansRows = readExportTable(sql, 'client_plans', 'SELECT id, user_id, chat_id, title, task_prompt, cadence_minutes, next_run_at, status, last_run_at, last_summary, created_at, updated_at FROM client_plans WHERE user_id=? AND chat_id=? ORDER BY created_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
   const sentDigestsRows = readExportTable(sql, 'sent_digests', 'SELECT id, user_id, chat_id, topic, summary, sent_at FROM sent_digests WHERE user_id=? AND chat_id=? ORDER BY sent_at DESC LIMIT ?', [uid, cid, EXPORT_ROW_LIMIT], failedTables);
+  const userPrefsRows = readExportTable(sql, 'user_preferences', 'SELECT channel, user_id, display_name, language, preferred_channel, preferred_format, proactive_opt_in, quiet_hours_utc, muted_topics_json, updated_at FROM user_preferences WHERE channel=? AND user_id=? LIMIT 1', [PRIVACY_CHANNEL, uid], failedTables);
+  const crossChannelInterestsRows = readExportTable(sql, 'cross_channel_interests', 'SELECT channel, user_id, topic, category, score, hit_count, confidence, source, sentiment, last_seen_at FROM cross_channel_interests WHERE channel=? AND user_id=? ORDER BY score DESC LIMIT ?', [PRIVACY_CHANNEL, uid, EXPORT_ROW_LIMIT], failedTables);
+  const proactiveRecsRows = readExportTable(sql, 'proactive_recommendations', 'SELECT id, channel, user_id, topic, category, title, suggestion_text, reason, status, created_at, sent_at FROM proactive_recommendations WHERE channel=? AND user_id=? ORDER BY created_at DESC LIMIT ?', [PRIVACY_CHANNEL, uid, EXPORT_ROW_LIMIT], failedTables);
+  const albumBufferRows = readExportCustom('telegram_album_buffer', () => readUserAlbumRows(sql, uid, cid, EXPORT_ROW_LIMIT), failedTables);
+  const inboxRows = readExportCustom('telegram_inbox', () => readUserInboxRows(sql, uid, cid, EXPORT_ROW_LIMIT), failedTables);
 
   const profile = profileRows?.[0] ?? null;
   const telegramUser = userRows?.[0] ?? null;
@@ -259,6 +357,30 @@ export function exportClientPrivacyData(target, userId, chatId) {
   const userInterests = userInterestsRows ?? [];
   const clientPlans = clientPlansRows ?? [];
   const sentDigests = sentDigestsRows ?? [];
+  const userPreferences = userPrefsRows ?? [];
+  const crossChannelInterests = crossChannelInterestsRows ?? [];
+  const proactiveRecommendations = proactiveRecsRows ?? [];
+  const telegramAlbumBuffer = (albumBufferRows ?? []).map(r => ({
+    album_key: r.album_key,
+    status: r.status,
+    item_count: r.item_count,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  }));
+  const telegramInbox = (inboxRows ?? []).map(r => ({
+    update_id: r.update_id,
+    status: r.status,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  }));
+  const memCtxEntry = uid === cid ? telegramChatContextStore?._chats?.get?.(cid) : null;
+  const memChatContext = memCtxEntry && (memCtxEntry.text?.length || memCtxEntry.media?.length || memCtxEntry.task?.length)
+    ? {
+      text: [...(memCtxEntry.text ?? [])],
+      media: [...(memCtxEntry.media ?? [])],
+      task: [...(memCtxEntry.task ?? [])],
+    }
+    : null;
 
   let remindersTotal = reminders.length;
   if (remindersHasMore) {
@@ -267,8 +389,10 @@ export function exportClientPrivacyData(target, userId, chatId) {
   }
 
   const hasAny = Boolean(
-    profile || telegramUser || memoryNotes.length || conversationTurns.length || chatContext
-    || reminders.length || userEvents.length || userInterests.length || clientPlans.length || sentDigests.length,
+    profile || telegramUser || memoryNotes.length || conversationTurns.length || chatContext || memChatContext
+    || reminders.length || userEvents.length || userInterests.length || clientPlans.length || sentDigests.length
+    || userPreferences.length || crossChannelInterests.length || proactiveRecommendations.length
+    || telegramAlbumBuffer.length || telegramInbox.length,
   );
 
   if (failedTables.length > 0) {
@@ -286,11 +410,17 @@ export function exportClientPrivacyData(target, userId, chatId) {
     if (memoryNotes.length) errOut.memory_notes = memoryNotes;
     if (conversationTurns.length) errOut.conversation_turns = conversationTurns;
     if (chatContext) errOut.chat_context = chatContext;
+    if (memChatContext) errOut.telegram_chat_context_memory = memChatContext;
     if (reminders.length) errOut.reminders = reminders;
     if (userEvents.length) errOut.telegram_user_events = userEvents;
     if (userInterests.length) errOut.telegram_user_interests = userInterests;
     if (clientPlans.length) errOut.client_plans = clientPlans;
     if (sentDigests.length) errOut.sent_digests = sentDigests;
+    if (userPreferences.length) errOut.user_preferences = userPreferences;
+    if (crossChannelInterests.length) errOut.cross_channel_interests = crossChannelInterests;
+    if (proactiveRecommendations.length) errOut.proactive_recommendations = proactiveRecommendations;
+    if (telegramAlbumBuffer.length) errOut.telegram_album_buffer = telegramAlbumBuffer;
+    if (telegramInbox.length) errOut.telegram_inbox = telegramInbox;
     return errOut;
   }
 
@@ -315,6 +445,7 @@ export function exportClientPrivacyData(target, userId, chatId) {
   if (memoryNotes.length) out.memory_notes = memoryNotes;
   if (conversationTurns.length) out.conversation_turns = conversationTurns;
   if (chatContext) out.chat_context = chatContext;
+  if (memChatContext) out.telegram_chat_context_memory = memChatContext;
   if (reminders.length) out.reminders = reminders;
   if (remindersHasMore) {
     out.has_more = true;
@@ -326,6 +457,11 @@ export function exportClientPrivacyData(target, userId, chatId) {
   if (userInterests.length) out.telegram_user_interests = userInterests;
   if (clientPlans.length) out.client_plans = clientPlans;
   if (sentDigests.length) out.sent_digests = sentDigests;
+  if (userPreferences.length) out.user_preferences = userPreferences;
+  if (crossChannelInterests.length) out.cross_channel_interests = crossChannelInterests;
+  if (proactiveRecommendations.length) out.proactive_recommendations = proactiveRecommendations;
+  if (telegramAlbumBuffer.length) out.telegram_album_buffer = telegramAlbumBuffer;
+  if (telegramInbox.length) out.telegram_inbox = telegramInbox;
   return out;
 }
 
@@ -371,7 +507,21 @@ export function deleteClientPrivacyData(target, userId, chatId) {
   const cid = normalizeId(chatId);
   const sql = resolveSql(target);
   if (!sql || !uid || !cid) return { ok: false, deleted: false, partial: false, remaining: 0, counts: {} };
-  ensurePrivacySchema(sql);
+  try {
+    ensurePrivacySchema(sql);
+  } catch (err) {
+    if (!isMissingTableOnly(err)) {
+      return {
+        ok: false,
+        deleted: false,
+        partial: false,
+        remaining: 0,
+        counts: {},
+        failed_tables: ['client_profiles'],
+        error: String(err?.message ?? err).slice(0, 200),
+      };
+    }
+  }
 
   const counts = {};
   const failedTables = [];
@@ -379,33 +529,31 @@ export function deleteClientPrivacyData(target, userId, chatId) {
   let lastError = null;
   let totalDeleted = 0;
   let remaining = 0;
-  const isMissingTableOnly = err => /no such table/i.test(String(err?.message ?? err ?? ''));
-  const countTableRows = table => {
+
+  const deleteByPredicate = (table, whereSql, params) => {
     assertAllowedPrivacyTable(table);
-    const res = sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
-    const rows = res && typeof res.toArray === 'function' ? res.toArray() : (Array.isArray(res) ? res : []);
-    return Number(rows[0]?.n ?? 0) || 0;
-  };
-  for (const table of PRIVACY_DELETE_TABLES) {
+    const countRowsFn = () => {
+      const rows = toRowArray(sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE ${whereSql}`, ...params));
+      return Number(rows[0]?.n ?? 0) || 0;
+    };
     let before = 0;
     try {
-      before = countTableRows(table);
+      before = countRowsFn();
       if (before > 0) {
-        assertAllowedPrivacyTable(table);
-        sql.exec(`DELETE FROM ${table} WHERE user_id=? AND chat_id=?`, uid, cid);
+        sql.exec(`DELETE FROM ${table} WHERE ${whereSql}`, ...params);
       }
       counts[table] = before;
     } catch (err) {
       if (isMissingTableOnly(err)) {
         counts[table] = 0;
-        continue;
+        return;
       }
       counts[table] = 0;
       failedTables.push(table);
       lastError = String(err?.message ?? err).slice(0, 200);
     }
     try {
-      const after = countTableRows(table);
+      const after = countRowsFn();
       if (after > 0) {
         remainingByTable[table] = after;
         remaining += after;
@@ -418,7 +566,106 @@ export function deleteClientPrivacyData(target, userId, chatId) {
         lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
       }
     }
+  };
+
+  for (const table of STANDARD_USER_CHAT_TABLES) {
+    deleteByPredicate(table, 'user_id=? AND chat_id=?', [uid, cid]);
   }
+  for (const table of CHANNEL_USER_SCOPED_TABLES) {
+    deleteByPredicate(table, 'channel=? AND user_id=?', [PRIVACY_CHANNEL, uid]);
+  }
+
+  // Delete matching telegram_album_buffer rows (scoped by album_key chat prefix + payload user_id)
+  {
+    const table = 'telegram_album_buffer';
+    assertAllowedPrivacyTable(table);
+    let before = 0;
+    const findAlbumMatches = () => {
+      const prefix = `${escapeSqlLike(cid)}:%`;
+      const rows = toRowArray(sql.exec(
+        "SELECT album_key, payload_json FROM telegram_album_buffer WHERE album_key LIKE ? ESCAPE '\\'",
+        prefix,
+      ));
+      return rows.filter(r => albumRowBelongsToUser(r, uid, cid));
+    };
+    try {
+      const matches = findAlbumMatches();
+      before = matches.length;
+      for (const row of matches) {
+        sql.exec('DELETE FROM telegram_album_buffer WHERE album_key=?', row.album_key);
+      }
+      counts[table] = before;
+      const after = findAlbumMatches().length;
+      if (after > 0) {
+        remainingByTable[table] = after;
+        remaining += after;
+        counts[table] = Math.max(0, before - after);
+      }
+      totalDeleted += counts[table];
+    } catch (err) {
+      if (isMissingTableOnly(err)) {
+        counts[table] = 0;
+      } else {
+        counts[table] = 0;
+        failedTables.push(table);
+        lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
+      }
+    }
+  }
+
+  // Delete matching telegram_inbox rows and record privacy_erased marker
+  {
+    const table = 'telegram_inbox';
+    assertAllowedPrivacyTable(table);
+    let before = 0;
+    const findInboxMatches = () => {
+      const rows = toRowArray(sql.exec('SELECT update_id, payload_json FROM telegram_inbox'));
+      return rows.filter(r => inboxRowBelongsToUser(r, uid, cid));
+    };
+    try {
+      const matches = findInboxMatches();
+      before = matches.length;
+      for (const row of matches) {
+        sql.exec('DELETE FROM telegram_inbox WHERE update_id=?', row.update_id);
+      }
+      counts[table] = before;
+      const after = findInboxMatches().length;
+      if (after > 0) {
+        remainingByTable[table] = after;
+        remaining += after;
+        counts[table] = Math.max(0, before - after);
+      }
+      totalDeleted += counts[table];
+      try {
+        sql.exec(
+          'INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+          `privacy_erased:${uid}:${cid}`,
+          String(Math.floor(Date.now())),
+        );
+      } catch { /* non-fatal: optional bridge_meta table absent */ }
+    } catch (err) {
+      if (isMissingTableOnly(err)) {
+        counts[table] = 0;
+      } else {
+        counts[table] = 0;
+        failedTables.push(table);
+        lastError = lastError ?? String(err?.message ?? err).slice(0, 200);
+      }
+    }
+  }
+
+  // Evict in-memory telegramChatContextStore entries for this chat/user
+  let memoryEvicted = 0;
+  try {
+    const map = telegramChatContextStore?._chats;
+    if (map instanceof Map) {
+      if (map.delete(cid)) memoryEvicted += 1;
+      if (uid !== cid && map.delete(uid)) memoryEvicted += 1;
+    }
+  } catch { /* non-fatal */ }
+  counts.telegram_chat_context_store = memoryEvicted;
+  totalDeleted += memoryEvicted;
+
   const ok = failedTables.length === 0 && remaining === 0;
   return {
     ok,

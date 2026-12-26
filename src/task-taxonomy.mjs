@@ -316,6 +316,11 @@ export const SYSTEM_RULES = Object.freeze({
       'conversation_turns',
       'telegram_chat_context',
       'telegram_reminders',
+      'user_preferences',
+      'cross_channel_interests',
+      'proactive_recommendations',
+      'telegram_album_buffer',
+      'telegram_inbox',
     ]),
   }),
   security_invariants: Object.freeze({

@@ -452,6 +452,121 @@ class ChemEngClosureTests(unittest.TestCase):
                 outlet_streams=[{"mass_flow_kg_s": 1e-9, "enthalpy_j_kg": 100.0}],
             )
 
+    def test_mass_fractions_species_count_cap(self):
+        # 128 species accepted; 129 species rejected (P7-PLG-05).
+        ok_mf = {f"S{i}": (1.0 if i == 0 else 0.0) for i in range(128)}
+        res = SERVER.verify_mass_energy_balance(
+            inlet_streams=[
+                {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": ok_mf}
+            ],
+            outlet_streams=[
+                {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": ok_mf}
+            ],
+        )
+        self.assertTrue(res["closed"])
+
+        too_many = {f"S{i}": (1.0 if i == 0 else 0.0) for i in range(129)}
+        with self.assertRaises(ValueError):
+            SERVER.verify_mass_energy_balance(
+                inlet_streams=[
+                    {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": too_many}
+                ],
+                outlet_streams=[
+                    {"mass_flow_kg_s": 1.0, "enthalpy_j_kg": 100.0, "mass_fractions": too_many}
+                ],
+            )
+
+    def test_reactor_end_time_cap_and_wall_clock_timeout(self):
+        # end_time_s > MAX_REACTOR_END_TIME_S rejected (P7-PLG-04).
+        with self.assertRaises(ValueError):
+            SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, 1500.0)
+
+        import time as _time
+
+        fake_ct = types.ModuleType("cantera")
+
+        class FakeGas:
+            def __init__(self, mech):
+                self.T = 1000.0
+
+            @property
+            def TPX(self):
+                return (self.T, 101325.0, "")
+
+            @TPX.setter
+            def TPX(self, val):
+                self.T = val[0]
+
+        class FakeReactor:
+            def __init__(self, gas, clone=True):
+                self.phase = gas
+
+        class SlowNet:
+            def __init__(self, reactors):
+                self.reactor = reactors[0]
+                self.time = 0.0
+
+            def step(self):
+                _time.sleep(0.08)
+                self.time += 1e-4
+                return self.time
+
+        fake_ct.Solution = FakeGas
+        fake_ct.IdealGasConstPressureReactor = FakeReactor
+        fake_ct.ReactorNet = SlowNet
+
+        prev_ct = sys.modules.get("cantera")
+        prev_wall = SERVER.MAX_REACTOR_WALL_SECONDS
+        sys.modules["cantera"] = fake_ct
+        SERVER.MAX_REACTOR_WALL_SECONDS = 0.02
+        try:
+            with self.assertRaisesRegex(RuntimeError, r"REACTOR_TIMEOUT"):
+                SERVER.reactor_ignition_delay("h2o2.yaml", "H2:2, O2:1", 1000.0, 101325.0, 0.05)
+        finally:
+            SERVER.MAX_REACTOR_WALL_SECONDS = prev_wall
+            if prev_ct is None:
+                sys.modules.pop("cantera", None)
+            else:
+                sys.modules["cantera"] = prev_ct
+
+    def test_carnot_bound_rejects_unbounded_tolerance_and_hx_checks_pressure_in_out(self):
+        # P7-PLG-06: tolerance >= 1.0 or < 0.0 rejected.
+        for bad_tol in (-0.01, 1.0, 2.5, float("nan")):
+            with self.subTest(tol=bad_tol), self.assertRaises(ValueError):
+                SERVER.verify_carnot_bound(600.0, 300.0, 0.9, mode="engine", tolerance=bad_tol)
+
+        # P7-PLG-07: pressure_in_pa / pressure_out_pa checked for passive pressure gain.
+        pg_edge = SERVER.verify_heat_exchanger_2nd_law(
+            hot_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 400.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_in_pa": 100000.0,
+            },
+            hot_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 350.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_out_pa": 150000.0,
+            },
+            cold_in={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 300.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_in_pa": 200000.0,
+            },
+            cold_out={
+                "mass_flow_kg_s": 1.0,
+                "temp_k": 350.0,
+                "cp_j_kg_k": 4000.0,
+                "pressure_out_pa": 250000.0,
+            },
+        )
+        self.assertFalse(pg_edge["valid"])
+        self.assertIn("hot_side_pressure_gain", pg_edge["violations"])
+        self.assertIn("cold_side_pressure_gain", pg_edge["violations"])
+        self.assertFalse(pg_edge["checks"]["pressure_drop"])
+
     def test_adversarial_overflow_and_non_list_streams_rejected(self):
         with self.assertRaises(ValueError):
             SERVER.verify_mass_energy_balance(

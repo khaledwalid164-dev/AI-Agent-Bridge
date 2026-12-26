@@ -21,19 +21,25 @@ function parseArgs(argv) {
   return result;
 }
 
-function safeGit(repo, args) {
+function runGit(repo, args) {
   try {
-    return execFileSync('git', args, {
+    const stdout = execFileSync('git', args, {
       cwd: repo,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       shell: false,
+      maxBuffer: 32 * 1024 * 1024,
       timeout: 12_000,
       windowsHide: true,
     });
+    return { ok: true, stdout };
   } catch {
-    return '';
+    return { ok: false, stdout: '' };
   }
+}
+
+function safeGit(repo, args) {
+  return runGit(repo, args).stdout;
 }
 
 function compilePattern(source, flags) {
@@ -198,18 +204,49 @@ function checkWindowsEnv(invariant, env, errors) {
   }
 }
 
-function changedText(repo, mode, env) {
+function changedText(repo, mode, env, errors) {
+  const strictGitMode = mode === 'pre-commit' || mode === 'pre-push' || mode === 'ci';
   const chunks = [];
   if (mode === 'pre-commit') {
-    chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
+    const res = runGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']);
+    if (!res.ok) errors.push('Git diff failed in pre-commit mode');
+    else chunks.push(res.stdout);
   } else if (mode === 'pre-push' || mode === 'ci') {
+    const wt = runGit(repo, ['rev-parse', '--is-inside-work-tree']);
+    if (!wt.ok || wt.stdout.trim() !== 'true') {
+      errors.push(`Git worktree unavailable in ${mode} mode`);
+      return '';
+    }
     const before = env.GITHUB_EVENT_BEFORE && !/^0+$/.test(env.GITHUB_EVENT_BEFORE) ? env.GITHUB_EVENT_BEFORE : '';
     const base = env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : (env.GITHUB_BASE_SHA || before || 'origin/main');
-    chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', `${base}...HEAD`, '--']));
-    if (!chunks[0]) chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD~1', 'HEAD', '--']));
+    const hasBase = runGit(repo, ['rev-parse', '--verify', `${base}^{commit}`]).ok;
+    if (hasBase) {
+      const res = runGit(repo, ['diff', '--no-ext-diff', '--unified=0', `${base}...HEAD`, '--']);
+      if (!res.ok) errors.push(`Git diff failed for ${base}...HEAD in ${mode} mode`);
+      else chunks.push(res.stdout);
+    } else if (runGit(repo, ['rev-parse', '--verify', 'HEAD~1^{commit}']).ok) {
+      const res = runGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD~1', 'HEAD', '--']);
+      if (!res.ok) errors.push(`Git diff failed for HEAD~1..HEAD in ${mode} mode`);
+      else chunks.push(res.stdout);
+    } else {
+      const isShallow = runGit(repo, ['rev-parse', '--is-shallow-repository']);
+      if (isShallow.ok && isShallow.stdout.trim() === 'true') {
+        const wtDiff = runGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD', '--']);
+        const idxDiff = runGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']);
+        if (!wtDiff.ok || !idxDiff.ok) errors.push(`Git diff failed in shallow ${mode} mode`);
+        else { chunks.push(wtDiff.stdout); chunks.push(idxDiff.stdout); }
+      } else {
+        const res = runGit(repo, ['show', '--format=', '--no-ext-diff', '--unified=0', 'HEAD', '--']);
+        if (!res.ok) errors.push(`Git show HEAD failed in ${mode} mode`);
+        else chunks.push(res.stdout);
+      }
+    }
   } else {
     chunks.push(safeGit(repo, ['diff', '--no-ext-diff', '--unified=0', 'HEAD', '--']));
     chunks.push(safeGit(repo, ['diff', '--cached', '--no-ext-diff', '--unified=0', '--']));
+  }
+  if (strictGitMode && !runGit(repo, ['rev-parse', '--verify', 'HEAD^{commit}']).ok) {
+    errors.push(`Git HEAD verification failed in ${mode} mode`);
   }
   const raw = chunks.filter(Boolean).join('\n');
   return raw.split(/\r?\n/).filter(l => l.startsWith('+') && !l.startsWith('+++ ')).join('\n')
@@ -217,7 +254,7 @@ function changedText(repo, mode, env) {
 }
 
 function checkDiff(repo, mode, invariant, env, errors) {
-  let diff = changedText(repo, mode, env);
+  let diff = changedText(repo, mode, env, errors);
   // Include untracked text files in stop/brief scans without modifying them.
   if (mode === 'stop' || mode === 'brief' || mode === 'pre-tool') {
     const untracked = safeGit(repo, ['ls-files', '--others', '--exclude-standard']);
@@ -262,7 +299,7 @@ async function checkLive(invariant, fetchImpl, errors) {
   }
 }
 
-function checkSecurityCodeInvariants(repo, errors) {
+function checkSecurityCodeInvariants(repo, mode, errors, { strictSecurityFiles = false } = {}) {
   const checks = [
     ['src/false-success-trigger.mjs', /CREATE TRIGGER\s+(?:IF NOT EXISTS\s+)?trg_no_false_success_update/i, 'Missing trg_no_false_success_update false-success trigger'],
     ['scripts/bridge-router.mjs', /['"]--sandbox['"],\s*['"]read-only['"]/, 'Missing --sandbox read-only guard in scripts/bridge-router.mjs'],
@@ -270,9 +307,16 @@ function checkSecurityCodeInvariants(repo, errors) {
     ['src/mcp.mjs', /\bhasRequiredScope\b/, 'Missing per-tool hasRequiredScope check in src/mcp.mjs'],
     ['src/security.mjs', /(?=[\s\S]*\bassertPublicUrl\b)(?=[\s\S]*0xfe00)/, 'Missing assertPublicUrl or IPv6 ULA 0xfe00 guard in src/security.mjs'],
   ];
+  const strictMode = strictSecurityFiles
+    || ((mode === 'ci' || mode === 'pre-push' || mode === 'pre-commit')
+      && (statSync(path.join(repo, 'src'), { throwIfNoEntry: false })?.isDirectory()
+        || statSync(path.join(repo, 'package.json'), { throwIfNoEntry: false })?.isFile()));
   for (const [rel, pattern, message] of checks) {
     const abs = path.join(repo, rel);
-    if (!statSync(abs, { throwIfNoEntry: false })?.isFile()) continue;
+    if (!statSync(abs, { throwIfNoEntry: false })?.isFile()) {
+      if (strictMode) errors.push(`Required security invariant file missing: ${rel}`);
+      continue;
+    }
     const text = readFileSync(abs, 'utf8');
     if (!pattern.test(text)) errors.push(message);
   }
@@ -286,7 +330,7 @@ function checkSecurityCodeInvariants(repo, errors) {
   }
 }
 
-export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', input = '', env = process.env, fetchImpl = fetch } = {}) {
+export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', input = '', env = process.env, fetchImpl = fetch, strictSecurityFiles = false } = {}) {
   const errors = [];
   const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
   if (!Number.isInteger(nodeMajor) || nodeMajor < 20) errors.push('Drift Guardian requires Node.js 20 or newer');
@@ -308,7 +352,7 @@ export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', i
   checkAgents(repo, errors);
   checkWrangler(repo, invariant, errors);
   checkWindowsEnv(invariant, env, errors);
-  checkSecurityCodeInvariants(repo, errors);
+  checkSecurityCodeInvariants(repo, mode, errors, { strictSecurityFiles });
   checkDiff(repo, mode, invariant, env, errors);
   if (mode === 'pre-push' || mode === 'ci') await checkLive(invariant, fetchImpl, errors);
   return { errors, pass: errors.length === 0 };

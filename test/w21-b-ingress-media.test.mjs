@@ -269,12 +269,12 @@ test('DO-08: 12-photo album preserves chronological order and caption across ove
   assert.equal(claimed.items.at(-1).message.caption, 'Late album caption');
 });
 
-test('HD-08 & HD-09: /health includes version 3.19.1, /version is public, and /route receives live doStatus', async () => {
+test('HD-08 & HD-09: /health includes version 3.20.0, /version is public, and /route receives live doStatus', async () => {
   const healthRes = await handleIngress(new Request('https://example.test/health'), {});
   assert.equal(healthRes.status, 200);
   const healthJson = await healthRes.json();
   assert.equal(healthJson.ok, true);
-  assert.equal(healthJson.version, '3.19.1');
+  assert.equal(healthJson.version, '3.20.0');
   assert.equal(healthJson.budget, '$0');
   assert.equal(healthJson.a2a, 'v1.0');
   assert.ok(Array.isArray(healthJson.modes));
@@ -286,7 +286,7 @@ test('HD-08 & HD-09: /health includes version 3.19.1, /version is public, and /r
   assert.equal(versionRes.status, 200);
   assert.deepEqual(await versionRes.json(), {
     ok: true,
-    version: '3.19.1',
+    version: '3.20.0',
     worker_version_id: 'ver-w21b-test',
   });
 
@@ -294,7 +294,7 @@ test('HD-08 & HD-09: /health includes version 3.19.1, /version is public, and /r
   assert.equal(versionNull.status, 200);
   assert.deepEqual(await versionNull.json(), {
     ok: true,
-    version: '3.19.1',
+    version: '3.20.0',
     worker_version_id: null,
   });
 

@@ -15,6 +15,7 @@ import dropDeadTables from '../migrations/0013-drop-dead-tables.sql';
 import telegramAlbumBuffer from '../migrations/0014-telegram-album-buffer.sql';
 import telegramInbox from '../migrations/0015-telegram-inbox.sql';
 import telegramChatContext from '../migrations/0016-telegram-chat-context.sql';
+import missingIndexes from '../migrations/0017-missing-indexes.sql';
 import { drainTelegramInbox, flushDueTelegramAlbums, handleIngress } from './ingress.mjs';
 import { flushDueTelegramReminders } from './telegram-life-handlers.mjs';
 import { countReminders, createReminder, deleteReminder, earliestReminderWakeMs, ensureRemindersSchema, listAmbiguousReminders, listReminders, resolveAmbiguousReminder } from './telegram-reminders.mjs';
@@ -28,7 +29,7 @@ import { loadDurableChatContext, pruneExpiredDurableChatContext, recordDurableCh
 import { applyJobStatusTransition, buildQuotaExhaustedResponse, createDoQuotaGuard, ensureDurableCounterMetrics, ensureJobStatusCountsTable, executePruneExpired, handleScheduled, isProfileWriteNoop, queryTelegramUserAnalytics, readDurableMetricCount, reconcileJobStatusCounts, resolveStatusCaches } from './do-quota-guard.mjs';
 import { DEFAULT_PREFLIGHT_WAIT_MS, computeWindowedHealth, deleteClientPrivacyData, evaluateDispatchPreflight, executePurgeJobs, executeUpsertClientProfile, exportClientPrivacyData, getClientMemoryOptIn, normalizeClientProfileRow, resumeBlockedJob, selectEligibleOutboxBatch, setClientMemoryOptIn, sweepExpiredPreflightJobs } from './worker-quota-maintenance.mjs';
 import { computeServerOutputFingerprint, ensureWave4bSchema, executeDrainPendingDeliveries } from './outbox-artifact-store.mjs';
-import { buildSafeFtsQuery, classifyCadencePersonalization, classifyTopic, decayAndBoostScore, extractAutoMemorySignals, extractPersonalizationInterests, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
+import { classifyCadencePersonalization, classifyTopic, decayAndBoostScore, extractAutoMemorySignals, extractPersonalizationInterests, generateTailoredRecommendations, isExplicitMemoryPreference, rankMemoryNotes } from './personalization.mjs';
 import { sanitizeDiagnosticError, CLOUD_ONLY_TARGET_AGENTS, HELPER_FAILURE_RE, detectFalseSuccessOutput, isTerminalFailure, classifyDeterministicFailure, isCloudEligible, MUSE_HANDOFF_TTL_MS, TELEGRAM_OFFLINE_DEADLINE_MS, cloudRetryDelayMs, isTransientFreeProviderError } from './cloud-executor.mjs';
 import { classifyLifeCategories, recommendModelForUser, createClientMemoryNote, sanitizeExtractedMemory, scrubSensitiveUserContext, renderClientAnalyticsReport, renderPersonalAnalyticsReport, buildProactiveDigestMessage } from './client-intelligence.mjs';
 import { updateLatencyEwma } from './llm-mesh.mjs';
@@ -77,13 +78,14 @@ export const MIGRATION_ORDER = [
   '0014-telegram-album-buffer.sql',
   '0015-telegram-inbox.sql',
   '0016-telegram-chat-context.sql',
+  '0017-missing-indexes.sql',
 ];
-const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox, telegramChatContext];
+const MIGRATION_SQL = [migrations, slackInbox, telegramUserAnalytics, telegramSeamlessIdentity, decentralizedMeshSync, clientIntelligenceDb, userInterests, conversationParity, meshConsensus, agentMesh, subjectRouter, deliveryOutbox, dropDeadTables, telegramAlbumBuffer, telegramInbox, telegramChatContext, missingIndexes];
 const MIGRATION_STAMP = MIGRATION_ORDER.join(',');
 // Dual stamps: see trigger-schema.mjs rollback contract.
 const LEGACY_CTOR_SCHEMA_STAMP = 'ctor-schema-v16-tg-gaps';
 const TRIGGER_SCHEMA_STAMP = 'ctor-schema-v17-workerd-triggers';
-const BRIDGE_SCHEMA_VERSION = 'v20-b-2';
+const BRIDGE_SCHEMA_VERSION = 'v20-b-3';
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -538,12 +540,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       'SELECT id, memory_type, content, confidence_score, is_verified, created_at FROM client_memory_notes WHERE user_id=? AND chat_id=? AND (expires_at IS NULL OR expires_at>?) ORDER BY is_verified DESC, created_at DESC, confidence_score DESC LIMIT 16',
       userId, chatId, now,
     ).toArray();
-    let ftsNotes = [];
-    const ftsQuery = buildSafeFtsQuery(task);
-    if (ftsQuery) {
-      try { ftsNotes = this.ctx.storage.sql.exec('SELECT n.id, n.memory_type, n.content, n.confidence_score, n.is_verified, n.created_at FROM client_memory_fts JOIN client_memory_notes n ON n.rowid=client_memory_fts.rowid WHERE client_memory_fts MATCH ? AND n.user_id=? AND n.chat_id=? AND (n.expires_at IS NULL OR n.expires_at>?) LIMIT 8', ftsQuery, userId, chatId, now).toArray(); } catch { ftsNotes = []; }
-    }
-    const rawNotes = [...new Map([...recentNotes, ...ftsNotes].map(n => [n.id || n.content, n])).values()];
+    const rawNotes = [...new Map(recentNotes.map(n => [n.id || n.content, n])).values()];
     const memoryNotes = rankMemoryNotes(rawNotes, task, 6)
       .map(note => {
         const clean = scrubSensitiveUserContext(redactSensitiveText(sanitizeExtractedMemory(note.content, 400), this.sensitiveValues, 400).trim());
@@ -1035,7 +1032,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     // The cascade reads it from the health map to escalate cooldown.
     const consecutiveFailures = ok ? 0 : (Math.trunc(Number(previous?.consecutive_failures) || 0)) + 1;
     this.ctx.storage.sql.exec(`INSERT INTO provider_health(provider,success_count,error_count,avg_latency_ms,cooldown_until,last_error,updated_at,consecutive_failures) VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(provider) DO UPDATE SET success_count=provider_health.success_count+excluded.success_count,error_count=provider_health.error_count+excluded.error_count,avg_latency_ms=excluded.avg_latency_ms,cooldown_until=excluded.cooldown_until,last_error=excluded.last_error,updated_at=excluded.updated_at,consecutive_failures=excluded.consecutive_failures`, id, ok ? 1 : 0, ok ? 0 : 1, ewma, Math.max(0, Number(cooldown_until) || 0), ok ? null : String(last_error || 'provider error').slice(0, 300), Date.now(), consecutiveFailures);
+      ON CONFLICT(provider) DO UPDATE SET success_count=provider_health.success_count+excluded.success_count,error_count=provider_health.error_count+excluded.error_count,avg_latency_ms=excluded.avg_latency_ms,cooldown_until=excluded.cooldown_until,last_error=excluded.last_error,updated_at=excluded.updated_at,consecutive_failures=excluded.consecutive_failures`, id, ok ? 1 : 0, ok ? 0 : 1, ewma, Math.max(0, Number(cooldown_until) || 0), ok ? null : redactSensitiveText(String(last_error || 'provider error'), this.sensitiveValues ?? [], 300), Date.now(), consecutiveFailures);
     return this.ctx.storage.sql.exec('SELECT * FROM provider_health WHERE provider=?', id).toArray()[0];
   }
 
@@ -1131,7 +1128,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     // a cancelled/completed plan.
     const existingPlan = this.ctx.storage.sql.exec('SELECT user_id,chat_id,status FROM client_plans WHERE id=?', safeId).toArray()[0];
     if (existingPlan && (existingPlan.user_id !== safeUserId || existingPlan.chat_id !== safeChatId)) throw new Error('plan id belongs to another owner');
-    if (existingPlan && ['cancelled', 'completed'].includes(existingPlan.status)) throw new Error('plan is terminal; use a new id');
+    if (existingPlan && ['cancelled', 'completed', 'deleted'].includes(existingPlan.status)) throw new Error('plan is terminal; use a new id');
     this.ctx.storage.sql.exec('INSERT INTO client_plans(id,user_id,chat_id,title,task_prompt,cadence_minutes,next_run_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,\'active\',?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,task_prompt=excluded.task_prompt,cadence_minutes=excluded.cadence_minutes,next_run_at=excluded.next_run_at,updated_at=excluded.updated_at', safeId, safeUserId, safeChatId, safeTitle, safePrompt, clampInt(cadence_minutes, 0, 0, 525600), nextRunAt, now, now);
     this.upsertScheduledTimer('client_plan', safeId, nextRunAt);
     if (typeof this.ctx.storage.getAlarm === 'function' && typeof this.ctx.storage.setAlarm === 'function') {
@@ -1167,7 +1164,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const id = String(planId ?? '').trim().slice(0, 160);
     if (!u || !c || !id || !['active', 'paused', 'deleted'].includes(status)) return { ok: false, error: 'invalid_plan_update' };
     const now = Date.now();
-    const res = this.ctx.storage.sql.exec('UPDATE client_plans SET status=?, updated_at=? WHERE user_id=? AND chat_id=? AND id=?', status, now, u, c, id);
+    const res = this.ctx.storage.sql.exec("UPDATE client_plans SET status=?, updated_at=? WHERE user_id=? AND chat_id=? AND id=? AND status NOT IN ('cancelled','completed','deleted')", status, now, u, c, id);
     if (!res.rowsWritten) return { ok: false, error: 'not_found' };
     if (status === 'active') {
       const next = this.ctx.storage.sql.exec('SELECT next_run_at FROM client_plans WHERE id=?', id).toArray()[0]?.next_run_at;
@@ -1301,7 +1298,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     return this.reconcileAlarm(now, targetAt, opts);
   }
 
-  async reconcileAlarm(now = Date.now(), targetAt = null, { force = false, coalesce = false } = {}) {
+  async reconcileAlarm(now = Date.now(), targetAt = null, { force = false, coalesce = false, floorAt = 0 } = {}) {
     if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
     // F6: opt-in coalescing for per-event callers (claimEvent /
     // recordSlackEvent) whose rows carry no deadline of their own:
@@ -1513,10 +1510,19 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         }
       }
     }
+    const activeQuotaBackoff = Math.max(
+      Number(floorAt) || 0,
+      Number(this._quotaGuard?.snapshot?.(now)?.backoff_until) || 0,
+    );
+    if (activeQuotaBackoff > now) {
+      desired = Math.max(desired, activeQuotaBackoff);
+    }
     const prev = this._alarmChain ?? Promise.resolve();
     const next = prev.catch(() => {}).then(async () => {
       const current = await this.ctx.storage.getAlarm();
-      if (force || !current || current <= now || desired < current) await this.ctx.storage.setAlarm(desired);
+      if (force || !current || current <= now || desired < current || (activeQuotaBackoff > now && current < activeQuotaBackoff)) {
+        await this.ctx.storage.setAlarm(desired);
+      }
     });
     this._alarmChain = next;
     await next;
@@ -1526,7 +1532,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     let swept = 0;
     let museExpired = 0;
     const expiredLeases = this.ctx.storage.sql.exec(
-      "SELECT idempotency_key, attempts, execution_plane, target_agent, provider, attempts_summary FROM jobs WHERE status='running' AND lease_until IS NOT NULL AND lease_until<=?",
+      "SELECT idempotency_key, attempts, execution_plane, target_agent, provider, attempts_summary FROM jobs WHERE status='running' AND lease_until IS NOT NULL AND lease_until<=? ORDER BY lease_until ASC LIMIT 50",
       now,
     ).toArray();
     for (const row of expiredLeases) {
@@ -1556,6 +1562,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     }
 
     museExpired = this.sweepExpiredExternalHandoffs(now);
+    if (expiredLeases.length === 50) {
+      this.ctx.waitUntil?.(this.reconcileAlarm(now, now + 1000).catch(() => {}));
+    }
     return { swept, museExpired };
   }
 
@@ -2036,9 +2045,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     if (typeof status === 'string' && status.trim()) { clauses.push('status = ?'); params.push(status.trim()); }
     if (typeof provider === 'string' && provider.trim()) { clauses.push('provider = ?'); params.push(provider.trim()); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const total = where
-      ? (this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM jobs ${where}`, ...params).toArray()[0]?.total ?? 0)
-      : (this.ctx.storage.sql.exec('SELECT COALESCE(SUM(n), 0) AS total FROM job_status_counts').toArray()[0]?.total ?? 0);
+    const total = !where
+      ? (this.ctx.storage.sql.exec('SELECT COALESCE(SUM(n), 0) AS total FROM job_status_counts').toArray()[0]?.total ?? 0)
+      : (clauses.length === 1 && typeof status === 'string' && status.trim())
+        ? (this.ctx.storage.sql.exec('SELECT COALESCE(n, 0) AS total FROM job_status_counts WHERE status=?', status.trim()).toArray()[0]?.total ?? 0)
+        : (this.ctx.storage.sql.exec(`SELECT COUNT(*) AS total FROM (SELECT 1 FROM jobs ${where} LIMIT 1001)`, ...params).toArray()[0]?.total ?? 0);
     const rows = this.ctx.storage.sql.exec(
       `SELECT idempotency_key,status,attempts,provider,target_agent,reply_target,correlation_id,execution_plane,last_error,error_details,updated_at FROM jobs ${where} ORDER BY updated_at DESC, idempotency_key ASC LIMIT ? OFFSET ?`,
       ...params, safeLimit, safeOffset,
@@ -2223,6 +2234,17 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     });
   }
 
+  _finalizeJobFailure(key, row, { nextStatus, errorCode, outboxPayload = '', now = Date.now() }) {
+    if (nextStatus !== 'blocked' && nextStatus !== 'dead_letter') {
+      return { consensus: null, failOutbox: null };
+    }
+    const consensus = this.failConsensusJobVote(key);
+    const failOutbox = row?.reply_target
+      ? this.enqueueDeliveryIntent(key, row.reply_target, `${nextStatus}:${errorCode}:${outboxPayload}`, now)
+      : null;
+    return { consensus, failOutbox };
+  }
+
   completeJob(key, { ok, blocked = false, terminal = false, exit_code = null, output = '', error = '', error_details = null, provider = null, lease_token = null, lease_generation = null, latency_ms = null, execution_plane = null, executor = null, artifacts = undefined }) {
     const now = Date.now();
     const result = this.tx(() => {
@@ -2234,6 +2256,9 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       const isMatchingLease = row.lease_token > 0 && lease_token != null && Number(lease_token) === Number(row.lease_token);
       if (row.status !== 'running') {
         if (ok && row.status === 'succeeded') {
+          if (row.lease_token > 0 && !isMatchingLease) {
+            return { updated: false, stale_lease: true };
+          }
           const hasArts = Array.isArray(artifacts) && artifacts.length > 0;
           const incomingFp = computeServerOutputFingerprint({ outputText: output, artifacts: hasArts ? artifacts : [], leaseGeneration: row.lease_generation ?? lease_generation ?? 0 });
           const storedFp = row.output_fingerprint || (row.result_json != null ? computeServerOutputFingerprint({ outputText: safeJsonParse(row.result_json, ''), artifacts: [], leaseGeneration: row.lease_generation ?? 0 }) : null);
@@ -2305,8 +2330,11 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
               nextStatus, exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null, now, key,
             );
             this.trackJobStatusTransition(row.status, nextStatus);
+            const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus, errorCode, outboxPayload: output || failError, now });
             return { updated: false, invalid_success: true, reason, last_error_code: errorCode,
-              status: nextStatus, next_run_at: nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null };
+              status: nextStatus, next_run_at: nextStatus === 'retry_wait' ? now + row.attempts * 60000 : null,
+              ...(consensus ? { consensus } : {}),
+              ...(failOutbox ? { delivery_outbox: [failOutbox] } : {}) };
           }
           return { updated: false, invalid_success: true, reason };
         }
@@ -2325,7 +2353,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'dead_letter', exit_code ?? 1, provider, plane, sanitizedSchema.error, sanitizedSchema.error_details, 'SCHEMA_VALIDATION_FAILED', now, key,
           );
           this.trackJobStatusTransition(row.status, 'dead_letter');
-          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus: this.failConsensusJobVote(key) };
+          const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: 'dead_letter', errorCode: 'SCHEMA_VALIDATION_FAILED', outboxPayload: 'schema_validation_failed', now });
+          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus, delivery_outbox: failOutbox ? [failOutbox] : [] };
         }
         const subBlocked = checkCompletionSubstitutionBeforeCommit({ key, row, storedDecision, ok, provider, plane, state: this, now });
         if (subBlocked) return subBlocked;
@@ -2352,7 +2381,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'dead_letter', exit_code ?? 1, provider, plane, sanitized.error, sanitized.error_details, 'FALSE_SUCCESS', now, key,
           );
           this.trackJobStatusTransition(row.status, 'dead_letter');
-          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS', consensus: this.failConsensusJobVote(key) };
+          const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: 'dead_letter', errorCode: 'FALSE_SUCCESS', outboxPayload: 'sql_trigger_rejected', now });
+          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS', consensus, delivery_outbox: failOutbox ? [failOutbox] : [] };
         }
         this.recordHopTelemetry(key, 'succeeded', { agent: provider ?? row.target_agent ?? 'auto', status: 'succeeded', latencyMs: latency_ms, source: plane }, now);
         const replyTargetStr = typeof (row.reply_target ?? storedDecision?.reply_target ?? storedPayload?.reply_target) === 'string'
@@ -2427,10 +2457,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       this.recordHopTelemetry(key, status, { agent: provider ?? row.target_agent ?? 'auto', status, latencyMs: latency_ms, source: plane, extra: { is_terminal_failure: terminalFailure, last_error_code: errorCode } }, now);
       // Terminal-failure notice is a delivery too: durable intent in
       // the same txn (retry_wait gets none; a later attempt replies).
-      const failOutbox = (status === 'blocked' || status === 'dead_letter') && row.reply_target
-        ? this.enqueueDeliveryIntent(key, row.reply_target, `${status}:${errorCode}:${output || error || ''}`, now)
-        : null;
-      return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, target_agent: row.target_agent ?? null, execution_plane: plane, delivery_outbox: failOutbox ? [failOutbox] : [] };
+      const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: status, errorCode, outboxPayload: output || error || '', now });
+      return { updated: true, status, next_run_at: nextRunAt, is_terminal_failure: status === 'dead_letter', last_error_code: errorCode, attempts: row.attempts, task: storedTask, reply_target: row.reply_target ?? null, target_agent: row.target_agent ?? null, execution_plane: plane, ...(consensus ? { consensus } : {}), delivery_outbox: failOutbox ? [failOutbox] : [] };
     });
     // Retry wakeup must fire for false-success rejections too
     // (updated:false but status retry_wait), not only clean failures.
@@ -2457,9 +2485,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
   saveDeliveryProgress(id, { status, error = null, artifactStates = [], artifactsFingerprint = null, textSent = false, textMessageIds = [] } = {}, now = Date.now()) {
     if (!['sent', 'ambiguous', 'failed', 'pending'].includes(status)) return null;
+    const redactedError = error ? redactSensitiveText(String(error), this.sensitiveValues ?? [], 300) : null;
     const rows = this.ctx.storage.sql.exec(
-      'UPDATE delivery_outbox SET status=?,last_error=?,artifacts_json=?,artifacts_fingerprint=COALESCE(?,artifacts_fingerprint),text_sent=?,text_message_ids_json=?,updated_at=?,sent_at=? WHERE id=? RETURNING id,status,attempts,sent_at,text_sent',
-      status, error ? String(error).slice(0, 300) : null, JSON.stringify(artifactStates ?? []), artifactsFingerprint ?? null, textSent ? 1 : 0, JSON.stringify(textMessageIds ?? []), now, status === 'sent' ? now : null, id,
+      "UPDATE delivery_outbox SET status=?,last_error=?,artifacts_json=?,artifacts_fingerprint=COALESCE(?,artifacts_fingerprint),text_sent=?,text_message_ids_json=?,updated_at=?,sent_at=? WHERE id=? AND status NOT IN ('sent', 'ambiguous') RETURNING id,status,attempts,sent_at,text_sent",
+      status, redactedError, JSON.stringify(artifactStates ?? []), artifactsFingerprint ?? null, textSent ? 1 : 0, JSON.stringify(textMessageIds ?? []), now, status === 'sent' ? now : null, id,
     ).toArray();
     return rows[0] ?? null;
   }
@@ -2480,9 +2509,10 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   }
   markDeliveryIntent(id, status, error = null, now = Date.now()) {
     if (!['sent', 'ambiguous', 'failed', 'pending'].includes(status)) return null;
+    const redactedError = error ? redactSensitiveText(String(error), this.sensitiveValues ?? [], 300) : null;
     const rows = this.ctx.storage.sql.exec(
-      'UPDATE delivery_outbox SET status=?,last_error=?,updated_at=?,sent_at=? WHERE id=? RETURNING id,status,attempts,sent_at',
-      status, error ? String(error).slice(0, 300) : null, now, status === 'sent' ? now : null, id).toArray();
+      "UPDATE delivery_outbox SET status=?,last_error=?,updated_at=?,sent_at=? WHERE id=? AND status NOT IN ('sent', 'ambiguous') RETURNING id,status,attempts,sent_at",
+      status, redactedError, now, status === 'sent' ? now : null, id).toArray();
     return rows[0] ?? null;
   }
   // Stale 'sending' rows (crash mid-delivery) become 'ambiguous':
@@ -2578,7 +2608,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'dead_letter', provider, execution_plane, sanitizedSchema.error, sanitizedSchema.error_details, 'SCHEMA_VALIDATION_FAILED', now, key,
           );
           this.trackJobStatusTransition(row.status, 'dead_letter');
-          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus: this.failConsensusJobVote(key) };
+          const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: 'dead_letter', errorCode: 'SCHEMA_VALIDATION_FAILED', outboxPayload: 'schema_validation_failed', now });
+          return { updated: false, invalid_success: true, reason: 'schema_validation_failed', last_error_code: 'SCHEMA_VALIDATION_FAILED', schema_errors: schemaGate.errors, consensus, delivery_outbox: failOutbox ? [failOutbox] : [] };
         }
         try {
           this.ctx.storage.sql.exec(
@@ -2601,7 +2632,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
             'dead_letter', provider, execution_plane, sanitized.error, sanitized.error_details, 'FALSE_SUCCESS', now, key,
           );
           this.trackJobStatusTransition(row.status, 'dead_letter');
-          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS', consensus: this.failConsensusJobVote(key) };
+          const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: 'dead_letter', errorCode: 'FALSE_SUCCESS', outboxPayload: 'sql_trigger_rejected', now });
+          return { updated: false, invalid_success: true, reason: 'sql_trigger_rejected', last_error_code: 'FALSE_SUCCESS', consensus, delivery_outbox: failOutbox ? [failOutbox] : [] };
         }
         this.recordHopTelemetry(key, `${row.target_agent}_handoff_succeeded`, { agent: provider, status: 'succeeded', latencyMs: latency_ms, source: execution_plane }, now);
         const handoffOutbox = row.reply_target
@@ -2627,10 +2659,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       );
       this.trackJobStatusTransition(row.status, nextStatus);
       this.recordHopTelemetry(key, `${row.target_agent}_handoff_${nextStatus}`, { agent: provider, status: nextStatus, source: execution_plane, extra: { last_error_code: errorCode } }, now);
-      const handoffFailOutbox = row.reply_target
-        ? this.enqueueDeliveryIntent(key, row.reply_target, `${nextStatus}:${errorCode}:${output || error || ''}`, now)
-        : null;
-      return { updated: true, status: nextStatus, attempts: row.attempts + 1, last_error_code: errorCode, task: storedTask, reply_target: row.reply_target ?? null, execution_plane, delivery_outbox: handoffFailOutbox ? [handoffFailOutbox] : [] };
+      const { consensus, failOutbox: handoffFailOutbox } = this._finalizeJobFailure(key, row, { nextStatus, errorCode, outboxPayload: output || error || '', now });
+      return { updated: true, status: nextStatus, attempts: row.attempts + 1, last_error_code: errorCode, task: storedTask, reply_target: row.reply_target ?? null, execution_plane, ...(consensus ? { consensus } : {}), delivery_outbox: handoffFailOutbox ? [handoffFailOutbox] : [] };
     });
   }
 
@@ -2662,6 +2692,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     return this.tx(() => {
       const row = this.ctx.storage.sql.exec('SELECT * FROM consensus_sessions WHERE session_id=?', sessionId).toArray()[0];
       if (!row || row.status === 'done') return { action: 'ignore', reason: row ? 'already_done' : 'no_session' };
+      const expectedRound = row.status === 'round1' ? 1 : row.status === 'round2' ? 2 : null;
+      if (expectedRound === null || round !== expectedRound) return { action: 'ignore', reason: 'round_mismatch' };
       const storedRoster = row.participants_json ? safeJsonParse(row.participants_json, null) : null;
       const participants = Array.isArray(storedRoster) && storedRoster.length
         ? CONSENSUS_AGENTS.filter(a => storedRoster.includes(a))
@@ -3020,7 +3052,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const outcome = this.tx(() => {
       this.sweepExpiredLeases(now);
       const row = this.ctx.storage.sql.exec(
-        'SELECT attempts,status,lease_token,lease_generation,legacy_fence_mode,attempts_summary,execution_plane,provider,target_agent FROM jobs WHERE idempotency_key=?',
+        'SELECT attempts,status,lease_token,lease_generation,legacy_fence_mode,attempts_summary,execution_plane,provider,target_agent,reply_target FROM jobs WHERE idempotency_key=?',
         key,
       ).toArray()[0];
       if (!row || ['succeeded', 'dead_letter', 'blocked'].includes(row.status)) return null; // N146: cannot fail terminal/blocked jobs
@@ -3064,7 +3096,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
         attempts, status, sanitized.error, sanitized.error_details, errorCode, nextSummary, nextRunAt, now, key,
       );
       this.trackJobStatusTransition(row.status, status);
-      return { updated: true, attempts, status, is_terminal_failure: terminalFailure, last_error_code: errorCode, _nextRunAt: nextRunAt };
+      const { consensus, failOutbox } = this._finalizeJobFailure(key, row, { nextStatus: status, errorCode, outboxPayload: error || '', now });
+      return { updated: true, attempts, status, is_terminal_failure: terminalFailure, last_error_code: errorCode, ...(consensus ? { consensus } : {}), ...(failOutbox ? { delivery_outbox: [failOutbox] } : {}), _nextRunAt: nextRunAt };
     });
     if (outcome?.updated && outcome.status === 'retry_wait') {
       this.ctx.waitUntil?.(this.reconcileAlarm(now, outcome._nextRunAt).catch(() => {}));
@@ -3227,7 +3260,8 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       } catch { /* non-fatal: telemetry write failed for alarm error */ }
     } finally {
       const qBackoff = this._quotaGuard?.snapshot?.(Date.now())?.backoff_until;
-      await this.reconcileAlarm(Date.now(), qBackoff && qBackoff > Date.now() ? qBackoff : null, { force: true }).catch(err => {
+      const activeBackoff = qBackoff && qBackoff > Date.now() ? qBackoff : 0;
+      await this.reconcileAlarm(Date.now(), activeBackoff || null, { force: true, floorAt: activeBackoff }).catch(err => {
         try { this.recordHopTelemetry(null, 'alarm_rearm_error', { agent: 'bridge', status: 'error', source: 'alarm', extra: { message: String(err?.message ?? err).slice(0, 200) } }, Date.now()); } catch { /* non-fatal: telemetry write failed for alarm rearm error */ }
       });
     }

@@ -10,6 +10,8 @@ import { atomicWriteAndRename, resolveEdgeChatSyncConfig, runLiveSync, withFileM
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = process.platform === 'win32' ? 'E:\\AI-Workspace\\tmp' : os.tmpdir();
+// P6-SCR-01: allow only this test suite's fixture root without weakening production confinement.
+process.env.BRIDGE_ALLOWED_REPOS = [process.env.BRIDGE_ALLOWED_REPOS, tempRoot].filter(Boolean).join(path.delimiter);
 
 function createFixtureRepo() {
   mkdirSync(tempRoot, { recursive: true });

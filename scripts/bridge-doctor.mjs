@@ -125,7 +125,8 @@ export async function lintSkillsDirectory(
   { maxDescriptionChars = MAX_SKILL_DESCRIPTION_CHARS, maxBodyLines = MAX_SKILL_BODY_LINES,
     maxSkillBytes = MAX_SKILL_BYTES, maxSkillFiles = MAX_SKILL_FILES,
     maxSkillFileBytes = MAX_SKILL_FILE_BYTES, maxSkillMdBytes = MAX_SKILL_MD_BYTES,
-    maxTotalBytes = MAX_SKILLS_TOTAL_BYTES, maxTotalFiles = MAX_SKILLS_TOTAL_FILES } = {},
+    maxTotalBytes = MAX_SKILLS_TOTAL_BYTES, maxTotalFiles = MAX_SKILLS_TOTAL_FILES,
+    repoRoot: effectiveRepoRoot = repoRoot } = {},
 ) {
   const dirStat = await stat(skillsDir).catch(() => null);
   if (!dirStat || !dirStat.isDirectory()) {
@@ -230,7 +231,7 @@ export async function lintSkillsDirectory(
         const ref = match[1];
         if (/^(?:https?:|mailto:|#|\/)/.test(ref) || /[{<>*]/.test(ref)) continue;
         const inSkill = await access(path.join(skillsDir, entry.name, ref)).then(() => true).catch(() => false);
-        const inRepo = inSkill || await access(path.join(repoRoot, ref)).then(() => true).catch(() => false);
+        const inRepo = inSkill || await access(path.join(effectiveRepoRoot, ref)).then(() => true).catch(() => false);
         if (!inRepo) itemErrors.push(`stale_ref (${ref})`);
       }
       if (!parsed.description) itemErrors.push('missing_description');
@@ -280,15 +281,35 @@ export async function lintSkillsDirectory(
   return { dir: skillsDir, exists: true, total: items.length, passed, warnings, errors, ok: errors === 0, items, totalBytes, totalFiles, budgetErrors, topLevelFiles };
 }
 
-async function http(pathname) {
-  if (!base) {
+async function http(pathname, { baseUrl = base, requireZeroBudget = false, fetchImpl = fetch } = {}) {
+  if (!baseUrl) {
     return { ok: false, status: 'missing_bridge_url', error: 'BRIDGE_WORKER_URL or BRIDGE_URL is required' };
   }
+  let r;
   try {
-    const r = await fetch(base + pathname, { signal: AbortSignal.timeout(10000) });
-    return { ok: r.ok, status: r.status };
-  } catch {
-    return { ok: false, status: 'offline' };
+    r = await fetchImpl(baseUrl + pathname, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!requireZeroBudget) {
+      await r.body?.cancel?.().catch(() => {});
+      return { ok: r.ok, status: r.status };
+    }
+    const body = r.ok ? await r.json().catch(() => null) : null;
+    if (!r.ok) {
+      await r.body?.cancel?.().catch(() => {});
+      return { ok: false, status: r.status };
+    }
+    const budgetOk = body?.budget === '$0';
+    return {
+      ok: Boolean(r.ok && budgetOk),
+      status: r.status,
+      budget: body?.budget ?? null,
+      ...(budgetOk ? {} : { error: 'budget_not_zero' }),
+    };
+  } catch (err) {
+    await r?.body?.cancel?.().catch(() => {});
+    return { ok: false, status: 'offline', error: String(err?.message ?? err) };
   }
 }
 
@@ -349,6 +370,26 @@ export function parseJsonc(raw) {
   let out = '';
   let inString = false;
   let escaped = false;
+  let lastNonWs = '';
+  const peekNextCodeChar = (startIdx) => {
+    for (let j = startIdx; j < raw.length; j += 1) {
+      const c = raw[j];
+      const n = raw[j + 1];
+      if (c === '/' && n === '/') {
+        while (j < raw.length && raw[j] !== '\n') j += 1;
+        continue;
+      }
+      if (c === '/' && n === '*') {
+        j += 2;
+        while (j < raw.length && !(raw[j] === '*' && raw[j + 1] === '/')) j += 1;
+        j += 1;
+        continue;
+      }
+      if (/\s/.test(c)) continue;
+      return c;
+    }
+    return '';
+  };
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
     const next = raw[i + 1];
@@ -356,7 +397,10 @@ export function parseJsonc(raw) {
       out += ch;
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
+      else if (ch === '"') {
+        inString = false;
+        lastNonWs = '"';
+      }
       continue;
     }
     if (ch === '"') { inString = true; out += ch; continue; }
@@ -371,9 +415,16 @@ export function parseJsonc(raw) {
       i += 1;
       continue;
     }
+    if (ch === ',') {
+      const nextToken = peekNextCodeChar(i + 1);
+      if ((nextToken === '}' || nextToken === ']') && lastNonWs !== ',' && lastNonWs !== '{' && lastNonWs !== '[' && lastNonWs !== '') {
+        continue;
+      }
+    }
     out += ch;
+    if (!/\s/.test(ch)) lastNonWs = ch;
   }
-  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+  return JSON.parse(out);
 }
 
 export function checkWranglerZeroCostGuardrails(wrangler) {
@@ -410,13 +461,27 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
   const wranglerRaw = await readFile(wranglerPath, 'utf8').catch(() => '');
   const manifestRaw = await readFile(path.join(doctorRoot, 'local/slack/manifest.json'), 'utf8').catch(() => '');
   let wranglerGuard = { ok: false, tracesDisabled: false, invocationLogsDisabled: false, noKvNamespaces: false };
-  try {
-    wranglerGuard = checkWranglerZeroCostGuardrails(parseJsonc(wranglerRaw));
-  } catch {}
+  let wranglerParseError = null;
+  if (!wranglerRaw.trim()) {
+    wranglerParseError = `Missing or empty ${path.basename(wranglerPath)}`;
+  } else {
+    try {
+      wranglerGuard = checkWranglerZeroCostGuardrails(parseJsonc(wranglerRaw));
+    } catch (err) {
+      wranglerParseError = String(err?.message ?? err);
+    }
+  }
   let slackSocketModeDisabled = false;
-  try {
-    slackSocketModeDisabled = JSON.parse(manifestRaw)?.settings?.socket_mode_enabled === false;
-  } catch {}
+  let slackManifestParseError = null;
+  if (!manifestRaw.trim()) {
+    slackManifestParseError = 'Missing or empty local/slack/manifest.json';
+  } else {
+    try {
+      slackSocketModeDisabled = JSON.parse(manifestRaw)?.settings?.socket_mode_enabled === false;
+    } catch (err) {
+      slackManifestParseError = String(err?.message ?? err);
+    }
+  }
   const checks = {
     mode: demoMode ? 'demo' : (publicReachMode ? 'public-reach' : (skillsMode && !lintMode ? 'skills' : (lintMode ? 'lint' : (fixMode ? 'fix' : (liveMode ? 'live' : 'offline'))))),
     wranglerConfig: path.basename(wranglerPath),
@@ -424,7 +489,9 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
     wranglerInvocationLogsDisabled: wranglerGuard.invocationLogsDisabled,
     wranglerNoKvNamespaces: wranglerGuard.noKvNamespaces,
     wranglerZeroCostGuardrails: wranglerGuard.ok,
+    ...(wranglerParseError ? { wranglerParseError } : {}),
     slackSocketModeDisabled,
+    ...(slackManifestParseError ? { slackManifestParseError } : {}),
     workspaceDirs: {},
     ...(demoMode ? { demo: { ok: true, workspaceRoot, keysRequired: false, liveProbesSkipped: true } } : {}),
   };
@@ -445,13 +512,15 @@ export async function runBridgeDoctor(argv = process.argv.slice(2), options = {}
   }
 
   if (liveMode) {
-    checks.health = await http('/health');
-    checks.status = await http('/status');
-    checks.agentCard = await http('/.well-known/agent-card.json');
+    const liveBase = String(options.baseUrl ?? base).trim().replace(/\/+$/, '');
+    const fetchImpl = options.fetchImpl ?? fetch;
+    checks.health = await http('/health', { baseUrl: liveBase, requireZeroBudget: true, fetchImpl });
+    checks.status = await http('/status', { baseUrl: liveBase, requireZeroBudget: true, fetchImpl });
+    checks.agentCard = await http('/.well-known/agent-card.json', { baseUrl: liveBase, fetchImpl });
   }
 
   if (skillsMode) {
-    checks.skills = await lintSkillsDirectory(path.join(repoRoot, '.agents', 'skills'));
+    checks.skills = await lintSkillsDirectory(path.join(doctorRoot, '.agents', 'skills'), { repoRoot: doctorRoot });
   }
 
   if (publicReachMode) {

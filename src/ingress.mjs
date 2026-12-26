@@ -66,6 +66,39 @@ import { canPersistTelegramIdentity, handleTelegramPrivacyCommand } from './tele
 import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-life-handlers.mjs';
 import { deliverDirectCommandReply } from './telegram-receipts.mjs';
 import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
+import { runWorkersAiGuarded, secondsUntilNextUtcDay } from './workers-ai-budget.mjs';
+
+export function withSecurityHeaders(response, request) {
+  if (!response || response.status === 101 || response.webSocket) return response;
+  let isHttps = false;
+  try {
+    isHttps = new URL(request?.url || 'http://localhost').protocol === 'https:';
+  } catch { /* non-fatal */ }
+  const applyHeaders = headers => {
+    if (!headers.has('x-content-type-options')) headers.set('x-content-type-options', 'nosniff');
+    if (!headers.has('x-frame-options')) headers.set('x-frame-options', 'DENY');
+    if (!headers.has('referrer-policy')) headers.set('referrer-policy', 'no-referrer');
+    if (isHttps && !headers.has('strict-transport-security')) {
+      headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    }
+    const ct = (headers.get('content-type') || '').toLowerCase();
+    if (!headers.has('content-security-policy') && ct && !ct.includes('text/html')) {
+      headers.set('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    }
+  };
+  try {
+    applyHeaders(response.headers);
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    applyHeaders(headers);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+}
 async function sendTelegramReply(env, chatId, text, threadId = null, replyToMessageId = null, replyMarkup = null, parseMode = null) {
   const outcome = await sendTelegramText(env, { chatId, text, threadId, replyToMessageId, replyMarkup, parseMode }).catch(() => ({ ok: false }));
   return outcome.ok === true;
@@ -1288,6 +1321,11 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 }
 
 export async function handleIngress(request, rawEnv, ctx = null) {
+  const response = await handleIngressInner(request, rawEnv, ctx);
+  return withSecurityHeaders(response, request);
+}
+
+async function handleIngressInner(request, rawEnv, ctx = null) {
   const env = withConsolidatedFlags(rawEnv ?? {});
   const url = new URL(request.url);
   const path = url.pathname;
@@ -1599,11 +1637,11 @@ export async function handleIngress(request, rawEnv, ctx = null) {
   if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, version: '3.19.1', budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
+    return Response.json({ ok: true, version: '3.20.0', budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
   }
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/version') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, version: '3.19.1', worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
+    return Response.json({ ok: true, version: '3.20.0', worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
   }
   if (request.method === 'GET' && path === '/ws/daemon') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });
@@ -1714,7 +1752,18 @@ export async function handleIngress(request, rawEnv, ctx = null) {
     ]);
     const model = typeof parsed.data?.model === 'string' && parsed.data.model ? parsed.data.model : '@cf/meta/llama-3.1-8b-instruct-fast';
     if (!WORKERS_AI_ALLOWLIST.has(model)) return Response.json({ error: 'model_not_allowlisted' }, { status: 400 });
-    const aiResult = await env.AI.run(model, { messages: [{ role: 'system', content: 'Follow the user prompt formatting instructions literally and concisely.' }, { role: 'user', content: parsed.data.task }] });
+    const guarded = await runWorkersAiGuarded({
+      env,
+      model,
+      input: { messages: [{ role: 'system', content: 'Follow the user prompt formatting instructions literally and concisely.' }, { role: 'user', content: parsed.data.task }] },
+    });
+    if (guarded.blocked) {
+      return Response.json(
+        { error: guarded.reason || 'workers_ai_daily_budget_exceeded', budget: '$0', daily_budget: guarded.budget },
+        { status: 429, headers: { 'retry-after': String(guarded.budget?.retry_after_sec ?? secondsUntilNextUtcDay()) } },
+      );
+    }
+    const aiResult = guarded.result;
     const text = aiResult?.response ?? aiResult?.result?.response ?? '';
     return text ? Response.json({ ok: true, model, output: String(text) }) : Response.json({ error: 'Workers AI returned empty response' }, { status: 502 });
   }

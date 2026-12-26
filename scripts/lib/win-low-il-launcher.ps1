@@ -152,7 +152,7 @@ public static class WinLowIlLauncher {
         });
     }
 
-    public static void Launch(string exePath, string commandLine, string cwd, string[] envPairs, uint activeProcessLimit, uint timeoutMs, string inputBase64) {
+    public static void Launch(string exePath, string commandLine, string cwd, string[] envPairs, uint activeProcessLimit, uint timeoutMs, string inputBase64, uint jobMemoryLimitMb) {
         IntPtr hToken = IntPtr.Zero;
         IntPtr hRestricted = IntPtr.Zero;
         IntPtr hJob = IntPtr.Zero;
@@ -184,20 +184,30 @@ public static class WinLowIlLauncher {
             hJob = CreateJobObjectW(IntPtr.Zero, null);
             if (hJob == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObjectW");
             var jeli = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-            // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_ACTIVE_PROCESS (0x0008)
-            jeli.BasicLimitInformation.LimitFlags = 0x2000 | 0x0008;
+            // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_ACTIVE_PROCESS (0x0008) | JOB_OBJECT_LIMIT_JOB_MEMORY (0x0200)
+            jeli.BasicLimitInformation.LimitFlags = 0x2000 | 0x0008 | 0x0200;
             jeli.BasicLimitInformation.ActiveProcessLimit = activeProcessLimit > 0 ? activeProcessLimit : 16u;
+            ulong memMb = jobMemoryLimitMb > 0 ? (ulong)jobMemoryLimitMb : 1536UL;
+            jeli.JobMemoryLimit = new UIntPtr(memMb * 1024UL * 1024UL);
             if (!SetInformationJobObject(hJob, 9, ref jeli, Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "SetInformationJobObject");
 
             var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), bInheritHandle = true };
-            IntPtr inRead, inWrite, outRead, outWrite, errRead, errWrite;
+            IntPtr inRead = IntPtr.Zero, inWrite = IntPtr.Zero, outRead = IntPtr.Zero, outWrite = IntPtr.Zero, errRead = IntPtr.Zero, errWrite = IntPtr.Zero;
             if (!CreatePipe(out inRead, out inWrite, ref sa, 0)) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreatePipe(stdin)");
-            if (!CreatePipe(out outRead, out outWrite, ref sa, 0)) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreatePipe(stdout)");
-            if (!CreatePipe(out errRead, out errWrite, ref sa, 0)) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreatePipe(stderr)");
-            SetHandleInformation(inWrite, 1, 0);
-            SetHandleInformation(outRead, 1, 0);
-            SetHandleInformation(errRead, 1, 0);
+            if (!CreatePipe(out outRead, out outWrite, ref sa, 0)) {
+                int e = Marshal.GetLastWin32Error(); CloseHandle(inRead); CloseHandle(inWrite);
+                throw new Win32Exception(e, "CreatePipe(stdout)");
+            }
+            if (!CreatePipe(out errRead, out errWrite, ref sa, 0)) {
+                int e = Marshal.GetLastWin32Error(); CloseHandle(inRead); CloseHandle(inWrite); CloseHandle(outRead); CloseHandle(outWrite);
+                throw new Win32Exception(e, "CreatePipe(stderr)");
+            }
+            if (!SetHandleInformation(inWrite, 1, 0) || !SetHandleInformation(outRead, 1, 0) || !SetHandleInformation(errRead, 1, 0)) {
+                int e = Marshal.GetLastWin32Error();
+                CloseHandle(inRead); CloseHandle(inWrite); CloseHandle(outRead); CloseHandle(outWrite); CloseHandle(errRead); CloseHandle(errWrite);
+                throw new Win32Exception(e, "SetHandleInformation");
+            }
 
             var si = new STARTUPINFO();
             si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
@@ -241,16 +251,23 @@ public static class WinLowIlLauncher {
             CloseHandle(pi.hThread);
             pi.hThread = IntPtr.Zero;
 
-            using (var fsIn = new FileStream(new SafeFileHandle(inWrite, true), FileAccess.Write)) {
-                if (!string.IsNullOrEmpty(inputBase64)) {
-                    byte[] inputBytes = Convert.FromBase64String(inputBase64);
-                    fsIn.Write(inputBytes, 0, inputBytes.Length);
-                    fsIn.Flush();
-                }
-            }
-
+            // Start stdout/stderr pumps BEFORE writing stdin to prevent bidirectional pipe deadlocks.
             var tOut = PumpStream(outRead, "o");
             var tErr = PumpStream(errRead, "e");
+            var tIn = Task.Run(() => {
+                try {
+                    using (var fsIn = new FileStream(new SafeFileHandle(inWrite, true), FileAccess.Write)) {
+                        if (!string.IsNullOrEmpty(inputBase64)) {
+                            byte[] inputBytes = Convert.FromBase64String(inputBase64);
+                            fsIn.Write(inputBytes, 0, inputBytes.Length);
+                            fsIn.Flush();
+                        }
+                    }
+                } catch (IOException) {
+                    // Child may exit before consuming all stdin.
+                } catch (ObjectDisposedException) {
+                }
+            });
 
             uint waitResult = WaitForSingleObject(pi.hProcess, timeoutMs > 0 ? timeoutMs : 120000u);
             bool timedOut = waitResult == 0x00000102u;
@@ -259,6 +276,7 @@ public static class WinLowIlLauncher {
                 Emit("{\"t\":\"timeout\"}");
             }
 
+            try { tIn.Wait(1000); } catch (AggregateException) { }
             Task.WaitAll(new[] { tOut, tErr }, 5000);
             uint exitCode = 1;
             GetExitCodeProcess(pi.hProcess, out exitCode);
@@ -276,6 +294,7 @@ public static class WinLowIlLauncher {
 '@
 
 Add-Type -TypeDefinition $csharp
+$jobMemLimitMb = if ($cfg.PSObject.Properties['jobMemoryLimitMb'] -and $cfg.jobMemoryLimitMb) { [uint32]$cfg.jobMemoryLimitMb } else { [uint32]1536 }
 [WinLowIlLauncher]::Launch(
     [string]$cfg.exePath,
     [string]$cfg.commandLine,
@@ -283,5 +302,6 @@ Add-Type -TypeDefinition $csharp
     [string[]]$cfg.envPairs,
     [uint32]$cfg.activeProcessLimit,
     [uint32]$cfg.timeoutMs,
-    [string]$cfg.inputBase64
+    [string]$cfg.inputBase64,
+    $jobMemLimitMb
 )
