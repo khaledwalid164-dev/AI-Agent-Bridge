@@ -379,6 +379,13 @@ async function verifyClientAssertionIfPresent(body, issuer, state, env) {
   } catch {
     return { ok: false, reason: 'Invalid JSON in client_assertion' };
   }
+  if (!header || typeof header !== 'object' || Array.isArray(header)
+    || !claims || typeof claims !== 'object' || Array.isArray(claims)) {
+    return { ok: false, reason: 'Malformed JWT header or claims in client_assertion' };
+  }
+  if (header.alg !== 'ES256' && header.alg !== 'RS256') {
+    return { ok: false, reason: 'Unsupported JWT alg in client_assertion' };
+  }
   const clientId = String(body.client_id || claims?.sub || claims?.iss || '');
   if (!clientId || claims?.iss !== clientId || claims?.sub !== clientId) {
     return { ok: false, reason: 'client_assertion iss/sub mismatch' };
@@ -496,12 +503,23 @@ function oauthJson(data, status = 200, extraHeaders = {}) {
   return Response.json(data, { status, headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS, ...extraHeaders } });
 }
 
+function searchParamsToStrictObject(searchParams) {
+  const out = {};
+  for (const [k, v] of searchParams.entries()) {
+    if (Object.hasOwn(out, k)) {
+      throw Object.assign(new Error(`Duplicate OAuth parameter: ${k}`), { code: 'duplicate_parameter' });
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 async function parseOAuthBody(request) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
   const raw = await readBoundedTextBody(request, 32768);
   const trimmed = raw.trim();
   const parsed = contentType.includes('application/x-www-form-urlencoded') || (!contentType.includes('application/json') && trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('['))
-    ? Object.fromEntries(new URLSearchParams(raw).entries())
+    ? searchParamsToStrictObject(new URLSearchParams(raw))
     : JSON.parse(raw || '{}');
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Request body must be a JSON object');
   const auth = request.headers.get('authorization') || '';
@@ -663,9 +681,15 @@ export async function handleOAuthRequest(request, env, getState) {
   if ((request.method === 'GET' || request.method === 'POST') && path === '/oauth/authorize') {
     let params;
     if (request.method === 'GET') {
-      params = Object.fromEntries(url.searchParams.entries());
+      try { params = searchParamsToStrictObject(url.searchParams); } catch (err) {
+        return oauthJson({ error: 'invalid_request', error_description: err.message }, 400);
+      }
     } else {
-      try { params = await parseOAuthBody(request); } catch { return new Response('Invalid form body', { status: 400 }); }
+      try { params = await parseOAuthBody(request); } catch (err) {
+        return err?.code === 'duplicate_parameter'
+          ? oauthJson({ error: 'invalid_request', error_description: err.message }, 400)
+          : new Response('Invalid form body', { status: 400 });
+      }
     }
     const clientId = typeof params.client_id === 'string' ? params.client_id : '';
     const redirectUri = typeof params.redirect_uri === 'string' ? params.redirect_uri : '';
@@ -705,7 +729,7 @@ export async function handleOAuthRequest(request, env, getState) {
     }
     const doState = getState();
     if (typeof doState.checkOAuthAuthorizeRate === 'function') {
-      const rate = await doState.checkOAuthAuthorizeRate(getClientRateBucket(request));
+      const rate = await doState.checkOAuthAuthorizeRate(getClientRateBucket(request), 'authorize');
       if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) }); // N138
     }
     const resolved = await resolveOAuthClient(clientId, redirectUri, doState, env);
@@ -783,17 +807,6 @@ export async function handleOAuthRequest(request, env, getState) {
     if (typeof doState.checkOAuthPinRateLimit === 'function') {
       const rateCheck = await doState.checkOAuthPinRateLimit(['global:owner_pin', bucket]);
       if (rateCheck && !rateCheck.allowed) {
-        const retryNonce = randomBase64Url(24);
-        await doState.recordOAuthConsent?.({
-          challengeKey,
-          nonce: await sha256Hex(retryNonce),
-          clientId,
-          redirectUri,
-          codeChallenge,
-          scope,
-          stateParam,
-          expiresAt: new Date(Date.now() + CONSENT_TTL_MS).toISOString(),
-        });
         doState.recordHopTelemetry?.(null, 'oauth_pin_locked', { agent: clientId, status: 'locked', source: 'oauth', extra: { bucket, retry_after_sec: rateCheck.retryAfterSec } });
         return consentResponse({
           clientId,
@@ -806,7 +819,6 @@ export async function handleOAuthRequest(request, env, getState) {
           resource,
           isCimd: Boolean(client.cimd),
           cimdOrigin: client.origin || '',
-          consentNonce: retryNonce,
           errorMessage: `Too many invalid PIN attempts. Try again in ${rateCheck.retryAfterSec}s.`,
         }, 429, { 'retry-after': String(rateCheck.retryAfterSec) });
       }
@@ -861,12 +873,12 @@ export async function handleOAuthRequest(request, env, getState) {
     const doState = getState();
     const ipBucket = getClientRateBucket(request);
     if (doState && typeof doState.checkOAuthAuthorizeRate === 'function') {
-      const rate = await doState.checkOAuthAuthorizeRate(`${ipBucket}:${path}`);
+      const rate = await doState.checkOAuthAuthorizeRate(ipBucket, 'revoke');
       if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) });
     }
     let body;
-    try { body = await parseOAuthBody(request); } catch {
-      return oauthJson({ error: 'invalid_request' }, 400);
+    try { body = await parseOAuthBody(request); } catch (err) {
+      return oauthJson({ error: 'invalid_request', ...(err?.code === 'duplicate_parameter' ? { error_description: err.message } : {}) }, 400);
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return oauthJson({ error: 'invalid_request', error_description: 'Request body must be a JSON object' }, 400);
@@ -894,12 +906,12 @@ export async function handleOAuthRequest(request, env, getState) {
     const doState = getState();
     const ipBucket = getClientRateBucket(request);
     if (doState && typeof doState.checkOAuthAuthorizeRate === 'function') {
-      const rate = await doState.checkOAuthAuthorizeRate(`${ipBucket}:${path}`);
+      const rate = await doState.checkOAuthAuthorizeRate(ipBucket, 'token');
       if (rate && !rate.allowed) return oauthJson({ error: 'too_many_requests' }, 429, { 'retry-after': String(rate.retryAfterSec || 60) });
     }
     let body;
-    try { body = await parseOAuthBody(request); } catch {
-      return oauthJson({ error: 'invalid_request' }, 400);
+    try { body = await parseOAuthBody(request); } catch (err) {
+      return oauthJson({ error: 'invalid_request', ...(err?.code === 'duplicate_parameter' ? { error_description: err.message } : {}) }, 400);
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return oauthJson({ error: 'invalid_request', error_description: 'Request body must be a JSON object' }, 400);
@@ -966,6 +978,7 @@ export async function handleOAuthRequest(request, env, getState) {
       expiresAt,
       refreshTokenHash: refreshToken ? await sha256Hex(refreshToken) : null,
       refreshExpiresAt: refreshToken ? new Date(Date.now() + REFRESH_TTL_MS).toISOString() : null,
+      familyId: consumed.family_id ?? null,
     });
     return oauthJson({
       access_token: accessToken,

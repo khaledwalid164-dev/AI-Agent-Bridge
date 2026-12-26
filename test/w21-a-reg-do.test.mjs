@@ -158,7 +158,7 @@ test('DO-01 & DO-02: schema upgrade creates new indexes once, warm wake skips tr
     assert.ok(indexes.includes('idx_consensus_status_delivered'));
     assert.ok(indexes.includes('idx_tg_interests_user_chat_seen'));
     assert.ok(indexes.includes('idx_jobs_status_offline_notice'));
-    assert.equal(rig.db.prepare("SELECT value FROM bridge_meta WHERE key='schema_version'").get()?.value, 'v20-b-2');
+    assert.equal(rig.db.prepare("SELECT value FROM bridge_meta WHERE key='schema_version'").get()?.value, 'v20-b-3');
 
     // Warm wake (< 60s): skips sqlite_master trigger check, audit_events MAX(seq), and sweepExpiredLeases
     rig.db.prepare(
@@ -192,7 +192,7 @@ test('DO-01 & DO-02: schema upgrade creates new indexes once, warm wake skips tr
     new BridgeState(rig.ctx, {});
     const upgradedIndexes = rig.db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name);
     assert.ok(upgradedIndexes.includes('idx_consensus_status_delivered'));
-    assert.equal(rig.db.prepare("SELECT value FROM bridge_meta WHERE key='schema_version'").get()?.value, 'v20-b-2');
+    assert.equal(rig.db.prepare("SELECT value FROM bridge_meta WHERE key='schema_version'").get()?.value, 'v20-b-3');
   } finally {
     Date.now = realNow;
     rig.close();

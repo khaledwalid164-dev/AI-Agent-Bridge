@@ -3,11 +3,14 @@
 // deterministic nested-quantifier heuristic, failing ONLY on exponential ReDoS.
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const REPO_ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..');
+const REPO_ROOT = resolve(join(fileURLToPath(new URL('.', import.meta.url)), '..'));
 const SRC_DIR = join(REPO_ROOT, 'src');
+const SURGICAL_TOOLS_DIR = process.env.SURGICAL_AUDIT_TOOLS_DIR
+  ? resolve(process.env.SURGICAL_AUDIT_TOOLS_DIR)
+  : resolve(REPO_ROOT, 'node_modules');
 
 async function loadOptional(specifiers) {
   for (const spec of specifiers) {
@@ -21,12 +24,14 @@ async function loadOptional(specifiers) {
 
 const acorn = await loadOptional([
   'acorn',
-  'file:///E:/AI-Workspace/surgical-audit/tools/node_modules/acorn/dist/acorn.mjs',
+  pathToFileURL(resolve(REPO_ROOT, 'node_modules', 'acorn', 'dist', 'acorn.mjs')).href,
+  pathToFileURL(resolve(SURGICAL_TOOLS_DIR, 'acorn', 'dist', 'acorn.mjs')).href,
 ]);
 
 const recheck = await loadOptional([
   'recheck',
-  'file:///E:/AI-Workspace/surgical-audit/tools/node_modules/recheck/index.mjs',
+  pathToFileURL(resolve(REPO_ROOT, 'node_modules', 'recheck', 'index.mjs')).href,
+  pathToFileURL(resolve(SURGICAL_TOOLS_DIR, 'recheck', 'index.mjs')).href,
 ]);
 
 function extractRegexLiteralsWithAcorn(code) {

@@ -1,6 +1,6 @@
 # AI-Agent-Bridge — جسر الوكلاء الأذكياء
 
-[![Version: v3.19.1](https://img.shields.io/badge/version-v3.19.1-00d4aa.svg)](CHANGELOG.md)
+[![Version: v3.20.0](https://img.shields.io/badge/version-v3.20.0-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
@@ -16,14 +16,16 @@
 
 **ابدأ من هنا:**
 - **لوحة تحكم الحافة الحية (`$0`):** [https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
-- **العرض التفاعلي الحي (GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
+- **العرض التفاعلي ومنصة الأدوات الحية (`$0` GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench)
+- **دراسة حالة Codeforces 2291 والتقييم الهندسي الصريح:** [docs/CODEFORCES-2291-CASE-STUDY.md](docs/CODEFORCES-2291-CASE-STUDY.md) · [`cp-challenges`](https://github.com/khaledwalid164-dev/cp-challenges)
+- **أداة `bridge-rs` (Rust CLI):** [إصدارات GitHub](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases)
 - **الاستضافة الذاتية في 60 ثانية:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md))
 - **العرض المحلي بدون مفاتيح:** `node examples/demo.mjs`
 - **حزمة الإضافات (Plugin SDK):** [docs/PLUGIN-SDK.md](docs/PLUGIN-SDK.md)
 
 **الدليل الإنجليزي الكامل:** [README.md](README.md) · **المناقشات:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · **حزمة الإطلاق العام:** [docs/LAUNCH-KIT.md](docs/LAUNCH-KIT.md) · **دليل التشخيص والحصص:** [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) · **الاستضافة الذاتية:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · **سياسة الأمان:** [SECURITY.md](SECURITY.md)
 
-> **الإصدار:** `v3.19.1` (سابقاً `v3.19.0`، `v3.18.0`، `v3.15.0`، `v3.12.0`، و`v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع قاعدة بيانات SQLite سحابية دائمة (`/profile` و`/remember`)، وحماية كاملة ضد تسرب سلاسل التفكير (`<think>` / CoT)، وأمر فحص `npm run verify-a2a`، ومستكشف أوامر تفاعلي على `/dashboard`، وحزمة إضافات `docs/PLUGIN-SDK.md`، وإعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
+> **الإصدار:** `v3.20.0` (سابقاً `v3.19.1`، `v3.19.0`، `v3.18.0`، `v3.15.0`، `v3.12.0`، و`v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع 4 أدوات متصفح مجانية مباشرة على GitHub Pages، وتوسيع واجهات `$0` العامة (`PubChem` و`arXiv` و`Hacker News` و`Wikipedia EN/AR`)، ودراسة حالة `Codeforces 2291`، وقاعدة بيانات SQLite سحابية دائمة (`/profile` و`/remember`)، وحماية كاملة ضد تسرب سلاسل التفكير (`<think>` / CoT)، وأمر فحص `npm run verify-a2a`، ومستكشف أوامر تفاعلي على `/dashboard`، وحزمة إضافات `docs/PLUGIN-SDK.md`، وإعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
 
 يمنح **AI-Agent-Bridge** الأفراد والفرق الصغيرة مستوى تحكّم واحدًا موثوقًا ومتكرّرًا بأمان (Idempotent) يربط بين أدوات البرمجة المحلية (`Antigravity`، `Codex`، `Claude Code`، `DeepSeek Harness` المعروف بـ `dsh`، `Goose`، `OpenCode`، `OpenBot`، و`Freefall` للقراءة فقط)، وبين حوسبة الحافة على **Cloudflare Workers** مع **SQLite Durable Objects** (`BridgeState` و`OAuthState`)، وبين قنوات المحادثة والتتبّع (`Telegram`، `Slack`، `Notion`، `Linear`، `GitHub`، والبريد الموقّع). يمنع النظام تنفيذ المهام مرتين، ويحجب المحاولات القديمة برموز تأجير تصاعدية، ويفرض سياسات المهام الآلية عبر `src/task-taxonomy.mjs`، ويحفظ نوايا التسليم لتنجو من الأعطال، ويعيد المزامنة بالترتيب بعد الانقطاع، مع استهداف التشغيل المجاني **`$0`** على الطبقات المجانية المؤهّلة.
 
@@ -130,7 +132,7 @@ flowchart LR
 | `/paper` | — | تلخيص والبحث عن الأوراق العلمية (OpenAlex / arXiv) |
 
 - **21 لغة وخطًا كتابيًا** (`src/telegram-language.mjs`): كشف محلي بلا شبكة يراعي الخصوصية (B25) للعربية بلهجاتها المصرية والخليجية، والإنجليزية، والفرنسية، والإسبانية، والألمانية، والإيطالية، والبرتغالية، والروسية، والصينية، واليابانية، والكورية، والتركية، والهندية، والأردية، والفارسية، والعبرية، واليونانية، والتايلاندية، والإندونيسية، والهولندية، والبولندية.
-- **أوامر يومية مجانية بلا مفاتيح** (`src/public-apis-toolkit.mjs`): `/weather` و`/fx` و`/define` و`/paper` و`/holiday` و`/nasa` و`/country` و`/time` عبر قائمة مضيفين مسموحة HTTPS فقط.
+- **أوامر يومية مجانية بلا مفاتيح** (`src/public-apis-toolkit.mjs`): `/weather` و`/fx` و`/define` و`/paper` و`/holiday` و`/nasa` و`/country` و`/chem` و`/arxiv` و`/hn` و`/wiki` و`/time` عبر قائمة مضيفين مسموحة HTTPS فقط.
 - **مركز تحكّم موجّه:** `/demo` يعرض جولة آمنة داخل المحادثة، و`/help` يشرح الأوامر بلغة المستخدم.
 - **تذكيرات عربية/إنجليزية بنطاق محدود:** `/remind` و`/reminders` و`/remind delete <id>` تُحفظ في SQLite الخاصة بـ DO. عند وجود غموض في الوقت أو المنطقة الزمنية أو صيغة تاريخ ماضية أو غير واضحة، يعرض البوت **مراجعة الغموض (ambiguous review)** بدل التخمين الصامت. ويمسح `/mydata delete` التذكيرات المؤكّدة.
 - **ملصقات SVG حتمية آمنة:** `/sticker` يولّد ملصقًا `512x512` مع تهريب XML صارم ضد XSS.

@@ -4,8 +4,8 @@
 // granted only for explicit write modes; read-only modes keep read-only sandbox semantics.
 
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,9 +135,9 @@ export function resolveWorkspaceRoot(configured, { platform = process.platform, 
   if (platform === 'win32') {
     fallback = exists('E:\\AI-Workspace')
       ? 'E:\\AI-Workspace'
-      : path.win32.join(env?.LOCALAPPDATA || os.homedir(), 'AI-Bridge-Workspace');
+      : path.win32.join(env?.LOCALAPPDATA || os.homedir() || os.tmpdir(), 'AI-Bridge-Workspace');
   } else {
-    const home = env?.HOME || os.homedir();
+    const home = env?.HOME || os.homedir() || os.tmpdir();
     fallback = pickPaths(platform, home).join(home, 'ai-workspace');
   }
   const raw = String(configured ?? env?.AI_BRIDGE_WORKSPACE ?? env?.BRIDGE_WORKSPACE_ROOT ?? '').trim().normalize('NFC');
@@ -187,13 +187,14 @@ async function listFilesRecursive(dir, baseDir = dir, depth = 0, out = new Map()
     return out;
   }
   for (const entry of entries) {
-    if (IGNORED_DIRS.has(entry.name)) continue;
+    if (IGNORED_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       await listFilesRecursive(full, baseDir, depth + 1, out);
     } else if (entry.isFile()) {
       try {
-        const info = await stat(full);
+        const info = await lstat(full);
+        if (!info.isFile() || info.isSymbolicLink()) continue;
         out.set(path.relative(baseDir, full), info.mtimeMs);
       } catch {
         // Ignore transient files.
@@ -223,6 +224,7 @@ export async function createJobSandbox(jobId, { sandboxRoot = null, platform = p
 }
 
 export async function collectSandboxArtifactsDetailed(jobDir, { beforeFiles = new Map(), maxFiles = MAX_SANDBOX_ARTIFACTS, maxBytes = MAX_SANDBOX_ARTIFACT_BYTES } = {}) {
+  const realJobDir = await realpath(jobDir).catch(() => path.resolve(jobDir));
   const current = await listFilesRecursive(jobDir);
   const candidates = [];
   const tooLargeFiles = [];
@@ -233,7 +235,10 @@ export async function collectSandboxArtifactsDetailed(jobDir, { beforeFiles = ne
     if (isExcludedSecretFile(relPath)) continue;
     const full = path.join(jobDir, relPath);
     try {
-      const info = await stat(full);
+      const info = await lstat(full);
+      if (!info.isFile() || info.isSymbolicLink()) continue;
+      const realFull = await realpath(full);
+      if (!isSameOrSubpath(realJobDir, realFull, path, process.platform === 'win32')) continue;
       const filename = path.basename(relPath).normalize('NFC');
       if (info.size === 0) {
         emptyFiles.push({ filename, relPath, size: 0 });
@@ -249,9 +254,26 @@ export async function collectSandboxArtifactsDetailed(jobDir, { beforeFiles = ne
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const extraFiles = Math.max(0, candidates.length - maxFiles);
   const artifacts = [];
+  const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
   for (const item of candidates.slice(0, maxFiles)) {
+    let handle = null;
     try {
-      const buf = await readFile(item.full);
+      const linfo = await lstat(item.full);
+      if (!linfo.isFile() || linfo.isSymbolicLink()) continue;
+      const realFull = await realpath(item.full);
+      if (!isSameOrSubpath(realJobDir, realFull, path, process.platform === 'win32')) continue;
+      handle = await open(item.full, openFlags);
+      const fdInfo = await handle.stat();
+      if (!fdInfo.isFile()) continue;
+      if (fdInfo.size === 0) {
+        emptyFiles.push({ filename: item.filename, relPath: item.relPath, size: 0 });
+        continue;
+      }
+      if (fdInfo.size > maxBytes) {
+        tooLargeFiles.push({ filename: item.filename, relPath: item.relPath, size: fdInfo.size, maxBytes });
+        continue;
+      }
+      const buf = await handle.readFile();
       if (buf.byteLength === 0) {
         emptyFiles.push({ filename: item.filename, relPath: item.relPath, size: 0 });
         continue;
@@ -270,6 +292,8 @@ export async function collectSandboxArtifactsDetailed(jobDir, { beforeFiles = ne
       });
     } catch {
       // Ignore read failure.
+    } finally {
+      await handle?.close().catch(() => {});
     }
   }
   return {

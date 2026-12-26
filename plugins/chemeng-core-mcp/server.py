@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +45,9 @@ def _default_runs_dir() -> Path:
 RUNS_DIR = _default_runs_dir()
 CLOSURE_TOLERANCE = 1e-6
 MAX_REACTOR_STEPS = 100_000
+MAX_REACTOR_END_TIME_S = 1_000.0
+MAX_REACTOR_WALL_SECONDS = 30.0
+MAX_COMPOSITION_SPECIES = 128
 
 ALLOWED_CANTERA_MECHANISMS: frozenset[str] = frozenset(
     {
@@ -111,6 +115,9 @@ def _verify_mechanism_path_confined(clean_mechanism: str, cantera_mod: Any) -> N
         )
 
     if not allowed_dirs:
+        logger.warning(
+            "Cantera data directories unavailable; skipping mechanism path confinement check"
+        )
         return
     for base in allowed_dirs:
         candidate = base / clean_mechanism
@@ -129,6 +136,10 @@ def _validate_composition_fractions(
 ) -> dict[str, float]:
     if not isinstance(fractions, dict) or not fractions:
         raise ValueError(f"{field_name} must be a non-empty mapping of species to fractions")
+    if len(fractions) > MAX_COMPOSITION_SPECIES:
+        raise ValueError(
+            f"{field_name} must contain at most {MAX_COMPOSITION_SPECIES} species entries"
+        )
     parsed: dict[str, float] = {}
     values: list[float] = []
     for species, raw_val in fractions.items():
@@ -529,6 +540,11 @@ def reactor_ignition_delay(
     end_t = _finite_number(end_time_s, "end_time_s")
     if t_val <= 0 or p_val <= 0 or end_t <= 0:
         raise ValueError("temp_k, pressure_pa, and end_time_s must be positive SI values")
+    if end_t > MAX_REACTOR_END_TIME_S:
+        raise ValueError(f"end_time_s must be <= {MAX_REACTOR_END_TIME_S:g} s")
+    wall_budget = _finite_number(MAX_REACTOR_WALL_SECONDS, "MAX_REACTOR_WALL_SECONDS")
+    if wall_budget <= 0.0:
+        raise ValueError("MAX_REACTOR_WALL_SECONDS must be strictly positive")
     try:
         import cantera as ct  # type: ignore
     except ImportError as exc:
@@ -544,46 +560,92 @@ def reactor_ignition_delay(
     except TypeError:
         reactor = ct.IdealGasConstPressureReactor(gas)
     sim = ct.ReactorNet([reactor])
-    t_peak = 0.0
-    max_dtemp_dt = 0.0
-    prev_t = _finite_number(float(reactor.phase.T), "reactor_temp_k")
-    prev_time = 0.0
-    final_temp = prev_t
     min_progress = min(1e-24, end_t * 1e-15)
-    steps = 0
-    while _finite_number(float(sim.time), "sim_time_s") < end_t:
-        steps += 1
-        if steps > MAX_REACTOR_STEPS:
-            raise RuntimeError(
-                f"[REACTOR_STALLED] Reactor integration exceeded {MAX_REACTOR_STEPS} solver steps"
-            )
-        t_now = _finite_number(sim.step(), "sim_time_s")
-        if t_now <= prev_time + min_progress:
-            raise RuntimeError(
-                "[REACTOR_STALLED] Reactor integrator failed to advance simulation time"
-            )
-        dt = t_now - prev_time
-        reactor_temp = _finite_number(float(reactor.phase.T), "reactor_temp_k")
-        if reactor_temp <= 0.0:
-            raise RuntimeError("[REACTOR_INVALID_STATE] Reactor temperature became non-positive")
-        d_temp_dt = (reactor_temp - prev_t) / dt
-        if not math.isfinite(d_temp_dt):
-            raise RuntimeError("[REACTOR_INVALID_STATE] Non-finite dT/dt encountered")
-        if t_now > end_t:
-            frac = (end_t - prev_time) / dt
-            final_temp = prev_t + frac * (reactor_temp - prev_t)
-            if d_temp_dt > max_dtemp_dt:
-                max_dtemp_dt = d_temp_dt
-                t_peak = end_t
-            prev_t = final_temp
-            prev_time = end_t
-            break
-        if d_temp_dt > max_dtemp_dt:
-            max_dtemp_dt = d_temp_dt
-            t_peak = t_now
-        prev_t = reactor_temp
-        prev_time = t_now
-        final_temp = reactor_temp
+    deadline = _started + wall_budget
+    cancel_event = threading.Event()
+    worker_out: dict[str, Any] = {}
+    worker_err: list[BaseException] = []
+
+    def _integrate() -> None:
+        try:
+            t_peak = 0.0
+            max_dtemp_dt = 0.0
+            prev_t = _finite_number(float(reactor.phase.T), "reactor_temp_k")
+            prev_time = 0.0
+            final_temp = prev_t
+            steps = 0
+            while _finite_number(float(sim.time), "sim_time_s") < end_t:
+                if cancel_event.is_set() or time.perf_counter() > deadline:
+                    raise RuntimeError(
+                        "[REACTOR_TIMEOUT] Reactor integration exceeded "
+                        f"{wall_budget:g}s wall-clock limit"
+                    )
+                steps += 1
+                if steps > MAX_REACTOR_STEPS:
+                    raise RuntimeError(
+                        "[REACTOR_STALLED] Reactor integration exceeded "
+                        f"{MAX_REACTOR_STEPS} solver steps"
+                    )
+                t_now = _finite_number(sim.step(), "sim_time_s")
+                if cancel_event.is_set() or time.perf_counter() > deadline:
+                    raise RuntimeError(
+                        "[REACTOR_TIMEOUT] Reactor integration exceeded "
+                        f"{wall_budget:g}s wall-clock limit"
+                    )
+                if t_now <= prev_time + min_progress:
+                    raise RuntimeError(
+                        "[REACTOR_STALLED] Reactor integrator failed to advance simulation time"
+                    )
+                dt = t_now - prev_time
+                reactor_temp = _finite_number(float(reactor.phase.T), "reactor_temp_k")
+                if reactor_temp <= 0.0:
+                    raise RuntimeError(
+                        "[REACTOR_INVALID_STATE] Reactor temperature became non-positive"
+                    )
+                d_temp_dt = (reactor_temp - prev_t) / dt
+                if not math.isfinite(d_temp_dt):
+                    raise RuntimeError("[REACTOR_INVALID_STATE] Non-finite dT/dt encountered")
+                if t_now > end_t:
+                    frac = (end_t - prev_time) / dt
+                    final_temp = prev_t + frac * (reactor_temp - prev_t)
+                    if d_temp_dt > max_dtemp_dt:
+                        max_dtemp_dt = d_temp_dt
+                        t_peak = end_t
+                    prev_t = final_temp
+                    prev_time = end_t
+                    break
+                if d_temp_dt > max_dtemp_dt:
+                    max_dtemp_dt = d_temp_dt
+                    t_peak = t_now
+                prev_t = reactor_temp
+                prev_time = t_now
+                final_temp = reactor_temp
+
+            worker_out["t_peak"] = t_peak
+            worker_out["max_dtemp_dt"] = max_dtemp_dt
+            worker_out["prev_time"] = prev_time
+            worker_out["final_temp"] = final_temp
+            worker_out["steps"] = steps
+        except BaseException as exc:
+            worker_err.append(exc)
+
+    worker = threading.Thread(target=_integrate, name="chemeng-cantera-ode", daemon=True)
+    worker.start()
+    remaining = max(0.001, deadline - time.perf_counter())
+    worker.join(timeout=remaining)
+    if worker.is_alive():
+        cancel_event.set()
+        raise RuntimeError(
+            f"[REACTOR_TIMEOUT] Reactor integration exceeded {wall_budget:g}s wall-clock limit"
+        )
+    if worker_err:
+        raise worker_err[0]
+
+    t_peak = float(worker_out["t_peak"])
+    max_dtemp_dt = float(worker_out["max_dtemp_dt"])
+    prev_time = float(worker_out["prev_time"])
+    final_temp = float(worker_out["final_temp"])
+    steps = int(worker_out["steps"])
 
     ignited = bool(max_dtemp_dt > 100.0 or (final_temp - t_val) >= 200.0)
     result = {
@@ -666,6 +728,24 @@ def chemical_identifiers(query: str) -> dict[str, Any]:
     return result
 
 
+def _with_resolved_hx_pressure(stream: Any, is_inlet: bool) -> Any:
+    """Resolve pressure_in_pa / pressure_out_pa onto pressure_pa for passive HX pressure check."""
+    if not isinstance(stream, dict):
+        return stream
+    p_key = "pressure_in_pa" if is_inlet else "pressure_out_pa"
+    p_edge = stream.get(p_key)
+    if p_edge is None:
+        return stream
+    p_base = stream.get("pressure_pa")
+    if p_base is not None:
+        p_base_val = _finite_number(p_base, "pressure_pa")
+        if p_base_val <= 0.0:
+            raise ValueError("pressure_pa must be strictly positive (Pa)")
+    copied = dict(stream)
+    copied["pressure_pa"] = p_edge
+    return copied
+
+
 def verify_heat_exchanger_2nd_law(
     hot_in: dict[str, Any],
     hot_out: dict[str, Any],
@@ -688,10 +768,10 @@ def verify_heat_exchanger_2nd_law(
     """
     _started = time.perf_counter()
     checked = _PHYSICS_GRADER.grade_heat_exchanger_physics(
-        hot_in=hot_in,
-        hot_out=hot_out,
-        cold_in=cold_in,
-        cold_out=cold_out,
+        hot_in=_with_resolved_hx_pressure(hot_in, True),
+        hot_out=_with_resolved_hx_pressure(hot_out, False),
+        cold_in=_with_resolved_hx_pressure(cold_in, True),
+        cold_out=_with_resolved_hx_pressure(cold_out, False),
         arrangement=arrangement,
         min_approach_k=min_approach_k,
         heat_loss_w=heat_loss_w,
@@ -730,12 +810,15 @@ def verify_carnot_bound(
     """Verify heat-engine thermal efficiency or refrigerator/heat-pump COP
     against the Carnot bound."""
     _started = time.perf_counter()
+    tol = _finite_number(tolerance, "tolerance")
+    if tol < 0.0 or tol >= 1.0:
+        raise ValueError("tolerance must be in [0, 1)")
     checked = _PHYSICS_GRADER.verify_carnot_bound(
         t_hot_k=t_hot_k,
         t_cold_k=t_cold_k,
         actual=actual,
         mode=mode,
-        tolerance=tolerance,
+        tolerance=tol,
     )
     checked["reproducibility"] = _reproducibility_record(
         "carnot_bound",

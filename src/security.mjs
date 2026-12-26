@@ -35,8 +35,8 @@ function redactUrlCredentialsLinear(text) {
     let atIdx = -1;
     while (i < text.length) {
       const ch = text.charCodeAt(i);
-      if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 11 || ch === 47) break;
-      if (ch === 64) { atIdx = i; break; }
+      if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 11 || ch === 47 || ch === 63 || ch === 35) break;
+      if (ch === 64) atIdx = i;
       if (ch === 58 && colonIdx === -1) colonIdx = i;
       i += 1;
     }
@@ -59,6 +59,7 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
   text = text
     .replace(PEM_KEY_RE, '[PRIVATE_KEY_REDACTED]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+/gi, '$1 [REDACTED]')
+    .replace(/(["']authorization["']\s*:\s*["'])(?!Bearer\b|Basic\b)[^"'\r\n]+(["'])/gi, '$1[REDACTED]$2')
     .replace(/\b(?:xapp|xoxe(?:\.xoxp)?|xox[baprs])-[A-Za-z0-9-]+/g, '[SLACK_TOKEN_REDACTED]') // round9b xoxe config token
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, '[API_KEY_REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
@@ -178,12 +179,15 @@ export function redactSensitiveText(value, secrets = [], maxLength = 500) {
     .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]')
     .replace(/(?<![A-Za-z0-9])(?:Bot\s+|bot)?\d{6,14}:[A-Za-z0-9_-]{20,}\b/g, '[BOT_TOKEN_REDACTED]')
     .replace(/\b[\da-f]{48,}\b/gi, '[HEX_SECRET_REDACTED]') // N149: 40-char SHAs survive
+    .replace(/\b((?:[a-z0-9_]+_)?(?:password|passwd|pwd|passphrase|pass[_-]?phrase|secret|client[_-]?secret|shared[_-]?secret|api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|credentials?)\s*[=:]\s*)"[^"\r\n]+"/gi, '$1"[REDACTED]"')
+    .replace(/\b((?:[a-z0-9_]+_)?(?:password|passwd|pwd|passphrase|pass[_-]?phrase|secret|client[_-]?secret|shared[_-]?secret|api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|credentials?)\s*[=:]\s*)'[^'\r\n]+'/gi, "$1'[REDACTED]'")
     .replace(/\b(?:[a-z0-9_]+_)?(password|passwd|pwd|passphrase|pass[_-]?phrase|pin|owner[_-]?pin|otp(?:[_-]?code)?|totp|jwt|bearer|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|cookie|private|mfa[_-]?code|verification[_-]?code|recovery[_-]?code|code[_-]?verifier|private[_-]?key|api[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|aws[_-]?secret[_-]?access[_-]?key|client[_-]?secret|shared[_-]?secret|refresh[_-]?token|access[_-]?token|webhook[_-]?secret|signing[_-]?secret|bot[_-]?token|credentials?|secret|token)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]')
+    .replace(/([?&]code=)[^&\s"'#]{16,}/gi, '$1[REDACTED]')
     .replace(/\bgloas-[A-Za-z0-9_-]{16,}/g, '[TOKEN_REDACTED]') // round15 GitLab OAuth application secret
     // Round15: camelCase credential names (authToken/apiSecret/userPassword)
     // escaped the snake/kebab name table; suffix must end the name, so
     // tokenCount/passwordHint/secretQuestion stay visible.
-    .replace(/\b([A-Za-z][A-Za-z0-9]*(?:Token|Secret|Password|Passphrase|Passwd|Pwd|Jwt|Bearer|Csrf|Xsrf|Otp|Cookie|ApiKey|PrivateKey|AccessKey|SigningKey|EncryptionKey|MasterKey|Credential|Credentials))(["']?\s*[=:]\s*["']?)[^\s,;}"']+/g, '$1$2[REDACTED]')
+    .replace(/\b([A-Za-z][A-Za-z0-9]*(?:Token|Secret|Password|Passphrase|Passwd|Pwd|Jwt|Bearer|Csrf|Xsrf|Otp|Cookie|ApiKey|PrivateKey|AccessKey|SigningKey|EncryptionKey|MasterKey|Credential|Credentials)(?:Value|Text|Data)?)(["']?\s*[=:]\s*["']?)[^\s,;}"']+/g, '$1$2[REDACTED]')
     // Round15: SECRET_VALUE/TOKEN_VALUE/API_TOKEN_VALUE kin — credential
     // stem followed by _value/_text/_data escaped the suffix table.
     .replace(/\b((?:[A-Za-z0-9]+[_-])*(?:secret|token|password|passwd|api[_-]?key|private[_-]?key)[_-](?:value|text|data))(["']?\s*[=:]\s*["']?)[^\s,;}"']+/gi, '$1$2[REDACTED]');
@@ -410,9 +414,12 @@ function isBlockedIpv6(groups) {
   if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) return embeddedV4Blocked(groups[6], groups[7]);
   // ISATAP (RFC 5214): *::5efe:a.b.c.d or *::200:5efe:a.b.c.d embeds IPv4 in the final 32 bits.
   if (groups[5] === 0x5efe && embeddedV4Blocked(groups[6], groups[7])) return true;
+  // Reserved 2001::/16 ranges: Teredo (0), PCP Anycast (1::/48), BMWG (2::/48),
+  // ORCHID/ORCHIDv2/DRONE/etc (2001:10::/28, 2001:20::/28, 2001:30::/28), and docs (db8).
+  // Note: DNS-rebinding defense relies on Cloudflare Workers runtime private-IP egress isolation.
   return (groups[0] & 0xfe00) === 0xfc00 || (groups[0] & 0xffc0) === 0xfe80 ||
     (groups[0] & 0xffc0) === 0xfec0 || (groups[0] & 0xff00) === 0xff00 ||
-    (groups[0] === 0x2001 && (groups[1] === 0 || groups[1] === 0x0db8 || (groups[1] === 2 && groups[2] === 0) || (groups[1] >= 0x10 && groups[1] <= 0x2f))) ||
+    (groups[0] === 0x2001 && (groups[1] === 0 || (groups[1] === 1 && groups[2] === 0) || groups[1] === 0x0db8 || (groups[1] === 2 && groups[2] === 0) || (groups[1] >= 0x10 && groups[1] <= 0x3f))) ||
     groups[0] === 0x5f00 ||
     (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0);
 }

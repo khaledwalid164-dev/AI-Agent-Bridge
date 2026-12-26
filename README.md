@@ -1,28 +1,41 @@
 # AI-Agent-Bridge
 
-[![Version: v3.19.1](https://img.shields.io/badge/version-v3.19.1-00d4aa.svg)](CHANGELOG.md)
+[![Version: v3.20.0](https://img.shields.io/badge/version-v3.20.0-00d4aa.svg)](CHANGELOG.md)
 [![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Budget: $0 Free-Tier](https://img.shields.io/badge/budget-%240%20free--tier-success.svg)](docs/SYSTEM-FLOWSHEET-AND-RULES.md)
 [![Zero Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-16a34a.svg)](package.json)
 [![Live Edge Dashboard](https://img.shields.io/badge/edge%20dashboard-%240%20live-0ea5e9.svg)](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
-[![Live Showcase](https://img.shields.io/badge/showcase-live%20EN%2FAR-7c3aed.svg)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
+[![Live Workbench](https://img.shields.io/badge/workbench-%240%20browser%20tools-7c3aed.svg)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench)
+[![Codeforces 2291](https://img.shields.io/badge/CF%202291-878.233%20pts-f59e0b.svg)](docs/CODEFORCES-2291-CASE-STUDY.md)
 [![Discussions](https://img.shields.io/badge/community-discussions-2563eb.svg)](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/khaledwalid164-dev/AI-Agent-Bridge)
 
-> **Zero-dependency, `$0`-hosted Multi-Agent Control Plane on Cloudflare Workers Free Tier + Durable Objects SQLite — bridge Telegram, MCP, A2A v1.0, and local daemons.**
+> **Stop losing context between AI coding tools — run one `$0`, zero-dependency control plane on Cloudflare Workers + SQLite Durable Objects, with live browser tools you can use right now.**
 >
 > **Hand off a task between AI tools. Go offline. Catch up in order.**
 
 AI-Agent-Bridge gives solo builders and small engineering teams one authenticated, idempotent control plane connecting local coding CLIs (`Antigravity`, `Codex`, `Claude Code`, DeepSeek Harness `dsh`, `Goose`, `OpenCode`, `OpenBot`, read-only `Freefall`), Cloudflare Workers + SQLite Durable Objects (`BridgeState`, `OAuthState`), and chat/issue channels (`Telegram`, `Slack`, `Notion`, `Linear`, `GitHub`, signed email). It prevents duplicate execution, fences stale retries with monotonic lease tokens, enforces machine-readable task policies (`src/task-taxonomy.mjs`), keeps delivery intents durable across crashes, survives offline gaps with ordered catch-up, and runs at `$0` on eligible free tiers.
 
+## Live `$0` Products You Can Use Right Now
+
+Zero login, zero credit card, and zero API keys required to try these live surfaces right from GitHub:
+
+| Product | What You Get Right Now (`$0`) | Launch / Source |
+| :--- | :--- | :--- |
+| **GitHub Pages Interactive Workbench** | **4 live browser-side tools:** Live A2A v1.0 & MCP Discovery Verifier (`ES256` `kid` + skills), `$0` Public API Workbench (Open-Meteo, 166-Currency FX, PubChem, Wikipedia EN/AR, Hacker News Top 5), `O(n)` False-Success & Secret Redactor Sandbox, and Deterministic ChemEng/Physics Calculator (`PV=nRT`, Carnot, LMTD, Units) | [Open Live Workbench](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench) · [`docs/index.html`](docs/index.html) |
+| **Live `$0` Edge Dashboard** | Nonce-CSP read-only Worker telemetry (`/health`, `/status`, A2A discovery), capability flags, `$0` Health & Quota Shield, and one-click Command Explorer | [Open Edge Dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard) · [`src/edge-dashboard.mjs`](src/edge-dashboard.mjs) |
+| **`bridge-rs` Rust CLI** | Fast native terminal companion for status probes, lease-fenced dispatch, and live sync across Windows, Linux, and macOS | [Releases & Quickstart](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases) · [Interactive Quickstart](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#products-spotlight) |
+| **Codeforces 2291 Showcase & Postmortem** | `878.233 pts` live `v11_final` (`#402642550`) + `v12` `+64.416 pts` over `350/350` valid cases (`13.7–18.8M moves/sec` Lagrangian SA, `k=12` Bitmask DP + ALNS) + honest postmortem of contest bottlenecks fixed by `v3.20.0` | [Case Study](docs/CODEFORCES-2291-CASE-STUDY.md) · [`codeforces-2291-solver`](https://github.com/khaledwalid164-dev/codeforces-2291-solver) |
+
 **Start Here:**
 - **Live `$0` Edge Dashboard:** [https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
-- **Live Showcase (GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
+- **Live Interactive Workbench & Showcase (GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/)
 - **60-Second Self-Host:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc))
 - **Zero-Key Local Demo:** `node examples/demo.mjs`
 - **Verify Live A2A & OAuth Discovery:** `npm run verify-a2a`
+- **Codeforces 2291 Technical Case Study:** [docs/CODEFORCES-2291-CASE-STUDY.md](docs/CODEFORCES-2291-CASE-STUDY.md)
 - **ChemEng Scientific MCP Showcase:** [plugins/chemeng-core-mcp/README.md](plugins/chemeng-core-mcp/README.md)
 - **Plugin SDK (`v1.0.0`):** [docs/PLUGIN-SDK.md](docs/PLUGIN-SDK.md)
 - **Agent Engineering Contract:** [AGENTS.md](AGENTS.md)
@@ -30,7 +43,7 @@ AI-Agent-Bridge gives solo builders and small engineering teams one authenticate
 
 **Quick Links:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · [Public Launch Kit](docs/LAUNCH-KIT.md) · [System Flowsheet & Rules](docs/SYSTEM-FLOWSHEET-AND-RULES.md) · [Troubleshooting & Quota](docs/TROUBLESHOOTING-AND-QUOTA.md) · [Public Skills](docs/PUBLIC-SKILLS-AND-SERVICES.md) · [Free Public APIs](docs/FREE-PUBLIC-APIS-CATALOG.md) · [Self-Hosting](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
-> **Version & Provenance (`v3.19.1` on `main`):** This release tracks **v3.19.1** on `main` (per-candidate local router failover cap, exact-mode CoT truncation & CJK-in-Arabic glyph shield, Markdown `[S#](url)` citation verification, CoT/`<think>`/English-before-Arabic leak shield, Antigravity-grade Telegram prompting, global DX polish, `npm run verify-a2a` A2A/OAuth verifier, interactive showcase fixes, CI bundle-size ratchet, 24/7 Cloud SQLite `/profile` & `/remember`, Plugin SDK v1.0, and hash-pinned CI). Earlier audited snapshots `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`, Wave 6 Track 3), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md).
+> **Version & Provenance (`v3.20.0` on `main`):** This release tracks **v3.20.0** on `main` (expanded `$0` `public-apis` toolkit with PubChem, arXiv linear XML parser, Hacker News Top 5, and Wikipedia EN/AR; 4 live zero-login browser products in GitHub Pages; Codeforces 2291 Case Study & honest postmortem; `SURF-02` clean self-host template; plus `v3.19.1` local router failover cap, exact-mode CoT/CJK shield, Markdown `[S#](url)` citation verification, `npm run verify-a2a`, CI bundle-size ratchet, 24/7 Cloud SQLite `/profile` & `/remember`, and Plugin SDK v1.0). Earlier audited snapshots `v3.19.0`, `v3.11.0` (`b7bebf59` / `bede5255`), [`c5a17926`](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/commit/c5a179268e9ce782bebc9ede9b4cfb88e8680103) (`PR #223`), and `dcd44fef` remain documented in [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md) and [docs/ECOSYSTEM-INTERLINKS.md](docs/ECOSYSTEM-INTERLINKS.md) for provenance. Live capability claims and proof levels are tracked in [docs/CLAIMS.md](docs/CLAIMS.md).
 
 ---
 
@@ -62,7 +75,7 @@ npm run verify-a2a -- https://your-worker.workers.dev
 
 ### 60-Second Self-Host (`npm run init` or Deploy Button)
 
-Click **Deploy to Cloudflare** above (uses [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc)), or generate a clean, gitignored `wrangler.local.jsonc` with **zero personal owner IDs or secrets** and deploy to your own Cloudflare Workers free-tier account (stays online **24/7 even when your laptop is closed**):
+Click **Deploy to Cloudflare** above (configured via clean template [`wrangler.selfhost.example.jsonc`](wrangler.selfhost.example.jsonc) with zero personal IDs or secrets), or generate a clean, gitignored `wrangler.local.jsonc` and deploy to your own Cloudflare Workers free-tier account (stays online **24/7 even when your laptop is closed**):
 
 ```sh
 npm run init -- --name my-ai-agent-bridge
@@ -177,10 +190,14 @@ Runs **24/7 on Cloudflare Edge even when your laptop is closed** (`Muse: paused_
 | `/fx` | — | Keyless live foreign-exchange conversion |
 | `/weather` | — | Keyless live weather forecast |
 | `/paper` | — | Keyless scientific paper lookup & summary (OpenAlex / arXiv) |
+| `/chem` | `/pubchem` | Keyless PubChem molecular formula, MW, IUPAC & SMILES lookup |
+| `/arxiv` | — | Keyless arXiv Atom preprint search (linear $O(n)$ XML parser) |
+| `/hn` | `/hackernews` | Keyless Hacker News Top 5 stories (bounded subrequests) |
+| `/wiki` | `/wikipedia` | Keyless Wikipedia REST v1 EN/AR concise summaries |
 
 - **21 languages & scripts (`src/telegram-language.mjs`):** Zero-network, B25 guest-safe detection for `ar` (MSA + Egyptian/Gulf dialects), `en`, `fr`, `es`, `de`, `it`, `pt`, `ru`, `zh`, `ja`, `ko`, `tr`, `hi`, `ur`, `fa`, `he`, `el`, `th`, `id`, `nl`, `pl` with same-language response directives.
 - **Guided control center:** `/demo` runs a safe in-chat tour without sending private data or requiring keys; `/help` and command menus answer in the detected language.
-- **Keyless daily-life commands (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, and zero-network `/time`.
+- **Keyless daily-life commands (`src/public-apis-toolkit.mjs`, `src/telegram-life-handlers.mjs`):** Live HTTPS-allowlisted `/weather`, `/fx`, `/define`, `/paper`, `/holiday`, `/nasa`, `/country`, `/chem`, `/arxiv`, `/hn`, `/wiki`, and zero-network `/time`.
 - **Scoped EN/AR reminders with ambiguous review:** `/remind`, `/reminders`, `/remind delete <id>` persist in DO SQLite. Expressions that cannot be resolved deterministically (missing timezone, vague date, past time, or unclear locale) surface an explicit **ambiguous review** prompt instead of silently guessing; confirmed reminders are wiped by `/mydata delete`.
 - **Deterministic SVG stickers:** `/sticker` generates XSS-safe `512x512` SVG output with strict XML escaping.
 - **Guest-first privacy (B25):** Ephemeral by default; explicit `/memory on`, `/memory off`, `/mydata export`, and `/mydata delete` across all 10 user-scoped tables. No guest reminder is saved without an explicit command.

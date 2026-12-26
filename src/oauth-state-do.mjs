@@ -23,7 +23,10 @@ export class OAuthState extends DurableObject {
     // start DDL is attributed too. Zero-SQL aggregation (metering.mjs).
     this._quotaMeter = installQuotaMeter(this.ctx);
     this._quotaGuard = createDoQuotaGuard();
-    this._quotaMeter.withScope('constructor', () => initOAuthSchema(this.ctx.storage.sql));
+    this._quotaMeter.withScope('constructor', () => {
+      initOAuthSchema(this.ctx.storage.sql);
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS oauth_code_families (code TEXT PRIMARY KEY, family_id TEXT NOT NULL, client_id TEXT NOT NULL)');
+    });
     this.scheduleOAuthPrune();
   }
   // Audit-cache rollback guard: defer in-memory audit mutations until tx commits.
@@ -64,7 +67,16 @@ export class OAuthState extends DurableObject {
 
       const unusedCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
       this.ctx.storage.sql.exec('DELETE FROM oauth_clients WHERE last_used_at IS NULL AND created_at < ?', unusedCutoff);
-      const clientCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM (SELECT 1 FROM oauth_clients LIMIT ?)', MAX_OAUTH_CLIENTS + 1).toArray()[0]?.c ?? 0; // round13w quota: cap count scan
+      let clientCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM (SELECT 1 FROM oauth_clients LIMIT ?)', MAX_OAUTH_CLIENTS + 1).toArray()[0]?.c ?? 0; // round13w quota: cap count scan
+      if (clientCount >= MAX_OAUTH_CLIENTS) {
+        const evicted = this.ctx.storage.sql.exec(
+          'DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients WHERE last_used_at IS NULL ORDER BY created_at ASC LIMIT ?)',
+          Math.max(1, clientCount - MAX_OAUTH_CLIENTS + 1),
+        );
+        if (evicted.rowsWritten > 0) {
+          clientCount = this.ctx.storage.sql.exec('SELECT COUNT(*) AS c FROM (SELECT 1 FROM oauth_clients LIMIT ?)', MAX_OAUTH_CLIENTS + 1).toArray()[0]?.c ?? 0;
+        }
+      }
       if (clientCount >= MAX_OAUTH_CLIENTS) {
         return { ok: false, error: 'client_limit_reached', error_description: 'Maximum registered OAuth client capacity reached', retryAfterSec: 300 };
       }
@@ -125,8 +137,11 @@ export class OAuthState extends DurableObject {
     });
   }
 
-  checkOAuthAuthorizeRate(bucket, now = Date.now()) {
-    // N138: bound unauthenticated authorize GET (CIMD fetch + DO write).
+  checkOAuthAuthorizeRate(bucket, scopeOrNow = 'authorize', maybeNow = Date.now()) {
+    const scope = typeof scopeOrNow === 'string' ? scopeOrNow : 'authorize';
+    const now = typeof scopeOrNow === 'number' ? scopeOrNow : maybeNow;
+    const safeScope = ['authorize', 'token', 'revoke', 'register'].includes(scope) ? scope : 'authorize';
+    // N138: bound unauthenticated authorize/token/revoke GET/POST per endpoint.
     return this.tx(() => {
       // Peek-then-bump (parity with register): a global-denied request must
       // not burn the per-IP quota.
@@ -140,13 +155,14 @@ export class OAuthState extends DurableObject {
         if (fresh) this.ctx.storage.sql.exec('INSERT OR REPLACE INTO oauth_register_attempts (bucket, count, window_start) VALUES (?, 1, ?)', key, now);
         else this.ctx.storage.sql.exec('UPDATE oauth_register_attempts SET count=count+1 WHERE bucket=?', key);
       };
-      const ipKey = `authorize:${bucket || 'ip:unknown'}`;
+      const ipKey = `${safeScope}:${bucket || 'ip:unknown'}`;
       const perIp = peek(ipKey, 30);
       if (!perIp.allowed) return perIp;
-      const global = peek('authorize:__global__', 300);
+      const globalKey = 'authorize:__global__' + `:${safeScope}`;
+      const global = peek('authorize:__global__' + `:${safeScope}`, 300);
       if (!global.allowed) return global;
       bump(ipKey, perIp.fresh);
-      bump('authorize:__global__', global.fresh);
+      bump(globalKey, global.fresh);
       return { allowed: true };
     });
   }
@@ -184,7 +200,7 @@ export class OAuthState extends DurableObject {
       const failures = expired ? 1 : rec.failures + 1;
       const firstFailureAt = expired ? now : rec.first_failure_at;
       let lockedUntil = (!expired && rec.locked_until > now) ? rec.locked_until : 0;
-      const globalScale = key === 'global:owner_pin' ? 3 : 1;
+      const globalScale = key === 'global:owner_pin' ? 10 : 1;
       const t1 = 5 * globalScale;
       const t2 = 8 * globalScale;
       const t3 = 10 * globalScale;
@@ -220,26 +236,43 @@ export class OAuthState extends DurableObject {
     });
   }
 
-  createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, audience = '', expiresAt }) {
+  createOAuthCode({ code, clientId, redirectUri, codeChallenge, codeChallengeMethod = 'S256', scope, audience = '', expiresAt, familyId = null }) {
     const nowIso = new Date().toISOString();
+    const fid = familyId || crypto.randomUUID();
     this.ctx.storage.sql.exec(
       'INSERT INTO oauth_codes (code, client_id, redirect_uri, code_challenge, code_challenge_method, scope, audience, expires_at, used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
       code, clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, audience, expiresAt,
     );
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO oauth_code_families (code, family_id, client_id) VALUES (?, ?, ?)',
+      code, fid, clientId,
+    );
     this.ctx.storage.sql.exec('UPDATE oauth_clients SET last_used_at=? WHERE client_id=?', nowIso, clientId);
-    return { ok: true };
+    return { ok: true, family_id: fid };
   }
 
   consumeOAuthCode({ code, clientId, redirectUri, computedChallenge }) {
     const nowIso = new Date().toISOString();
     return this.tx(() => {
       const row = this.ctx.storage.sql.exec('SELECT code, client_id, redirect_uri, code_challenge, scope, audience, expires_at, used FROM oauth_codes WHERE code=?', code).toArray()[0];
-      if (!row || row.used !== 0) return { ok: false, reason: 'Authorization code already used or invalid' };
+      if (!row) return { ok: false, reason: 'Authorization code already used or invalid' };
+      const fam = this.ctx.storage.sql.exec('SELECT family_id FROM oauth_code_families WHERE code=?', code).toArray()[0];
+      if (row.used !== 0) {
+        if (fam?.family_id) {
+          this.ctx.storage.sql.exec('UPDATE oauth_tokens SET revoked=1 WHERE family_id=?', fam.family_id);
+          this.ctx.storage.sql.exec('UPDATE oauth_refresh_tokens SET revoked=1, consumed=1 WHERE family_id=?', fam.family_id);
+          this.recordHopTelemetry(null, 'oauth_code_replay_revoked', {
+            agent: row.client_id, status: 'revoked', source: 'oauth', extra: { family_id: fam.family_id },
+          });
+          return { ok: false, family_revoked: true, reason: 'Authorization code already used; token family revoked' };
+        }
+        return { ok: false, reason: 'Authorization code already used or invalid' };
+      }
       if (row.client_id !== clientId || row.redirect_uri !== redirectUri) return { ok: false, reason: 'Client or redirect_uri mismatch' };
       if (row.expires_at <= nowIso) return { ok: false, reason: 'Authorization code expired' };
       if (!timingSafeEqual(String(row.code_challenge ?? ''), String(computedChallenge ?? ''))) return { ok: false, reason: 'PKCE verification failed' };
       this.ctx.storage.sql.exec('UPDATE oauth_codes SET used = 1 WHERE code=?', code);
-      return { ok: true, scope: row.scope, audience: row.audience };
+      return { ok: true, scope: row.scope, audience: row.audience, family_id: fam?.family_id || null };
     });
   }
 
@@ -353,6 +386,7 @@ export class OAuthState extends DurableObject {
     const now = Date.now();
     this.tx(() => {
       pruneOAuthStorage(this.ctx.storage.sql, now, new Date(now).toISOString());
+      this.ctx.storage.sql.exec('DELETE FROM oauth_code_families WHERE code NOT IN (SELECT code FROM oauth_codes)');
       this._oauthAuditRowCount = null;
     });
     await this.ctx.storage.setAlarm?.(now + MAINTENANCE_ALARM_MS);

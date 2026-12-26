@@ -251,6 +251,7 @@ test('OPS-13: MCP live_sync_read_doc streams large (>256 KiB) docs without loadi
     encoding: 'utf8',
     windowsHide: true,
     timeout: 10_000,
+    env: { ...process.env, BRIDGE_ALLOWED_REPOS: repo },
   });
   assert.equal(proc.status, 0, proc.stderr);
   const doc = JSON.parse(JSON.parse(proc.stdout.trim()).result.content[0].text);

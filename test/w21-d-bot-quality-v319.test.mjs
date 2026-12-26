@@ -168,17 +168,17 @@ test('W21-D prompts: response depth and live awareness enforce verdict-first, ze
   assert.match(awareness, /Never fabricate/i);
 });
 
-test('W21-D (g)-(h) & DX-07: README.md has 0 Arabic chars and 3.19.1, CLAIMS.md has no 014b835, ARCHITECTURE-STATUS.md lists 5 test-only modules', () => {
+test('W21-D (g)-(h) & DX-07: README.md has 0 Arabic chars and 3.20.0, CLAIMS.md has no 014b835, ARCHITECTURE-STATUS.md lists 5 test-only modules', () => {
   const readme = read('README.md');
   assert.equal(/[\u0600-\u06FF]/.test(readme), false, 'README.md must contain 0 Arabic characters');
-  assert.ok(readme.includes('3.19.1'), 'README.md missing 3.19.1');
+  assert.ok(readme.includes('3.20.0'), 'README.md missing 3.20.0');
 
   const claims = read('docs/CLAIMS.md');
   assert.equal(claims.includes('014b835'), false, 'docs/CLAIMS.md must not contain stale 014b835');
-  assert.ok(claims.includes('v3.19.1'), 'docs/CLAIMS.md missing v3.19.1');
+  assert.ok(claims.includes('v3.20.0'), 'docs/CLAIMS.md missing v3.20.0');
 
   const arch = read('docs/ARCHITECTURE-STATUS.md');
-  assert.ok(arch.includes('v3.19.1'), 'docs/ARCHITECTURE-STATUS.md missing v3.19.1');
+  assert.ok(arch.includes('v3.20.0'), 'docs/ARCHITECTURE-STATUS.md missing v3.20.0');
   for (const mod of ['src/agent-mesh.mjs', 'src/registry.mjs', 'src/protocol.mjs', 'src/skill-patterns.mjs', 'src/providers.mjs']) {
     assert.ok(arch.includes(mod), `docs/ARCHITECTURE-STATUS.md missing ${mod}`);
   }

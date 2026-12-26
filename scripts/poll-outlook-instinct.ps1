@@ -16,21 +16,33 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\dsh-launcher.psm1') -Force
 $repoRoot = Resolve-DshBridgeRepoRoot -ScriptRoot $PSScriptRoot -PreferredPath $BridgeRepo
 $forwarderScript = Join-Path $repoRoot 'scripts\outlook-instinct-forwarder.mjs'
-$vaultPath = 'E:\AI-Workspace\secrets\master-keys.dpapi'
+$wsRoot = if ($env:AI_BRIDGE_WORKSPACE) { $env:AI_BRIDGE_WORKSPACE } elseif (Test-Path -LiteralPath 'E:\AI-Workspace') { 'E:\AI-Workspace' } else { Join-Path ($env:LOCALAPPDATA) 'AI-Bridge-Workspace' }
+$vaultPath = Join-Path $wsRoot 'secrets\master-keys.dpapi'
 
 if (-not (Test-Path -LiteralPath $forwarderScript)) {
   throw "Forwarder script not found at $forwarderScript"
 }
 
 if ($SelfCheckOnly) {
-  $null = & node $forwarderScript --self-check 2>&1 | Out-String
-  $forwarderOk = ($LASTEXITCODE -eq 0)
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $null = & node $forwarderScript --self-check 2>&1 | Out-String
+    $forwarderOk = ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
   $comOk = $false
+  $app = $null
   try {
     $app = New-Object -ComObject Outlook.Application
     if ($null -ne $app) { $comOk = $true }
   } catch {
     $comOk = $false
+  } finally {
+    if ($null -ne $app) {
+      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+    }
   }
   Write-Output ("OUTLOOK_INSTINCT_POLL_SELFCHECK ok=" + $forwarderOk.ToString().ToLowerInvariant() + " forwarderOk=" + $forwarderOk.ToString().ToLowerInvariant() + " outlookComAvailable=" + $comOk.ToString().ToLowerInvariant())
   if (-not $forwarderOk) { exit 1 }
@@ -38,7 +50,9 @@ if ($SelfCheckOnly) {
 }
 
 $outlook = $null
+$ns = $null
 $inbox = $null
+$unreadItems = $null
 try {
   $outlook = New-Object -ComObject Outlook.Application
   $ns = $outlook.GetNamespace('MAPI')
@@ -49,17 +63,19 @@ try {
 }
 
 if ($null -eq $inbox) {
+  if ($null -ne $ns) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ns) } catch {} }
+  if ($null -ne $outlook) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($outlook) } catch {} }
   Write-Output 'OUTLOOK_INSTINCT_POLL skipped=true reason=inbox_unavailable'
   exit 0
 }
 
-$matches = @()
+$matchedItems = @()
 $scanned = 0
 try {
   $unreadItems = $inbox.Items.Restrict('[UnRead] = True')
   $unreadItems.Sort('[ReceivedTime]', $true)
   foreach ($item in $unreadItems) {
-    if ($scanned -ge 100 -or $matches.Count -ge $MaxItems) { break }
+    if ($scanned -ge 100 -or $matchedItems.Count -ge $MaxItems) { break }
     $scanned += 1
     $subject = ''
     $body = ''
@@ -89,7 +105,7 @@ try {
     }
     $combined = "$subject`n$body"
     if ($combined -match '\[AI-BRIDGE\]|\binstinct\b') {
-      $matches += [pscustomobject]@{
+      $matchedItems += [pscustomobject]@{
         Item = $item
         Payload = @{
           message_id = $(if ($entryId) { "outlook-$entryId" } else { "outlook-$([guid]::NewGuid().ToString('N'))" })
@@ -102,11 +118,19 @@ try {
     }
   }
 } catch {
+  if ($null -ne $unreadItems) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($unreadItems) } catch {} }
+  if ($null -ne $inbox) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($inbox) } catch {} }
+  if ($null -ne $ns) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ns) } catch {} }
+  if ($null -ne $outlook) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($outlook) } catch {} }
   Write-Output ("OUTLOOK_INSTINCT_POLL skipped=true reason=mapi_read_unavailable detail=" + ($_.Exception.Message -replace '[\r\n]+', ' '))
   exit 0
 }
 
-if ($matches.Count -eq 0) {
+if ($matchedItems.Count -eq 0) {
+  if ($null -ne $unreadItems) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($unreadItems) } catch {} }
+  if ($null -ne $inbox) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($inbox) } catch {} }
+  if ($null -ne $ns) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ns) } catch {} }
+  if ($null -ne $outlook) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($outlook) } catch {} }
   Write-Output "OUTLOOK_INSTINCT_POLL ok=true scanned=$scanned matched=0 forwarded=0"
   exit 0
 }
@@ -139,12 +163,19 @@ if ([string]::IsNullOrWhiteSpace($env:CF_HMAC_SECRET)) {
 $forwarded = 0
 $failed = 0
 try {
-  foreach ($entry in $matches) {
+  foreach ($entry in $matchedItems) {
     $json = ($entry.Payload | ConvertTo-Json -Depth 4 -Compress)
     $fwdArgs = @($forwarderScript)
     if ($DryRun) { $fwdArgs += '--dry-run' }
-    $fwdOut = ($json | & node @fwdArgs 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      $fwdOut = ($json | & node @fwdArgs 2>&1 | Out-String).Trim()
+      $fwdExit = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $prevEap
+    }
+    if ($fwdExit -eq 0) {
       $forwarded += 1
       if (-not $DryRun) {
         try {
@@ -161,8 +192,15 @@ try {
   if ($injectedHmac) {
     Remove-Item Env:CF_HMAC_SECRET -ErrorAction SilentlyContinue
   }
+  foreach ($entry in $matchedItems) {
+    if ($null -ne $entry.Item) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($entry.Item) } catch {} }
+  }
+  if ($null -ne $unreadItems) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($unreadItems) } catch {} }
+  if ($null -ne $inbox) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($inbox) } catch {} }
+  if ($null -ne $ns) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ns) } catch {} }
+  if ($null -ne $outlook) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($outlook) } catch {} }
 }
 
-Write-Output "OUTLOOK_INSTINCT_POLL ok=$($failed -eq 0) scanned=$scanned matched=$($matches.Count) forwarded=$forwarded failed=$failed dryRun=$($DryRun.IsPresent)"
+Write-Output "OUTLOOK_INSTINCT_POLL ok=$($failed -eq 0) scanned=$scanned matched=$($matchedItems.Count) forwarded=$forwarded failed=$failed dryRun=$($DryRun.IsPresent)"
 if ($failed -gt 0) { exit 1 }
 exit 0

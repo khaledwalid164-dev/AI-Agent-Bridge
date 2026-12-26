@@ -71,9 +71,11 @@ jobs:
             echo 'Gemini review not run: empty or documentation-only changes.' >> "$GITHUB_STEP_SUMMARY"
             echo "skip_review=true" >> "$GITHUB_OUTPUT"
           else
-            echo "skip_review=false" >> "$GITHUB_OUTPUT"
-            echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
-            echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+            {
+              echo "skip_review=false"
+              echo "base_sha=$base_sha"
+              echo "head_sha=$head_sha"
+            } >> "$GITHUB_OUTPUT"
           fi
       - name: Run clean-context Gemini CLI diff review
         if: steps.review-scope.outputs.skip_review != 'true'

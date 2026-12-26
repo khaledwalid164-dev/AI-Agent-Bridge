@@ -3,7 +3,7 @@
 // bounded JSON body reads, and redacted error messages. World Clock uses pure
 // Intl.DateTimeFormat with zero network calls.
 
-import { assertPublicUrl, readBoundedJsonBody, redactSensitiveText } from './security.mjs';
+import { assertPublicUrl, readBoundedJsonBody, readBoundedTextBody, redactSensitiveText } from './security.mjs';
 import { commandSuffixAllowed } from './telegram-agents.mjs';
 
 export const PUBLIC_API_ALLOWED_HOSTS = Object.freeze([
@@ -17,6 +17,30 @@ export const PUBLIC_API_ALLOWED_HOSTS = Object.freeze([
   'api.dictionaryapi.dev',
   'date.nager.at',
   'restcountries.com',
+  'pubchem.ncbi.nlm.nih.gov',
+  'export.arxiv.org',
+  'hacker-news.firebaseio.com',
+  'en.wikipedia.org',
+  'ar.wikipedia.org',
+]);
+
+export const PUBLIC_API_COMMANDS = Object.freeze([
+  'weather',
+  'fx',
+  'define',
+  'paper',
+  'time',
+  'holiday',
+  'nasa',
+  'apod',
+  'country',
+  'chem',
+  'pubchem',
+  'arxiv',
+  'hn',
+  'hackernews',
+  'wiki',
+  'wikipedia',
 ]);
 
 export const APOD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -121,6 +145,14 @@ const API_LABELS = Object.freeze({
     holidayShowing: (shown, total) => `Showing ${shown} of ${total} holidays.`,
     capital: 'Capital', region: 'Region', population: 'Population', currencies: 'Currencies',
     source: 'Source',
+    chemHeader: (q) => `PubChem Compound — ${q}:`,
+    formula: 'Formula', molWeight: 'MW', iupac: 'IUPAC', smiles: 'SMILES',
+    arxivHeader: (q) => `arXiv Preprints for "${q}":`,
+    arxivEmpty: (q) => `No arXiv preprints found for "${q}".`,
+    hnHeader: 'Hacker News Top Stories:',
+    hnEmpty: 'No Hacker News stories available.',
+    points: 'pts',
+    wikiHeader: (t, l) => `Wikipedia (${l}) — ${t}:`,
   },
   ar: {
     failed: (k, e) => `تعذر تنفيذ الطلب (${k}): ${e}`,
@@ -137,6 +169,14 @@ const API_LABELS = Object.freeze({
     holidayShowing: (shown, total) => `يتم عرض ${shown} من أصل ${total} عطلة.`,
     capital: 'العاصمة', region: 'الإقليم', population: 'السكان', currencies: 'العملات',
     source: 'المصدر',
+    chemHeader: (q) => `مركب كيميائي (PubChem) — ${q}:`,
+    formula: 'الصيغة', molWeight: 'الوزن الجزيئي', iupac: 'اسم IUPAC', smiles: 'SMILES',
+    arxivHeader: (q) => `أوراق arXiv لـ "${q}":`,
+    arxivEmpty: (q) => `لا توجد أوراق في arXiv لـ "${q}".`,
+    hnHeader: 'أهم أخبار Hacker News:',
+    hnEmpty: 'لا توجد أخبار متاحة من Hacker News.',
+    points: 'نقطة',
+    wikiHeader: (t, l) => `ويكيبيديا (${l}) — ${t}:`,
   },
   fr: {
     failed: (k, e) => `Échec de la requête API publique (${k}) : ${e}`,
@@ -506,6 +546,7 @@ export async function safePublicApiFetch(
     maxBytes = DEFAULT_MAX_BYTES,
     secrets = [],
     headers = {},
+    responseType = 'json',
   } = {},
 ) {
   const url = assertAllowedPublicApiUrl(rawUrl);
@@ -514,12 +555,15 @@ export async function safePublicApiFetch(
   let res = null;
   let readingBody = false;
   try {
+    const defaultAccept = responseType === 'text'
+      ? 'application/atom+xml, application/xml, text/xml, text/plain'
+      : 'application/json';
     res = await fetchImpl(url, {
       method: 'GET',
       redirect: 'manual',
       signal: controller.signal,
       headers: {
-        Accept: 'application/json',
+        Accept: defaultAccept,
         'User-Agent': 'AI-Agent-Bridge-PublicApis/1.0',
         ...headers,
       },
@@ -541,7 +585,9 @@ export async function safePublicApiFetch(
       };
     }
     readingBody = true;
-    const data = await readBoundedJsonBody(res, maxBytes);
+    const data = responseType === 'text'
+      ? await readBoundedTextBody(res, maxBytes)
+      : await readBoundedJsonBody(res, maxBytes);
     return { ok: true, status: res.status, url, data };
   } catch (err) {
     if (res?.body && (!readingBody || res.body.locked !== true)) {
@@ -607,12 +653,18 @@ function parseHolidayArgs(arg, now = Date.now()) {
 
 export function parsePublicApiCommand(text, expectedBotUsername) {
   const normalized = normalizeInput(text);
-  const slash = normalized.match(/^\/(weather|fx|define|paper|time|holiday|nasa|apod|country)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  const slash = normalized.match(/^\/(weather|fx|define|paper|time|holiday|nasa|apod|country|chem|pubchem|arxiv|hn|hackernews|wiki|wikipedia)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
   if (!slash) return null;
   if (!commandSuffixAllowed(slash[2], expectedBotUsername)) return null;
   const rawCmd = slash[1].toLowerCase();
   const arg = String(slash[3] ?? '').trim();
-  const cmd = rawCmd === 'apod' ? 'nasa' : rawCmd;
+  const cmd = rawCmd === 'apod'
+    ? 'nasa'
+    : (rawCmd === 'pubchem'
+      ? 'chem'
+      : (rawCmd === 'hackernews'
+        ? 'hn'
+        : (rawCmd === 'wikipedia' ? 'wiki' : rawCmd)));
 
   if (cmd === 'time') return { kind: 'time', command: 'time', arg };
   if (cmd === 'nasa') return { kind: 'nasa', command: 'nasa', arg };
@@ -657,6 +709,40 @@ export function parsePublicApiCommand(text, expectedBotUsername) {
   if (cmd === 'country') {
     if (!arg) return { kind: 'country', command: 'country', arg: '', needsArg: true };
     return { kind: 'country', command: 'country', arg, query: truncateCodePoints(arg, 80) };
+  }
+
+  if (cmd === 'chem') {
+    if (!arg) return { kind: 'chem', command: 'chem', arg: '', needsArg: true };
+    return { kind: 'chem', command: 'chem', arg, name: truncateCodePoints(arg, 160) };
+  }
+
+  if (cmd === 'arxiv') {
+    if (!arg) return { kind: 'arxiv', command: 'arxiv', arg: '', needsArg: true };
+    return { kind: 'arxiv', command: 'arxiv', arg, query: truncateCodePoints(arg, 160) };
+  }
+
+  if (cmd === 'hn') {
+    if (!arg) return { kind: 'hn', command: 'hn', arg: '', limit: 5 };
+    const normalizedLimit = normalizeDigits(arg).trim();
+    if (!/^\d+$/.test(normalizedLimit)) return { kind: 'hn', command: 'hn', arg, invalid: true };
+    const limit = Math.max(1, Math.min(5, Number(normalizedLimit)));
+    return { kind: 'hn', command: 'hn', arg, limit };
+  }
+
+  if (cmd === 'wiki') {
+    if (!arg) return { kind: 'wiki', command: 'wiki', arg: '', needsArg: true };
+    const langPrefix = arg.match(/^(en|ar)(?::|\s+)([\s\S]+)$/i);
+    if (langPrefix) {
+      return {
+        kind: 'wiki',
+        command: 'wiki',
+        arg,
+        lang: langPrefix[1].toLowerCase(),
+        topic: truncateCodePoints(langPrefix[2].trim(), 160),
+      };
+    }
+    const inferredLang = /[\u0600-\u06FF]/.test(arg) ? 'ar' : 'en';
+    return { kind: 'wiki', command: 'wiki', arg, lang: inferredLang, topic: truncateCodePoints(arg, 160) };
   }
 
   return null;
@@ -1054,6 +1140,300 @@ export async function fetchCountryInfo({ query } = {}, opts = {}) {
   };
 }
 
+const XML_ENTITY_MAP = Object.freeze({
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+});
+
+function decodeXmlEntitiesLinear(raw) {
+  const s = String(raw ?? '');
+  if (!s.includes('&')) return s;
+  let out = '';
+  let pos = 0;
+  while (pos < s.length) {
+    const amp = s.indexOf('&', pos);
+    if (amp === -1) {
+      out += s.slice(pos);
+      break;
+    }
+    out += s.slice(pos, amp);
+    const semi = s.indexOf(';', amp + 1);
+    if (semi === -1 || semi - amp > 12) {
+      out += '&';
+      pos = amp + 1;
+      continue;
+    }
+    const entity = s.slice(amp + 1, semi);
+    if (Object.hasOwn(XML_ENTITY_MAP, entity)) {
+      out += XML_ENTITY_MAP[entity];
+      pos = semi + 1;
+    } else if (entity.startsWith('#x') || entity.startsWith('#X')) {
+      const cp = Number.parseInt(entity.slice(2), 16);
+      if (Number.isInteger(cp) && cp >= 1 && cp <= 0x10ffff) {
+        out += String.fromCodePoint(cp);
+      }
+      pos = semi + 1;
+    } else if (entity.startsWith('#')) {
+      const cp = Number.parseInt(entity.slice(1), 10);
+      if (Number.isInteger(cp) && cp >= 1 && cp <= 0x10ffff) {
+        out += String.fromCodePoint(cp);
+      }
+      pos = semi + 1;
+    } else {
+      out += '&';
+      pos = amp + 1;
+    }
+  }
+  return out;
+}
+
+function collapseWhitespaceLinear(raw) {
+  const s = String(raw ?? '');
+  let out = '';
+  let inSpace = true;
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      if (!inSpace) {
+        out += ' ';
+        inSpace = true;
+      }
+    } else {
+      out += s[i];
+      inSpace = false;
+    }
+  }
+  return inSpace && out.length > 0 ? out.slice(0, -1) : out;
+}
+
+function findNextXmlElementBlock(xml, tagName, fromIdx = 0) {
+  const openPrefix = `<${tagName}`;
+  const closeTag = `</${tagName}>`;
+  let cursor = fromIdx;
+  while (cursor < xml.length) {
+    const start = xml.indexOf(openPrefix, cursor);
+    if (start === -1) return null;
+    const afterNameIdx = start + openPrefix.length;
+    const boundaryChar = xml[afterNameIdx];
+    if (boundaryChar !== '>' && boundaryChar !== ' ' && boundaryChar !== '\t' && boundaryChar !== '\n' && boundaryChar !== '\r' && boundaryChar !== '/') {
+      cursor = afterNameIdx;
+      continue;
+    }
+    const openEnd = xml.indexOf('>', afterNameIdx);
+    if (openEnd === -1) return null;
+    if (xml[openEnd - 1] === '/') {
+      return { value: '', start, end: openEnd + 1 };
+    }
+    const closeIdx = xml.indexOf(closeTag, openEnd + 1);
+    if (closeIdx === -1) return null;
+    let inner = xml.slice(openEnd + 1, closeIdx);
+    const trimmed = inner.trim();
+    if (trimmed.startsWith('<![CDATA[') && trimmed.endsWith(']]>')) {
+      inner = trimmed.slice(9, -3);
+    }
+    return { value: inner, start, end: closeIdx + closeTag.length };
+  }
+  return null;
+}
+
+function cleanArxivField(raw, maxCodePoints) {
+  const decoded = decodeXmlEntitiesLinear(raw);
+  const collapsed = collapseWhitespaceLinear(decoded);
+  return cleanUpstreamString(collapsed, maxCodePoints) ?? '';
+}
+
+function normalizeArxivIdUrl(raw) {
+  const trimmed = collapseWhitespaceLinear(decodeXmlEntitiesLinear(raw));
+  const upgraded = trimmed.startsWith('http://arxiv.org/')
+    ? `https://arxiv.org/${trimmed.slice('http://arxiv.org/'.length)}`
+    : trimmed;
+  return sanitizeHttpsPublicUrl(upgraded);
+}
+
+export async function fetchChemCompound(name, opts = {}) {
+  const rawName = typeof name === 'object' && name !== null ? (name.name ?? name.query) : name;
+  const q = cleanUpstreamString(rawName, 160) ?? '';
+  if (!q) return { kind: 'chem', ok: false, error: 'Compound name required' };
+  const url = `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(q)}/property/MolecularFormula,MolecularWeight,IUPACName,CanonicalSMILES/JSON`;
+  const res = await safePublicApiFetch(url, opts);
+  if (!res.ok) return { kind: 'chem', ok: false, status: res.status, error: res.error };
+  const props = res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+    ? res.data.PropertyTable?.Properties
+    : null;
+  if (!Array.isArray(props) || props.length === 0) {
+    return { kind: 'chem', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const first = props[0];
+  if (!first || typeof first !== 'object' || Array.isArray(first)) {
+    return { kind: 'chem', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const formula = cleanUpstreamString(first.MolecularFormula, 120) || '';
+  const mwRaw = typeof first.MolecularWeight === 'number' && Number.isFinite(first.MolecularWeight)
+    ? String(first.MolecularWeight)
+    : (cleanUpstreamString(first.MolecularWeight, 48) || '');
+  const iupacName = cleanUpstreamString(first.IUPACName, 240) || '';
+  const smiles = cleanUpstreamString(first.CanonicalSMILES ?? first.SMILES ?? first.ConnectivitySMILES, 240) || '';
+  if (!formula && !iupacName && !smiles) {
+    return { kind: 'chem', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const cid = typeof first.CID === 'number' && Number.isInteger(first.CID) && first.CID > 0 ? first.CID : null;
+  return {
+    kind: 'chem',
+    ok: true,
+    source: 'pubchem.ncbi.nlm.nih.gov',
+    query: q,
+    cid,
+    formula: formula || 'n/a',
+    molecularWeight: mwRaw || 'n/a',
+    iupacName: iupacName || 'n/a',
+    smiles: smiles || 'n/a',
+  };
+}
+
+export async function fetchArxivPapers(query, opts = {}) {
+  const isObj = typeof query === 'object' && query !== null;
+  const rawQuery = isObj ? query.query : query;
+  const rawLimit = isObj && query.limit !== undefined ? query.limit : opts.limit;
+  const q = cleanUpstreamString(rawQuery, 160) ?? '';
+  if (!q) return { kind: 'arxiv', ok: false, error: 'Search query required' };
+  const maxResults = Math.max(1, Math.min(5, Math.trunc(Number(rawLimit) || 3)));
+  const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&max_results=${maxResults}`;
+  const res = await safePublicApiFetch(url, { ...opts, responseType: 'text' });
+  if (!res.ok) return { kind: 'arxiv', ok: false, status: res.status, error: res.error };
+  const xml = typeof res.data === 'string' ? res.data : '';
+  if (!xml || !xml.includes('<feed')) {
+    return { kind: 'arxiv', ok: false, error: 'invalid_upstream_payload' };
+  }
+
+  const items = [];
+  let cursor = 0;
+  while (items.length < maxResults) {
+    const entry = findNextXmlElementBlock(xml, 'entry', cursor);
+    if (!entry) break;
+    cursor = entry.end;
+    const block = entry.value;
+    const title = cleanArxivField(findNextXmlElementBlock(block, 'title')?.value ?? '', 260) || 'Untitled';
+    const idUrl = normalizeArxivIdUrl(findNextXmlElementBlock(block, 'id')?.value ?? '');
+    const published = cleanArxivField(findNextXmlElementBlock(block, 'published')?.value ?? '', 32).slice(0, 10) || null;
+    const summary = cleanArxivField(findNextXmlElementBlock(block, 'summary')?.value ?? '', 400);
+    const authors = [];
+    let authorPos = 0;
+    while (authors.length < 5) {
+      const auth = findNextXmlElementBlock(block, 'author', authorPos);
+      if (!auth) break;
+      authorPos = auth.end;
+      const authorName = cleanArxivField(findNextXmlElementBlock(auth.value, 'name')?.value ?? '', 80);
+      if (authorName) authors.push(authorName);
+    }
+    items.push({
+      title,
+      url: idUrl,
+      published,
+      authors,
+      summary,
+    });
+  }
+
+  return {
+    kind: 'arxiv',
+    ok: true,
+    source: 'export.arxiv.org',
+    query: q,
+    items,
+  };
+}
+
+export async function fetchHackerNews(limit = 5, opts = {}) {
+  const isObj = typeof limit === 'object' && limit !== null;
+  const rawLimit = isObj ? (limit.limit ?? 5) : limit;
+  const mergedOpts = isObj ? { ...limit, ...opts } : opts;
+  const maxItems = Math.max(1, Math.min(5, Math.trunc(Number(rawLimit) || 5)));
+
+  const idsUrl = 'https://hacker-news.firebaseio.com/v0/topstories.json';
+  const listRes = await safePublicApiFetch(idsUrl, mergedOpts);
+  if (!listRes.ok) return { kind: 'hn', ok: false, status: listRes.status, error: listRes.error };
+  if (!Array.isArray(listRes.data)) {
+    return { kind: 'hn', ok: false, error: 'invalid_upstream_payload' };
+  }
+
+  const storyIds = listRes.data
+    .filter(id => typeof id === 'number' && Number.isInteger(id) && id > 0)
+    .slice(0, maxItems);
+
+  const itemResults = await Promise.all(
+    storyIds.map(id => safePublicApiFetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, mergedOpts)),
+  );
+
+  const items = [];
+  for (let i = 0; i < itemResults.length; i += 1) {
+    const itemRes = itemResults[i];
+    if (!itemRes.ok || !itemRes.data || typeof itemRes.data !== 'object' || Array.isArray(itemRes.data)) continue;
+    const item = itemRes.data;
+    const id = typeof item.id === 'number' && Number.isInteger(item.id) && item.id > 0 ? item.id : storyIds[i];
+    const title = cleanUpstreamString(item.title, 240);
+    if (!title) continue;
+    items.push({
+      id,
+      title,
+      url: sanitizeHttpsPublicUrl(item.url),
+      commentsUrl: `https://news.ycombinator.com/item?id=${id}`,
+      score: typeof item.score === 'number' && Number.isFinite(item.score) ? Math.trunc(item.score) : 0,
+      by: cleanUpstreamString(item.by, 64) || null,
+    });
+  }
+
+  return {
+    kind: 'hn',
+    ok: true,
+    source: 'hacker-news.firebaseio.com',
+    items,
+  };
+}
+
+export async function fetchWikipediaSummary(topic, lang = 'en', opts = {}) {
+  const isTopicObj = typeof topic === 'object' && topic !== null;
+  const isLangOpts = !isTopicObj && typeof lang === 'object' && lang !== null;
+  const rawTopic = isTopicObj ? (topic.topic ?? topic.query ?? topic.title) : topic;
+  const rawLang = isTopicObj ? (topic.lang ?? 'en') : (isLangOpts ? 'en' : lang);
+  const mergedOpts = isTopicObj ? { ...topic, ...opts } : (isLangOpts ? { ...lang, ...opts } : opts);
+
+  const q = cleanUpstreamString(rawTopic, 160) ?? '';
+  if (!q) return { kind: 'wiki', ok: false, error: 'Topic required' };
+  const normalizedLang = rawLang === undefined || rawLang === null || rawLang === ''
+    ? 'en'
+    : normalizeLangCode(rawLang);
+  if (normalizedLang !== 'en' && normalizedLang !== 'ar') {
+    return { kind: 'wiki', ok: false, error: 'Unsupported Wikipedia language (supported: en, ar)' };
+  }
+
+  const slug = collapseWhitespaceLinear(q).replace(/ /g, '_');
+  const url = `https://${normalizedLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(slug)}`;
+  const res = await safePublicApiFetch(url, mergedOpts);
+  if (!res.ok) return { kind: 'wiki', ok: false, status: res.status, error: res.error };
+  const data = res.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { kind: 'wiki', ok: false, error: 'invalid_upstream_payload' };
+  }
+  const title = cleanUpstreamString(data.title, 200);
+  const extract = cleanUpstreamString(data.extract, 600);
+  if (!title || !extract) {
+    return { kind: 'wiki', ok: false, error: 'invalid_upstream_payload' };
+  }
+  return {
+    kind: 'wiki',
+    ok: true,
+    source: `${normalizedLang}.wikipedia.org`,
+    lang: normalizedLang,
+    title,
+    description: cleanUpstreamString(data.description, 200) || null,
+    extract,
+    pageUrl: sanitizeHttpsPublicUrl(data.content_urls?.desktop?.page),
+  };
+}
+
 export async function runPublicApiCommand(parsed, opts = {}) {
   if (!parsed || !parsed.kind) return { ok: false, kind: 'unknown', error: 'Invalid public API command' };
   if (parsed.kind === 'time') return buildWorldClock({ now: opts.now ?? Date.now() });
@@ -1068,6 +1448,10 @@ export async function runPublicApiCommand(parsed, opts = {}) {
     case 'define': return fetchDefinition(parsed, opts);
     case 'holiday': return fetchHolidays(parsed, opts);
     case 'country': return fetchCountryInfo(parsed, opts);
+    case 'chem': return fetchChemCompound(parsed, opts);
+    case 'arxiv': return fetchArxivPapers(parsed, opts);
+    case 'hn': return fetchHackerNews(parsed, opts);
+    case 'wiki': return fetchWikipediaSummary(parsed, opts);
     default: return { ok: false, kind: parsed.kind, error: `Unsupported command: ${parsed.kind}` };
   }
 }
@@ -1155,6 +1539,59 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
         : '';
       return stripUpstreamBidi(`${name} (${codeStr}) | ${labels.capital}: ${capital} | ${labels.region}: ${region} | ${labels.population}: ${pop} | ${labels.currencies}: ${currencies}\n${labels.source}: ${result.source}`);
     }
+    case 'chem': {
+      const q = cleanUpstreamString(result.query, 160) || '';
+      const header = (labels.chemHeader ?? API_LABELS.en.chemHeader)(q);
+      const formulaLabel = labels.formula ?? API_LABELS.en.formula;
+      const mwLabel = labels.molWeight ?? API_LABELS.en.molWeight;
+      const iupacLabel = labels.iupac ?? API_LABELS.en.iupac;
+      const smilesLabel = labels.smiles ?? API_LABELS.en.smiles;
+      const cidText = result.cid ? ` | CID: ${result.cid}` : '';
+      return stripUpstreamBidi([
+        header,
+        `${formulaLabel}: ${cleanUpstreamString(result.formula, 120) || 'n/a'} | ${mwLabel}: ${cleanUpstreamString(result.molecularWeight, 48) || 'n/a'}${cidText}`,
+        `${iupacLabel}: ${cleanUpstreamString(result.iupacName, 240) || 'n/a'}`,
+        `${smilesLabel}: ${cleanUpstreamString(result.smiles, 240) || 'n/a'}`,
+        `${labels.source}: ${result.source}`,
+      ].join('\n'));
+    }
+    case 'arxiv': {
+      const safeQuery = cleanUpstreamString(result.query, 160) ?? '';
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) {
+        return stripUpstreamBidi((labels.arxivEmpty ?? API_LABELS.en.arxivEmpty)(safeQuery));
+      }
+      const lines = items.map((p, i) => {
+        const title = cleanUpstreamString(p?.title, 260) || 'Untitled';
+        const pub = cleanUpstreamString(p?.published, 32) || 'n/a';
+        const safeUrl = sanitizeHttpsPublicUrl(p?.url);
+        return `${i + 1}. ${title} (${pub})${safeUrl ? ` — ${safeUrl}` : ''}`;
+      });
+      return stripUpstreamBidi([(labels.arxivHeader ?? API_LABELS.en.arxivHeader)(safeQuery), ...lines, `${labels.source}: ${result.source}`].join('\n'));
+    }
+    case 'hn': {
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) {
+        return stripUpstreamBidi(labels.hnEmpty ?? API_LABELS.en.hnEmpty);
+      }
+      const ptsLabel = labels.points ?? API_LABELS.en.points;
+      const lines = items.map((s, i) => {
+        const title = cleanUpstreamString(s?.title, 240) || 'Untitled';
+        const score = typeof s?.score === 'number' && Number.isFinite(s.score) ? Math.trunc(s.score) : 0;
+        const safeUrl = sanitizeHttpsPublicUrl(s?.url) ?? sanitizeHttpsPublicUrl(s?.commentsUrl);
+        return `${i + 1}. ${title} (${score} ${ptsLabel})${safeUrl ? ` — ${safeUrl}` : ''}`;
+      });
+      return stripUpstreamBidi([labels.hnHeader ?? API_LABELS.en.hnHeader, ...lines, `${labels.source}: ${result.source}`].join('\n'));
+    }
+    case 'wiki': {
+      const title = cleanUpstreamString(result.title, 200) || '';
+      const langStr = cleanUpstreamString(result.lang, 8) || 'en';
+      const header = (labels.wikiHeader ?? API_LABELS.en.wikiHeader)(title, langStr);
+      const extract = cleanUpstreamString(result.extract ?? result.summary, 600) || '';
+      const safePageUrl = sanitizeHttpsPublicUrl(result.pageUrl ?? result.url);
+      const source = cleanUpstreamString(result.source, 120);
+      return stripUpstreamBidi([header, extract, ...(safePageUrl ? [safePageUrl] : []), ...(source ? [`${labels.source}: ${source}`] : [])].join('\n'));
+    }
     default:
       return JSON.stringify(result);
   }
@@ -1168,6 +1605,10 @@ export function publicApiUsageText(cmd, { arabic = false } = {}) {
     paper: { en: 'Usage: /paper <topic> (e.g. /paper catalyst selectivity)', ar: 'الاستخدام: /paper <موضوع البحث> (مثال: /paper catalyst selectivity)' },
     holiday: { en: 'Usage: /holiday <country code> [year] (e.g. /holiday EG 2026)', ar: 'الاستخدام: /holiday <رمز الدولة> [سنة] (مثال: /holiday EG 2026)' },
     country: { en: 'Usage: /country <name> (e.g. /country Egypt)', ar: 'الاستخدام: /country <اسم الدولة> (مثال: /country Egypt)' },
+    chem: { en: 'Usage: /chem <compound> (e.g. /chem aspirin)', ar: 'الاستخدام: /chem <اسم المركب> (مثال: /chem aspirin)' },
+    arxiv: { en: 'Usage: /arxiv <query> (e.g. /arxiv multi-agent routing)', ar: 'الاستخدام: /arxiv <موضوع البحث> (مثال: /arxiv multi-agent routing)' },
+    hn: { en: 'Usage: /hn [1..5] (e.g. /hn 5)', ar: 'الاستخدام: /hn [1..5] (مثال: /hn 5)' },
+    wiki: { en: 'Usage: /wiki [en|ar] <topic> (e.g. /wiki Distillation)', ar: 'الاستخدام: /wiki [en|ar] <الموضوع> (مثال: /wiki ar القاهرة)' },
   };
   const entry = usage[cmd];
   if (!entry) return arabic ? 'أمر API عام غير معروف.' : 'Unknown public API command.';
@@ -1192,6 +1633,10 @@ export function resolvePublicApiCommandSync(text, { arabic = false, langCode = n
     define: 'api.dictionaryapi.dev',
     holiday: 'date.nager.at',
     country: 'restcountries.com',
+    chem: 'pubchem.ncbi.nlm.nih.gov',
+    arxiv: 'export.arxiv.org',
+    hn: 'hacker-news.firebaseio.com',
+    wiki: `${parsed.lang === 'ar' ? 'ar' : 'en'}.wikipedia.org`,
   };
   const source = sourceMap[parsed.kind] ?? 'allowlisted public API';
   const msg = arabic

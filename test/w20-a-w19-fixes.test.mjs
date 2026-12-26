@@ -360,7 +360,7 @@ test('W19-10: Markdown rendering in telegram-report-builder is linear-time O(n) 
   assert.ok(elapsed < 250, `expected linear-time markdown parse < 250ms, took ${elapsed.toFixed(2)}ms`);
 });
 
-test('W19-09: edge-dashboard uses per-request CSP nonce, zero unsafe-inline, v3.19.1 footer, and $0 Health & Quota Shield card', async () => {
+test('W19-09: edge-dashboard uses per-request CSP nonce, zero unsafe-inline, v3.20.0 footer, and $0 Health & Quota Shield card', async () => {
   const r1 = handleEdgeDashboardRequest(new Request('https://example.com/dashboard'));
   const r2 = handleEdgeDashboardRequest(new Request('https://example.com/dashboard'));
   const csp1 = r1.headers.get('content-security-policy') || '';
@@ -379,7 +379,7 @@ test('W19-09: edge-dashboard uses per-request CSP nonce, zero unsafe-inline, v3.
   assert.ok(html.includes(`<style nonce="${nonce}">`));
   assert.ok(html.includes(`<script nonce="${nonce}">`));
   assert.equal(/style\s*=/.test(html), false, 'no inline style= attributes allowed');
-  assert.ok(html.includes('AI-Agent-Bridge v3.19.1'));
+  assert.ok(html.includes('AI-Agent-Bridge v3.20.0'));
   assert.equal(html.includes('v3.15.0'), false);
   assert.match(html, /\$0 Health &amp; Quota Shield/);
   assert.match(html, /100k DO writes\/day/);

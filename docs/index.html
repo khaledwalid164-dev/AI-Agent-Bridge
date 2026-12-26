@@ -490,6 +490,178 @@
       color: var(--fg);
     }
 
+    /* ======================== Interactive $0 Workbench ======================== */
+    .workbench-section {
+      padding: 4rem 2rem;
+      max-width: var(--max-w);
+      width: 100%;
+    }
+
+    .workbench-section h2 {
+      font-size: 1.5rem;
+      margin-bottom: 0.6rem;
+    }
+
+    .workbench-lead {
+      color: var(--muted);
+      margin-bottom: 1.5rem;
+    }
+
+    .workbench-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      gap: 1.25rem;
+    }
+
+    @media (max-width: 480px) {
+      .workbench-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .wb-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .wb-card h3 {
+      margin: 0;
+      font-size: 1.1rem;
+      color: var(--fg);
+    }
+
+    .wb-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    .wb-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    .wb-input,
+    .wb-select,
+    .wb-textarea {
+      background: var(--bg-subtle);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.5rem 0.7rem;
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+      font-size: 0.84rem;
+    }
+
+    .wb-input {
+      flex: 1;
+      min-width: 110px;
+    }
+
+    .wb-textarea {
+      width: 100%;
+      min-height: 92px;
+      resize: vertical;
+    }
+
+    .wb-btn {
+      background: var(--accent);
+      color: var(--bg);
+      border: none;
+      border-radius: 8px;
+      padding: 0.5rem 0.9rem;
+      font-weight: 600;
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+
+    .wb-btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .wb-btn-sec {
+      background: var(--bg-subtle);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      font-weight: 500;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+
+    .wb-btn-sec:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .wb-output {
+      margin: 0;
+      padding: 0.85rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+      font-size: 0.8rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 240px;
+      overflow-y: auto;
+      color: #d7e4ff;
+    }
+
+    .wb-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+
+    .wb-tab {
+      background: var(--bg-subtle);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.3rem 0.75rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .wb-tab.active {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: var(--accent);
+    }
+
+    .wb-pane {
+      display: none;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+
+    .wb-pane.active {
+      display: flex;
+    }
+
+    .wb-code {
+      margin: 0;
+      padding: 0.75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: ui-monospace, Menlo, Monaco, "Cascadia Mono", "Source Code Pro", monospace;
+      font-size: 0.78rem;
+      overflow-x: auto;
+      color: #d7e4ff;
+    }
+
     /* Reduced motion */
     @media (prefers-reduced-motion: reduce) {
       * {
@@ -508,10 +680,11 @@
 
   <!-- Navigation -->
   <nav>
-    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.19.1</span></div>
+    <div class="logo">AI Agent Bridge <span style="color: var(--accent); font-size: 0.85rem;">v3.20.0</span></div>
     <div class="nav-links">
-      <a href="#wave20" data-i18n="navHighlights">Wave 20</a>
-      <a href="#wave16">Wave 16</a>
+      <a href="#workbench" data-i18n="navWorkbench">Live Tools</a>
+      <a href="#wave20" data-i18n="navHighlights">Wave 23</a>
+      <a href="#products-spotlight" data-i18n="navProducts">CLI &amp; CF-2291</a>
       <a href="#quickstart" data-i18n="navQuickstart">Quickstart</a>
       <a href="#skills" data-i18n="navSkills">Skills</a>
       <a href="#arch" data-i18n="navArch">Arch</a>
@@ -528,20 +701,156 @@
 
     <div class="ready-badge">
       <span class="tier" data-i18n="readyTier">READY</span>
-      <span class="version">96.5 / 100 Grade S · v3.19.1</span>
+      <span class="version">96.5 / 100 Grade S · v3.20.0</span>
     </div>
 
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-top: 2rem; width: fit-content;">
-      <a class="btn btn-primary" href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer" data-i18n="btnDashboard">Live Edge Dashboard</a>
+      <a class="btn btn-primary" href="#workbench" data-i18n="btnWorkbench">Try Live $0 Tools</a>
+      <a class="btn btn-secondary" href="https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard" target="_blank" rel="noopener noreferrer" data-i18n="btnDashboard">Live Edge Dashboard</a>
       <a class="btn btn-secondary" href="#quickstart" data-i18n="btnQuickstart">Quickstart</a>
       <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge" target="_blank" rel="noopener noreferrer" data-i18n="btnGithub">GitHub Repo</a>
       <a class="btn btn-secondary" href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/PLUGIN-SDK.md" target="_blank" rel="noopener noreferrer" data-i18n="btnSdk">Plugin SDK</a>
     </div>
   </header>
 
-  <!-- Wave 20 Highlights -->
+  <!-- Live Browser-Side $0 User Products Workbench -->
+  <section class="workbench-section" id="workbench">
+    <h2 data-i18n="workbenchTitle">Live $0 Interactive User Workbench (Zero Login · Zero API Key)</h2>
+    <p class="workbench-lead" data-i18n="workbenchSubtitle">Four real browser-side tools running right now directly from GitHub Pages — live A2A/MCP discovery, public APIs, O(n) guardrails, and deterministic ChemEng/physics math.</p>
+
+    <div class="workbench-grid">
+      <!-- Tool 1: Live A2A v1.0 & MCP Discovery Verifier -->
+      <article class="wb-card" id="wbA2aCard">
+        <h3 data-i18n="wbA2aTitle">1. Live A2A v1.0 &amp; MCP Discovery Verifier</h3>
+        <p data-i18n="wbA2aDesc">Fetches live /.well-known/agent-card.json, jwks.json, and OAuth 2.1 metadata from our Worker or any public HTTPS URL and inspects ES256 kid &amp; skills.</p>
+        <div class="wb-row">
+          <input class="wb-input" id="wbA2aUrl" type="url" value="https://ai-agent-bridge.khaledwalid164.workers.dev" aria-label="Worker base URL" />
+          <button type="button" class="wb-btn" id="wbA2aBtn" data-i18n="wbA2aBtn">Verify Live</button>
+        </div>
+        <pre class="wb-output" id="wbA2aOut" aria-live="polite">Click "Verify Live" to probe /.well-known/agent-card.json, jwks.json, OAuth metadata, and /health.</pre>
+      </article>
+
+      <!-- Tool 2: Live $0 Public API Workbench -->
+      <article class="wb-card" id="wbApisCard">
+        <h3 data-i18n="wbApisTitle">2. Live $0 Public API Workbench (public-apis Powered)</h3>
+        <p data-i18n="wbApisDesc">Calls live keyless HTTPS APIs directly from your browser: Open-Meteo Weather, 166-Currency FX (incl. EGP), PubChem Molecules, Wikipedia EN/AR, and Hacker News Top 5.</p>
+        <div class="wb-row">
+          <input class="wb-input" id="wbApiQuery" type="text" value="Cairo" placeholder="City, compound, or topic..." aria-label="Public API query" />
+          <select class="wb-select" id="wbWikiLang" aria-label="Wikipedia language">
+            <option value="en">EN</option>
+            <option value="ar">AR</option>
+          </select>
+        </div>
+        <div class="wb-row">
+          <button type="button" class="wb-btn" data-api="weather">Weather</button>
+          <button type="button" class="wb-btn-sec" data-api="fx">100 USD→EGP</button>
+          <button type="button" class="wb-btn-sec" data-api="chem">PubChem</button>
+          <button type="button" class="wb-btn-sec" data-api="wiki">Wikipedia</button>
+          <button type="button" class="wb-btn-sec" data-api="hn">HN Top 5</button>
+        </div>
+        <pre class="wb-output" id="wbApiOut" aria-live="polite">Select a live $0 public API above (e.g. "Cairo" for Weather/Wiki or "aspirin" for PubChem).</pre>
+      </article>
+
+      <!-- Tool 3: Live O(n) False-Success & Secret Redactor Guard Sandbox -->
+      <article class="wb-card" id="wbGuardCard">
+        <h3 data-i18n="wbGuardTitle">3. Live O(n) False-Success &amp; Secret Redactor Sandbox</h3>
+        <p data-i18n="wbGuardDesc">Paste any AI output or JSON. Runs local linear-time false-success detection and secret redaction (zero network calls).</p>
+        <textarea class="wb-textarea" id="wbGuardInput" aria-label="AI output or JSON input">{"status":"ok","error":"upstream rate limit","token":"sk-proj-example1234567890abcdef"}</textarea>
+        <div class="wb-row">
+          <button type="button" class="wb-btn" id="wbGuardRun" data-i18n="wbGuardRun">Inspect &amp; Redact</button>
+          <button type="button" class="wb-btn-sec" id="wbGuardPresetOk">Empty Error (Valid)</button>
+          <button type="button" class="wb-btn-sec" id="wbGuardPresetLeak">Refusal + Bearer</button>
+        </div>
+        <pre class="wb-output" id="wbGuardOut" aria-live="polite">Click "Inspect &amp; Redact" to verify verdict + sanitized output locally.</pre>
+      </article>
+
+      <!-- Tool 4: Deterministic ChemEng & Physics Calculator -->
+      <article class="wb-card" id="wbChemCard">
+        <h3 data-i18n="wbChemTitle">4. Deterministic ChemEng &amp; Physics Calculator</h3>
+        <p data-i18n="wbChemDesc">Zero-LLM deterministic physics &amp; thermodynamic guardrails: Ideal Gas PV=nRT, Carnot Bound, LMTD Heat Exchanger, and Unit Converter.</p>
+        <div class="wb-tabs" id="wbChemTabs">
+          <button type="button" class="wb-tab active" data-calc="ideal">PV = nRT</button>
+          <button type="button" class="wb-tab" data-calc="carnot">Carnot</button>
+          <button type="button" class="wb-tab" data-calc="lmtd">LMTD</button>
+          <button type="button" class="wb-tab" data-calc="units">Units</button>
+        </div>
+
+        <div class="wb-pane active" id="calcPaneIdeal">
+          <div class="wb-row">
+            <select class="wb-select" id="igSolve" aria-label="Solve for">
+              <option value="P">Solve P (Pa)</option>
+              <option value="V">Solve V (m3)</option>
+              <option value="n">Solve n (mol)</option>
+              <option value="T">Solve T (K)</option>
+            </select>
+            <input class="wb-input" id="igA" type="number" step="any" value="1" placeholder="n (mol)" aria-label="First input" />
+            <input class="wb-input" id="igB" type="number" step="any" value="298.15" placeholder="T (K)" aria-label="Second input" />
+            <input class="wb-input" id="igC" type="number" step="any" value="0.024465" placeholder="V (m3)" aria-label="Third input" />
+          </div>
+          <button type="button" class="wb-btn" id="btnCalcIdeal">Compute PV = nRT</button>
+        </div>
+
+        <div class="wb-pane" id="calcPaneCarnot">
+          <div class="wb-row">
+            <input class="wb-input" id="carnotTh" type="number" step="any" value="600" placeholder="Th (K)" aria-label="Hot temperature K" />
+            <input class="wb-input" id="carnotTc" type="number" step="any" value="300" placeholder="Tc (K)" aria-label="Cold temperature K" />
+            <input class="wb-input" id="carnotClaim" type="number" step="any" value="55" placeholder="Claimed % (opt)" aria-label="Claimed efficiency percent" />
+          </div>
+          <button type="button" class="wb-btn" id="btnCalcCarnot">Check Carnot Bound</button>
+        </div>
+
+        <div class="wb-pane" id="calcPaneLmtd">
+          <div class="wb-row">
+            <input class="wb-input" id="lmtd1" type="number" step="any" value="60" placeholder="dT1 (K)" aria-label="Delta T1" />
+            <input class="wb-input" id="lmtd2" type="number" step="any" value="20" placeholder="dT2 (K)" aria-label="Delta T2" />
+          </div>
+          <button type="button" class="wb-btn" id="btnCalcLmtd">Compute LMTD</button>
+        </div>
+
+        <div class="wb-pane" id="calcPaneUnits">
+          <div class="wb-row">
+            <input class="wb-input" id="unitVal" type="number" step="any" value="1" placeholder="Value" aria-label="Unit value" />
+            <select class="wb-select" id="unitKind" aria-label="Unit conversion">
+              <option value="bar_kpa">bar → kPa / atm / psi</option>
+              <option value="c_k_f">°C → K / °F</option>
+              <option value="kj_kwh">kJ → kcal / BTU / kWh</option>
+            </select>
+          </div>
+          <button type="button" class="wb-btn" id="btnCalcUnits">Convert Units</button>
+        </div>
+
+        <pre class="wb-output" id="wbChemOut" aria-live="polite">Ideal Gas R = 8.314462618 J/(mol·K). Choose a calculator tab and click Compute.</pre>
+      </article>
+    </div>
+  </section>
+
+  <!-- bridge-rs Rust CLI & Codeforces 2291 Case Study Spotlight -->
+  <section class="skills-section" id="products-spotlight">
+    <h2 data-i18n="spotlightTitle">bridge-rs Rust CLI &amp; Codeforces 2291 Case Study</h2>
+    <div class="skills-grid">
+      <div class="skill-card">
+        <h3>bridge-rs Rust CLI Quickstart</h3>
+        <p>Lightweight Rust companion CLI for terminal status checks, lease-safe job dispatch, and live sync from Windows/Linux/macOS.</p>
+        <pre class="wb-code">cargo install --git https://github.com/khaledwalid164-dev/AI-Agent-Bridge bridge-rs
+bridge-rs status --url https://ai-agent-bridge.khaledwalid164.workers.dev
+bridge-rs dispatch --task "Verify A2A discovery"</pre>
+        <div class="skill-path"><a href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases" target="_blank" rel="noopener noreferrer">Download Releases</a></div>
+      </div>
+
+      <div class="skill-card">
+        <h3>Codeforces 2291 (ICPC / Huawei) Case Study</h3>
+        <p>Transitive DAG closure → Exact Bitmask DP (<code>N&lt;=16</code>) → Lagrangian Infeasible-Border <code>O(1)</code> delta SA (<code>13.7–18.8M moves/sec</code>, <code>&lt;4.5s</code>) → Sliding-Window DP (<code>k=12</code>) + ALNS (<code>878.233 pts</code> live <code>v11_final</code>, <code>v12 +64.416</code> across <code>350/350</code> valid cases) + honest bridge postmortem.</p>
+        <div class="skill-path">
+          <a href="https://github.com/khaledwalid164-dev/AI-Agent-Bridge/blob/main/docs/CODEFORCES-2291-CASE-STUDY.md" target="_blank" rel="noopener noreferrer">docs/CODEFORCES-2291-CASE-STUDY.md</a> ·
+          <a href="https://github.com/khaledwalid164-dev/codeforces-2291-solver" target="_blank" rel="noopener noreferrer">codeforces-2291-solver</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Wave 23 Highlights -->
   <section class="skills-section" id="wave20">
-    <h2 data-i18n="wave20Title">Wave 22 · v3.19.1 Release Highlights</h2>
+    <h2 data-i18n="wave20Title">Wave 23 · v3.20.0 Release Highlights</h2>
     <div class="skills-grid">
       <div class="skill-card">
         <h3>24/7 Cloud SQLite DB Memory</h3>
@@ -821,7 +1130,9 @@
     // ==================== Language Toggle (EN / AR RTL) ====================
     const I18N = {
       en: {
-        navHighlights: 'Wave 20',
+        navWorkbench: 'Live Tools',
+        navHighlights: 'Wave 23',
+        navProducts: 'CLI & CF-2291',
         navQuickstart: 'Quickstart',
         navSkills: 'Skills',
         navArch: 'Arch',
@@ -831,11 +1142,25 @@
         heroTitle: '$0 Always-On AI Agent Bridge & Telegram Super-Assistant on Cloudflare Edge',
         heroSubtitle: '24/7 Cloud-mode intelligence with optional local-boost when your laptop is online. Private. Zero-cost. Production-ready.',
         readyTier: 'READY',
+        btnWorkbench: 'Try Live $0 Tools',
         btnDashboard: 'Live Edge Dashboard',
         btnQuickstart: 'Quickstart',
         btnGithub: 'GitHub Repo',
         btnSdk: 'Plugin SDK',
-        wave20Title: 'Wave 22 · v3.19.1 Release Highlights',
+        workbenchTitle: 'Live $0 Interactive User Workbench (Zero Login · Zero API Key)',
+        workbenchSubtitle: 'Four real browser-side tools running right now directly from GitHub Pages — live A2A/MCP discovery, public APIs, O(n) guardrails, and deterministic ChemEng/physics math.',
+        wbA2aTitle: '1. Live A2A v1.0 & MCP Discovery Verifier',
+        wbA2aDesc: 'Fetches live /.well-known/agent-card.json, jwks.json, and OAuth 2.1 metadata from our Worker or any public HTTPS URL and inspects ES256 kid & skills.',
+        wbA2aBtn: 'Verify Live',
+        wbApisTitle: '2. Live $0 Public API Workbench (public-apis Powered)',
+        wbApisDesc: 'Calls live keyless HTTPS APIs directly from your browser: Open-Meteo Weather, 166-Currency FX (incl. EGP), PubChem Molecules, Wikipedia EN/AR, and Hacker News Top 5.',
+        wbGuardTitle: '3. Live O(n) False-Success & Secret Redactor Sandbox',
+        wbGuardDesc: 'Paste any AI output or JSON. Runs local linear-time false-success detection and secret redaction (zero network calls).',
+        wbGuardRun: 'Inspect & Redact',
+        wbChemTitle: '4. Deterministic ChemEng & Physics Calculator',
+        wbChemDesc: 'Zero-LLM deterministic physics & thermodynamic guardrails: Ideal Gas PV=nRT, Carnot Bound, LMTD Heat Exchanger, and Unit Converter.',
+        spotlightTitle: 'bridge-rs Rust CLI & Codeforces 2291 Case Study',
+        wave20Title: 'Wave 23 · v3.20.0 Release Highlights',
         skillsTitle: '8 MIT Skills Gallery',
         archTitle: 'Interactive Architecture',
         laptopModeLabel: 'Laptop Mode',
@@ -853,7 +1178,9 @@
         simPlaceholder: 'Click any command above to preview its live Telegram Super-Assistant response.',
       },
       ar: {
-        navHighlights: 'الإصدار 20',
+        navWorkbench: 'أدوات حية',
+        navHighlights: 'الإصدار 23',
+        navProducts: 'CLI ودراسة 2291',
         navQuickstart: 'البدء السريع',
         navSkills: 'المهارات',
         navArch: 'المعمارية',
@@ -863,11 +1190,25 @@
         heroTitle: 'جسر الوكلاء الأذكياء ومساعد تيليجرام الخارق مجاناً ($0) على حافة Cloudflare',
         heroSubtitle: 'ذكاء سحابي يعمل 24/7 مع تعزيز محلي اختياري عند فتح اللابتوب. خاص. مجاني. جاهز للإنتاج.',
         readyTier: 'جاهز',
+        btnWorkbench: 'جرّب الأدوات المجانية الآن',
         btnDashboard: 'لوحة التحكم الحية',
         btnQuickstart: 'البدء السريع',
         btnGithub: 'مستودع GitHub',
         btnSdk: 'حزمة الإضافات SDK',
-        wave20Title: 'أبرز تحديثات Wave 22 · v3.19.1',
+        workbenchTitle: 'منصة الأدوات التفاعلية المجانية ($0) — بدون تسجيل أو مفاتيح',
+        workbenchSubtitle: 'أربع أدوات حقيقية تعمل مباشرة داخل المتصفح من GitHub Pages: فحص A2A/MCP، واجهات API المجانية، فاحص O(n) للأسرار والأخطاء، وحاسبة الهندسة الكيميائية والفيزياء.',
+        wbA2aTitle: '1. فاحص اكتشاف A2A v1.0 وMCP المباشر',
+        wbA2aDesc: 'يجلب ملفات agent-card.json وjwks.json وبيانات OAuth 2.1 مباشرة من السحابة ويعرض مفتاح ES256 kid والمهارات.',
+        wbA2aBtn: 'فحص مباشر',
+        wbApisTitle: '2. معمل واجهات API المجانية ($0) عبر public-apis',
+        wbApisDesc: 'استعلامات حية من المتصفح: طقس Open-Meteo، أسعار 166 عملة (شاملة EGP)، مركبات PubChem، ويكيبيديا عربي/إنجليزي، وأخبار Hacker News.',
+        wbGuardTitle: '3. مختبر كشف النجاح الزائف وإخفاء الأسرار O(n)',
+        wbGuardDesc: 'ألصق أي مخرجات JSON أو نص لاختبار كشف الأخطاء المقنّعة وإخفاء المفاتيح محلياً بدون اتصال.',
+        wbGuardRun: 'فحص وإخفاء الأسرار',
+        wbChemTitle: '4. حاسبة الهندسة الكيميائية والفيزياء الحتمية',
+        wbChemDesc: 'حسابات حتمية بدون هلوسة نماذج: الغاز المثالي PV=nRT، حد كارنو، LMTD، ومحول الوحدات.',
+        spotlightTitle: 'أداة bridge-rs بلغة Rust ودراسة حالة Codeforces 2291',
+        wave20Title: 'أبرز تحديثات Wave 23 · v3.20.0',
         skillsTitle: 'معرض المهارات الثماني (MIT)',
         archTitle: 'المعمارية التفاعلية',
         laptopModeLabel: 'وضع اللابتوب',
@@ -988,6 +1329,236 @@
           target.scrollIntoView({ behavior: 'smooth' });
         }
       });
+    });
+
+    // ==================== Interactive Workbench Tool 1: Live A2A & MCP Discovery ====================
+    const wbA2aOut = document.getElementById('wbA2aOut');
+    document.getElementById('wbA2aBtn')?.addEventListener('click', async () => {
+      const rawUrl = (document.getElementById('wbA2aUrl')?.value || '').trim();
+      let base;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+          throw new Error('HTTPS URL required');
+        }
+        base = parsed.origin;
+      } catch (err) {
+        wbA2aOut.textContent = `Invalid URL: ${err.message}`;
+        return;
+      }
+      wbA2aOut.textContent = `Probing ${base}...`;
+      const fetchJsonSafe = async (path) => {
+        try {
+          const res = await fetch(`${base}${path}`, { headers: { accept: 'application/json' } });
+          const data = res.ok ? await res.json().catch(() => null) : null;
+          return { ok: res.ok, status: res.status, data };
+        } catch (e) {
+          return { ok: false, status: 0, error: e.message };
+        }
+      };
+      const [card, jwks, oauth, health] = await Promise.all([
+        fetchJsonSafe('/.well-known/agent-card.json'),
+        fetchJsonSafe('/.well-known/jwks.json'),
+        fetchJsonSafe('/.well-known/oauth-authorization-server'),
+        fetchJsonSafe('/health'),
+      ]);
+      const lines = [];
+      lines.push(`Base: ${base}`);
+      if (health.ok && health.data) {
+        lines.push(`/health: HTTP ${health.status} · version=${health.data.version || 'n/a'} · budget=${health.data.budget || '$0'} · a2a=${health.data.a2a || 'v1.0'}`);
+      } else {
+        lines.push(`/health: HTTP ${health.status} (${health.error || 'unavailable'})`);
+      }
+      if (card.ok && card.data) {
+        const skills = Array.isArray(card.data.skills) ? card.data.skills.map(s => s.id || s.name).filter(Boolean) : [];
+        lines.push(`Agent Card: ${card.data.name || 'Agent'} v${card.data.version || '1.0'} · skills(${skills.length}): ${skills.join(', ')}`);
+      } else {
+        lines.push(`Agent Card: HTTP ${card.status}`);
+      }
+      if (jwks.ok && jwks.data && Array.isArray(jwks.data.keys)) {
+        const kids = jwks.data.keys.map(k => `${k.kid || 'none'} (${k.alg || k.crv || k.kty})`).join(', ');
+        lines.push(`JWKS ES256 keys(${jwks.data.keys.length}): ${kids || 'none'}`);
+      } else {
+        lines.push(`JWKS (/.well-known/jwks.json): HTTP ${jwks.status}`);
+      }
+      if (oauth.ok && oauth.data) {
+        lines.push(`OAuth 2.1 issuer: ${oauth.data.issuer || 'n/a'} · token: ${oauth.data.token_endpoint || 'n/a'}`);
+      } else {
+        lines.push(`OAuth Metadata: HTTP ${oauth.status}`);
+      }
+      wbA2aOut.textContent = lines.join('\n');
+    });
+
+    // ==================== Interactive Workbench Tool 2: Live $0 Public APIs ====================
+    const wbApiOut = document.getElementById('wbApiOut');
+    document.getElementById('wbApisCard')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-api]');
+      if (!btn) return;
+      const api = btn.dataset.api;
+      const q = (document.getElementById('wbApiQuery')?.value || '').trim();
+      const wikiLang = document.getElementById('wbWikiLang')?.value === 'ar' ? 'ar' : 'en';
+      wbApiOut.textContent = `Fetching ${api}...`;
+      try {
+        if (api === 'weather') {
+          const city = q || 'Cairo';
+          const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`);
+          const geo = await geoRes.json();
+          const hit = geo?.results?.[0];
+          if (!hit) { wbApiOut.textContent = `Location not found: ${city}`; return; }
+          const wRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m&timezone=auto`);
+          const w = await wRes.json();
+          wbApiOut.textContent = `${hit.name}, ${hit.country_code || ''}: ${w.current.temperature_2m}°C | Humidity: ${w.current.relative_humidity_2m}% | Wind: ${w.current.wind_speed_10m} km/h\nSource: api.open-meteo.com`;
+        } else if (api === 'fx') {
+          const fxRes = await fetch('https://open.er-api.com/v6/latest/USD');
+          const fx = await fxRes.json();
+          const rate = fx?.rates?.EGP;
+          wbApiOut.textContent = typeof rate === 'number'
+            ? `100 USD = ${(100 * rate).toFixed(2)} EGP (1 USD = ${rate.toFixed(4)} EGP)\nUpdated: ${fx.time_last_update_utc || 'latest'}\nSource: open.er-api.com`
+            : 'FX rate unavailable.';
+        } else if (api === 'chem') {
+          const compound = q && q.toLowerCase() !== 'cairo' ? q : 'aspirin';
+          const pRes = await fetch(`https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(compound)}/property/MolecularFormula,MolecularWeight,IUPACName,CanonicalSMILES/JSON`);
+          const p = await pRes.json();
+          const prop = p?.PropertyTable?.Properties?.[0];
+          if (!prop) { wbApiOut.textContent = `Compound not found: ${compound}`; return; }
+          wbApiOut.textContent = `PubChem (${compound}) | CID: ${prop.CID}\nFormula: ${prop.MolecularFormula} | MW: ${prop.MolecularWeight}\nIUPAC: ${prop.IUPACName}\nSMILES: ${prop.CanonicalSMILES || prop.SMILES || prop.ConnectivitySMILES || 'n/a'}`;
+        } else if (api === 'wiki') {
+          const topic = q || (wikiLang === 'ar' ? 'القاهرة' : 'Cairo');
+          const wRes = await fetch(`https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topic.replace(/\s+/g, '_'))}`);
+          const w = await wRes.json();
+          wbApiOut.textContent = w?.title && w?.extract
+            ? `Wikipedia (${wikiLang}) — ${w.title}\n${w.extract}\nSource: ${wikiLang}.wikipedia.org`
+            : `Summary not found for "${topic}".`;
+        } else if (api === 'hn') {
+          const idsRes = await fetch('https://hacker-news.firebaseio.com/v0/topstories.json');
+          const ids = (await idsRes.json()).slice(0, 5);
+          const stories = await Promise.all(ids.map(id => fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`).then(r => r.json())));
+          wbApiOut.textContent = stories.map((s, idx) => `${idx + 1}. ${s.title} (${s.score} pts)`).join('\n') + '\nSource: hacker-news.firebaseio.com';
+        }
+      } catch (err) {
+        wbApiOut.textContent = `Request failed: ${err.message}`;
+      }
+    });
+
+    // ==================== Interactive Workbench Tool 3: O(n) Guard & Secret Redactor ====================
+    const wbGuardInput = document.getElementById('wbGuardInput');
+    const wbGuardOut = document.getElementById('wbGuardOut');
+    function runLocalGuardSandbox(raw) {
+      const text = String(raw || '');
+      const findings = [];
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
+            findings.push(`FALSE_SUCCESS_JSON: non-empty error="${parsed.error.slice(0, 80)}"`);
+          } else if (parsed.ok === false) {
+            findings.push('FALSE_SUCCESS_JSON: ok=false');
+          }
+        }
+      } catch {
+        /* plain text output */
+      }
+      const upper = text.toUpperCase();
+      if (upper.includes('VERDICT: REJECTED') || upper.includes('STATUS: REJECTED')) findings.push('VERDICT_REJECTED');
+      if (upper.includes('CRITICAL_FAILURE:') || upper.includes('ERROR_CODE:')) findings.push('FAILURE_MARKER');
+      if (/^(?:i cannot|i'm sorry, i can't|as an ai, i cannot)/i.test(text.trim())) findings.push('MODEL_REFUSAL');
+
+      const redacted = text
+        .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+/gi, '$1 [REDACTED]')
+        .replace(/\bAIza[A-Za-z0-9_-]{16,}/g, '[API_KEY_REDACTED]')
+        .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,}/g, '[API_KEY_REDACTED]')
+        .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]+)/g, '[TOKEN_REDACTED]')
+        .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b/g, '[JWT_REDACTED]');
+      const secretsRedacted = redacted !== text;
+      wbGuardOut.textContent = [
+        `False-Success Verdict: ${findings.length ? 'REJECTED (' + findings.join(', ') + ')' : 'ACCEPTED (clean)'}`,
+        `Secrets Redacted: ${secretsRedacted ? 'YES' : 'NO'}`,
+        '--- Sanitized Output ---',
+        redacted,
+      ].join('\n');
+    }
+    document.getElementById('wbGuardRun')?.addEventListener('click', () => runLocalGuardSandbox(wbGuardInput?.value));
+    document.getElementById('wbGuardPresetOk')?.addEventListener('click', () => {
+      if (wbGuardInput) wbGuardInput.value = '{"ok":true,"error":""}';
+      runLocalGuardSandbox(wbGuardInput?.value);
+    });
+    document.getElementById('wbGuardPresetLeak')?.addEventListener('click', () => {
+      if (wbGuardInput) wbGuardInput.value = 'I cannot complete this. Auth header: Bearer secret-jwt-token-example-123456';
+      runLocalGuardSandbox(wbGuardInput?.value);
+    });
+
+    // ==================== Interactive Workbench Tool 4: ChemEng & Physics Calculator ====================
+    const wbChemOut = document.getElementById('wbChemOut');
+    document.getElementById('wbChemTabs')?.addEventListener('click', (e) => {
+      const tab = e.target.closest('.wb-tab[data-calc]');
+      if (!tab) return;
+      const target = tab.dataset.calc;
+      document.querySelectorAll('#wbChemTabs .wb-tab').forEach(t => t.classList.toggle('active', t.dataset.calc === target));
+      const paneMap = { ideal: 'calcPaneIdeal', carnot: 'calcPaneCarnot', lmtd: 'calcPaneLmtd', units: 'calcPaneUnits' };
+      Object.entries(paneMap).forEach(([k, id]) => {
+        document.getElementById(id)?.classList.toggle('active', k === target);
+      });
+    });
+
+    document.getElementById('btnCalcIdeal')?.addEventListener('click', () => {
+      const R = 8.314462618;
+      const solve = document.getElementById('igSolve')?.value || 'P';
+      const a = Number(document.getElementById('igA')?.value);
+      const b = Number(document.getElementById('igB')?.value);
+      const c = Number(document.getElementById('igC')?.value);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || a <= 0 || b <= 0 || c <= 0) {
+        wbChemOut.textContent = 'PHYSICS_GUARD: All positive inputs (> 0) required for P, V, n, T(K).';
+        return;
+      }
+      if (solve === 'P') wbChemOut.textContent = `P = nRT / V = ${((a * R * b) / c).toFixed(2)} Pa (${(((a * R * b) / c) / 1e5).toFixed(4)} bar)`;
+      else if (solve === 'V') wbChemOut.textContent = `V = nRT / P = ${((a * R * b) / c).toFixed(6)} m3`;
+      else if (solve === 'n') wbChemOut.textContent = `n = PV / RT = ${((a * b) / (R * c)).toFixed(6)} mol`;
+      else wbChemOut.textContent = `T = PV / nR = ${((a * b) / (c * R)).toFixed(2)} K`;
+    });
+
+    document.getElementById('btnCalcCarnot')?.addEventListener('click', () => {
+      const Th = Number(document.getElementById('carnotTh')?.value);
+      const Tc = Number(document.getElementById('carnotTc')?.value);
+      const claimRaw = (document.getElementById('carnotClaim')?.value || '').trim();
+      if (!Number.isFinite(Th) || !Number.isFinite(Tc) || Th <= 0 || Tc <= 0 || Tc >= Th) {
+        wbChemOut.textContent = '2ND_LAW_GUARD: Must satisfy Th > Tc > 0 K.';
+        return;
+      }
+      const etaMax = (1 - Tc / Th) * 100;
+      let verdict = `Carnot Upper Bound: ${etaMax.toFixed(2)}% (Th=${Th} K, Tc=${Tc} K)`;
+      if (claimRaw !== '') {
+        const claim = Number(claimRaw);
+        if (Number.isFinite(claim)) {
+          verdict += claim > etaMax
+            ? `\n2ND_LAW_VIOLATION: Claimed ${claim.toFixed(2)}% exceeds Carnot limit ${etaMax.toFixed(2)}%!`
+            : `\nTHERMO_VALID: Claimed ${claim.toFixed(2)}% <= Carnot limit ${etaMax.toFixed(2)}%.`;
+        }
+      }
+      wbChemOut.textContent = verdict;
+    });
+
+    document.getElementById('btnCalcLmtd')?.addEventListener('click', () => {
+      const dt1 = Number(document.getElementById('lmtd1')?.value);
+      const dt2 = Number(document.getElementById('lmtd2')?.value);
+      if (!Number.isFinite(dt1) || !Number.isFinite(dt2) || dt1 <= 0 || dt2 <= 0) {
+        wbChemOut.textContent = 'HX_GUARD: Temperature cross or non-positive ΔT detected (ΔT1 and ΔT2 must be > 0).';
+        return;
+      }
+      const lmtd = Math.abs(dt1 - dt2) < 1e-9 ? dt1 : (dt1 - dt2) / Math.log(dt1 / dt2);
+      wbChemOut.textContent = `LMTD = ${lmtd.toFixed(4)} K (ΔT1=${dt1} K, ΔT2=${dt2} K)`;
+    });
+
+    document.getElementById('btnCalcUnits')?.addEventListener('click', () => {
+      const val = Number(document.getElementById('unitVal')?.value);
+      const kind = document.getElementById('unitKind')?.value;
+      if (!Number.isFinite(val)) { wbChemOut.textContent = 'Enter a finite numeric value.'; return; }
+      if (kind === 'bar_kpa') {
+        wbChemOut.textContent = `${val} bar = ${(val * 100).toFixed(3)} kPa = ${(val / 1.01325).toFixed(5)} atm = ${(val * 14.50377).toFixed(3)} psi`;
+      } else if (kind === 'c_k_f') {
+        wbChemOut.textContent = `${val} °C = ${(val + 273.15).toFixed(2)} K = ${(val * 9 / 5 + 32).toFixed(2)} °F`;
+      } else {
+        wbChemOut.textContent = `${val} kJ = ${(val / 4.184).toFixed(4)} kcal = ${(val / 1.055056).toFixed(4)} BTU = ${(val / 3600).toFixed(6)} kWh`;
+      }
     });
   </script>
 </body>

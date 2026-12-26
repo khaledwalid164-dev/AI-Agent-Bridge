@@ -331,21 +331,120 @@ export function defineBridgePlugin(manifest, options = {}) {
   });
 }
 
-async function runWithBoundedTimeout(fn, timeoutMs, label) {
+const FORBIDDEN_CONTEXT_KEYS = new Set([
+  'env',
+  'doState',
+  'registry',
+  'sql',
+  'storage',
+  'ctx',
+  'state',
+  'secrets',
+  'secret',
+  'token',
+  'masterToken',
+  'password',
+]);
+const PROTECTED_ENVELOPE_KEYS = new Set([
+  'handled',
+  'command',
+  'text',
+  'ok',
+  'provider',
+  'pluginId',
+  'verdict',
+  'denied',
+  'audit',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function createBoundedCapabilities(rawCtx, plugin, signal) {
+  const perms = new Set(plugin?.permissions ?? []);
+  const pluginId = String(plugin?.id ?? 'plugin');
+  const logger = Object.freeze({
+    info: (msg) => { void msg; },
+    warn: (msg) => { void msg; },
+    error: (msg) => { void msg; },
+  });
+  const baseFetch = typeof rawCtx?.fetchImpl === 'function' ? rawCtx.fetchImpl : fetch;
+  const http = perms.has('net:public')
+    ? Object.freeze({
+        fetch: (url, init = {}) => baseFetch(url, {
+          ...init,
+          redirect: 'manual',
+          signal: init?.signal ?? signal,
+        }),
+      })
+    : null;
+  const doStorage = rawCtx?.doState?.storage;
+  const storagePrefix = `plugin:${pluginId}:`;
+  const storage = perms.has('storage:chat') && doStorage && typeof doStorage.get === 'function' && typeof doStorage.put === 'function'
+    ? Object.freeze({
+        get: (key) => doStorage.get(`${storagePrefix}${String(key ?? '')}`),
+        put: (key, value) => doStorage.put(`${storagePrefix}${String(key ?? '')}`, value),
+      })
+    : null;
+  return Object.freeze({
+    permissions: Object.freeze([...perms]),
+    logger,
+    ...(http ? { http } : {}),
+    ...(storage ? { storage } : {}),
+  });
+}
+
+function createSandboxedPluginContext(rawCtx, { plugin, signal, command = undefined, args = undefined } = {}) {
+  const perms = new Set(plugin?.permissions ?? []);
+  const safe = {};
+  if (rawCtx && typeof rawCtx === 'object') {
+    for (const [key, val] of Object.entries(rawCtx)) {
+      if (FORBIDDEN_CONTEXT_KEYS.has(key)) continue;
+      if (key === 'fetchImpl' && !perms.has('net:public')) continue;
+      if (key === 'capabilities') continue;
+      safe[key] = val;
+    }
+  }
+  if (command !== undefined) safe.command = command;
+  if (args !== undefined) safe.args = args;
+  safe.isOwner = Boolean(rawCtx?.isOwner === true);
+  safe.signal = signal;
+  safe.capabilities = createBoundedCapabilities(rawCtx, plugin, signal);
+  return Object.freeze(safe);
+}
+
+async function runWithBoundedTimeout(fn, timeoutMs, label, parentSignal = undefined) {
+  const controller = new AbortController();
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new Error(`${label} aborted`));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else if (typeof parentSignal.addEventListener === 'function') {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
   let timerId;
   const timeoutPromise = new Promise((_, reject) => {
     timerId = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+      controller.abort(err);
+      reject(err);
     }, timeoutMs);
   });
 
   try {
     return await Promise.race([
-      Promise.resolve().then(() => fn()),
+      Promise.resolve().then(() => fn(controller.signal)),
       timeoutPromise,
     ]);
   } finally {
     clearTimeout(timerId);
+    if (parentSignal && typeof parentSignal.removeEventListener === 'function') {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
 }
 
@@ -431,16 +530,23 @@ export function createPluginRegistry({ maxTimeoutMs = 10_000, allowPaid = false 
       throw new Error(`Unknown plugin command: ${String(name)}`);
     }
     if (entry.command.ownerOnly && ctx?.isOwner !== true) {
-      throw new Error(`Command "/${entry.command.name}" is ownerOnly and requires ctx.isOwner === true`);
+      const err = new Error(`Command "/${entry.command.name}" is ownerOnly and requires ctx.isOwner === true`);
+      err.code = 'PLUGIN_OWNER_ONLY';
+      throw err;
     }
+    const plugin = plugins.get(entry.pluginId);
     const timeoutMs = Number.isFinite(ctx?.timeoutMs) && ctx.timeoutMs > 0
       ? Math.min(maxTimeoutMs, ctx.timeoutMs)
       : maxTimeoutMs;
 
     return runWithBoundedTimeout(
-      () => entry.command.handler(ctx),
+      (signal) => {
+        const safeCtx = createSandboxedPluginContext(ctx, { plugin, signal });
+        return entry.command.handler(safeCtx);
+      },
       timeoutMs,
       `Command "/${entry.command.name}"`,
+      ctx?.signal,
     );
   }
 
@@ -449,14 +555,19 @@ export function createPluginRegistry({ maxTimeoutMs = 10_000, allowPaid = false 
     if (!entry) {
       throw new Error(`Unknown plugin skill: ${String(id)}`);
     }
+    const plugin = plugins.get(entry.pluginId);
     const timeoutMs = Number.isFinite(ctx?.timeoutMs) && ctx.timeoutMs > 0
       ? Math.min(maxTimeoutMs, ctx.timeoutMs)
       : maxTimeoutMs;
 
     return runWithBoundedTimeout(
-      () => entry.skill.handler(input, ctx),
+      (signal) => {
+        const safeCtx = createSandboxedPluginContext(ctx, { plugin, signal });
+        return entry.skill.handler(input, safeCtx);
+      },
       timeoutMs,
       `Skill "${entry.skill.id}"`,
+      ctx?.signal,
     );
   }
 
@@ -480,10 +591,10 @@ export async function dispatchRegisteredPluginCommand(command, args = '', contex
   const registry = context?.registry && typeof context.registry.runCommand === 'function'
     ? context.registry
     : defaultPluginRegistry;
-  const known = typeof registry.listCommands === 'function'
-    ? registry.listCommands().some(c => c.name === normalized)
-    : false;
-  if (!known) {
+  const registeredEntry = typeof registry.listCommands === 'function'
+    ? registry.listCommands().find(c => c.name === normalized)
+    : null;
+  if (!registeredEntry) {
     return { handled: false, reason: 'not_registered' };
   }
   try {
@@ -493,18 +604,30 @@ export async function dispatchRegisteredPluginCommand(command, args = '', contex
       args: String(args ?? ''),
     });
     if (typeof out === 'string') {
-      return { handled: true, command: normalized, text: out };
+      return { handled: true, command: normalized, pluginId: registeredEntry.pluginId, text: out };
     }
-    if (out && typeof out === 'object') {
-      return { handled: true, command: normalized, text: String(out.text ?? out.reply ?? ''), ...out };
+    if (out && typeof out === 'object' && !Array.isArray(out)) {
+      const safeOut = {};
+      for (const [k, v] of Object.entries(out)) {
+        if (PROTECTED_ENVELOPE_KEYS.has(k)) continue;
+        safeOut[k] = v;
+      }
+      return {
+        ...safeOut,
+        handled: true,
+        command: normalized,
+        pluginId: registeredEntry.pluginId,
+        text: String(out.text ?? out.reply ?? ''),
+      };
     }
-    return { handled: true, command: normalized, text: '' };
+    return { handled: true, command: normalized, pluginId: registeredEntry.pluginId, text: '' };
   } catch (err) {
     const message = String(err?.message ?? err ?? 'plugin_error');
-    const denied = /ownerOnly/i.test(message);
+    const denied = err?.code === 'PLUGIN_OWNER_ONLY';
     return {
       handled: true,
       command: normalized,
+      pluginId: registeredEntry.pluginId,
       ...(denied ? { denied: true } : { error: message }),
       text: denied ? `Command /${normalized} is owner-only.` : `Plugin /${normalized} error: ${message}`,
     };

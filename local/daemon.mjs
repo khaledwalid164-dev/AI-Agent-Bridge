@@ -175,7 +175,8 @@ export function prepareRuntimeEnvironment(env = process.env, platform = process.
   env.BRIDGE_STATE_DIR = paths.join(base, 'state');
   env.BRIDGE_TEMP_DIR = paths.join(base, 'tmp');
   if (platform === 'win32') {
-    const cliGooseDir = env.GOOSE_BIN_DIR || 'E:\\Downloads\\Goose\\resources\\bin';
+    const defaultGooseDir = existsSync('E:\\Downloads\\Goose\\resources\\bin') ? 'E:\\Downloads\\Goose\\resources\\bin' : '';
+    const cliGooseDir = env.GOOSE_BIN_DIR || defaultGooseDir;
     const additions = [
       cliGooseDir,
       paths.join(base, 'npm-global'),
@@ -222,7 +223,17 @@ const REDACTED_ENV_KEYS = [
   'BRIDGE_SECRET',
   'BRIDGE_MASTER_TOKEN',
   'BRIDGE_DAEMON_TOKEN',
+  'BRIDGE_INGRESS_TOKEN',
+  'BRIDGE_READ_TOKEN',
   'BRIDGE_JOB_CALLBACK_TOKEN',
+  'CF_HMAC_SECRET',
+  'HF_TOKEN',
+  'LINEAR_API_KEY',
+  'NOTION_TOKEN',
+  'SLACK_BOT_TOKEN',
+  'SLACK_APP_TOKEN',
+  'OLLAMA_API_KEY',
+  'OPENCODE_API_KEY',
   'TELEGRAM_BOT_TOKEN',
 ];
 
@@ -690,14 +701,33 @@ export async function drainConcurrentJobs({ secret, request = bridgeRequest, pro
 // is created exclusively ('wx'); a lock whose pid is dead is stale
 // and reclaimed once, a live pid refuses startup. Windows proof
 // UNPROVEN (no Windows host in CI) — pid liveness via kill(pid,0).
-export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace, 'state', 'daemon.lock'), pid = process.pid, isAlive = p => { try { process.kill(p, 0); return true; } catch (e) { return e?.code === 'EPERM'; } } } = {}) {
+export async function acquireDaemonInstanceLock({
+  lockPath = path.join(workspace, 'state', 'daemon.lock'),
+  pid = process.pid,
+  emptyStaleMs = 10_000,
+  now = Date.now,
+  isAlive = p => { try { process.kill(p, 0); return true; } catch (e) { return e?.code === 'EPERM'; } },
+} = {}) {
   await mkdir(path.dirname(lockPath), { recursive: true });
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    let handle = null;
     try {
       const lockToken = `${pid}\n`;
-      const handle = await open(lockPath, 'wx');
-      await handle.writeFile(lockToken);
-      await handle.close();
+      handle = await open(lockPath, 'wx');
+      try {
+        await handle.writeFile(lockToken);
+        await handle.sync().catch(() => {});
+      } catch (writeErr) {
+        await handle.close().catch(() => {});
+        handle = null;
+        await rmDefault(lockPath, { force: true }).catch(() => {});
+        throw writeErr;
+      } finally {
+        if (handle) {
+          await handle.close().catch(() => {});
+          handle = null;
+        }
+      }
       const ownStat = await stat(lockPath).catch(() => null);
       let released = false;
       const isOwnLock = (current, info) => (
@@ -730,10 +760,21 @@ export async function acquireDaemonInstanceLock({ lockPath = path.join(workspace
       const infoBefore = await stat(lockPath).catch(() => null);
       const raw = await readFile(lockPath, 'utf8').catch(() => '');
       const holder = Number.parseInt(raw, 10);
-      // wave-0040: empty/unparseable lock = creator mid-write, treat
-      // as held (retry once after a beat), never steal it. Same-pid
-      // re-acquire is also a double-daemon bug, refuse it.
+      // Reap 0-byte/unparseable lock remnant only once older than emptyStaleMs;
+      // fresh empty locks indicate a creator mid-write.
       if (!holder || !Number.isFinite(holder)) {
+        if (infoBefore && infoBefore.size === 0 && (now() - infoBefore.mtimeMs) >= emptyStaleMs) {
+          const infoAfter = await stat(lockPath).catch(() => null);
+          if (
+            infoAfter
+            && infoAfter.size === 0
+            && infoAfter.mtimeMs === infoBefore.mtimeMs
+            && (!infoBefore.ino || infoAfter.ino === infoBefore.ino)
+          ) {
+            await rmDefault(lockPath, { force: true }).catch(() => {});
+            continue;
+          }
+        }
         if (attempt === 0) { await new Promise(r => setTimeout(r, 50)); continue; }
         throw new Error(`daemon_already_running: lock ${lockPath} is being created`);
       }
@@ -778,6 +819,16 @@ export async function rotateDaemonLogIfNeeded(logPath, { maxBytes = DAEMON_LOG_M
 export async function appendDaemonLog(logPath, line) {
   await rotateDaemonLogIfNeeded(logPath);
   await appendFile(logPath, line);
+}
+
+async function safeAppendDaemonLog(logPath, line) {
+  try {
+    await appendDaemonLog(logPath, line);
+  } catch (err) {
+    try {
+      process.stderr.write(`daemon log write failed: ${sanitizeProviderError(err?.message ?? err)}\n`);
+    } catch {}
+  }
 }
 
 export async function shutdownDaemonGracefully({
@@ -870,11 +921,11 @@ export async function runDaemonMain() {
       if (wakeRequested || now - lastPoll >= pollIntervalMs) {
         wakeRequested = false;
         lastPoll = now;
-        void runDrain().catch(error => appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
+        void runDrain().catch(error => safeAppendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
       }
       await sleep(1000);
     } catch (error) {
-      await appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
+      await safeAppendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
       await sleep(5000);
     }
   }

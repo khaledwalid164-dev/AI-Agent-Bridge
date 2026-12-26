@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -778,7 +778,7 @@ export async function runLiveSync({
   };
 }
 
-const BLOCKED_READ_DOC_RE = /(?:^|[\\/])(?:\.git|secrets|node_modules)(?:[\\/]|$)|\.(?:dpapi|key|pem|p12|pfx|jwk)$|(?:^|[\\/])\.env(?:\.|$)|credentials\.(?:ya?ml|json)$|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.(?:ppk)/i;
+const BLOCKED_READ_DOC_RE = /(?:^|[\\/])(?:\.git|\.ssh|secrets|node_modules)(?:[\\/]|$)|\.(?:dpapi|key|pem|p12|pfx|jwk|ppk|db)$|\.sqlite[^\\/]*$|(?:^|[\\/])\.env[^\\/]*$|(?:^|[\\/])\.dev\.vars(?:\.[^\\/]+)?$|(?:^|[\\/])\.(?:npmrc|pypirc|netrc)$|(?:^|[\\/])auth\.json$|credentials\.(?:ya?ml|json)$|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?/i;
 
 function sanitizeSingleLineNote(raw) {
   return String(raw ?? '')
@@ -2635,6 +2635,51 @@ async function appendLiveHandoffNote(repoRoot, harness, rawMessage) {
   return { recorded: entry, summary: refreshed.summary };
 }
 
+function getAllowedMcpRepoRoots() {
+  const roots = [];
+  try { roots.push(realpathSync(DEFAULT_ROOT)); } catch { roots.push(path.resolve(DEFAULT_ROOT)); }
+  const extraRaw = String(process.env.BRIDGE_ALLOWED_REPOS ?? '').trim();
+  if (extraRaw) {
+    const sepRe = process.platform === 'win32' ? /[;,]+/ : /[:,;]+/;
+    for (const part of extraRaw.split(sepRe).map(s => s.trim()).filter(Boolean)) {
+      if (!existsSync(part)) continue;
+      try { roots.push(realpathSync(part)); } catch { /* ignore unreadable allowlist entry */ }
+    }
+  }
+  return roots;
+}
+
+function isRepoInsideAllowedRoots(realTarget, allowedRoots) {
+  const normTarget = realTarget.toLowerCase();
+  if (normTarget.includes(`${path.sep}.dsh${path.sep}profiles${path.sep}`)) return false;
+  return allowedRoots.some((root) => {
+    const rel = path.relative(root, realTarget);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+}
+
+function confineMcpRepo(explicitRepo, defaultRepo) {
+  const allowedRoots = getAllowedMcpRepoRoots();
+  if (typeof explicitRepo === 'string' && explicitRepo.trim()) {
+    const raw = explicitRepo.trim();
+    if (raw.includes('\0')) throw new Error('Invalid NUL byte in repo path');
+    const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(DEFAULT_ROOT, raw);
+    if (!existsSync(candidate)) {
+      throw new Error('Access denied: repo path does not exist or is outside allowed workspace roots');
+    }
+    const realTarget = realpathSync(candidate);
+    if (!isRepoInsideAllowedRoots(realTarget, allowedRoots)) {
+      throw new Error('Access denied: repo path is outside allowed workspace roots');
+    }
+    return realTarget;
+  }
+  if (typeof defaultRepo === 'string' && defaultRepo.trim() && existsSync(defaultRepo)) {
+    const realDefault = realpathSync(path.resolve(defaultRepo));
+    if (isRepoInsideAllowedRoots(realDefault, allowedRoots)) return realDefault;
+  }
+  return allowedRoots[0];
+}
+
 async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return null;
   if (msg.method === 'notifications/initialized' || msg.id === undefined) return null;
@@ -2668,11 +2713,15 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
     if (!knownTools.has(name)) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     }
-    const candidateRepo = typeof args.repo === 'string' ? args.repo : defaultRepo;
-    if (String(candidateRepo).includes('\0') || String(args.target ?? '').includes('\0') || String(args.path ?? '').includes('\0')) {
+    if (String(args.repo ?? '').includes('\0') || String(args.target ?? '').includes('\0') || String(args.path ?? '').includes('\0')) {
       return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Invalid NUL byte in path' } };
     }
-    const resolvedCandidate = resolveDefaultRepo(candidateRepo);
+    let resolvedCandidate;
+    try {
+      resolvedCandidate = confineMcpRepo(args.repo, defaultRepo);
+    } catch (err) {
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: err?.message || 'Access denied: repo outside allowed workspace roots' } };
+    }
     const activeHarness = HARNESSES.has(args.harness) ? args.harness : (HARNESSES.has(defaultHarness) ? defaultHarness : 'codex');
     try {
       if (name === 'live_sync_project_brief') {
@@ -2712,7 +2761,7 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
         return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Target repo must be an existing git/workspace directory' } };
       }
       const res = await runLiveSync({
-        repo: candidateRepo,
+        repo: resolvedCandidate,
         mode: modeMap[name],
         harness: activeHarness,
         target: typeof args.target === 'string' ? args.target : '',

@@ -22,3 +22,4 @@ __pycache__/
 .agents/*.lock
 .claude/worktrees/
 /wrangler.local.jsonc
+/target/

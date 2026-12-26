@@ -200,7 +200,7 @@ test('daemon renews the claimed lease during a slow provider run and completes i
 });
 
 test('daemon confines Codex, npm, temp and state paths to E on Windows', () => {
-  const env = prepareRuntimeEnvironment({ PATH: 'C:\\Windows', USERPROFILE: 'C:\\Users\\test', APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }, 'win32', 'E:\\AI-Workspace');
+  const env = prepareRuntimeEnvironment({ PATH: 'C:\\Windows', USERPROFILE: 'C:\\Users\\test', APPDATA: 'C:\\Users\\test\\AppData\\Roaming', GOOSE_BIN_DIR: 'E:\\Downloads\\Goose\\resources\\bin' }, 'win32', 'E:\\AI-Workspace');
   for (const name of ['CODEX_HOME', 'TEMP', 'TMP', 'NPM_CONFIG_CACHE', 'BRIDGE_STATE_DIR', 'BRIDGE_TEMP_DIR']) {
     assert.match(env[name], /^E:/);
   }

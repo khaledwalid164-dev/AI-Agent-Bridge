@@ -4,7 +4,9 @@
 //   - Deterministic 512x512 XSS-safe SVG stickers: /sticker (delivered as attachment)
 // Extracted here so src/ingress.mjs stays strictly under its line & byte ratchets.
 
-import { formatPublicApiResult, runPublicApiCommand } from './public-apis-toolkit.mjs';
+import * as publicApisToolkit from './public-apis-toolkit.mjs';
+import { commandSuffixAllowed } from './telegram-agents.mjs';
+import { extractPlanOrDigestIntent } from './telegram-companion-planner.mjs';
 import {
   getTelegramUpdateReceipt,
   markTelegramReceiptReply,
@@ -26,13 +28,23 @@ import {
   markReminderSendFailed,
   parseTelegramReminderCommand,
   resolveAmbiguousReminder,
+  resolveTelegramReminderCommandSync,
   selectAndPaceRemindersForFlush,
   sweepStuckSendingReminders,
 } from './telegram-reminders.mjs';
 import { detectUserLanguage, getLocalizedCopy } from './telegram-language.mjs';
 import { redactSensitiveText } from './security.mjs';
 
-const PUBLIC_API_COMMANDS = new Set(['weather', 'fx', 'define', 'paper', 'holiday', 'nasa', 'country']);
+const PUBLIC_API_COMMANDS = new Set([
+  'weather', 'fx', 'define', 'paper', 'holiday', 'nasa', 'country',
+  'chem', 'arxiv', 'hn', 'wiki',
+]);
+const EXTRA_PUBLIC_API_TOOLKIT_FNS = Object.freeze({
+  chem: 'fetchChemCompound',
+  arxiv: 'fetchArxivPapers',
+  hn: 'fetchHackerNews',
+  wiki: 'fetchWikipediaSummary',
+});
 const REMINDER_COMMANDS = new Set(['remind', 'reminders']);
 
 export const LIFE_RATE_LIMIT_MAX_REQUESTS = 12;
@@ -249,8 +261,97 @@ export function isLifeRateLimitExempt(cmdPlane) {
   return false;
 }
 
+function resolveExtraPublicApiCommandSync(text, { arabic = false, expectedBotUsername } = {}) {
+  const cleaned = String(text ?? '').trim();
+  const m = cleaned.match(/^\/(chem|arxiv|hn|wiki)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
+  if (!m || !commandSuffixAllowed(m[2], expectedBotUsername)) return null;
+  const cmd = m[1].toLowerCase();
+  const arg = String(m[3] ?? '').trim();
+  if (cmd !== 'hn' && !arg) {
+    const usage = {
+      chem: arabic ? 'الاستخدام: /chem <اسم المركب> (مثال: /chem aspirin)' : 'Usage: /chem <compound> (e.g. /chem aspirin)',
+      arxiv: arabic ? 'الاستخدام: /arxiv <موضوع البحث> (مثال: /arxiv catalysis)' : 'Usage: /arxiv <topic> (e.g. /arxiv catalysis)',
+      wiki: arabic ? 'الاستخدام: /wiki <عنوان أو مصطلح> (مثال: /wiki Distillation)' : 'Usage: /wiki <topic> (e.g. /wiki Distillation)',
+    };
+    return { handled: true, command: cmd, text: usage[cmd] };
+  }
+  return {
+    handled: true,
+    command: cmd,
+    pendingAsync: true,
+    parsed: { kind: cmd, command: cmd, query: arg || 'top', needsArg: false },
+  };
+}
+
+function resolveImplicitLifeCmdPlane({ text, env, arabic, now }) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('/')) {
+    const rem = resolveTelegramReminderCommandSync(raw, {
+      arabic,
+      expectedBotUsername: env?.TELEGRAM_BOT_USERNAME,
+      now,
+    });
+    if (rem) return rem;
+    const pub = typeof publicApisToolkit.resolvePublicApiCommandSync === 'function'
+      ? publicApisToolkit.resolvePublicApiCommandSync(raw, {
+        arabic,
+        expectedBotUsername: env?.TELEGRAM_BOT_USERNAME,
+        now,
+      })
+      : null;
+    if (pub) return pub;
+    return resolveExtraPublicApiCommandSync(raw, {
+      arabic,
+      expectedBotUsername: env?.TELEGRAM_BOT_USERNAME,
+    });
+  }
+  const intent = extractPlanOrDigestIntent(raw, env?.TELEGRAM_BOT_USERNAME, { nowMs: now });
+  if (intent?.kind === 'one_shot_reminder' && intent.prompt) {
+    return resolveTelegramReminderCommandSync(`/remind ${intent.prompt}`, {
+      arabic,
+      expectedBotUsername: env?.TELEGRAM_BOT_USERNAME,
+      now,
+    });
+  }
+  return null;
+}
+
+function formatExtraPublicApiFallback(command, result, { arabic = false } = {}) {
+  if (!result || typeof result !== 'object') return String(result ?? '');
+  if (typeof result.summary === 'string' && result.summary.trim()) {
+    const title = typeof result.title === 'string' && result.title.trim() ? `${result.title.trim()}\n` : '';
+    const url = typeof result.url === 'string' && result.url.trim() ? `\n${result.url.trim()}` : '';
+    return `${title}${result.summary.trim()}${url}`;
+  }
+  if (Array.isArray(result.items)) {
+    if (result.items.length === 0) {
+      return arabic ? `لا توجد نتائج لـ /${command}.` : `No results found for /${command}.`;
+    }
+    return result.items
+      .slice(0, 5)
+      .map((item, idx) => {
+        const title = item?.title || item?.name || item?.label || String(item ?? '');
+        const link = item?.url || item?.link || item?.doi || '';
+        return `${idx + 1}. ${title}${link ? ` — ${link}` : ''}`;
+      })
+      .join('\n');
+  }
+  if (typeof result.name === 'string' || typeof result.formula === 'string') {
+    const parts = [
+      result.name ? `Compound: ${result.name}` : null,
+      result.formula ? `Formula: ${result.formula}` : null,
+      result.molecularWeight != null ? `MW: ${result.molecularWeight}` : null,
+      result.iupac ? `IUPAC: ${result.iupac}` : null,
+      result.url ? result.url : null,
+    ].filter(Boolean);
+    if (parts.length) return parts.join('\n');
+  }
+  return JSON.stringify(result);
+}
+
 export async function executeTelegramLifeCommand({
-  cmdPlane,
+  cmdPlane: rawCmdPlane = null,
   env = {},
   doState = null,
   userId = '',
@@ -264,12 +365,15 @@ export async function executeTelegramLifeCommand({
   from = null,
   hintLang = null,
   update = null,
+  sendReply: topLevelSendReply = null,
+  sendMultipart: topLevelSendMultipart = null,
   deps = {},
 } = {}) {
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
-  const sendReply = deps.sendReply;
-  const sendMultipart = deps.sendMultipart;
+  const sendReply = deps.sendReply ?? topLevelSendReply;
+  const sendMultipart = deps.sendMultipart ?? topLevelSendMultipart;
   const now = typeof deps.now === 'number' ? deps.now : Date.now();
+  const cmdPlane = rawCmdPlane ?? resolveImplicitLifeCmdPlane({ text, env, arabic, now });
   const fromObj = from ?? (hintLang ? { language_code: hintLang } : null);
   const rawHint = String(hintLang ?? from?.language_code ?? '').trim().toLowerCase().split(/[-_]/)[0];
   const detectedLang = langMeta ?? detectUserLanguage(text, { fallbackCode: arabic ? 'ar' : 'en', from: fromObj });
@@ -386,7 +490,7 @@ export async function executeTelegramLifeCommand({
     }
   }
 
-  // 1. Keyless Public APIs (/fx, /weather, /define, /paper, /holiday, /nasa, /country)
+  // 1. Keyless Public APIs (/fx, /weather, /define, /paper, /holiday, /nasa, /country, /chem, /arxiv, /hn, /wiki)
   if (PUBLIC_API_COMMANDS.has(cmdPlane.command) && cmdPlane.pendingAsync && cmdPlane.parsed) {
     const cacheKey = stableUpdateId != null ? `${String(userId)}:${String(chatId)}:${String(stableUpdateId)}` : null;
     const existingReceipt = await readReceipt();
@@ -409,13 +513,34 @@ export async function executeTelegramLifeCommand({
 
     if (formatted == null) {
       try {
-        result = await runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now, env });
-        formatted = result?.ok
-          ? formatPublicApiResult(result, { langCode, arabic: isArabic })
-          : getLocalizedCopy(langCode, 'api_failed', {
+        const extraFnName = EXTRA_PUBLIC_API_TOOLKIT_FNS[cmdPlane.command];
+        const extraHelper = extraFnName
+          ? (deps.publicApis?.[extraFnName] ?? publicApisToolkit[extraFnName] ?? null)
+          : null;
+        if (extraFnName && typeof extraHelper === 'function') {
+          result = await extraHelper(
+            { query: cmdPlane.parsed.query, limit: 5 },
+            { fetchImpl, now, env },
+          );
+        } else if (typeof publicApisToolkit.runPublicApiCommand === 'function') {
+          result = await publicApisToolkit.runPublicApiCommand(cmdPlane.parsed, { fetchImpl, now, env });
+        } else {
+          result = { ok: false, kind: cmdPlane.command, error: 'public_api_unavailable' };
+        }
+        if (result?.ok) {
+          const toolkitFormatted = typeof publicApisToolkit.formatPublicApiResult === 'function'
+            ? publicApisToolkit.formatPublicApiResult(result, { langCode, arabic: isArabic })
+            : null;
+          formatted = (extraFnName && (!toolkitFormatted || toolkitFormatted.trim().startsWith('{')))
+            ? formatExtraPublicApiFallback(cmdPlane.command, result, { arabic: isArabic })
+            : (toolkitFormatted ?? formatExtraPublicApiFallback(cmdPlane.command, result, { arabic: isArabic }));
+        } else {
+          payloadOk = false;
+          formatted = getLocalizedCopy(langCode, 'api_failed', {
             kind: result?.kind ?? cmdPlane.command,
             error: redactSensitiveText(result?.message ?? result?.error ?? 'unknown', [], 180),
           });
+        }
       } catch (err) {
         payloadOk = false;
         formatted = getLocalizedCopy(langCode, 'api_failed', {

@@ -550,11 +550,12 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
   if (target === 'chatgpt-cloud') {
     const errors = [];
     const openaiKey = typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
+    const allowPaidOpenai = String(env?.ALLOW_PAID_OPENAI ?? '') === '1';
     const msgs = enrichedMessages ?? [
       { role: 'system', content: resolvedAwareness },
       { role: 'user', content: String(job.task ?? '') },
     ];
-    if (openaiKey) {
+    if (openaiKey && allowPaidOpenai) {
       for (const model of ['gpt-4o-mini', 'gpt-4.1-mini']) {
         try {
           const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(12_000) : undefined;
@@ -597,7 +598,13 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
         fetchImpl,
         budget: activeBudget,
       });
-      return { ...ossRes, fallback_from: openaiKey ? 'openai_api_unavailable' : 'no_openai_key', depth_plan: resolvedDepth };
+      return {
+        ...ossRes,
+        fallback_from: !openaiKey
+          ? 'no_openai_key'
+          : (!allowPaidOpenai ? 'paid_openai_gated_off' : 'openai_api_unavailable'),
+        depth_plan: resolvedDepth,
+      };
     } catch (meshErr) {
       errors.push(meshErr);
     }

@@ -6,11 +6,60 @@ import test from 'node:test';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const WORKFLOWS_DIR = path.join(ROOT, '.github', 'workflows');
-const ACTIONLINT_EXE = 'E:\\AI-Workspace\\surgical-audit\\bin\\actionlint\\actionlint.exe';
-const ZIZMOR_EXE = 'E:\\AI-Workspace\\surgical-audit\\bin\\zizmor\\zizmor.exe';
-const SURGICAL_PYTOOLS = 'E:\\AI-Workspace\\surgical-audit\\pytools';
+const REQUIRE_SCANNERS = process.env.BRIDGE_REQUIRE_SCANNERS === '1';
 
-test('W12-D-01: GitHub workflow hygiene (SHA-pinned actions, persist-credentials: false, permissions, timeouts)', () => {
+function resolveScannerBin(envName, commandName, extraCandidates = []) {
+  const fromEnv = String(process.env[envName] || '').trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const pathProbe = spawnSync(commandName, ['--version'], { encoding: 'utf8', windowsHide: true });
+  if (pathProbe.status === 0) return commandName;
+  for (const candidate of extraCandidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function resolvePythonBin() {
+  const candidates = [process.env.PYTHON_BIN, 'python3', 'python'].filter(Boolean);
+  for (const bin of candidates) {
+    const res = spawnSync(bin, ['--version'], { encoding: 'utf8', windowsHide: true });
+    if (res.status === 0) return bin;
+  }
+  return null;
+}
+
+function resolveActionlintBin() {
+  return resolveScannerBin('ACTIONLINT_BIN', 'actionlint', [
+    process.platform !== 'win32' ? '/tmp/actionlint' : null,
+    process.platform === 'win32' ? 'E:\\AI-Workspace\\surgical-audit\\bin\\actionlint\\actionlint.exe' : null,
+  ]);
+}
+
+function resolveZizmorBin() {
+  return resolveScannerBin('ZIZMOR_BIN', 'zizmor', [
+    process.platform === 'win32' ? 'E:\\AI-Workspace\\surgical-audit\\bin\\zizmor\\zizmor.exe' : null,
+  ]);
+}
+
+function resolveBanditEnv(pythonBin) {
+  const direct = spawnSync(pythonBin, ['-m', 'bandit', '--version'], { encoding: 'utf8', windowsHide: true });
+  if (direct.status === 0) return process.env;
+  const pytoolsCandidates = [
+    process.env.SURGICAL_PYTOOLS,
+    process.platform === 'win32' ? 'E:\\AI-Workspace\\surgical-audit\\pytools' : null,
+  ].filter(Boolean);
+  for (const dir of pytoolsCandidates) {
+    if (existsSync(path.join(dir, 'bandit'))) {
+      const existing = process.env.PYTHONPATH
+        ? `${dir}${path.delimiter}${process.env.PYTHONPATH}`
+        : dir;
+      return { ...process.env, PYTHONPATH: existing };
+    }
+  }
+  return null;
+}
+
+test('W12-D-01: GitHub workflow hygiene (SHA-pinned actions, persist-credentials: false, permissions, timeouts)', async (t) => {
   const workflowFiles = readdirSync(WORKFLOWS_DIR)
     .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
     .sort();
@@ -127,24 +176,40 @@ test('W12-D-01: GitHub workflow hygiene (SHA-pinned actions, persist-credentials
 
   assert.deepEqual(issues, [], `Workflow hygiene issues: ${JSON.stringify(issues)}`);
 
-  if (process.platform === 'win32' && existsSync(ACTIONLINT_EXE)) {
+  const actionlintBin = resolveActionlintBin();
+  await t.test('actionlint static workflow validation', (sub) => {
+    if (!actionlintBin) {
+      if (REQUIRE_SCANNERS) assert.fail('actionlint binary missing while BRIDGE_REQUIRE_SCANNERS=1');
+      sub.skip('actionlint binary unavailable');
+      return;
+    }
     const args = workflowFiles.map((f) => path.join(WORKFLOWS_DIR, f));
-    const al = spawnSync(ACTIONLINT_EXE, args, { cwd: ROOT, encoding: 'utf8' });
+    const al = spawnSync(actionlintBin, args, { cwd: ROOT, encoding: 'utf8', windowsHide: true });
     assert.equal(al.status, 0, `actionlint failed:\n${al.stdout}\n${al.stderr}`);
-  }
+  });
 
-  if (process.platform === 'win32' && existsSync(ZIZMOR_EXE)) {
-    const zz = spawnSync(ZIZMOR_EXE, ['--offline', '--format', 'json', '.github/workflows'], {
+  const zizmorBin = resolveZizmorBin();
+  await t.test('zizmor workflow security validation', (sub) => {
+    if (!zizmorBin) {
+      if (REQUIRE_SCANNERS) assert.fail('zizmor binary missing while BRIDGE_REQUIRE_SCANNERS=1');
+      sub.skip('zizmor binary unavailable');
+      return;
+    }
+    const zz = spawnSync(zizmorBin, ['--offline', '--format', 'json', '.github/workflows'], {
       cwd: ROOT,
       encoding: 'utf8',
+      windowsHide: true,
     });
     assert.equal(zz.status, 0, `zizmor failed:\n${zz.stdout}\n${zz.stderr}`);
     const findings = JSON.parse(zz.stdout || '[]');
     assert.equal(findings.length, 0, `Expected 0 zizmor findings, got ${findings.length}`);
-  }
+  });
 });
 
-test('W12-D-02: Python production files have zero Bandit High/Med issues and no assert or bare try-except-pass', () => {
+test('W12-D-02: Python production files have zero Bandit High/Med issues and no assert or bare try-except-pass', async (t) => {
+  const pythonBin = resolvePythonBin();
+  assert.ok(pythonBin, 'Python interpreter (python3 or python) must be available');
+
   const pyFiles = [
     'plugins/chemeng-core-mcp/chemeng_physics_grader.py',
     'plugins/chemeng-core-mcp/server.py',
@@ -165,24 +230,28 @@ test('W12-D-02: Python production files have zero Bandit High/Med issues and no 
     'print(json.dumps(violations))',
   ].join('\n');
 
-  const astRes = execFileSync('python', ['-c', astCheckScript, ...pyFiles], {
+  const astRes = execFileSync(pythonBin, ['-c', astCheckScript, ...pyFiles], {
     cwd: ROOT,
     encoding: 'utf8',
   });
   const astViolations = JSON.parse(astRes.trim());
   assert.deepEqual(astViolations, [], `Unexpected AST violations: ${astRes}`);
 
-  if (existsSync(path.join(SURGICAL_PYTOOLS, 'bandit'))) {
-    const existingPyPath = process.env.PYTHONPATH
-      ? `${SURGICAL_PYTOOLS}${path.delimiter}${process.env.PYTHONPATH}`
-      : SURGICAL_PYTOOLS;
+  const banditEnv = resolveBanditEnv(pythonBin);
+  await t.test('bandit static security scan', (sub) => {
+    if (!banditEnv) {
+      if (REQUIRE_SCANNERS) assert.fail('bandit missing while BRIDGE_REQUIRE_SCANNERS=1');
+      sub.skip('bandit unavailable');
+      return;
+    }
     const bd = spawnSync(
-      'python',
+      pythonBin,
       ['-m', 'bandit', '-r', 'plugins/chemeng-core-mcp', 'local/lib/pillow-clip.py', '-x', 'tests', '-f', 'json'],
       {
         cwd: ROOT,
         encoding: 'utf8',
-        env: { ...process.env, PYTHONPATH: existingPyPath },
+        env: banditEnv,
+        windowsHide: true,
       },
     );
     assert.equal(bd.status, 0, `bandit exited ${bd.status}:\n${bd.stdout}\n${bd.stderr}`);
@@ -191,7 +260,7 @@ test('W12-D-02: Python production files have zero Bandit High/Med issues and no 
       (r) => r.issue_severity === 'HIGH' || r.issue_severity === 'MEDIUM',
     );
     assert.equal(highMed.length, 0, `Expected 0 Bandit HIGH/MEDIUM issues, found: ${JSON.stringify(highMed)}`);
-  }
+  });
 });
 
 test('W12-D-03: All scripts/*.ps1 pass PowerShell AST Parser::ParseFile with zero syntax errors', { skip: process.platform !== 'win32' }, () => {
