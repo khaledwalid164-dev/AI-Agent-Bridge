@@ -1,0 +1,52 @@
+# Drop-in zero-cost AI agent prompt & handoff guard workflow.
+# Copy this file into .github/workflows/ai-agent-handoff-guard.yml in any repository.
+# Requires zero paid services, zero API keys, and read-only repository permissions.
+name: AI Agent Handoff Guard
+
+on:
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'templates/**/*.md'
+      - '.github/prompts/**/*.md'
+      - 'src/handoff-lint.mjs'
+  push:
+    branches: [main]
+    paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'templates/**/*.md'
+
+concurrency:
+  group: handoff-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  handoff-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Lint agent instructions and handoff prompts
+        run: |
+          set -euo pipefail
+          if [ ! -f src/handoff-lint.mjs ]; then
+            echo "Copy src/handoff-lint.mjs from AI-Agent-Bridge into this repo to enable local linting."
+            exit 1
+          fi
+          failed=0
+          for target in AGENTS.md CLAUDE.md templates/handoff.md templates/AGENTS.starter.md; do
+            if [ -f "$target" ]; then
+              node src/handoff-lint.mjs "$target" || failed=1
+            fi
+          done
+          exit "$failed"
