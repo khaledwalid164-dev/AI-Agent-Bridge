@@ -5,6 +5,7 @@
 
 import { assertPublicUrl, readBoundedJsonBody } from './security.mjs';
 import { buildAnimatedConceptGif } from './telegram-gif-encoder.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 const IMG_AR = /(?:ارسم(?:\s*لي)?(?:\s+صور[ةه])?|(?:[أا]نشئ|ول\u0651?د|صم\u0651?م|اعمل)(?:\s*لي|ي)?\s+صور[ةه]|(?:عايز|عاوز|هات(?:\s*لي)?)\s+صور[ةه]|صور[ةه]\s+(?:لـ|عن))\s*[:\uFF1A-]?\s*([\s\S]*)/;
 const IMG_EN = /\b(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|drawing)\s*(?:of|about|showing|for|:)?\s*([\s\S]*)/i;
@@ -245,12 +246,18 @@ export async function generatePollinationsImage({ prompt, width = 768, height = 
   }
 }
 
-export async function generateMediaImage({ prompt, env = {}, fetchImpl = fetch } = {}) {
+export async function generateMediaImage({ prompt, env = {}, fetchImpl = fetch, state = null } = {}) {
   const attempts = [];
   if (env.AI?.run) {
     for (const model of ['@cf/black-forest-labs/flux-1-schnell', '@cf/stabilityai/stable-diffusion-xl-base-1.0']) {
       try {
-        const r = await env.AI.run(model, { prompt });
+        const guarded = await runWorkersAiGuarded({ env, model, input: { prompt }, state });
+        if (guarded.blocked) {
+          attempts.push({ provider: 'workers-ai', model, status: 'blocked', reason: guarded.reason || 'workers_ai_daily_budget_exceeded' });
+          if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+          continue;
+        }
+        const r = guarded.result;
         if (typeof r?.image === 'string' && r.image.length > MAX_IMAGE_BASE64_CHARS) {
           attempts.push({ provider: 'workers-ai', model, status: 'too_large' });
           continue;
@@ -522,6 +529,7 @@ export async function handleTelegramStickerImageVoiceIntent({
   generateFreeImage,
   generateFreeSpeech,
   fetchImpl = fetch,
+  state = null,
 } = {}) {
   const sample = String(text ?? '').trim();
   if (!sample) return { handled: false };
@@ -555,7 +563,12 @@ export async function handleTelegramStickerImageVoiceIntent({
     } else if (env.AI?.run) {
       for (const model of ['@cf/black-forest-labs/flux-1-schnell', '@cf/stabilityai/stable-diffusion-xl-base-1.0']) {
         try {
-          const r = await env.AI.run(model, { prompt: sample, width, height });
+          const guarded = await runWorkersAiGuarded({ env, model, input: { prompt: sample, width, height }, state });
+          if (guarded.blocked) {
+            if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+            continue;
+          }
+          const r = guarded.result;
           if (typeof r?.image === 'string' && r.image.length > MAX_IMAGE_BASE64_CHARS) continue;
           const bytes = r instanceof Uint8Array
             ? r

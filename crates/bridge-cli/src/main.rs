@@ -1,10 +1,13 @@
-use bridge_cli::a2a::{probe_status, verify_a2a};
+use bridge_cli::a2a::{probe_status, verify_a2a_with_options};
 use bridge_cli::guard::run_guard;
 use bridge_cli::public_api::{PublicApiProvider, query_public_api};
 use clap::{Parser, Subcommand};
+use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+const MAX_GUARD_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -21,11 +24,14 @@ struct Cli {
 enum Commands {
     /// Verify A2A Agent Card ES256 JWS signatures, OAuth metadata, JWKS, and /health
     VerifyA2a {
-        /// Base URL of the AI-Agent-Bridge Worker (HTTPS required except localhost/127.0.0.1)
+        /// Base URL of the AI-Agent-Bridge Worker (HTTPS required except localhost/127.0.0.1/[::1])
         base_url: String,
         /// Output structured JSON report
         #[arg(long)]
         json: bool,
+        /// Fail closed if Agent Cards omit signatures even when JWKS is empty
+        #[arg(long)]
+        require_signature: bool,
     },
     /// Linear-time O(n) secret redaction and false-success output guard
     Guard {
@@ -64,7 +70,11 @@ enum Commands {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Commands::VerifyA2a { base_url, json } => match verify_a2a(&base_url) {
+        Commands::VerifyA2a {
+            base_url,
+            json,
+            require_signature,
+        } => match verify_a2a_with_options(&base_url, require_signature) {
             Ok(report) => {
                 if json {
                     println!(
@@ -137,7 +147,8 @@ fn main() -> ExitCode {
                     if json {
                         println!(
                             "{}",
-                            serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string())
+                            serde_json::to_string_pretty(&resp)
+                                .unwrap_or_else(|_| "{}".to_string())
                         );
                     } else {
                         println!("[{}] {}", resp.provider, resp.summary);
@@ -199,16 +210,30 @@ fn main() -> ExitCode {
     }
 }
 
+fn read_reader_bounded<R: Read>(reader: R, label: &str) -> Result<String, String> {
+    let mut buf = Vec::new();
+    reader
+        .take((MAX_GUARD_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read {label}: {e}"))?;
+    if buf.len() > MAX_GUARD_INPUT_BYTES {
+        return Err(format!(
+            "{label} exceeded {MAX_GUARD_INPUT_BYTES} byte guard input cap"
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("{label} is not valid UTF-8: {e}"))
+}
+
 fn read_guard_input(file: Option<PathBuf>) -> Result<String, String> {
     match file {
-        Some(path) => std::fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read '{}': {e}", path.display())),
+        Some(path) => {
+            let f = File::open(&path)
+                .map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
+            read_reader_bounded(f, &format!("'{}'", path.display()))
+        }
         None => {
-            let mut buf = String::new();
-            std::io::stdin()
-                .read_to_string(&mut buf)
-                .map_err(|e| format!("failed to read stdin: {e}"))?;
-            Ok(buf)
+            let stdin = std::io::stdin();
+            read_reader_bounded(stdin.lock(), "stdin")
         }
     }
 }

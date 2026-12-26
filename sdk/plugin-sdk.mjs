@@ -1,3 +1,5 @@
+import { assertPublicUrl } from '../src/security.mjs';
+
 export const SDK_VERSION = '1.0.0';
 
 export const RESERVED_COMMANDS = Object.freeze([
@@ -85,6 +87,13 @@ export const RESERVED_COMMANDS = Object.freeze([
   'task',
   'cancel',
   'forget',
+  'chem',
+  'pubchem',
+  'arxiv',
+  'hn',
+  'hackernews',
+  'wiki',
+  'wikipedia',
 ]);
 
 export const ALLOWED_PERMISSIONS = Object.freeze([
@@ -371,11 +380,14 @@ function createBoundedCapabilities(rawCtx, plugin, signal) {
   const baseFetch = typeof rawCtx?.fetchImpl === 'function' ? rawCtx.fetchImpl : fetch;
   const http = perms.has('net:public')
     ? Object.freeze({
-        fetch: (url, init = {}) => baseFetch(url, {
-          ...init,
-          redirect: 'manual',
-          signal: init?.signal ?? signal,
-        }),
+        fetch: (url, init = {}) => {
+          const safeUrl = assertPublicUrl(String(url));
+          return baseFetch(safeUrl, {
+            ...init,
+            redirect: 'manual',
+            signal: init?.signal ?? signal,
+          });
+        },
       })
     : null;
   const doStorage = rawCtx?.doState?.storage;

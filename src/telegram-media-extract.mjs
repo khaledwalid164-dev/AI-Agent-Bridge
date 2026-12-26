@@ -13,6 +13,7 @@ import {
 import { uint8ToBase64 } from './telegram-archive.mjs';
 import { TELEGRAM_MEDIA_CAPS } from './telegram-media.mjs';
 import { TELEGRAM_MEDIA_EXTRACTION_PROMPT } from './telegram-format.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 export const LLAVA_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 export const TELEGRAM_EXTRACT_MAX_MEDIA_BYTES = Math.floor(19.5 * 1024 * 1024);
@@ -102,13 +103,24 @@ export async function callGeminiInline(env, bytes, mimeType, prompt) {
 /**
  * Run Workers AI vision models using raw Uint8Array (avoids 8x JS-array heap blowup).
  */
-export async function runWorkersAiVision(env, bytes, prompt, attempts = null) {
+export async function runWorkersAiVision(env, bytes, prompt, attempts = null, state = null) {
   const imageBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
   let weakFallback = '';
   for (const vModel of ['@cf/meta/llama-3.2-11b-vision-instruct', '@cf/llava-hf/llava-1.5-7b-hf']) {
     const label = vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava';
     try {
-      const vision = await env.AI.run(vModel, { image: imageBytes, prompt });
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model: vModel,
+        input: { image: imageBytes, prompt },
+        state,
+      });
+      if (guarded.blocked) {
+        attempts?.push(mediaAttempt(label, 'blocked', guarded.reason || 'workers_ai_daily_budget_exceeded'));
+        if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+        continue;
+      }
+      const vision = guarded.result;
       const text = String(vision?.description ?? vision?.response ?? '').trim();
       attempts?.push(mediaAttempt(label, text ? 'succeeded' : 'failed', text ? null : 'empty_output'));
       if (text && !weakMediaText(text)) return { text: text.slice(0, 12000), weakFallback };
@@ -270,15 +282,25 @@ export function audioFileName(media = {}) {
 /**
  * Run Workers AI Whisper using chunked base64 (avoids Array.from(bytes) 8x heap blowup).
  */
-export async function runWorkersAiWhisper(env, bytes, attempts = null) {
+export async function runWorkersAiWhisper(env, bytes, attempts = null, state = null) {
   if (!env?.AI?.run || (bytes?.byteLength ?? 0) > WHISPER_MAX_BYTES) {
     attempts?.push(mediaAttempt('workers-ai-whisper', env?.AI?.run ? 'unsupported' : 'not_configured', env?.AI?.run ? 'over_10MiB' : 'AI_binding_missing'));
     return '';
   }
   try {
-    const transcription = await env.AI.run('@cf/openai/whisper-large-v3-turbo', {
-      audio: bytesToBase64Chunked(bytes),
+    const guarded = await runWorkersAiGuarded({
+      env,
+      model: '@cf/openai/whisper-large-v3-turbo',
+      input: {
+        audio: bytesToBase64Chunked(bytes),
+      },
+      state,
     });
+    if (guarded.blocked) {
+      attempts?.push(mediaAttempt('workers-ai-whisper', 'blocked', guarded.reason || 'workers_ai_daily_budget_exceeded'));
+      return '';
+    }
+    const transcription = guarded.result;
     const transcript = typeof transcription?.text === 'string' ? transcription.text.trim().slice(0, 12000) : '';
     attempts?.push(mediaAttempt('workers-ai-whisper', transcript ? 'succeeded' : 'failed', transcript ? null : 'empty_output'));
     return transcript;

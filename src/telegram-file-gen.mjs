@@ -5,6 +5,7 @@ import { executeAntigravityCloud } from './antigravity-adapter.mjs';
 import { executeLlmMeshCascade, isMeshProviderCostAllowed, MESH_PROVIDER_CONFIGS } from './llm-mesh.mjs';
 import { parseFileCreationRequest, sanitizeArtifactFilename } from './telegram-artifacts.mjs';
 import { buildOrganizedHtmlDocument, buildSimplePdfBytes } from './telegram-report-builder.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 export const MAX_CLOUD_FILE_BYTES = 128 * 1024;
 
@@ -89,7 +90,7 @@ function extractWorkersAiText(result) {
   return typeof choice === 'string' ? choice : '';
 }
 
-async function generateCloudFileContent({ filename, spec, env = {}, fetchImpl = fetch }) {
+async function generateCloudFileContent({ filename, spec, env = {}, fetchImpl = fetch, state = null }) {
   const isPdfOrHtmlDoc = /\.(?:pdf|html)$/i.test(filename);
   const systemPrompt = isPdfOrHtmlDoc
     ? `You generate well-structured Markdown content (headings, bullet points, tables, concise code blocks) for a document named "${filename}". Output ONLY the Markdown content with no conversational preamble or apology.`
@@ -129,16 +130,23 @@ async function generateCloudFileContent({ filename, spec, env = {}, fetchImpl = 
 
   if (env.AI?.run) {
     try {
-      const res = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        max_tokens: 4096,
-        temperature: 0.2,
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        input: {
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          max_tokens: 4096,
+          temperature: 0.2,
+        },
+        state,
       });
-      const content = isUsableGeneratedContent(extractWorkersAiText(res));
-      if (content) return { ok: true, content, provider: 'workers-ai', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' };
+      if (guarded.ok) {
+        const content = isUsableGeneratedContent(extractWorkersAiText(guarded.result));
+        if (content) return { ok: true, content, provider: 'workers-ai', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' };
+      }
     } catch { /* all $0 backends failed */ }
   }
 

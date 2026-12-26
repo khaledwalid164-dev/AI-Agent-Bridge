@@ -16,6 +16,7 @@ import {
 } from './domain-reasoning.mjs';
 import { extractSafeUrls } from './telegram-web-research.mjs';
 import { buildLiveSelfAwarenessDirective, classifyResponseDepth } from './telegram-response-depth.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 export {
   checkDimensionalConsistency,
@@ -200,22 +201,34 @@ const WORKERS_AI_MODELS = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ];
 
-async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500 }) {
+async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500, state = null }) {
   if (!env.AI) throw new Error('Workers AI binding not configured');
   const safeMax = Math.max(256, Math.min(2800, Number(maxTokens) || 2500));
   const errors = [];
   for (const model of WORKERS_AI_MODELS) {
     try {
-      const res = await env.AI.run(model, {
-        messages: Array.isArray(messages) && messages.length ? messages : [
-          {
-            role: 'system',
-            content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
-          },
-          { role: 'user', content: String(task) },
-        ],
-        max_tokens: safeMax,
-      }, signal ? { signal } : undefined);
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model,
+        input: {
+          messages: Array.isArray(messages) && messages.length ? messages : [
+            {
+              role: 'system',
+              content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
+            },
+            { role: 'user', content: String(task) },
+          ],
+          max_tokens: safeMax,
+        },
+        options: signal ? { signal } : undefined,
+        state,
+      });
+      if (guarded.blocked) {
+        errors.push(`${model}: ${guarded.reason || 'workers_ai_daily_budget_exceeded'}`);
+        if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+        continue;
+      }
+      const res = guarded.result;
       const output = String(res?.response ?? res?.result?.response ?? '').trim();
       if (!output) {
         errors.push(`${model}: empty output`);

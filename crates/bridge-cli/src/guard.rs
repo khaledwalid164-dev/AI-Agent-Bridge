@@ -1,7 +1,9 @@
-use regex::{Regex, RegexSet};
+use regex::{Captures, Regex, RegexSet};
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::LazyLock;
+
+const MAX_JSON_DEPTH: usize = 64;
 
 #[derive(Debug, Serialize)]
 pub struct GuardReport {
@@ -13,44 +15,81 @@ pub struct GuardReport {
     pub redacted_text: Option<String>,
 }
 
-static PEM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+enum RedactAction {
+    Replace(&'static str),
+    AuthHeader,
+    AuthJson,
+}
+
+/// Single source of truth for linear-time O(n) redaction patterns and actions.
+const REDACT_RULES: &[(&str, RedactAction)] = &[
+    (
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)",
-    )
-    .expect("valid PEM regex")
+        RedactAction::Replace("[PRIVATE_KEY_REDACTED]"),
+    ),
+    (
+        r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{8,}",
+        RedactAction::Replace("$1 [REDACTED]"),
+    ),
+    (
+        r"(?i)\b(Authorization\s*:\s*)([^\r\n]+)",
+        RedactAction::AuthHeader,
+    ),
+    (
+        r#"(?i)(["']authorization["']\s*:\s*["'])([^"'\r\n]+)(["'])"#,
+        RedactAction::AuthJson,
+    ),
+    (
+        r"(?i)\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+",
+        RedactAction::Replace("$1: [REDACTED]"),
+    ),
+    (
+        r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b",
+        RedactAction::Replace("[JWT_REDACTED]"),
+    ),
+    (
+        r"\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|ASCA)[0-9A-Z]{16}\b",
+        RedactAction::Replace("[AWS_KEY_REDACTED]"),
+    ),
+    (
+        r"\bAIza[A-Za-z0-9_-]{20,}",
+        RedactAction::Replace("[API_KEY_REDACTED]"),
+    ),
+    (
+        r"\b(?:sk-(?:ant-|proj-|helicone-)?[A-Za-z0-9_-]{16,}|sk_(?:live|test|proj)_[A-Za-z0-9_-]{16,})",
+        RedactAction::Replace("[API_KEY_REDACTED]"),
+    ),
+    (
+        r"\b(?:gsk_|hf_|nvapi-|xai-|pplx-|csk-|tgp_v1_|cpat_)[A-Za-z0-9_-]{16,}",
+        RedactAction::Replace("[API_KEY_REDACTED]"),
+    ),
+    (
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_-]{16,}|(?:xapp|xoxe(?:\.xox[baprs])?|xox[baprs])-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,}|lin_api_[A-Za-z0-9_-]{16,}|re_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9_-]{16,}|sq0(?:atp|csp)-[A-Za-z0-9_-]{16,}|(?:shpat|shppa)_[A-Za-z0-9_-]{16,})",
+        RedactAction::Replace("[TOKEN_REDACTED]"),
+    ),
+    (
+        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)"[^"\r\n]+""#,
+        RedactAction::Replace(r#"${1}"[REDACTED]""#),
+    ),
+    (
+        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)'[^'\r\n]+'"#,
+        RedactAction::Replace("${1}'[REDACTED]'"),
+    ),
+    (
+        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)[^\s,;}"']+"#,
+        RedactAction::Replace("${1}[REDACTED]"),
+    ),
+];
+
+static REDACT_SET: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new(REDACT_RULES.iter().map(|(pat, _)| *pat)).expect("valid redact RegexSet")
 });
 
-static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{8,}").expect("valid Bearer regex")
-});
-
-static JWT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b")
-        .expect("valid JWT regex")
-});
-
-static AWS_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b").expect("valid AWS key regex")
-});
-
-static GOOGLE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bAIza[A-Za-z0-9_-]{20,}").expect("valid Google key regex"));
-
-static SK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:sk-(?:ant-|proj-|helicone-)?[A-Za-z0-9_-]{16,}|sk_(?:live|test|proj)_[A-Za-z0-9_-]{16,})")
-        .expect("valid sk regex")
-});
-
-static PROVIDER_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:gsk_|hf_|nvapi-|xai-|pplx-|csk-|tgp_v1_)[A-Za-z0-9_-]{16,}")
-        .expect("valid provider key regex")
-});
-
-static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,})",
-    )
-    .expect("valid token regex")
+static REDACT_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    REDACT_RULES
+        .iter()
+        .map(|(pat, _)| Regex::new(pat).expect("valid redact regex"))
+        .collect()
 });
 
 static FALSE_SUCCESS_SET: LazyLock<RegexSet> = LazyLock::new(|| {
@@ -59,60 +98,161 @@ static FALSE_SUCCESS_SET: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?i)\b(?:QUOTA_EXHAUSTED|quota\s+exhausted|insufficient[_ -]?quota|no\s+credits\s+remaining)\b",
         r#"(?im)(?:\bPI_AI_ERROR\s*[:=]|"PI_AI_ERROR"|^\s*PI_AI_ERROR\s*$)"#,
         r#"(?i)"status"\s*:\s*"(?:succeeded|success|completed|ok)""#,
-        r#"(?i)"(?:error|fatal)"\s*:\s*true|"(?:ok|success)"\s*:\s*false"#,
+        r#"(?i)"(?:error|fatal|failed)"\s*:\s*true|"(?:ok|success|approved|passed)"\s*:\s*false|"status"\s*:\s*"(?:failed|error|rejected|cancelled|aborted|timeout)""#,
     ])
     .expect("valid false-success RegexSet")
 });
 
-static REDACT_RULES: &[(&LazyLock<Regex>, &str)] = &[
-    (&PEM_RE, "[PRIVATE_KEY_REDACTED]"),
-    (&BEARER_RE, "$1 [REDACTED]"),
-    (&JWT_RE, "[JWT_REDACTED]"),
-    (&AWS_RE, "[AWS_KEY_REDACTED]"),
-    (&GOOGLE_RE, "[API_KEY_REDACTED]"),
-    (&SK_RE, "[API_KEY_REDACTED]"),
-    (&PROVIDER_KEY_RE, "[API_KEY_REDACTED]"),
-    (&TOKEN_RE, "[TOKEN_REDACTED]"),
-];
+fn is_scheme_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
+}
 
-static REDACT_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)",
-        r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{8,}",
-        r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b",
-        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
-        r"\bAIza[A-Za-z0-9_-]{20,}",
-        r"\b(?:sk-(?:ant-|proj-|helicone-)?[A-Za-z0-9_-]{16,}|sk_(?:live|test|proj)_[A-Za-z0-9_-]{16,})",
-        r"\b(?:gsk_|hf_|nvapi-|xai-|pplx-|csk-|tgp_v1_)[A-Za-z0-9_-]{16,}",
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|ntn_[A-Za-z0-9_-]{16,}|(?:cfut|cfat)_[A-Za-z0-9_-]{16,})",
-    ])
-    .expect("valid redact RegexSet")
-});
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Linear-time URL credential redactor (`scheme://user:pass@host` -> `scheme://user:[REDACTED]@host`).
+pub fn redact_url_credentials_linear(text: &str) -> (String, usize) {
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let mut pos = 0usize;
+    let mut search_from = 0usize;
+    let mut hits = 0usize;
+
+    while search_from < bytes.len() {
+        let Some(rel) = text[search_from..].find("://") else {
+            break;
+        };
+        let sep = search_from + rel;
+        let mut scheme_start = sep;
+        while scheme_start > pos && is_scheme_byte(bytes[scheme_start - 1]) {
+            scheme_start -= 1;
+        }
+        if scheme_start == sep || !bytes[scheme_start].is_ascii_alphabetic() {
+            search_from = sep + 3;
+            continue;
+        }
+        if scheme_start > 0 && is_word_byte(bytes[scheme_start - 1]) {
+            search_from = sep + 3;
+            continue;
+        }
+
+        let mut i = sep + 3;
+        let mut colon_idx: Option<usize> = None;
+        let mut at_idx: Option<usize> = None;
+        while i < bytes.len() {
+            match bytes[i] {
+                b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b | b'/' | b'?' | b'#' => break,
+                b'@' => at_idx = Some(i),
+                b':' if colon_idx.is_none() => colon_idx = Some(i),
+                _ => {}
+            }
+            i += 1;
+        }
+
+        if let (Some(colon), Some(at)) = (colon_idx, at_idx)
+            && at > colon + 1
+        {
+            out.push_str(&text[pos..colon + 1]);
+            out.push_str("[REDACTED]@");
+            pos = at + 1;
+            search_from = pos;
+            hits += 1;
+        } else if i == bytes.len() {
+            break;
+        } else {
+            search_from = sep + 3;
+        }
+    }
+
+    if hits == 0 {
+        (text.to_string(), 0)
+    } else {
+        out.push_str(&text[pos..]);
+        (out, hits)
+    }
+}
+
+fn is_bearer_or_basic_prefix(val: &str) -> bool {
+    let trimmed = val.trim_start();
+    let lower_len = trimmed.len();
+    if lower_len >= 6
+        && trimmed.as_bytes()[..6].eq_ignore_ascii_case(b"bearer")
+        && (lower_len == 6 || trimmed.as_bytes()[6].is_ascii_whitespace())
+    {
+        return true;
+    }
+    if lower_len >= 5
+        && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"basic")
+        && (lower_len == 5 || trimmed.as_bytes()[5].is_ascii_whitespace())
+    {
+        return true;
+    }
+    false
+}
 
 /// Redact leaked credentials in strictly linear time O(n).
 pub fn redact_secrets(input: &str) -> (String, usize) {
-    let matches = REDACT_SET.matches(input);
+    let (mut current, mut total_hits) = redact_url_credentials_linear(input);
+
+    let matches = REDACT_SET.matches(&current);
     if !matches.matched_any() {
-        return (input.to_string(), 0);
+        return (current, total_hits);
     }
 
-    let mut current = input.to_string();
-    let mut total_hits = 0usize;
-
     for idx in matches.iter() {
-        let (lazy_re, replacement) = &REDACT_RULES[idx];
-        let re: &Regex = lazy_re;
-        let count = re.find_iter(&current).count();
-        if count > 0 {
-            total_hits += count;
-            current = re.replace_all(&current, *replacement).into_owned();
+        let re = &REDACT_REGEXES[idx];
+        match REDACT_RULES[idx].1 {
+            RedactAction::Replace(replacement) => {
+                let mut rule_hits = 0usize;
+                let replaced = re.replace_all(&current, |caps: &Captures<'_>| {
+                    rule_hits += 1;
+                    let mut dst = String::new();
+                    caps.expand(replacement, &mut dst);
+                    dst
+                });
+                if rule_hits > 0 {
+                    total_hits += rule_hits;
+                    current = replaced.into_owned();
+                }
+            }
+            RedactAction::AuthHeader => {
+                let mut rule_hits = 0usize;
+                let replaced = re.replace_all(&current, |caps: &Captures<'_>| {
+                    if is_bearer_or_basic_prefix(&caps[2]) {
+                        caps[0].to_string()
+                    } else {
+                        rule_hits += 1;
+                        format!("{}[REDACTED]", &caps[1])
+                    }
+                });
+                if rule_hits > 0 {
+                    total_hits += rule_hits;
+                    current = replaced.into_owned();
+                }
+            }
+            RedactAction::AuthJson => {
+                let mut rule_hits = 0usize;
+                let replaced = re.replace_all(&current, |caps: &Captures<'_>| {
+                    if is_bearer_or_basic_prefix(&caps[2]) {
+                        caps[0].to_string()
+                    } else {
+                        rule_hits += 1;
+                        format!("{}[REDACTED]{}", &caps[1], &caps[3])
+                    }
+                });
+                if rule_hits > 0 {
+                    total_hits += rule_hits;
+                    current = replaced.into_owned();
+                }
+            }
         }
     }
 
     (current, total_hits)
 }
 
-/// Detect false-success outputs in linear time O(n).
+/// Detect false-success outputs and standalone JSON failure payloads in linear time O(n).
 pub fn detect_false_success(input: &str) -> Vec<String> {
     let mut reasons = Vec::new();
     let matches = FALSE_SUCCESS_SET.matches(input);
@@ -131,19 +271,19 @@ pub fn detect_false_success(input: &str) -> Vec<String> {
     }
 
     let trimmed = input.trim().trim_start_matches('\u{feff}');
-    let mut json_contradiction = false;
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
         && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
     {
-        json_contradiction = inspect_json_false_success(&parsed);
+        let (contradiction, standalone_failure) = inspect_json_false_success(&parsed, 0);
+        if contradiction {
+            reasons.push("json_false_success_contradiction".to_string());
+        } else if standalone_failure {
+            reasons.push("json_failure_flag".to_string());
+        }
     } else if matches.matched(3) && matches.matched(4) {
-        json_contradiction = true;
+        reasons.push("json_false_success_contradiction".to_string());
     } else if matches.matched(4) {
         reasons.push("json_failure_flag".to_string());
-    }
-
-    if json_contradiction {
-        reasons.push("json_false_success_contradiction".to_string());
     }
 
     reasons
@@ -182,33 +322,69 @@ fn has_unclosed_think_tag(input: &str) -> bool {
     open_depth > 0
 }
 
-fn inspect_json_false_success(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-
-    let claims_success = obj
-        .get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "succeeded" | "success" | "completed" | "ok"))
-        || obj.get("ok").and_then(Value::as_bool) == Some(true)
-        || obj.get("success").and_then(Value::as_bool) == Some(true);
-
-    let has_failure_flag = obj.get("error").and_then(Value::as_bool) == Some(true)
-        || obj.get("fatal").and_then(Value::as_bool) == Some(true)
-        || obj.get("ok").and_then(Value::as_bool) == Some(false)
-        || obj.get("success").and_then(Value::as_bool) == Some(false)
-        || obj.get("failed").and_then(Value::as_bool) == Some(true)
-        || obj
-            .get("error")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-
-    if claims_success && has_failure_flag {
-        return true;
+fn inspect_json_false_success(value: &Value, depth: usize) -> (bool, bool) {
+    if depth > MAX_JSON_DEPTH {
+        return (false, false);
     }
 
-    obj.values().any(inspect_json_false_success)
+    match value {
+        Value::Array(items) => {
+            let mut contradiction = false;
+            let mut standalone = false;
+            for item in items {
+                let (c, s) = inspect_json_false_success(item, depth + 1);
+                contradiction |= c;
+                standalone |= s;
+                if contradiction && standalone {
+                    break;
+                }
+            }
+            (contradiction, standalone)
+        }
+        Value::Object(obj) => {
+            let claims_success = obj.get("status").and_then(Value::as_str).is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "succeeded" | "success" | "completed" | "ok"
+                )
+            }) || obj.get("ok").and_then(Value::as_bool) == Some(true)
+                || obj.get("success").and_then(Value::as_bool) == Some(true);
+
+            let has_failure_status = obj.get("status").and_then(Value::as_str).is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "failed" | "error" | "rejected" | "cancelled" | "aborted" | "timeout"
+                )
+            });
+
+            let has_failure_flag = obj.get("error").and_then(Value::as_bool) == Some(true)
+                || obj.get("fatal").and_then(Value::as_bool) == Some(true)
+                || obj.get("failed").and_then(Value::as_bool) == Some(true)
+                || obj.get("ok").and_then(Value::as_bool) == Some(false)
+                || obj.get("success").and_then(Value::as_bool) == Some(false)
+                || obj.get("approved").and_then(Value::as_bool) == Some(false)
+                || obj.get("passed").and_then(Value::as_bool) == Some(false)
+                || has_failure_status
+                || obj
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+
+            let mut contradiction = claims_success && has_failure_flag;
+            let mut standalone = has_failure_flag;
+
+            for child in obj.values() {
+                let (c, s) = inspect_json_false_success(child, depth + 1);
+                contradiction |= c;
+                standalone |= s;
+                if contradiction && standalone {
+                    break;
+                }
+            }
+            (contradiction, standalone)
+        }
+        _ => (false, false),
+    }
 }
 
 /// Run the guard pipeline (false-success detection and optional secret redaction).
@@ -239,6 +415,14 @@ mod tests {
         let ghp = ["gh", "p_", &"1234".repeat(6)].concat();
         let gsk = ["gs", "k_", &"abcd".repeat(6)].concat();
         let hf = ["hf", "_", &"wxyz".repeat(6)].concat();
+        let cpat = ["cp", "at_", &"09ab".repeat(6)].concat();
+        let xapp = ["xa", "pp-", &"1-A0-".repeat(3)].concat();
+        let xoxe = ["xo", "xe.xoxp-", &"2233".repeat(4)].concat();
+        let lin = ["lin", "_api_", &"5566".repeat(5)].concat();
+        let res = ["re", "_", &"7788".repeat(5)].concat();
+        let sbp = ["sb", "p_", &"99aa".repeat(5)].concat();
+        let sq = ["sq0", "atp-", &"bbcc".repeat(5)].concat();
+        let shp = ["shp", "at_", &"ddee".repeat(5)].concat();
         let aws = ["AK", "IA", &"0000".repeat(4)].concat();
         let google = ["AI", "za", &"0123".repeat(6)].concat();
         let jwt = [
@@ -260,44 +444,119 @@ mod tests {
         ]
         .concat();
         let bearer = ["Bea", "rer ", &"token".repeat(4)].concat();
+        let auth_other = ["To", "ken ", &"myopaqueval".repeat(2)].concat();
+        let cookie_val = ["sid", "=", &"cookieval".repeat(2)].concat();
+        let url_pw = ["my", "pass", "123"].concat();
+        let url_cred = format!("https://alice:{url_pw}@db.example.com/main");
+        let kv_pw = ["super", "secret", "val"].concat();
+        let kv_hdr = ["hdr", "key", "value"].concat();
 
         let sample = format!(
-            "sk={sk}\nghp={ghp}\ngsk={gsk}\nhf={hf}\naws={aws}\ngoogle={google}\njwt={jwt}\npem={pem}\nauth={bearer}"
+            "sk={sk}\nghp={ghp}\ngsk={gsk}\nhf={hf}\ncpat={cpat}\nxapp={xapp}\nxoxe={xoxe}\nlin={lin}\nres={res}\nsbp={sbp}\nsq={sq}\nshp={shp}\naws={aws}\ngoogle={google}\njwt={jwt}\npem={pem}\nAuthorization: {bearer}\nAuthorization: {auth_other}\nSet-Cookie: {cookie_val}\nurl={url_cred}\nclient_secret=\"{kv_pw}\"\nx-api-key: {kv_hdr}\n{{\"password\":\"{kv_pw}\",\"authorization\":\"Custom {kv_hdr}\"}}"
         );
 
         let (redacted, count) = redact_secrets(&sample);
-        assert!(count >= 9, "expected >= 9 redactions, got {count}");
-        for secret in [&sk, &ghp, &gsk, &hf, &aws, &google, &jwt, &bearer] {
+        assert!(count >= 20, "expected >= 20 redactions, got {count}");
+        for secret in [
+            &sk,
+            &ghp,
+            &gsk,
+            &hf,
+            &cpat,
+            &xapp,
+            &xoxe,
+            &lin,
+            &res,
+            &sbp,
+            &sq,
+            &shp,
+            &aws,
+            &google,
+            &jwt,
+            &auth_other,
+            &cookie_val,
+            &url_pw,
+            &kv_pw,
+            &kv_hdr,
+        ] {
             assert!(!redacted.contains(secret), "secret leaked: {secret}");
         }
         assert!(!redacted.contains("PRIVATE KEY-----"));
         assert!(redacted.contains("[PRIVATE_KEY_REDACTED]"));
-        assert!(redacted.contains("Bearer [REDACTED]"));
+        assert!(redacted.contains("Authorization: Bearer [REDACTED]"));
+        assert!(redacted.contains("Authorization: [REDACTED]"));
+        assert!(redacted.contains("Set-Cookie: [REDACTED]"));
+        assert!(redacted.contains("https://alice:[REDACTED]@db.example.com/main"));
         assert!(redacted.contains("[JWT_REDACTED]"));
         assert!(redacted.contains("[AWS_KEY_REDACTED]"));
     }
 
     #[test]
-    fn detects_false_success_and_accepts_clean_success() {
+    fn detects_false_success_standalone_failures_and_array_recursion() {
         let fake_json = r#"{"status":"succeeded","error":true,"detail":"upstream crash"}"#;
-        assert!(!detect_false_success(fake_json).is_empty());
+        assert!(
+            detect_false_success(fake_json)
+                .contains(&"json_false_success_contradiction".to_string())
+        );
 
-        let fake_fatal = r#"{"status":"succeeded","fatal":true}"#;
-        assert!(!detect_false_success(fake_fatal).is_empty());
+        for standalone in [
+            r#"{"ok":false}"#,
+            r#"{"success":false}"#,
+            r#"{"approved":false}"#,
+            r#"{"passed":false}"#,
+            r#"{"error":true}"#,
+            r#"{"fatal":true}"#,
+            r#"{"failed":true}"#,
+            r#"{"status":"failed"}"#,
+            r#"{"status":"error"}"#,
+            r#"{"status":"rejected"}"#,
+            r#"{"status":"cancelled"}"#,
+            r#"{"status":"aborted"}"#,
+            r#"{"status":"timeout"}"#,
+            r#"{"error":"boom"}"#,
+            r#"[{"ok":true},{"ok":false}]"#,
+        ] {
+            assert!(
+                detect_false_success(standalone).contains(&"json_failure_flag".to_string()),
+                "expected json_failure_flag for {standalone}"
+            );
+        }
 
-        let fake_ok_false = r#"{"status":"succeeded","ok":false}"#;
-        assert!(!detect_false_success(fake_ok_false).is_empty());
+        // Preserve N131 empty-error clean payload.
+        assert!(detect_false_success(r#"{"error":""}"#).is_empty());
+        assert!(detect_false_success(r#"{"ok":true,"error":""}"#).is_empty());
 
-        assert!(detect_false_success("HTTP/1.1 503 Service Unavailable").contains(&"http_5xx".to_string()));
-        assert!(detect_false_success("QUOTA_EXHAUSTED for free slot").contains(&"quota_exhausted".to_string()));
-        assert!(detect_false_success("<think>internal chain of thought").contains(&"unclosed_think_cot".to_string()));
-        assert!(detect_false_success("PI_AI_ERROR: model timed out").contains(&"pi_ai_error".to_string()));
+        assert!(
+            detect_false_success("HTTP/1.1 503 Service Unavailable")
+                .contains(&"http_5xx".to_string())
+        );
+        assert!(
+            detect_false_success("QUOTA_EXHAUSTED for free slot")
+                .contains(&"quota_exhausted".to_string())
+        );
+        assert!(
+            detect_false_success("<think>internal chain of thought")
+                .contains(&"unclosed_think_cot".to_string())
+        );
+        assert!(
+            detect_false_success("PI_AI_ERROR: model timed out")
+                .contains(&"pi_ai_error".to_string())
+        );
 
         let clean = r#"{"status":"succeeded","ok":true,"result":"all checks passed"}"#;
         assert!(detect_false_success(clean).is_empty());
+        assert!(detect_false_success("<think>done</think>Final verified answer.").is_empty());
+    }
 
-        let clean_think = "<think>done</think>Final verified answer.";
-        assert!(detect_false_success(clean_think).is_empty());
+    #[test]
+    fn json_depth_cap_stops_excessive_nesting() {
+        let mut val = serde_json::json!({"ok": false});
+        for _ in 0..70 {
+            val = serde_json::Value::Array(vec![val]);
+        }
+        let (contradiction, standalone) = inspect_json_false_success(&val, 0);
+        assert!(!contradiction);
+        assert!(!standalone);
     }
 
     #[test]
@@ -307,6 +566,7 @@ mod tests {
 
         let mut adversarial = String::with_capacity(55_000);
         adversarial.push_str(&"Bearer ".repeat(4000));
+        adversarial.push_str(&"https://a:b".repeat(500));
         adversarial.push_str(&"<think>".repeat(2000));
         adversarial.push_str(&"</think>".repeat(2000));
         adversarial.push_str(&"\"status\":\"succeeded\" ".repeat(500));

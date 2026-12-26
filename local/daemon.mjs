@@ -821,12 +821,12 @@ export async function appendDaemonLog(logPath, line) {
   await appendFile(logPath, line);
 }
 
-async function safeAppendDaemonLog(logPath, line) {
+export async function safeAppendDaemonLog(logPath, line, secrets = []) {
   try {
     await appendDaemonLog(logPath, line);
   } catch (err) {
     try {
-      process.stderr.write(`daemon log write failed: ${sanitizeProviderError(err?.message ?? err)}\n`);
+      process.stderr.write(`daemon log write failed: ${sanitizeProviderError(err?.message ?? err, secrets)}\n`);
     } catch {}
   }
 }
@@ -867,6 +867,7 @@ export async function runDaemonMain() {
   await Promise.all(['tmp', 'npm-cache', 'state', 'outputs'].map(dir => mkdir(path.join(workspace, dir), { recursive: true })));
   const credentials = readBridgeCredentials();
   const secret = credentials.jobCallback; // /jobs/* lifecycle
+  const redactionSecrets = [secret, credentials.daemon].filter(Boolean);
   const logDir = path.join(workspace, 'logs');
   await mkdir(logDir, { recursive: true });
   let wakeRequested = true;
@@ -898,7 +899,7 @@ export async function runDaemonMain() {
       try {
         const count = await drainConcurrentJobs({ secret, onResult: async result => {
           const safeKey = String(result.idempotency_key ?? '').replace(/[\r\n]+/g, ' ');
-          const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, [secret]).replace(/[\r\n]+/g, ' ')}` : '';
+          const error = result.error ? ` error=${sanitizeProviderError(result.error.message ?? result.error, redactionSecrets).replace(/[\r\n]+/g, ' ')}` : '';
           await appendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} job=${safeKey} status=${result.status}${error}\n`);
         } });
         if (count === 0) lastPoll = Date.now();
@@ -921,11 +922,11 @@ export async function runDaemonMain() {
       if (wakeRequested || now - lastPoll >= pollIntervalMs) {
         wakeRequested = false;
         lastPoll = now;
-        void runDrain().catch(error => safeAppendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`));
+        void runDrain().catch(error => safeAppendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, redactionSecrets)}\n`, redactionSecrets));
       }
       await sleep(1000);
     } catch (error) {
-      await safeAppendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, [secret])}\n`);
+      await safeAppendDaemonLog(path.join(logDir, 'local-daemon.log'), `${new Date().toISOString()} error=${sanitizeProviderError(error?.message ?? error, redactionSecrets)}\n`, redactionSecrets);
       await sleep(5000);
     }
   }

@@ -751,9 +751,9 @@ export function parsePublicApiCommand(text, expectedBotUsername) {
 export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
   let targetLat = lat;
   let targetLon = lon;
-  let resolvedName = city || `${lat}, ${lon}`;
+  let resolvedName = cleanUpstreamString(city, 120) || `${lat}, ${lon}`;
   if (!Number.isFinite(targetLat) || !Number.isFinite(targetLon)) {
-    const q = String(city ?? '').trim();
+    const q = cleanUpstreamString(city) ?? '';
     if (!q) return { kind: 'weather', ok: false, error: 'City or coordinates required' };
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=en&format=json`;
     const geo = await safePublicApiFetch(geoUrl, opts);
@@ -765,7 +765,9 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     if (!first) return { kind: 'weather', ok: false, error: `Location not found: ${q}` };
     targetLat = first.latitude;
     targetLon = first.longitude;
-    resolvedName = [first.name, first.country_code].filter(Boolean).join(', ');
+    const placeName = cleanUpstreamString(first.name, 120);
+    const countryCode = cleanUpstreamString(first.country_code, 16);
+    resolvedName = [placeName, countryCode].filter(Boolean).join(', ');
   }
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(targetLat)}&longitude=${encodeURIComponent(targetLon)}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
   const res = await safePublicApiFetch(url, opts);
@@ -788,7 +790,7 @@ export async function fetchWeather({ city, lat, lon } = {}, opts = {}) {
     kind: 'weather',
     ok: true,
     source: 'api.open-meteo.com',
-    location: resolvedName,
+    location: cleanUpstreamString(resolvedName, 160) || `${targetLat}, ${targetLon}`,
     latitude: targetLat,
     longitude: targetLon,
     temperatureC: cur.temperature_2m,
@@ -1080,8 +1082,8 @@ export async function fetchHolidays({ countryCode = 'EG', year = new Date().getU
   const totalCount = matching.length;
   const items = matching.slice(0, 8).map(h => ({
     date: h.date,
-    name: h.name ?? h.localName ?? '',
-    localName: h.localName ?? '',
+    name: cleanUpstreamString(h.name, 160) || cleanUpstreamString(h.localName, 160) || '',
+    localName: cleanUpstreamString(h.localName, 160) || '',
   }));
   return {
     kind: 'holiday',
@@ -1470,10 +1472,11 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
       return [labels.timeHeader, ...lines, `UTC ISO: ${result.iso}`].join('\n');
     }
     case 'weather': {
+      const safeLoc = cleanUpstreamString(result.location, 160) || '';
       const range = result.tempMinC !== null && result.tempMaxC !== null
         ? ` | ${labels.minMax}: ${result.tempMinC}° / ${result.tempMaxC}°C`
         : '';
-      return `${labels.weatherLabel(result.location)}: ${result.temperatureC}°C | ${labels.humidity}: ${result.humidityPct}% | ${labels.wind}: ${result.windKmh} km/h${range}\n${labels.source}: ${result.source}`;
+      return stripUpstreamBidi(`${labels.weatherLabel(safeLoc)}: ${result.temperatureC}°C | ${labels.humidity}: ${result.humidityPct}% | ${labels.wind}: ${result.windKmh} km/h${range}\n${labels.source}: ${result.source}`);
     }
     case 'fx': {
       const unitRate = result.unitRate ?? result.rate ?? (result.amount ? result.converted / result.amount : result.converted);
@@ -1516,15 +1519,17 @@ export function formatPublicApiResult(result, { arabic = false, langCode = null 
       return stripUpstreamBidi([header, ...lines, `${labels.source}: ${result.source}`].join('\n'));
     }
     case 'holiday': {
-      if (!result.items.length) {
-        return labels.holidayEmpty(result.countryCode, result.year);
+      const safeCode = cleanUpstreamString(result.countryCode, 8) || '';
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) {
+        return stripUpstreamBidi(labels.holidayEmpty(safeCode, result.year));
       }
-      const lines = result.items.map(h => `- ${h.date}: ${h.name}`);
-      const total = typeof result.totalCount === 'number' ? result.totalCount : result.items.length;
-      const truncatedNote = result.truncated || total > result.items.length
-        ? [(labels.holidayShowing ?? API_LABELS.en.holidayShowing)(result.items.length, total)]
+      const lines = items.map(h => `- ${cleanUpstreamString(h?.date, 32) || ''}: ${cleanUpstreamString(h?.name, 160) || ''}`);
+      const total = typeof result.totalCount === 'number' ? result.totalCount : items.length;
+      const truncatedNote = result.truncated || total > items.length
+        ? [(labels.holidayShowing ?? API_LABELS.en.holidayShowing)(items.length, total)]
         : [];
-      return [labels.holidayHeader(result.countryCode, result.year), ...lines, ...truncatedNote, `${labels.source}: ${result.source}`].join('\n');
+      return stripUpstreamBidi([labels.holidayHeader(safeCode, result.year), ...lines, ...truncatedNote, `${labels.source}: ${result.source}`].join('\n'));
     }
     case 'country': {
       const name = cleanUpstreamString(result.name, 120) || '';

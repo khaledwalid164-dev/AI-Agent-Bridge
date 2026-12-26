@@ -138,7 +138,9 @@ export function resolveSafeSandboxCwd(requestedCwd, sandboxDir, options = {}) {
   if (!usePosix) assertNotUnsafeWindowsDir(raw, resolved, 'cwd');
 
   const resolvedSandbox = sandboxDir ? p.resolve(String(sandboxDir)) : '';
-  let allowedRoot = options.allowedRoot || options.sandboxRoot || '';
+  let allowedRoot = options.strictSandboxDir === true && resolvedSandbox
+    ? resolvedSandbox
+    : (options.allowedRoot || options.sandboxRoot || '');
   if (!allowedRoot && resolvedSandbox) {
     const parent = p.dirname(resolvedSandbox);
     allowedRoot = (usePosix ? parent === '/' : /^[a-z]:\\$/i.test(parent)) ? resolvedSandbox : parent;
@@ -150,6 +152,7 @@ export function resolveSafeSandboxCwd(requestedCwd, sandboxDir, options = {}) {
   if (!usePosix) assertNotUnsafeWindowsDir(resolvedAllowed, resolvedAllowed, 'sandbox allowed root');
 
   const realAllowed = resolveRealpathPreservingTailWith(p, resolvedAllowed);
+  if (!usePosix) assertNotUnsafeWindowsDir(raw, realAllowed, 'sandbox allowed root');
   const realCwd = resolveRealpathPreservingTailWith(p, resolved);
   if (!usePosix) assertNotUnsafeWindowsDir(raw, realCwd, 'cwd');
 

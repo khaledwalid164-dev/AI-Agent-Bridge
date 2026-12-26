@@ -1755,6 +1755,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
     const guarded = await runWorkersAiGuarded({
       env,
       model,
+      state: env.BRIDGE_STATE ? state() : null,
       input: { messages: [{ role: 'system', content: 'Follow the user prompt formatting instructions literally and concisely.' }, { role: 'user', content: parsed.data.task }] },
     });
     if (guarded.blocked) {

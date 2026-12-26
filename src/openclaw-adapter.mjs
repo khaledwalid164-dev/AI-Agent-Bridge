@@ -4,6 +4,7 @@ import { readBoundedTextBody, redactSensitiveText, timingSafeEqual } from './sec
 import { envSecrets } from './reply-delivery.mjs';
 import { verifyPurposeToken } from './scoped-tokens.mjs';
 import { detectFalseSuccessOutput } from './output-classifier.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const bearer = request => {
@@ -38,7 +39,18 @@ export async function handleOpenClawChatCompletions(request, env = {}, ctx = nul
   } catch (error) {
     if (!env.AI?.run) return json({ error: { message: redactSensitiveText(error?.message || 'No provider available', envSecrets(env), 300), type: 'server_error' } }, 503);
     try {
-      const ai = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', { messages: body.messages, max_tokens: 1024 });
+      const doState = typeof state === 'function' ? state() : state;
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model: '@cf/meta/llama-3.1-8b-instruct',
+        input: { messages: body.messages, max_tokens: 1024 },
+        state: doState,
+      });
+      if (guarded.blocked) {
+        const status = guarded.reason === 'workers_ai_daily_budget_exceeded' ? 429 : 503;
+        return json({ error: { message: guarded.reason || 'Workers AI budget exceeded', type: status === 429 ? 'rate_limit_error' : 'server_error' } }, status);
+      }
+      const ai = guarded.result;
       if (ai?.success === false || ai?.errors?.length) throw new Error('Workers AI returned error envelope');
       result = { output: String(ai?.response || ai?.result?.response || ''), provider: 'workers-ai', model: '@cf/meta/llama-3.1-8b-instruct' };
     } catch (fallbackError) { return json({ error: { message: redactSensitiveText(fallbackError?.message || 'Workers AI failed', envSecrets(env), 300), type: 'server_error' } }, 503); }

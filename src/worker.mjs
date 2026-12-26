@@ -3305,6 +3305,60 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
   async processClientAlarms(now = Date.now(), buildDigest = buildProactiveDigestMessage) {
     return executeClientAlarms(this, now, buildDigest);
   }
+
+  getWorkersAiUsage(day) {
+    const d = String(day ?? '').slice(0, 16);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return 0;
+    const row = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', `workers_ai_usage:${d}`).toArray()[0];
+    const n = Math.trunc(Number(row?.value) || 0);
+    return n > 0 ? n : 0;
+  }
+
+  recordWorkersAiUsage({ day, estimated = 0, total = 0 } = {}) {
+    const d = String(day ?? '').slice(0, 16);
+    const dayMs = Date.parse(`${d}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !Number.isFinite(dayMs)) return 0;
+    const key = `workers_ai_usage:${d}`;
+    const safeTotal = Math.max(0, Math.trunc(Number(total) || 0));
+    void estimated;
+    return this.tx(() => {
+      const row = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', key).toArray()[0];
+      const existing = Math.max(0, Math.trunc(Number(row?.value) || 0));
+      const next = Math.max(existing, safeTotal);
+      this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(next));
+      if (!row) {
+        const cutoff = new Date(dayMs - 7 * 86_400_000).toISOString().slice(0, 10);
+        this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key GLOB 'workers_ai_usage:*' AND key < ?", `workers_ai_usage:${cutoff}`);
+      }
+      return next;
+    });
+  }
+
+  reserveWorkersAiUsage({ day, estimated, cap } = {}) {
+    const d = String(day ?? '').slice(0, 16);
+    const dayMs = Date.parse(`${d}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !Number.isFinite(dayMs)) return { allowed: false, used: 0, remaining: 0, reason: 'invalid_day' };
+    const rawEst = Number(estimated);
+    const rawCap = Number(cap);
+    const est = Math.trunc(rawEst);
+    const lim = Math.trunc(rawCap);
+    if (!Number.isFinite(rawEst) || est <= 0 || !Number.isFinite(rawCap) || lim <= 0) {
+      return { allowed: false, used: this.getWorkersAiUsage(d), remaining: 0, reason: 'invalid_budget_params' };
+    }
+    const key = `workers_ai_usage:${d}`;
+    return this.tx(() => {
+      const row = this.ctx.storage.sql.exec('SELECT value FROM bridge_meta WHERE key=?', key).toArray()[0];
+      const used = Math.max(0, Math.trunc(Number(row?.value) || 0));
+      if (used + est > lim) return { allowed: false, used, remaining: Math.max(0, lim - used) };
+      const next = used + est;
+      this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, String(next));
+      if (!row) {
+        const cutoff = new Date(dayMs - 7 * 86_400_000).toISOString().slice(0, 10);
+        this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key GLOB 'workers_ai_usage:*' AND key < ?", `workers_ai_usage:${cutoff}`);
+      }
+      return { allowed: true, used: next, remaining: Math.max(0, lim - next) };
+    });
+  }
 }
 
 export default { fetch: handleIngress, scheduled: handleScheduled };

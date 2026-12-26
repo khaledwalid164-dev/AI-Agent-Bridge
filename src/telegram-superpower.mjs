@@ -5,6 +5,7 @@ import { maybeBuildResearchReportArtifact } from './telegram-artifacts.mjs';
 import { extractSafeUrls, extractSearchSourceUrls, fetchIsolatedWebPage, runIsolatedWebSearch, searchVerifiedWebImages } from './telegram-web-research.mjs';
 import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram-language.mjs';
 import { isCorruptedReasoningOutput, stripReasoningLeak } from './telegram-renderer.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 const NAMED_AGENT_RE = /^(?:\/(?:muse|instinct|dot|chatgpt|both|dual|trio|quad)\b|\[(?:Muse|Instinct|dot|ChatGPT)\])/i;
 const TIER0_CMD_RE = /^\/(?:help|agents|agent|enable|status|time|start|interests|preferences|recommend|mute|plan|schedule|image|video|مساعدة)\b/i;
@@ -175,17 +176,24 @@ function buildSuperpowerSystemPrompt({ arabic = false, langMeta = null, personal
   ].filter(Boolean).join('\n');
 }
 
-async function runWorkersAiCandidate({ systemPrompt, userPrompt, env, userLang = 'en' }) {
+async function runWorkersAiCandidate({ systemPrompt, userPrompt, env, userLang = 'en', state = null }) {
   if (!env?.AI || typeof env.AI.run !== 'function') return null;
   const model = env.WORKERS_AI_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-  const res = await env.AI.run(model, {
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    max_tokens: 1500,
-    temperature: 0.2,
+  const guarded = await runWorkersAiGuarded({
+    env,
+    model,
+    input: {
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      max_tokens: 1500,
+      temperature: 0.2,
+    },
+    state,
   });
+  if (guarded.blocked) throw new Error(guarded.reason || 'workers_ai_daily_budget_exceeded');
+  const res = guarded.result;
   const rawText = res?.response || res?.result?.response || '';
   const text = cleanOutput(rawText, { userLang });
   if (!text || isCorruptedReasoningOutput(rawText, userLang)) throw new Error('Workers AI returned empty or corrupted output');

@@ -1,6 +1,7 @@
 import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
 import { orderProvidersWithHalfOpen, providerCooldownMs } from './resilience.mjs';
 import { isCorruptedReasoningOutput, stripReasoningLeak } from './telegram-renderer.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 function inferMeshUserLang(userLang = null, task = '', messages = null) {
   if (typeof userLang === 'string' && userLang.trim()) return userLang.trim().toLowerCase();
@@ -978,12 +979,20 @@ async function safeResponseBytes(response, cap = 128 * 1024) {
   return bytes;
 }
 
-export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch } = {}) {
+export async function generateFreeImage({ prompt, env = {}, mode = 'photo', fetchImpl = fetch, state = null } = {}) {
   if (env.AI?.run) {
     try {
-      const result = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', { prompt: String(prompt ?? '') });
-      const bytes = result instanceof Uint8Array ? result : result?.image ? Uint8Array.from(atob(result.image), c => c.charCodeAt(0)) : null;
-      if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model: '@cf/black-forest-labs/flux-1-schnell',
+        input: { prompt: String(prompt ?? '') },
+        state,
+      });
+      if (guarded.ok) {
+        const result = guarded.result;
+        const bytes = result instanceof Uint8Array ? result : result?.image ? Uint8Array.from(atob(result.image), c => c.charCodeAt(0)) : null;
+        if (bytes?.byteLength) return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', kind: mode === 'sticker' ? 'sticker' : 'photo' };
+      }
     } catch { /* non-fatal: fall through to AI Horde image provider */ }
   }
   if (env.ENABLE_AI_HORDE !== '1') return { ok: false, error: 'image_provider_unavailable', bytes: null, contentType: null, provider: 'build_ai_horde', kind: mode === 'sticker' ? 'sticker' : 'photo' };
@@ -1034,7 +1043,7 @@ export function wrapPcm16ToWav(pcmBytes, sampleRate = 24000, channels = 1) {
   return out;
 }
 
-export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch } = {}) {
+export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImpl = fetch, state = null } = {}) {
   const doFetch = fetchImpl === fetch ? safeFetch : fetchImpl;
   if (typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
     const geminiKey = env.GEMINI_API_KEY.trim();
@@ -1088,7 +1097,17 @@ export async function generateFreeSpeech({ text, lang = 'en', env = {}, fetchImp
   if (env.AI?.run) {
     for (const model of ['@cf/myshell-ai/melotts', '@cf/deepgram/aura-1']) {
       try {
-        const result = await env.AI.run(model, { text: String(text ?? ''), lang });
+        const guarded = await runWorkersAiGuarded({
+          env,
+          model,
+          input: { text: String(text ?? ''), lang },
+          state,
+        });
+        if (guarded.blocked) {
+          if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+          continue;
+        }
+        const result = guarded.result;
         const bytes = result instanceof Uint8Array ? result : result?.audio ? Uint8Array.from(atob(result.audio), c => c.charCodeAt(0)) : null;
         if (bytes?.byteLength) return { ok: true, bytes, contentType: 'audio/mpeg', provider: `workers-ai:${model}` };
       } catch { /* non-fatal: try next Workers AI TTS model or Groq */ }
