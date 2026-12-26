@@ -8,6 +8,7 @@ import { enforceNoSubstitution, validateTelegramRoutingTarget } from './telegram
 import { isTelegramSuperpowerEnabled, runTelegramSuperpower, shouldUseSuperpowerMode } from './telegram-superpower.mjs';
 import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram-language.mjs';
 import {
+  buildQuantitativeReasoningDirective,
   checkDimensionalConsistency,
   evaluateMedicalSafety,
   guardMedicalResponse,
@@ -16,6 +17,7 @@ import {
 } from './domain-reasoning.mjs';
 import { extractSafeUrls } from './telegram-web-research.mjs';
 import { buildLiveSelfAwarenessDirective, classifyResponseDepth } from './telegram-response-depth.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 export {
   checkDimensionalConsistency,
@@ -200,22 +202,34 @@ const WORKERS_AI_MODELS = [
   '@cf/meta/llama-4-scout-17b-16e-instruct',
 ];
 
-async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500 }) {
+async function runWorkersAiDirect({ env, task, startedAt, messages = null, signal = null, maxTokens = 2500, state = null }) {
   if (!env.AI) throw new Error('Workers AI binding not configured');
   const safeMax = Math.max(256, Math.min(2800, Number(maxTokens) || 2500));
   const errors = [];
   for (const model of WORKERS_AI_MODELS) {
     try {
-      const res = await env.AI.run(model, {
-        messages: Array.isArray(messages) && messages.length ? messages : [
-          {
-            role: 'system',
-            content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
-          },
-          { role: 'user', content: String(task) },
-        ],
-        max_tokens: safeMax,
-      }, signal ? { signal } : undefined);
+      const guarded = await runWorkersAiGuarded({
+        env,
+        model,
+        input: {
+          messages: Array.isArray(messages) && messages.length ? messages : [
+            {
+              role: 'system',
+              content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
+            },
+            { role: 'user', content: String(task) },
+          ],
+          max_tokens: safeMax,
+        },
+        options: signal ? { signal } : undefined,
+        state,
+      });
+      if (guarded.blocked) {
+        errors.push(`${model}: ${guarded.reason || 'workers_ai_daily_budget_exceeded'}`);
+        if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+        continue;
+      }
+      const res = guarded.result;
       const output = String(res?.response ?? res?.result?.response ?? '').trim();
       if (!output) {
         errors.push(`${model}: empty output`);
@@ -340,13 +354,20 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsCo
   const task = String(job?.task ?? '');
   const resolvedDepth = depthPlan ?? classifyResponseDepth(task, { preferredFormat: userContext?.preferred_format ?? null });
   const isOwner = Boolean(userContext?.is_owner || job?.is_owner);
-  const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const quantHint = buildQuantitativeReasoningDirective(task);
+  const resolvedAwarenessBase = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const resolvedAwareness = quantHint && !resolvedAwarenessBase.includes(quantHint)
+    ? `${resolvedAwarenessBase} ${quantHint}`.trim()
+    : resolvedAwarenessBase;
   const preferredName = cleanContextValue(userContext.preferred_name, 100);
   const interests = cleanContextValue(userContext.interests);
   const memory = cleanContextValue(userContext.memory_notes);
   const profile = [preferredName ? `Preferred name: ${preferredName}` : '', interests ? `Interests: ${interests}` : '', memory ? `Relevant memory: ${memory}` : ''].filter(Boolean).join('\n');
   const isTelegram = String(job?.reply_target || job?.payload?.reply_target || '').startsWith('telegram:') || String(job?.source || job?.payload?.source || '').toLowerCase() === 'telegram' || Boolean(job?.media || userContext?.telegram_number || userContext?.channel === 'telegram');
   const mediaType = String(job?.media?.type || job?.payload?.media?.type || 'text').toLowerCase();
+  const currentImage = isTelegram && (mediaType === 'photo' || /^image\//i.test(
+    job?.media?.mime_type ?? job?.payload?.media?.mime_type ?? '',
+  ) || Boolean(job?.image_description ?? job?.payload?.image_description));
   const hasCurrentMedia = Boolean((mediaType && mediaType !== 'text') || job?.reply_media_type || job?.payload?.reply_media_type || job?.media?.reply_media_type || job?.payload?.media?.reply_media_type || job?.transcript || job?.image_description || job?.document_excerpt || job?.payload?.transcript || job?.payload?.image_description || job?.payload?.document_excerpt || job?.media_reference_queued || job?.payload?.media_reference_queued);
   const telegramMediaGuardrail = hasCurrentMedia
     ? 'Quote exact visible numbers/labels when discussing media; separate visible facts from inference and never invent unread content. Media is understood directly up to 19.5MiB; 19.5–100MiB is queued_unread for the owner laptop, not read yet. If media is unreadable or oversized, say so honestly in the user language.'
@@ -355,7 +376,7 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsCo
     ? `Telegram Channel Context: answer in the user’s exact language/dialect (Egyptian Arabic when they use it), directly and specifically, using conversation history. Never ask for or mention local PC filesystem paths (C:, E:, /home, or server drives) or internal status/provider tags. Fully OS-agnostic. ${TELEGRAM_AGENT_GUARDRAIL} ${telegramMediaGuardrail} ${TELEGRAM_QUALITY_INSTRUCTION} ${resolvedAwareness}`
     : resolvedAwareness;
   const personalization = buildTelegramPersonalizationHint(userContext);
-  const convSummary = cleanContextValue(userContext.conversation_summary, 4000);
+  const convSummary = currentImage ? '' : cleanContextValue(userContext.conversation_summary, 4000);
   const activeTasks = Array.isArray(userContext.active_tasks)
     ? userContext.active_tasks.map(t => cleanContextValue(typeof t === 'string' ? t : t?.task, 240)).filter(Boolean).slice(-4)
     : [];
@@ -367,9 +388,11 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsCo
     telegramInstruction,
   ].filter(Boolean).join(' ');
   const systemContent = buildCacheStablePrompt({ staticSystem });
-  const rawTurns = (Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-20);
-  if (rawTurns.length && rawTurns[rawTurns.length - 1].role === 'user' && task.includes(String(rawTurns[rawTurns.length - 1].content ?? '').slice(0, 120)) && String(rawTurns[rawTurns.length - 1].content ?? '').length >= 8) rawTurns.pop();
-  let history = rawTurns.flatMap(turn => {
+  const rawTurns = (!currentImage && Array.isArray(userContext.recent_turns) ? userContext.recent_turns : []).slice(-20);
+  const currentPrompt = task.split('\n\n', 1)[0].trim();
+  const latestTurn = rawTurns.at(-1);
+  if (latestTurn?.role === 'user' && String(latestTurn.content ?? '').trim() === currentPrompt) rawTurns.pop();
+  const history = rawTurns.flatMap(turn => {
     if (!turn || !['user', 'assistant'].includes(turn.role)) return [];
     const content = cleanContextValue(turn.content, 3000);
     return content ? [{ role: turn.role, content }] : [];
@@ -377,8 +400,6 @@ export async function buildEnrichedCloudMessages(job = {}, { env = {}, daemonsCo
   // Activity is recorded before dispatch, so the newest user turn is
   // often this same request; sending it again as history + current
   // message makes follow-ups look duplicated/confused.
-  const lastTurn = history.at(-1);
-  if (lastTurn?.role === 'user' && task && (task.includes(lastTurn.content) || lastTurn.content.includes(task.slice(0, 500)))) history = history.slice(0, -1);
   const volatileContext = cleanContextValue(userContext.preferred_model, 120) ? `Preferred model: ${cleanContextValue(userContext.preferred_model, 120)}` : '';
   const untrustedContext = [
     personalization,
@@ -508,6 +529,10 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
   const resolvedDepth = depthPlan ?? classifyResponseDepth(job?.task ?? '', { preferredFormat: job?.userContext?.preferred_format ?? null });
   const isOwner = Boolean(job?.userContext?.is_owner || job?.is_owner);
   const resolvedAwareness = liveAwareness ?? buildLiveSelfAwarenessDirective({ env, isOwner, daemonsConnected, depthPlan: resolvedDepth });
+  const quantDirective = buildQuantitativeReasoningDirective(job?.task ?? '');
+  const augmentedAwareness = quantDirective
+    ? [resolvedAwareness, quantDirective].filter(Boolean).join('\n')
+    : resolvedAwareness;
   // No mesh impersonation of external-handoff agents (terminal class).
   const isChatgptConsensusJob = target === 'chatgpt'
     && (typeof job.consensus?.session_id === 'string' || job.execution_plane === 'chatgpt-connector');
@@ -537,7 +562,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
           fetchImpl,
           budget: activeBudget,
           depthPlan: resolvedDepth,
-          liveAwareness: resolvedAwareness,
+          liveAwareness: augmentedAwareness,
         });
         return spRes ? { ...spRes, depth_plan: resolvedDepth } : spRes;
       } catch {
@@ -545,14 +570,14 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
       }
     }
   }
-  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: resolvedAwareness }) : null;
+  const enrichedMessages = job.userContext ? await buildEnrichedCloudMessages(job, { env, daemonsConnected, depthPlan: resolvedDepth, liveAwareness: augmentedAwareness }) : null;
 
   if (target === 'chatgpt-cloud') {
     const errors = [];
     const openaiKey = typeof env?.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
-    const allowPaidOpenai = String(env?.ALLOW_PAID_OPENAI ?? '') === '1';
+    const allowPaidOpenai = env?.ALLOW_PAID_OPENAI === '1';
     const msgs = enrichedMessages ?? [
-      { role: 'system', content: resolvedAwareness },
+      { role: 'system', content: augmentedAwareness },
       { role: 'user', content: String(job.task ?? '') },
     ];
     if (openaiKey && allowPaidOpenai) {

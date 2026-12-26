@@ -1,3 +1,5 @@
+import { assertPublicUrl } from '../src/security.mjs';
+
 export const SDK_VERSION = '1.0.0';
 
 export const RESERVED_COMMANDS = Object.freeze([
@@ -85,6 +87,13 @@ export const RESERVED_COMMANDS = Object.freeze([
   'task',
   'cancel',
   'forget',
+  'chem',
+  'pubchem',
+  'arxiv',
+  'hn',
+  'hackernews',
+  'wiki',
+  'wikipedia',
 ]);
 
 export const ALLOWED_PERMISSIONS = Object.freeze([
@@ -331,19 +340,25 @@ export function defineBridgePlugin(manifest, options = {}) {
   });
 }
 
-const FORBIDDEN_CONTEXT_KEYS = new Set([
-  'env',
-  'doState',
-  'registry',
-  'sql',
-  'storage',
-  'ctx',
-  'state',
-  'secrets',
-  'secret',
-  'token',
-  'masterToken',
-  'password',
+const ALLOWED_CONTEXT_KEYS = new Set([
+  'chatId',
+  'userId',
+  'threadId',
+  'isArabic',
+  'arabic',
+  'langCode',
+  'locale',
+  'lang',
+  'name',
+  'now',
+  'text',
+  'command',
+  'args',
+  'isOwner',
+  'messageId',
+  'username',
+  'firstName',
+  'channel',
 ]);
 const PROTECTED_ENVELOPE_KEYS = new Set([
   'handled',
@@ -360,6 +375,36 @@ const PROTECTED_ENVELOPE_KEYS = new Set([
   'prototype',
 ]);
 
+function combineAbortSignals(primary, secondary) {
+  if (!primary) return secondary;
+  if (!secondary) return primary;
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([primary, secondary]);
+  }
+  const controller = new AbortController();
+  const cleanup = () => {
+    primary.removeEventListener?.('abort', onPrimary);
+    secondary.removeEventListener?.('abort', onSecondary);
+  };
+  const onPrimary = () => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(primary.reason);
+  };
+  const onSecondary = () => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(secondary.reason);
+  };
+  if (primary.aborted) {
+    controller.abort(primary.reason);
+  } else if (secondary.aborted) {
+    controller.abort(secondary.reason);
+  } else {
+    primary.addEventListener?.('abort', onPrimary, { once: true });
+    secondary.addEventListener?.('abort', onSecondary, { once: true });
+  }
+  return controller.signal;
+}
+
 function createBoundedCapabilities(rawCtx, plugin, signal) {
   const perms = new Set(plugin?.permissions ?? []);
   const pluginId = String(plugin?.id ?? 'plugin');
@@ -371,11 +416,16 @@ function createBoundedCapabilities(rawCtx, plugin, signal) {
   const baseFetch = typeof rawCtx?.fetchImpl === 'function' ? rawCtx.fetchImpl : fetch;
   const http = perms.has('net:public')
     ? Object.freeze({
-        fetch: (url, init = {}) => baseFetch(url, {
-          ...init,
-          redirect: 'manual',
-          signal: init?.signal ?? signal,
-        }),
+        fetch: (url, init = {}) => {
+          const safeUrl = assertPublicUrl(String(url));
+          const safeInit = init && typeof init === 'object' ? { ...init } : {};
+          const combinedSignal = combineAbortSignals(signal, safeInit.signal);
+          return baseFetch(safeUrl, {
+            ...safeInit,
+            redirect: 'manual',
+            signal: combinedSignal,
+          });
+        },
       })
     : null;
   const doStorage = rawCtx?.doState?.storage;
@@ -395,13 +445,10 @@ function createBoundedCapabilities(rawCtx, plugin, signal) {
 }
 
 function createSandboxedPluginContext(rawCtx, { plugin, signal, command = undefined, args = undefined } = {}) {
-  const perms = new Set(plugin?.permissions ?? []);
   const safe = {};
   if (rawCtx && typeof rawCtx === 'object') {
     for (const [key, val] of Object.entries(rawCtx)) {
-      if (FORBIDDEN_CONTEXT_KEYS.has(key)) continue;
-      if (key === 'fetchImpl' && !perms.has('net:public')) continue;
-      if (key === 'capabilities') continue;
+      if (!ALLOWED_CONTEXT_KEYS.has(key)) continue;
       safe[key] = val;
     }
   }

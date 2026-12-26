@@ -2201,6 +2201,12 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     if (bodyKey) localBodyCounts.set(bodyKey, (localBodyCounts.get(bodyKey) || 0) + 1);
   }
   const edgeItems = [];
+  const describeSources = items => ({
+    local_path: chatPath,
+    raw_tail_source: 'local_file',
+    message_sources: items.map(item => item.isRemote ? 'edge' : 'local_file'),
+    recent_local_messages: localItems.slice(-boundedLimit).map(item => item.text),
+  });
 
   let edgeSynced = false;
   let outboundSynced = true;
@@ -2580,6 +2586,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         path: '.agents/LIVE_CHAT.md',
         total_messages: allItems.length,
         messages: returnedItems.map(entry => entry.text),
+        ...describeSources(returnedItems),
         raw_tail: raw.slice(-4000),
         edge_synced: inboundSynced,
         inbound_synced: inboundSynced,
@@ -2610,6 +2617,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     path: '.agents/LIVE_CHAT.md',
     total_messages: allItems.length,
     messages: returnedItems.map(entry => entry.text),
+    ...describeSources(returnedItems),
     raw_tail: raw.slice(-4000),
     ...(edge ? { edge_synced: edgeSynced } : {}),
     ...(syncError ? { error: syncError } : {}),
@@ -2747,7 +2755,7 @@ async function handleMcpMessage(msg, defaultRepo, defaultHarness = 'codex') {
         return reply({ content: [{ type: 'text', text: JSON.stringify(posted) }] });
       }
       if (name === 'live_sync_chat_read') {
-        const chat = await readLiveChatMessages(resolvedCandidate, args.limit);
+        const chat = await readLiveChatMessages(resolvedCandidate, args.limit, { harness: activeHarness });
         return reply({ content: [{ type: 'text', text: JSON.stringify(chat) }] });
       }
       if (name === 'live_sync_team_split') {

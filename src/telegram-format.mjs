@@ -8,8 +8,10 @@ export const TELEGRAM_QUALITY_INSTRUCTION = [
   'Answer quality: reply naturally and directly in the user language; if the user writes Arabic, use clear, natural Egyptian Arabic.',
   'Lead with the direct answer in the first sentence, then exact evidence (numbers, labels, dates) when present. Zero robotic filler, no invented details, no internal tags like [Bridge succeeded] or [LLM Mesh], no routing or provider jargon unless asked, no internal reasoning, and no repeated sentences.',
   'Use short paragraphs and crisp Markdown (**bold** headings, concise bullets, `code` when helpful) tailored for Telegram.',
+  'Write arithmetic as plain text with readable operators. Apply every requested step in order, including fixed fees after a discount, and check the final total. For a follow-up calculation, use the preceding answer and the new operation.',
+  'Use plain text or Unicode for formulas because Telegram does not render TeX. Cite only checked sources and omit invented links.',
   'Conversation continuity: use the recent turns in this chat as context, resolve follow-ups/pronouns from them, and do not restart or re-ask what was already answered.',
-  'Bot capabilities: this bot supports /image (/draw) image generation, /voice (/tts) voice notes, /file (/doc) file creation, /council, /deep, /profile, /remember, and media analysis up to 19.5 MiB — never falsely claim you cannot generate images, files, or voice.',
+  'Bot capabilities include /image (/draw), /voice (/tts), /file (/doc), /council, /deep, /profile, /remember, and media analysis up to 19.5 MiB. Report when a capability is unavailable and never falsely claim that an attachment was created.',
 ].join(' ');
 
 export const TELEGRAM_MEDIA_EXTRACTION_PROMPT = [
@@ -113,6 +115,16 @@ function inlineHtml(line) {
   s = s.replace(/\[([^\]\n]+)\]\((https:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, (_, t, u) => {
     tokens.push(`<a href="${escapeHtml(u).replace(/"/g, '&quot;')}">${escapeHtml(t)}</a>`);
     return `\u0001${tokens.length - 1}\u0002`;
+  });
+  // Telegram has no TeX renderer. Convert simple inline arithmetic after
+  // protecting code spans and links. Leave unsupported formulas intact.
+  s = s.replace(/\\\(([^()\n]+)\\\)|\$\$([^$\n]+)\$\$|(?<![\\$])\$([^$\n]{1,180})\$(?!\$)/gu, (match, inline, display, single) => {
+    if (single && !/[+×÷=]|\\(?:times|cdot|div|pm|leq|geq|neq|text)\b|^\(\d+\s*[-+]\s*\d+\)$/u.test(single)) return match;
+    const readable = (inline ?? display ?? single).replace(/\\(times|cdot|div|pm|leq|geq|neq)\b/g,
+      (_, operator) => ({ times: '×', cdot: '·', div: '÷', pm: '±', leq: '≤', geq: '≥', neq: '≠' })[operator])
+      .replace(/\\text\{([^\\{}\n]+)\}/gu, '$1')
+      .replace(/\\%/g, '%');
+    return /[\\{}]/.test(readable) ? match : readable.trim();
   });
   // Expand-0243: backslash-escaped markers are literal text, not
   // formatting (\*not italic\* rendered italic with backslashes).

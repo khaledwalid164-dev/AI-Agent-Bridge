@@ -73,27 +73,29 @@ test('reachability matrix matches registry truth (27 direct / 15 intermediary)',
 });
 
 test('signed envelope verifies; tamper, expiry, wrong secret rejected', async () => {
-  const env1 = await createEnvelope({ from: 'muse', to: 'dot', kind: 'mesh.task', payload: { task: 'hi' }, secret: SECRET, nowMs: 1_000_000 });
-  assert.equal((await verifyEnvelope(env1, { secret: SECRET, nowMs: 1_001_000 })).ok, true);
-  assert.equal((await verifyEnvelope({ ...env1, payload: { task: 'evil' } }, { secret: SECRET, nowMs: 1_001_000 })).reason, 'payload_hash_mismatch');
-  assert.equal((await verifyEnvelope({ ...env1, to: 'instinct' }, { secret: SECRET, nowMs: 1_001_000 })).reason, 'bad_signature');
-  assert.equal((await verifyEnvelope(env1, { secret: 'other', nowMs: 1_001_000 })).reason, 'bad_signature');
-  assert.equal((await verifyEnvelope(env1, { secret: SECRET, nowMs: 1_000_000 + 901_000 })).reason, 'expired');
-  assert.equal((await verifyEnvelope(env1, { secret: '', nowMs: 1_001_000 })).reason, 'no_secret_configured');
-  assert.equal((await verifyEnvelope(env1, { secret: SECRET, nowMs: 1_001_000, knownAgents: new Set(['muse']) })).reason, 'unknown_agent');
-  await assert.rejects(createEnvelope({ from: 'muse', to: 'dot', kind: 'x', payload: 'y'.repeat(70_000), secret: SECRET }), /payload_too_large/);
+  await assert.rejects(createEnvelope({ from: 'muse', to: 'dot', kind: 'mesh.task', payload: { task: 'hi' }, secret: SECRET, nowMs: 1_000_000 }), /per-agent signing secret/);
+  const env1 = await createEnvelope({ from: 'muse', to: 'dot', kind: 'mesh.task', payload: { task: 'hi' }, secret: SECRET, allowSharedSecret: true, nowMs: 1_000_000 });
+  assert.equal((await verifyEnvelope(env1, { secret: SECRET, nowMs: 1_001_000 })).reason, 'no_secret_configured');
+  assert.equal((await verifyEnvelope(env1, { secret: SECRET, allowSharedSecret: true, nowMs: 1_001_000 })).ok, true);
+  assert.equal((await verifyEnvelope({ ...env1, payload: { task: 'evil' } }, { secret: SECRET, allowSharedSecret: true, nowMs: 1_001_000 })).reason, 'payload_hash_mismatch');
+  assert.equal((await verifyEnvelope({ ...env1, to: 'instinct' }, { secret: SECRET, allowSharedSecret: true, nowMs: 1_001_000 })).reason, 'bad_signature');
+  assert.equal((await verifyEnvelope(env1, { secret: 'other', allowSharedSecret: true, nowMs: 1_001_000 })).reason, 'bad_signature');
+  assert.equal((await verifyEnvelope(env1, { secret: SECRET, allowSharedSecret: true, nowMs: 1_000_000 + 901_000 })).reason, 'expired');
+  assert.equal((await verifyEnvelope(env1, { secret: '', allowSharedSecret: true, nowMs: 1_001_000 })).reason, 'no_secret_configured');
+  assert.equal((await verifyEnvelope(env1, { secret: SECRET, allowSharedSecret: true, nowMs: 1_001_000, knownAgents: new Set(['muse']) })).reason, 'unknown_agent');
+  await assert.rejects(createEnvelope({ from: 'muse', to: 'dot', kind: 'x', payload: 'y'.repeat(70_000), secret: SECRET, allowSharedSecret: true }), /payload_too_large/);
 });
 
 test('relay wraps untouched original, decrements TTL, never impersonates', async () => {
-  const original = await createEnvelope({ from: 'muse', to: 'codex', kind: 'mesh.task', payload: { n: 1 }, secret: SECRET, nowMs: 2_000_000, ttlHops: 2 });
-  const relayed = await relayEnvelope(original, { relay: 'instinct', secret: SECRET, nowMs: 2_001_000 });
+  const original = await createEnvelope({ from: 'muse', to: 'codex', kind: 'mesh.task', payload: { n: 1 }, secret: SECRET, allowSharedSecret: true, nowMs: 2_000_000, ttlHops: 2 });
+  const relayed = await relayEnvelope(original, { relay: 'instinct', secret: SECRET, allowSharedSecret: true, nowMs: 2_001_000 });
   assert.equal(relayed.ok, true);
   assert.equal(relayed.envelope.from, 'instinct');
   assert.equal(relayed.envelope.ttl_hops, 1);
   assert.deepEqual(relayed.envelope.payload.original, original);
-  assert.equal((await verifyEnvelope(relayed.envelope, { secret: SECRET, nowMs: 2_002_000 })).ok, true);
-  const dead = await createEnvelope({ from: 'muse', to: 'codex', kind: 'x', payload: null, secret: SECRET, ttlHops: 0 });
-  assert.equal((await relayEnvelope(dead, { relay: 'dot', secret: SECRET })).reason, 'ttl_exhausted');
+  assert.equal((await verifyEnvelope(relayed.envelope, { secret: SECRET, allowSharedSecret: true, nowMs: 2_002_000 })).ok, true);
+  const dead = await createEnvelope({ from: 'muse', to: 'codex', kind: 'x', payload: null, secret: SECRET, allowSharedSecret: true, ttlHops: 0 });
+  assert.equal((await relayEnvelope(dead, { relay: 'dot', secret: SECRET, allowSharedSecret: true })).reason, 'ttl_exhausted');
   assert.ok(MESH_MAX_TTL_HOPS <= 8);
 });
 

@@ -281,6 +281,41 @@ export function parseFileCreationRequest(text, expectedBotUsername) {
   return null;
 }
 
+export function declinesTelegramAttachments(prompt) {
+  return /(?:\b(?:no|without)\s+(?:a\s+|any\s+)?(?:reports?|attachments?|files?)\b|\b(?:do not|don['’]t)\s+(?:send|attach|create|generate|include)\s+(?:me\s+)?(?:a\s+|any\s+)?(?:reports?|attachments?|files?)\b|(?:دون|بدون|بلا|من غير)\s+(?:(?:أي|إرفاق|إنشاء)\s+)*(?:تقرير|مرفق|ملف)|لا\s+(?:ترسل|ترفق|تنشئ|تعمل)\s+(?:أي\s+)?(?:تقرير|مرفق|ملف))/iu.test(String(prompt ?? ''));
+}
+
+export function requestsTelegramJsonOnly(prompt) {
+  return /\b(?:json\s+only|only\s+(?:valid\s+|raw\s+)?json)\b|(?:JSON\s*فقط|فقط\s*JSON)/iu.test(String(prompt ?? ''));
+}
+
+export function telegramReplyRestrictions(prompt) {
+  const text = String(prompt ?? '').split(/\r?\n/u)
+    .filter(line => !/^\s*>/.test(line))
+    .join('\n');
+  const arabicProhibitions = [...text.matchAll(/(?:بلا|بدون|دون|من غير)\s+((?:أي\s+)?(?:بحث|ملف|تقرير|مرفق(?:ات)?|روابط)(?:\s*(?:أو|و)\s*(?:بحث|ملف|تقرير|مرفق(?:ات)?|روابط))*)/gu)]
+    .map(match => match[1]).join(' ');
+  const keepSuppliedLink = /(?:الرابط التالي كما هو|(?:repeat|return|include|copy)\s+(?:only\s+)?(?:the\s+)?(?:following|supplied|provided)\s+(?:url|link))/iu.test(text);
+  const allowedLinks = keepSuppliedLink
+    ? [...new Set(text.match(/https?:\/\/[^\s<>"\[\]«»]+/giu) ?? [])].slice(0, 4)
+    : [];
+  return {
+    noSearch: keepSuppliedLink || /\b(?:(?:no|without)\s+(?:web\s+)?(?:search|research|browsing)|(?:do not|don['’]t)\s+(?:search|browse|research)|only\s+from\s+(?:this|the attached)\s+(?:image|file|document))\b|لا\s+تبحث|من\s+(?:الملف|الصورة|المرفق)\s+فقط/iu.test(text) || arabicProhibitions.includes('بحث'),
+    noLinks: keepSuppliedLink || /\b(?:(?:no|without)\s+(?:any\s+)?(?:links?|urls?)|(?:do not|don['’]t)\s+(?:include|add|send)\s+(?:any\s+)?(?:links?|urls?))\b|لا\s+(?:تضف|ترسل)\s+روابط/iu.test(text) || arabicProhibitions.includes('روابط'),
+    noAttachments: declinesTelegramAttachments(text) || /ملف|تقرير|مرفق/u.test(arabicProhibitions),
+    jsonOnly: requestsTelegramJsonOnly(text),
+    allowedLinks,
+  };
+}
+
+export function requestsTelegramReport(prompt) {
+  const text = String(prompt ?? '').split(/\r?\n/u).filter(line => !/^\s*>/.test(line)).join('\n').trim();
+  return !declinesTelegramAttachments(text) && (
+    /^\/(?:deep|research|file|doc)\b/iu.test(text)
+    || /\b(?:create|write|export|attach|send|save|generate)\s+(?:(?:me|a|an|the|as|this)\s+)*(?:report|file|markdown|document|pdf|html)\b|(?:أنشئ|اكتب|أرسل|صدّر)\s+(?:لي\s+)?(?:تقرير|ملف)/iu.test(text)
+  );
+}
+
 export function maybeBuildResearchReportArtifact(output, {
   prompt = '',
   filename = 'research-report.md',
@@ -293,6 +328,7 @@ export function maybeBuildResearchReportArtifact(output, {
   if (!text) return null;
   if (depthMode === 'exact') return null;
   const p = String(prompt ?? '').trim();
+  if (declinesTelegramAttachments(p.split('\n\n', 1)[0])) return null;
   const isDeepOrResearch = /^\/(?:deep|research)\b/i.test(p);
   const asksForMarkdown = /\.(?:md|markdown)\b|\bmarkdown\b/i.test(p);
   const asksForHtmlOrPdf = /\b(?:pdf|html)\b|ملف\s*(?:pdf|html)/i.test(p);

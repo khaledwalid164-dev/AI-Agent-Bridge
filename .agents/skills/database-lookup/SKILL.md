@@ -27,7 +27,7 @@ For complex biomedical queries, prefer deterministic APIs, explicit identifiers,
 
 ## Key Guardrails & Lookups
 
-- **Credentials & Restricted APIs**: Test only the single required env var silently (`test -n "${KEY:-}"`), inspect `.env` narrowly for that key only, never print secrets in provenance, and fall back to free alternatives when restricted (e.g., DrugBank -> ChEMBL + PubChem + OpenFDA; COSMIC -> GDC/cBioPortal; BRENDA -> KEGG).
+- **Credentials & Restricted APIs**: Check only whether the single required env var name is present in `os.environ` without printing values (e.g., `python -c "import os; print('KEY' in os.environ)"` or `test -n "${KEY:-}"`). Never read `.env` files from disk, never print secrets in provenance, and fall back to free alternatives when restricted (e.g., DrugBank -> ChEMBL + PubChem + OpenFDA; COSMIC -> GDC/cBioPortal; BRENDA -> KEGG).
 - **Query Safety**: Prefer structured params / JSON GraphQL `variables` / `--data-urlencode`; allowlist fields/enums from the database reference; block control characters and shell metacharacters.
 - **Identifiers & Pagination**: Resolve symbols/names/rsIDs/diseases before querying downstream APIs and check exact pagination semantics (`offset`, `retstart`, `nextPageToken`, HTTP `Link`, 0- vs. 1-based pages).
 

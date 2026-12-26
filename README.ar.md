@@ -17,7 +17,7 @@
 **ابدأ من هنا:**
 - **لوحة تحكم الحافة الحية (`$0`):** [https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
 - **العرض التفاعلي ومنصة الأدوات الحية (`$0` GitHub Pages):** [https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench)
-- **دراسة حالة Codeforces 2291 والتقييم الهندسي الصريح:** [docs/CODEFORCES-2291-CASE-STUDY.md](docs/CODEFORCES-2291-CASE-STUDY.md) · [`cp-challenges`](https://github.com/khaledwalid164-dev/cp-challenges)
+- **دراسة حالة Codeforces 2291 والتقييم الهندسي الصريح:** [docs/CODEFORCES-2291-CASE-STUDY.md](docs/CODEFORCES-2291-CASE-STUDY.md) · [`codeforces-2291-solver`](https://github.com/khaledwalid164-dev/codeforces-2291-solver)
 - **أداة `bridge-rs` (Rust CLI):** [إصدارات GitHub](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases)
 - **الاستضافة الذاتية في 60 ثانية:** `npm run init` ([docs/SELF-HOSTING.md](docs/SELF-HOSTING.md))
 - **العرض المحلي بدون مفاتيح:** `node examples/demo.mjs`
@@ -25,7 +25,7 @@
 
 **الدليل الإنجليزي الكامل:** [README.md](README.md) · **المناقشات:** [GitHub Discussions](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions) · **حزمة الإطلاق العام:** [docs/LAUNCH-KIT.md](docs/LAUNCH-KIT.md) · **دليل التشخيص والحصص:** [docs/TROUBLESHOOTING-AND-QUOTA.md](docs/TROUBLESHOOTING-AND-QUOTA.md) · **الاستضافة الذاتية:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) · **سياسة الأمان:** [SECURITY.md](SECURITY.md)
 
-> **الإصدار:** `v3.20.0` (سابقاً `v3.19.1`، `v3.19.0`، `v3.18.0`، `v3.15.0`، `v3.12.0`، و`v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع 4 أدوات متصفح مجانية مباشرة على GitHub Pages، وتوسيع واجهات `$0` العامة (`PubChem` و`arXiv` و`Hacker News` و`Wikipedia EN/AR`)، ودراسة حالة `Codeforces 2291`، وقاعدة بيانات SQLite سحابية دائمة (`/profile` و`/remember`)، وحماية كاملة ضد تسرب سلاسل التفكير (`<think>` / CoT)، وأمر فحص `npm run verify-a2a`، ومستكشف أوامر تفاعلي على `/dashboard`، وحزمة إضافات `docs/PLUGIN-SDK.md`، وإعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
+> **الإصدار:** `v3.20.0` (وتحضيرات التقوية نحو `v3.21.0` في الفرع الحالي، وسابقاً `v3.19.1`، `v3.19.0`، `v3.18.0`، `v3.15.0`، `v3.12.0`، و`v3.11.0`) على فرع `main` — يعمل **24/7 على Cloudflare Edge حتى مع إغلاق اللابتوب**، مع 6 أدوات متصفح مجانية مباشرة على GitHub Pages، وتوسيع واجهات `$0` العامة (`PubChem` و`arXiv` و`Hacker News` و`World Bank` و`Wikipedia EN/AR`)، ودراسة حالة `Codeforces 2291`، وقاعدة بيانات SQLite سحابية دائمة (`/profile` و`/remember`)، وحماية كاملة ضد تسرب سلاسل التفكير (`<think>` / CoT)، وأمر فحص `npm run verify-a2a`، ومستكشف أوامر تفاعلي على `/dashboard`، وحزمة إضافات `docs/PLUGIN-SDK.md`، وإعداد استضافة ذاتية في 60 ثانية عبر `npm run init`. راجع [docs/CLAIMS.md](docs/CLAIMS.md) و[CHANGELOG.md](CHANGELOG.md) وسجلّ التغييرات [docs/OWNER-CHANGE-LOG.md](docs/OWNER-CHANGE-LOG.md).
 
 يمنح **AI-Agent-Bridge** الأفراد والفرق الصغيرة مستوى تحكّم واحدًا موثوقًا ومتكرّرًا بأمان (Idempotent) يربط بين أدوات البرمجة المحلية (`Antigravity`، `Codex`، `Claude Code`، `DeepSeek Harness` المعروف بـ `dsh`، `Goose`، `OpenCode`، `OpenBot`، و`Freefall` للقراءة فقط)، وبين حوسبة الحافة على **Cloudflare Workers** مع **SQLite Durable Objects** (`BridgeState` و`OAuthState`)، وبين قنوات المحادثة والتتبّع (`Telegram`، `Slack`، `Notion`، `Linear`، `GitHub`، والبريد الموقّع). يمنع النظام تنفيذ المهام مرتين، ويحجب المحاولات القديمة برموز تأجير تصاعدية، ويفرض سياسات المهام الآلية عبر `src/task-taxonomy.mjs`، ويحفظ نوايا التسليم لتنجو من الأعطال، ويعيد المزامنة بالترتيب بعد الانقطاع، مع استهداف التشغيل المجاني **`$0`** على الطبقات المجانية المؤهّلة.
 
@@ -136,7 +136,7 @@ flowchart LR
 - **مركز تحكّم موجّه:** `/demo` يعرض جولة آمنة داخل المحادثة، و`/help` يشرح الأوامر بلغة المستخدم.
 - **تذكيرات عربية/إنجليزية بنطاق محدود:** `/remind` و`/reminders` و`/remind delete <id>` تُحفظ في SQLite الخاصة بـ DO. عند وجود غموض في الوقت أو المنطقة الزمنية أو صيغة تاريخ ماضية أو غير واضحة، يعرض البوت **مراجعة الغموض (ambiguous review)** بدل التخمين الصامت. ويمسح `/mydata delete` التذكيرات المؤكّدة.
 - **ملصقات SVG حتمية آمنة:** `/sticker` يولّد ملصقًا `512x512` مع تهريب XML صارم ضد XSS.
-- **خصوصية الضيوف أولًا (B25):** الجلسات مؤقتة افتراضيًا، مع `/memory on` و`/memory off` و`/mydata export` و`/mydata delete` التي تشمل الجداول العشرة المرتبطة بالمستخدم. لا يُحفظ أي تذكير للضيف دون أمر صريح.
+- **خصوصية الضيوف أولًا (B25):** الجلسات مؤقتة افتراضيًا، مع `/memory on` و`/memory off` و`/mydata export` و`/mydata delete` التي تشمل الجداول الـ 15 المرتبطة بالمستخدم. لا يُحفظ أي تذكير للضيف دون أمر صريح.
 
 ---
 
@@ -158,7 +158,7 @@ flowchart LR
 
 - **العرض المحلي:** `node examples/demo.mjs` لا يجري أي طلب شبكة ولا يكتب على القرص ولا يرسل شيئًا خارج جهازك.
 - **العامل المستضاف ذاتيًا:** الحالة ومعرّفات التكرار وبيانات التأجير ونوايا التسليم وآخر 1,000 صف تدقيق تبقى في **SQLite Durable Objects الخاصة بك**. التتبّع وسجلات الاستدعاء معطّلة افتراضيًا (`traces.enabled: false` و`invocation_logs: false`).
-- **الاحتفاظ والحذف (GDPR / B25):** سجلّ التدقيق محدود النطاق؛ `/mydata export` يصدّر بيانات المستخدم، و`/mydata delete` يمسح بياناته من الجداول العشرة، مع خطوات تشغيلية لحذف العامل ومسح مساحة العمل المحلية وإلغاء الرموز وخطّافات الويب. راجع [SECURITY.md](SECURITY.md).
+- **الاحتفاظ والحذف (GDPR / B25):** سجلّ التدقيق محدود النطاق؛ `/mydata export` يصدّر بيانات المستخدم، و`/mydata delete` يمسح بياناته من الجداول الـ 15، مع خطوات تشغيلية لحذف العامل ومسح مساحة العمل المحلية وإلغاء الرموز وخطّافات الويب. راجع [SECURITY.md](SECURITY.md).
 - **المزوّدون الخارجيون:** لا يغادر النصّ العاملَ إلا إلى قناة أو مزوّد مجاني فعّلته صراحةً. رموز النطاق المنفصلة تحلّ محلّ الأسرار المشتركة.
 - **سلّم التدهور الآمن:** عند تضييق حصص `$0` يتدهور النظام بالترتيب: خدمة من الذاكرة المؤقتة (cache) ثم تخطّي التوصيات الخلفية ثم تأجيل التنبيهات غير الحرجة ثم الرد بـ `503 Retry-After` لتخفيف الحمل. لا تُفرض تكاليف مدفوعة بصمت.
 

@@ -112,6 +112,13 @@ const SYSTEM_COMMANDS = Object.freeze({
   nasa: 'system:public_api_nasa',
   apod: 'system:public_api_nasa',
   country: 'system:public_api_country',
+  chem: 'system:public_api_chem',
+  pubchem: 'system:public_api_chem',
+  arxiv: 'system:public_api_arxiv',
+  hn: 'system:public_api_hn',
+  hackernews: 'system:public_api_hn',
+  wiki: 'system:public_api_wiki',
+  wikipedia: 'system:public_api_wiki',
   remind: 'system:remind',
   reminders: 'system:reminders',
   sticker: 'system:sticker',
@@ -789,7 +796,12 @@ export function resolveTelegramCommandPlane(text, { env = {}, isOwner = false, e
     });
   }
 
-  if (cmd === 'fx' || cmd === 'weather' || cmd === 'define' || cmd === 'paper' || cmd === 'holiday' || cmd === 'nasa' || cmd === 'apod' || cmd === 'country') {
+  if (
+    cmd === 'fx' || cmd === 'weather' || cmd === 'define' || cmd === 'paper'
+    || cmd === 'holiday' || cmd === 'nasa' || cmd === 'apod' || cmd === 'country'
+    || cmd === 'chem' || cmd === 'pubchem' || cmd === 'arxiv'
+    || cmd === 'hn' || cmd === 'hackernews' || cmd === 'wiki' || cmd === 'wikipedia'
+  ) {
     return resolvePublicApiCommandSync(text, {
       arabic,
       expectedBotUsername: expectedBotUsername ?? env?.TELEGRAM_BOT_USERNAME,

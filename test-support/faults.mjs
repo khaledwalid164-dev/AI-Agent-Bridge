@@ -24,7 +24,10 @@ export const FAULT_KINDS = Object.freeze([
 // Wrap an async provider call with a deterministic fault. The wrapper
 // records every side effect attempt so tests can assert zero
 // duplicate side effects under duplicate delivery / retries.
-export function faultyProvider({ seed = 1, fault = null, succeedWith = 'ok' } = {}) {
+export function faultyProvider({ seed = 1, fault = null, succeedWith = 'ok', baseNowMs = undefined } = {}) {
+  if (fault !== null && fault !== undefined && !FAULT_KINDS.includes(fault)) {
+    throw new RangeError(`Unknown fault kind: ${String(fault)}`);
+  }
   const rng = seededRng(seed);
   const calls = [];
   let attempt = 0;
@@ -37,7 +40,12 @@ export function faultyProvider({ seed = 1, fault = null, succeedWith = 'ok' } = 
         case 'provider_timeout': throw Object.assign(new Error('provider timeout after 30000ms'), { code: 'ETIMEDOUT' });
         case 'provider_429': throw Object.assign(new Error('HTTP 429 rate limited'), { status: 429 });
         case 'provider_5xx': throw Object.assign(new Error('HTTP 503 upstream unavailable'), { status: 503 });
-        case 'clock_skew': return { output: succeedWith, provider_ts: Date.now() + 3_600_000 };
+        case 'lease_expiry_mid_activity': throw Object.assign(new Error('lease expired mid-activity'), { code: 'LEASE_EXPIRED', stale_lease: true });
+        case 'do_eviction': throw Object.assign(new Error('durable object evicted mid-request'), { code: 'DO_EVICTED', retryable: true });
+        case 'clock_skew': {
+          const anchor = Number.isFinite(baseNowMs) ? baseNowMs : Date.now();
+          return { output: succeedWith, provider_ts: anchor + 3_600_000 };
+        }
         default: return { output: succeedWith };
       }
     },
@@ -48,6 +56,9 @@ export function faultyProvider({ seed = 1, fault = null, succeedWith = 'ok' } = 
 // (out_of_order_reply) into a handler; returns handler results in
 // delivery order. Deterministic for a given seed.
 export async function deliverWithFaults(envelopes, handler, { fault = null, seed = 1, duplicates = 2 } = {}) {
+  if (fault !== null && fault !== undefined && !FAULT_KINDS.includes(fault)) {
+    throw new RangeError(`Unknown fault kind: ${String(fault)}`);
+  }
   const rng = seededRng(seed);
   let sequence = [...envelopes];
   if (fault === 'duplicate_delivery') {

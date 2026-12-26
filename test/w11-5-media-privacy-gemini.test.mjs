@@ -307,7 +307,7 @@ test('MED-04: gemini-files enforces non-443 port rejection and shared deadline r
   });
   assert.equal(badPortUri.status, 'failed');
   assert.equal(badPortUri.reason, 'files_upload_response_invalid');
-  assert.equal(deletedAfterBadUri, false);
+  assert.equal(deletedAfterBadUri, true);
 
   // Shared deadline triggers timeout and still runs DELETE within reserved window
   let deleteCalled = false;

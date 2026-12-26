@@ -197,10 +197,14 @@ function runWranglerDryRun(repoDir, outDir) {
     });
     return;
   }
-  const cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  execFileSync(cmd, ['wrangler', 'deploy', '--dry-run', '--outdir', outDir], {
+  if (process.platform === 'win32') {
+    throw new Error(
+      `Local wrangler binary not found at ${localBin}; run npm ci before running verify-live-deploy-attestation`,
+    );
+  }
+  execFileSync('npx', ['wrangler', 'deploy', '--dry-run', '--outdir', outDir], {
     cwd: repoDir,
-    shell: process.platform === 'win32',
+    shell: false,
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 120_000,
     windowsHide: true,

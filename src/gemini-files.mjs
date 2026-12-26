@@ -41,6 +41,7 @@ export const LIVE_GEMINI_VISION_MODELS = Object.freeze([
   'gemini-3.1-flash-lite-preview',
   'gemini-3-flash-preview',
 ]);
+const ALLOWED_MODELS = new Set(LIVE_GEMINI_VISION_MODELS);
 const API_BASE = 'https://generativelanguage.googleapis.com';
 const FILE_NAME_RE = /^files\/[A-Za-z0-9._-]{1,128}$/;
 
@@ -67,7 +68,9 @@ function validFileUri(raw) {
     return url.protocol === 'https:'
       && (!url.port || url.port === '443')
       && url.hostname === 'generativelanguage.googleapis.com'
-      && !url.username && !url.password ? url.toString() : null;
+      && !url.username && !url.password
+      && /^\/v1beta\/files\/[A-Za-z0-9._-]{1,128}$/.test(url.pathname)
+      ? url.toString() : null;
   } catch { return null; }
 }
 
@@ -138,10 +141,12 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
       return fail('failed', uploaded ? `files_upload_http_${uploaded.status}` : (remainingMs() <= 0 ? 'timeout' : 'files_upload_network'));
     }
     let file = (await readBoundedJsonBody(uploaded, 262_144).catch(() => null))?.file ?? null;
-    if (!file || !FILE_NAME_RE.test(String(file.name ?? '')) || !validFileUri(file.uri)) {
+    if (file && FILE_NAME_RE.test(String(file.name ?? ''))) {
+      fileName = file.name;
+    }
+    if (!file || !fileName || !validFileUri(file.uri)) {
       return fail('failed', 'files_upload_response_invalid');
     }
-    fileName = file.name;
 
     // 3) Bounded ACTIVE poll (video/PDF processing is async).
     for (let attempt = 0; file.state !== 'ACTIVE'; attempt += 1) {
@@ -170,16 +175,19 @@ export async function callGeminiFilesDetailed(env = {}, bytes, mimeType, prompt,
 
     // 4) generateContent referencing the uploaded file; model
     // fallback contract (400/404/429/503 -> next model).
-    const configured = typeof env.GEMINI_VISION_MODEL === 'string'
-      && /^[a-z0-9._-]{3,80}$/i.test(env.GEMINI_VISION_MODEL.trim())
+    const rawConfigured = typeof env.GEMINI_VISION_MODEL === 'string'
       ? env.GEMINI_VISION_MODEL.trim() : null;
-    const models = [...new Set((opts.models?.length ? opts.models
-      : [configured, ...LIVE_GEMINI_VISION_MODELS]).filter(Boolean))];
+    const configured = rawConfigured && ALLOWED_MODELS.has(rawConfigured) ? rawConfigured : null;
+    const requestedModels = Array.isArray(opts.models) && opts.models.length
+      ? opts.models.map(m => String(m ?? '').trim()).filter(m => ALLOWED_MODELS.has(m))
+      : [configured, ...LIVE_GEMINI_VISION_MODELS].filter(Boolean);
+    const models = [...new Set(requestedModels)];
+    if (!models.length) return fail('failed', 'no_allowed_model');
     let lastReason = 'request_failed';
     for (const model of models) {
       const genSig = stepSignal();
       if (!genSig) return fail('failed', 'timeout');
-      const res = await fetchImpl(`${API_BASE}/v1beta/models/${model}:generateContent`, {
+      const res = await fetchImpl(`${API_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST', redirect: 'manual', signal: genSig,
         headers: { ...headers, 'content-type': 'application/json' },
         body: JSON.stringify({

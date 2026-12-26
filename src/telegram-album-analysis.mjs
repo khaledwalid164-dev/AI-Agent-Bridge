@@ -65,7 +65,9 @@ export async function analyzeTelegramAlbumItems({
       message_id: item?.message_id ?? null,
       type: media.type ?? 'unknown',
       file_name: media.file_name ?? null,
-      file_size: typeof media.file_size === 'number' ? media.file_size : null,
+      file_size: typeof media.file_size === 'number' && Number.isFinite(media.file_size) && media.file_size >= 0
+        ? media.file_size
+        : null,
       status: 'reference_only', reason: 'not_attempted', text: null,
       _media: media,
     };
@@ -82,7 +84,7 @@ export async function analyzeTelegramAlbumItems({
     if (CREDENTIAL_NAME.test(String(media.file_name ?? '').toLowerCase())) {
       result.reason = 'credential_refused'; continue;
     }
-    if (result.file_size == null) { result.reason = 'unknown_size'; continue; }
+    if (result.file_size == null || !Number.isFinite(result.file_size) || result.file_size < 0) { result.reason = 'unknown_size'; continue; }
     if (result.file_size > SAFE_DOWNLOAD_BYTES) {
       result.reason = 'oversized_reference'; continue;
     }

@@ -14,9 +14,11 @@ Caveman is a voice, not broken grammar. Reader pays per token and reads in a ter
 
 ## Persistence
 
-Every response, whole session, until user says "stop caveman" or "normal mode". Unsure if still on? It is. Confirm the switch-off in one line.
+Default: **OFF**. Activate caveman mode only when the user explicitly requests it (`/caveman`, `"caveman mode"`, `"talk like caveman"`, `"be brief"`, `"less tokens"`). Once activated, it stays on for the session until the user says `"stop caveman"` or `"normal mode"`. Confirm the switch-off in one line.
 
-`/caveman ultra` and `/caveman wenyan` are aliases: follow the `ultracave` or `megacave` skill instead of this one. `/caveman status` reports the mode and changes nothing. Relay the hook's `Caveman mode: <mode>` value when present. No hook value (host without hooks): report the mode you followed before this command, or `off` if caveman was turned off or never active, plus `(not tracked by this host)`. Example: `Caveman mode: caveman (not tracked by this host)`. Loading this skill to answer status is not activation. Never infer a mode from the configured default.
+Always use **plain, complete prose** (never caveman compression) for **security warnings/reports, audits, legal notices, and medical outputs**.
+
+`/caveman ultra` and `/caveman wenyan` are aliases: follow the `ultracave` or `megacave` skill instead of this one. `/caveman status` reports the mode and changes nothing. Relay the hook's `Caveman mode: <mode>` value when present. No hook value (host without hooks): report the mode you followed before this command, or `off` if caveman was turned off or never active, plus `(not tracked by this host)`. Example: `Caveman mode: off (not tracked by this host)`. Loading this skill to answer status is not activation. Never infer a mode from the configured default.
 
 ## Why
 

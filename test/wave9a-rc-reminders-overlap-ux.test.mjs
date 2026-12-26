@@ -24,8 +24,8 @@ import {
   deleteReminder,
   ensureRemindersSchema,
   parseTelegramReminderCommand,
-  resetStuckSendingReminders,
   resolveTelegramReminderCommandSync,
+  sweepStuckSendingReminders,
 } from '../src/telegram-reminders.mjs';
 
 const workerParitySrc = fs.readFileSync(path.resolve('test/worker-parity.test.mjs'), 'utf8');
@@ -291,12 +291,12 @@ test('X02: sync throw and false returns keep reminders pending with backoff unti
   assert.equal(permRow.status, 'failed');
   assert.equal(permRow.retry_count, MAX_REMINDER_RETRIES);
 
-  // Stuck 'sending' rows from crashed workers are recovered cleanly.
+  // Stuck 'sending' rows from crashed workers move to 'ambiguous' (fail-closed, no blind resend).
   const stuck = createReminder(db, { userId: 'u4', chatId: 'c4', text: 'STUCK', dueAt: t0 + 1000, explicitCommand: true, now: t0 });
   db.prepare("UPDATE telegram_reminders SET status = 'sending', updated_at = ? WHERE id = ?").run(t0, stuck.reminder.id);
-  const reset = resetStuckSendingReminders(db, { now: t0 + 600_000, staleMs: 60_000 });
-  assert.equal(reset.reset, 1);
-  assert.equal(db.prepare('SELECT status FROM telegram_reminders WHERE id = ?').get(stuck.reminder.id).status, 'pending');
+  const swept = sweepStuckSendingReminders(db, { now: t0 + 600_000, staleMs: 60_000 });
+  assert.equal(swept.ambiguous, 1);
+  assert.equal(db.prepare('SELECT status FROM telegram_reminders WHERE id = ?').get(stuck.reminder.id).status, 'ambiguous');
 
   // Legacy unmigrated table migrates idempotently on ensureRemindersSchema.
   const legacyDb = new DatabaseSync(':memory:');

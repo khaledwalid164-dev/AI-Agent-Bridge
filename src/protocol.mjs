@@ -23,7 +23,7 @@ const priorities = new Set(['low', 'normal', 'high']);
 const id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 export function parseEnvelope(raw) {
-  if (typeof raw !== 'string' || Buffer.byteLength(raw) > limits.bytes) {
+  if (typeof raw !== 'string' || new TextEncoder().encode(raw).byteLength > limits.bytes) {
     throw new TypeError('Task envelope exceeds the request size limit');
   }
 

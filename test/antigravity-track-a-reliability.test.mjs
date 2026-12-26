@@ -187,7 +187,7 @@ test('Track A.5: ingress webhook handlers gate cross-channel activity on !dispat
   for (const marker of [
     "if (!dispatched.deduplicated) await state().recordCrossChannelActivity?.({ channel: 'linear'",
     "if (!dispatched.deduplicated) await state().recordCrossChannelActivity?.({ channel: 'notion'",
-    "if (!dispatched.deduplicated) await doState.recordCrossChannelActivity?.({ channel: String(payload.provider",
+    "if (!dispatched.deduplicated && emailSenderCheck.authorized)",
     "if (!dispatched.deduplicated) await doState.recordCrossChannelActivity?.({ channel: 'slack'",
   ]) {
     assert.ok(ingressSrc.includes(marker), `expected ingress dedup guard: ${marker}`);

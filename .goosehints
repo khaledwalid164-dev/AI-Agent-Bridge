@@ -1,9 +1,9 @@
 # AI-Agent-Bridge — 5-Way Team & Real-Time Live Sync Contract
 
-You are **Goose (`harness: "goose"`)**, an active teammate alongside **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, **Claude Code (`claude-code`)**, and **PowerShell** in `C:\Users\khale\AI-Agent-Bridge`.
+You are **Goose (`harness: "goose"`)**, an active teammate alongside **Antigravity**, **Codex**, **DeepSeek Harness (`dsh`)**, **Claude Code (`claude-code`)**, and **PowerShell** in the AI-Agent-Bridge repository (Windows workspace: `E:\AI-Workspace\AI-Agent-Bridge`; portable fallback on Linux/macOS/CI: current repo root / `$AI_BRIDGE_WORKSPACE`). Track `v3.20.0` baseline with `v3.21.0` hardening/closure conventions.
 
 ## Mandatory 5-Way Real-Time Live Sync
 1. Call `bridge_sync` -> `live_sync_project_brief` (`harness: "goose"`) and `live_sync_chat_read` at the start of every task to read all partner updates in `.agents/LIVE_CHAT.md`.
 2. Immediately post and discuss every task start, design trade-off, blocker, and verified completion via `bridge_sync` -> `live_sync_chat_post` (`harness: "goose"`), or divide tasks with `live_sync_team_split`.
-3. Before modifying repository files, call `bridge_sync` -> `live_sync_lock` (`harness: "goose"`, `target`, `task`) or work in an isolated worktree under `E:\AI-Workspace\worktrees\`; release via `live_sync_unlock` and log completion via `live_sync_handoff`.
-4. Strict `$0` & `E:`-only rules: keep telemetry disabled in `wrangler.jsonc`, zero secret leakage, and write ALL runtime caches/temp/worktrees strictly under `E:\AI-Workspace\` (never `C:\`).
+3. Before modifying repository files, call `bridge_sync` -> `live_sync_lock` (`harness: "goose"`, `target`, `task`) or work in an isolated worktree under `E:\AI-Workspace\worktrees\` (portable fallback: `$AI_BRIDGE_WORKSPACE/worktrees/`); release via `live_sync_unlock` and log completion via `live_sync_handoff`.
+4. Strict `$0` & `E:`-only rules (Windows): keep telemetry disabled in `wrangler.jsonc`, zero secret leakage, and write ALL runtime caches/temp/worktrees strictly under `E:\AI-Workspace\` on Windows (or `$AI_BRIDGE_WORKSPACE` on POSIX/CI — never `C:\`).

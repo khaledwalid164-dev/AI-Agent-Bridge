@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -51,6 +51,28 @@ function makeSandbox(t, prefix = 'w9b-') {
   const evItems = res => res.messages.map(line => line.match(/EV[A-Za-z0-9]+_\d+/)?.[0] ?? 'other');
   return { dir, env, cursorPath, readCursor, evItems };
 }
+
+test('limited read separates local and edge messages across a temporary edge outage', async t => {
+  const { dir, env, readCursor } = makeSandbox(t);
+  const localPath = path.join(dir, '.agents', 'LIVE_CHAT.md');
+  writeFileSync(localPath, '- [2026-12-26T03:58:14.333Z] [codex] (discuss) `fixture`: local prompt\n');
+  const options = { env, harness: 'codex' };
+  const offline = await readLiveChatMessages(dir, 1, {
+    ...options, fetchImpl: async () => { throw new Error('fixture_offline'); },
+  });
+  assert.equal(offline.edge_synced, false);
+  assert.equal(offline.local_path, localPath);
+  assert.equal(offline.raw_tail_source, 'local_file');
+  assert.deepEqual(offline.message_sources, ['local_file']);
+  const recovered = await readLiveChatMessages(dir, 1, {
+    ...options, fetchImpl: makeEpochServer('recovered', 1),
+  });
+  assert.equal(recovered.edge_synced, true);
+  assert.deepEqual(recovered.message_sources, ['edge']);
+  assert.match(recovered.messages[0], /EVrecovered_1/);
+  assert.match(recovered.recent_local_messages[0], /local prompt/);
+  assert.equal(readCursor('codex').last_edge_seq, 1);
+});
 
 test('W9-B S04: seen_epochs persists per scope, caps at 32, and drops late superseded epoch responses', async t => {
   const { dir, env, readCursor, evItems } = makeSandbox(t, 'w9b-s04-seen-');

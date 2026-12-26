@@ -61,9 +61,8 @@ function kahanSum(values) {
 export function normalizeDimension(dim) {
   if (typeof dim === 'string') {
     const key = dim.trim().toLowerCase();
-    const named = SI_DIMENSIONS[key];
-    if (!named) throw new Error(`unknown SI dimension '${dim}'`);
-    return { ...named };
+    if (!Object.hasOwn(SI_DIMENSIONS, key)) throw new Error(`unknown SI dimension '${dim}'`);
+    return { ...SI_DIMENSIONS[key] };
   }
   if (!dim || typeof dim !== 'object' || Array.isArray(dim)) {
     throw new Error('dimension must be a named string or SI exponent object');
@@ -223,10 +222,15 @@ export function verifyConservationLaws({
   const isVectorKind = k === 'momentum' || k === 'angular_momentum';
 
   if (isVectorKind && (Array.isArray(before) || Array.isArray(after) || Array.isArray(external))) {
-    const bList = Array.isArray(before) && Array.isArray(before[0]) ? before : [before];
-    const aList = Array.isArray(after) && Array.isArray(after[0]) ? after : [after];
-    const extVec = external === 0 ? new Array(bList[0].length).fill(0) : asNumericArray(external, 'external');
+    const bList = Array.isArray(before) && before.length > 0 && Array.isArray(before[0]) ? before : [before];
+    const aList = Array.isArray(after) && after.length > 0 && Array.isArray(after[0]) ? after : [after];
+    if (bList.length === 0 || aList.length === 0) {
+      throw new Error('vector lists must be non-empty');
+    }
+    const firstVec = asNumericArray(bList[0], 'before[0]');
+    const extVec = external === 0 ? new Array(firstVec.length).fill(0) : asNumericArray(external, 'external');
     const dim = extVec.length;
+    if (dim === 0) throw new Error('vector dimension must be positive');
     const sumVec = (list, label) => {
       const acc = Array.from({ length: dim }, () => []);
       for (let i = 0; i < list.length; i += 1) {
@@ -433,4 +437,279 @@ export function guardMedicalResponse({ query = '', response = '', language = 'au
     ...evaluation,
     finalResponse: `${String(response ?? '').trim()}\n\n[Citation required / يلزم مرجع موثق]\n${banner}`,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Exact Decimal Half-Up Rounding, Safe Arithmetic Parser & Quantitative Guard
+// ---------------------------------------------------------------------------
+
+const MAX_ARITH_EXPR_LENGTH = 512;
+const MAX_ARITH_PARSE_DEPTH = 32;
+
+const ARABIC_DIGIT_MAP = Object.freeze({
+  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+  '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+});
+
+/**
+ * Exact decimal half-up rounding using string/BigInt decimal shifting so
+ * IEEE-754 representation artifacts (e.g. 3.465 * 100 === 346.49999999999994)
+ * round symmetrically half away from zero (3.465 -> 3.47, -3.465 -> -3.47).
+ * Returns null for non-finite or invalid inputs.
+ */
+export function roundHalfUp(value, decimals = 2) {
+  let rawStr;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    rawStr = value.toString();
+  } else if (typeof value === 'string') {
+    rawStr = value.trim();
+    if (!rawStr) return null;
+    if (!Number.isFinite(Number(rawStr))) return null;
+  } else {
+    return null;
+  }
+
+  const decNum = Number(decimals);
+  if (!Number.isFinite(decNum)) return null;
+  const d = Math.trunc(decNum);
+  if (d < 0 || d > 15) return null;
+
+  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(rawStr);
+  if (!match) return null;
+
+  const neg = match[1] === '-';
+  const intPart = match[2] ?? '0';
+  const fracPart = match[3] ?? match[4] ?? '';
+  const exp = match[5] ? Number.parseInt(match[5], 10) : 0;
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > 320) return null;
+
+  const digits = intPart + fracPart;
+  const targetPos = intPart.length + exp + d;
+  let scaled;
+  if (targetPos >= digits.length) {
+    scaled = BigInt(digits) * (10n ** BigInt(targetPos - digits.length));
+  } else if (targetPos <= 0) {
+    scaled = (targetPos === 0 && digits.length > 0 && digits[0] >= '5') ? 1n : 0n;
+  } else {
+    const keep = digits.slice(0, targetPos);
+    const nextDigit = digits[targetPos];
+    scaled = BigInt(keep) + (nextDigit >= '5' ? 1n : 0n);
+  }
+
+  if (scaled === 0n) return 0;
+  const scaledStr = scaled.toString();
+  let outStr;
+  if (d === 0) {
+    outStr = scaledStr;
+  } else if (scaledStr.length <= d) {
+    outStr = `0.${'0'.repeat(d - scaledStr.length)}${scaledStr}`;
+  } else {
+    outStr = `${scaledStr.slice(0, scaledStr.length - d)}.${scaledStr.slice(scaledStr.length - d)}`;
+  }
+
+  const result = Number(neg ? `-${outStr}` : outStr);
+  if (!Number.isFinite(result)) return null;
+  return Object.is(result, -0) ? 0 : result;
+}
+
+function normalizeArithmeticInput(expr) {
+  let out = '';
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (Object.hasOwn(ARABIC_DIGIT_MAP, ch)) out += ARABIC_DIGIT_MAP[ch];
+    else if (ch === '×' || ch === '⋅' || ch === '·') out += '*';
+    else if (ch === '÷') out += '/';
+    else if (ch === '−' || ch === '–' || ch === '—') out += '-';
+    else if (ch === '٪') out += '%';
+    else if (ch === '٫') out += '.';
+    else out += ch;
+  }
+  return out.replace(/(?<=\d),(?=\d{3}(?!\d))/g, '').trim();
+}
+
+/**
+ * Safe recursive-descent arithmetic evaluator (zero eval / new Function).
+ * Supports +, -, *, /, ^ (right-associative), parentheses, unary +/-,
+ * Unicode ×/÷/−, and postfix % (/100). Enforces length <= 512 and depth <= 32.
+ * Returns a finite number or null on invalid syntax, overflow, or /0.
+ */
+export function evaluateSafeArithmeticExpression(expr) {
+  if (typeof expr !== 'string') return null;
+  if (!expr.trim() || expr.length > MAX_ARITH_EXPR_LENGTH) return null;
+
+  const src = normalizeArithmeticInput(expr);
+  if (!src || src.length > MAX_ARITH_EXPR_LENGTH) return null;
+  if (!/^[0-9+\-*/^().%\s]+$/.test(src)) return null;
+
+  let pos = 0;
+  const len = src.length;
+
+  function skipWs() {
+    while (pos < len && /\s/.test(src[pos])) pos += 1;
+  }
+
+  function parseNumber() {
+    skipWs();
+    const start = pos;
+    let sawDigit = false;
+    let sawDot = false;
+    while (pos < len) {
+      const c = src[pos];
+      if (c >= '0' && c <= '9') {
+        sawDigit = true;
+        pos += 1;
+      } else if (c === '.' && !sawDot) {
+        sawDot = true;
+        pos += 1;
+      } else {
+        break;
+      }
+    }
+    if (!sawDigit) return null;
+    if (pos < len && src[pos] === '.') return null;
+    const num = Number(src.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function parseExpr(depth) {
+    if (depth > MAX_ARITH_PARSE_DEPTH) return null;
+    let left = parseTerm(depth + 1);
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      if (pos >= len) break;
+      const op = src[pos];
+      if (op !== '+' && op !== '-') break;
+      pos += 1;
+      const right = parseTerm(depth + 1);
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+      if (!Number.isFinite(left)) return null;
+    }
+    return left;
+  }
+
+  function parseTerm(depth) {
+    if (depth > MAX_ARITH_PARSE_DEPTH) return null;
+    let left = parseUnary(depth + 1);
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      if (pos >= len) break;
+      const op = src[pos];
+      if (op !== '*' && op !== '/') break;
+      pos += 1;
+      const right = parseUnary(depth + 1);
+      if (right === null) return null;
+      if (op === '/') {
+        if (right === 0) return null;
+        left /= right;
+      } else {
+        left *= right;
+      }
+      if (!Number.isFinite(left)) return null;
+    }
+    return left;
+  }
+
+  function parseUnary(depth) {
+    if (depth > MAX_ARITH_PARSE_DEPTH) return null;
+    skipWs();
+    if (pos >= len) return null;
+    const ch = src[pos];
+    if (ch === '+' || ch === '-') {
+      pos += 1;
+      const val = parseUnary(depth + 1);
+      if (val === null) return null;
+      const out = ch === '-' ? -val : val;
+      return Number.isFinite(out) ? out : null;
+    }
+    return parsePower(depth + 1);
+  }
+
+  function parsePower(depth) {
+    if (depth > MAX_ARITH_PARSE_DEPTH) return null;
+    const base = parsePostfix(depth + 1);
+    if (base === null) return null;
+    skipWs();
+    if (pos < len && src[pos] === '^') {
+      pos += 1;
+      const exp = parseUnary(depth + 1);
+      if (exp === null) return null;
+      const out = base ** exp;
+      if (!Number.isFinite(out)) return null;
+      return out;
+    }
+    return base;
+  }
+
+  function parsePostfix(depth) {
+    if (depth > MAX_ARITH_PARSE_DEPTH) return null;
+    let val = parsePrimary(depth + 1);
+    if (val === null) return null;
+    while (true) {
+      skipWs();
+      if (pos >= len || src[pos] !== '%') break;
+      pos += 1;
+      val /= 100;
+      if (!Number.isFinite(val)) return null;
+    }
+    return val;
+  }
+
+  function parsePrimary(depth) {
+    if (depth > MAX_ARITH_PARSE_DEPTH) return null;
+    skipWs();
+    if (pos < len && src[pos] === '(') {
+      pos += 1;
+      const inner = parseExpr(depth + 1);
+      if (inner === null) return null;
+      skipWs();
+      if (pos >= len || src[pos] !== ')') return null;
+      pos += 1;
+      return inner;
+    }
+    return parseNumber();
+  }
+
+  const result = parseExpr(0);
+  if (result === null || !Number.isFinite(result)) return null;
+  skipWs();
+  if (pos !== len) return null;
+  return Object.is(result, -0) ? 0 : result;
+}
+
+const QUANT_ARITH_EXPR_RE = /(?:\d|[\u0660-\u0669])\s*[+\-*/×÷^−]\s*(?:\d|[\u0660-\u0669])/;
+const QUANT_PERCENT_RE = /(?:\d|[\u0660-\u0669])(?:\.\d+)?\s*[%٪]/;
+const QUANT_EN_RE = /\b(?:invoice|subtotal|sub-total|discount(?:ed)?|tax(?:able)?|vat|sales\s+tax|shipping|freight|handling\s+fee|fixed\s+fee|non[- ]taxable|return(?:ed|s)?|refund(?:ed)?|rebate|damaged\s+units?|unit\s+price|line\s+items?|grand\s+total|net\s+total|inventory|stock|shipment(?:s)?|warehouse|opening\s+balance|closing\s+balance|reorder|net\s+change|delta|defect(?:ive)?|parallel|concurrent(?:ly)?|simultaneous(?:ly)?|same\s+start|critical\s+path|schedul(?:e|ing|ed)|dependenc(?:y|ies)|depends\s+on|sequential(?:ly)?|durations?|overlap(?:ping)?|precedence|before\s*(?:\/|and)\s*after|time\s*zones?|utc\s*[+\-−]?\s*\d|gmt\s*[+\-−]?\s*\d|\bdst\b|daylight\s+saving|round(?:ing|ed)?\s+half[- ]?up|half[- ]?up|nearest\s+cent|\d+\s+decimal\s+places?|subtract|multiply|divide)\b/i;
+const QUANT_AR_RE = /(?:فاتورة|إجمالي\s*فرعي|اجمالي\s*فرعي|المجموع\s*الفرعي|خصم|ضريبة|قيمة\s*مضافة|خاضع(?:ة)?\s+للضريبة|غير\s+خاضع|شحن|إرجاع|ارجاع|مرتجع(?:ات)?|استرداد|تالف(?:ة)?|وحدات\s*تالفة|سعر\s*الوحدة|صافي|مخزون|رصيد|شحنة|شحنات|مستودع|وارد|صادر|فرق|تغير|قبل\s*\/\s*بعد|بالتوازي|متوازي|متزامن|في\s+نفس\s+الوقت|تداخل|جدولة|جدول\s+زمني|تسلسل|تتابع|يعتمد\s+على|مدة|مدد|أسبقية|اسبقية|توقيت|منطقة\s+زمنية|التوقيت\s+الصيفي|تحويل\s+الوقت|تقريب|نصف\s+لأعلى|نصف\s+لاعلي|لأقرب\s+رقمين|خانات\s+عشرية|رقمين\s+عشريين)/u;
+const QUANT_FOLLOWUP_EN_RE = /\b(?:instead|change|update|modify|replace|revise|set)\b[^.\n]{0,40}\b(?:discount|tax|vat|qty|quantity|units?|price|shipping|fee|duration|hours?|minutes?|days?|percent|offset|timezone|return(?:ed)?|damaged)\b/i;
+const QUANT_FOLLOWUP_AR_RE = /(?:بدلاً?\s+من|عدّل|عدل|غيّر|غير|حدّث|حدث|اجعل)[^.\n]{0,35}(?:خصم|ضريبة|كمية|وحدات|سعر|شحن|رسوم|مدة|ساعات|دقائق|أيام|نسبة|توقيت|مرتجع|تالف)/u;
+
+export function isQuantitativeReasoningTask(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  return QUANT_ARITH_EXPR_RE.test(s)
+    || QUANT_EN_RE.test(s)
+    || QUANT_AR_RE.test(s)
+    || QUANT_FOLLOWUP_EN_RE.test(s)
+    || QUANT_FOLLOWUP_AR_RE.test(s)
+    || (QUANT_PERCENT_RE.test(s) && /(?:\d|\b(?:of|total|add|sub|less|plus|minus|off|fee|rate|increase|decrease|احسب|من|بعد|قبل|زيادة|نقص)\b)/i.test(s));
+}
+
+export function buildQuantitativeReasoningDirective(text) {
+  if (!isQuantitativeReasoningTask(text)) return '';
+  return [
+    'QUANTITATIVE & MULTI-STEP PRECISION:',
+    '1) Compute every line item and subtract returned/damaged units before subtotal.',
+    '2) Apply percentage discounts first, then tax strictly on the stated taxable base, and add non-taxable fixed fees (like shipping) AFTER tax.',
+    '3) Round half-up to the requested decimal places (e.g., 2 decimals where .005 rounds up).',
+    '4) For parallel tasks sharing a start time, take max(durations) before adding dependent sequential tasks.',
+    '5) On follow-ups, preserve ALL unchanged values/items from prior turns and mutate only the explicitly changed field(s).',
+    '6) Mark unmentioned/missing attributes explicitly as null — never invent numbers.',
+    '7) Keep scratchpad/verification silent when JSON-only or concise output is requested.',
+  ].join(' ');
 }

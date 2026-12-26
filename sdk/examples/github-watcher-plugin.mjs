@@ -39,10 +39,10 @@ export const githubWatcherPlugin = defineBridgePlugin({
       name: 'gh_watch',
       description: 'Inspect a public GitHub repo: /gh_watch <owner/repo>',
       descriptionAr: 'فحص مستودع GitHub عام: /gh_watch <owner/repo>',
-      handler: async ({ args = '', fetchImpl } = {}) => {
+      handler: async ({ args = '', capabilities } = {}) => {
         const slug = String(args).trim().split(/\s+/)[0] || '';
         if (!slug) return 'Usage: /gh_watch <owner/repo>';
-        const snap = await fetchGitHubRepoSnapshot(slug, { fetchImpl: fetchImpl ?? fetch });
+        const snap = await fetchGitHubRepoSnapshot(slug, { fetchImpl: capabilities?.http?.fetch ?? fetch });
         return `${snap.full_name} (branch: ${snap.default_branch}) — ${snap.stars} stars, ${snap.open_issues} open issues${snap.description ? `\n${snap.description}` : ''}`;
       },
     }),
@@ -53,7 +53,7 @@ export const githubWatcherPlugin = defineBridgePlugin({
       title: 'GitHub Repository Snapshot',
       description: 'Fetches public stars, open issues, and default branch for owner/repo.',
       tags: ['github', 'repo', 'public-api'],
-      handler: async ({ repo } = {}, ctx = {}) => fetchGitHubRepoSnapshot(repo, { fetchImpl: ctx?.fetchImpl ?? fetch }),
+      handler: async ({ repo } = {}, ctx = {}) => fetchGitHubRepoSnapshot(repo, { fetchImpl: ctx?.capabilities?.http?.fetch ?? fetch }),
     }),
   ],
 });

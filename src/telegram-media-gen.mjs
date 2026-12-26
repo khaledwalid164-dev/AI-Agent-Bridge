@@ -5,6 +5,7 @@
 
 import { assertPublicUrl, readBoundedJsonBody } from './security.mjs';
 import { buildAnimatedConceptGif } from './telegram-gif-encoder.mjs';
+import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
 const IMG_AR = /(?:ارسم(?:\s*لي)?(?:\s+صور[ةه])?|(?:[أا]نشئ|ول\u0651?د|صم\u0651?م|اعمل)(?:\s*لي|ي)?\s+صور[ةه]|(?:عايز|عاوز|هات(?:\s*لي)?)\s+صور[ةه]|صور[ةه]\s+(?:لـ|عن))\s*[:\uFF1A-]?\s*([\s\S]*)/;
 const IMG_EN = /\b(?:generate|create|make|draw|paint|render)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|drawing)\s*(?:of|about|showing|for|:)?\s*([\s\S]*)/i;
@@ -21,8 +22,55 @@ const MAX_PROMPT = 500;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 18 * 1024 * 1024;
 const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 1024;
-const GEMINI_IMAGE_MODELS = Object.freeze(['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image']);
+const WORKERS_AI_IMAGE_MODELS = Object.freeze([
+  '@cf/black-forest-labs/flux-1-schnell',
+  '@cf/bytedance/stable-diffusion-xl-lightning',
+  '@cf/stabilityai/stable-diffusion-xl-base-1.0',
+]);
+const GEMINI_IMAGE_MODELS = Object.freeze([
+  'gemini-3.1-flash-image',
+  'gemini-3.1-flash-lite-image',
+  'gemini-3-pro-image',
+  'gemini-2.5-flash-image',
+]);
 const GEMINI_IMAGE_RETRY_STATUSES = new Set([400, 404, 429, 500, 502, 503, 504]);
+const POLLINATIONS_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const DATA_IMAGE_BASE64_PREFIX_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,/i;
+
+async function readBoundedStream(reader, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array
+        ? value
+        : value instanceof ArrayBuffer
+          ? new Uint8Array(value)
+          : ArrayBuffer.isView(value)
+            ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+            : null;
+      if (!chunk?.byteLength) continue;
+      if (total + chunk.byteLength > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  if (!total) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
 
 async function readCappedBytes(res, maxBytes) {
   const lenHeader = res.headers?.get?.('content-length');
@@ -38,31 +86,38 @@ async function readCappedBytes(res, maxBytes) {
     const bytes = new Uint8Array(await res.arrayBuffer());
     return bytes.byteLength && bytes.byteLength <= maxBytes ? bytes : null;
   }
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value?.byteLength) continue;
-      if (total + value.byteLength > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    reader.releaseLock?.();
+  return readBoundedStream(reader, maxBytes);
+}
+
+export async function extractWorkersAiImageBytes(result, maxBytes = MAX_IMAGE_BYTES) {
+  if (result == null || maxBytes <= 0) return null;
+  if (result instanceof Uint8Array) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes ? result.slice() : null;
   }
-  if (!total) return null;
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  if (result instanceof ArrayBuffer) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes ? new Uint8Array(result.slice(0)) : null;
   }
-  return bytes;
+  if (ArrayBuffer.isView(result)) {
+    return result.byteLength > 0 && result.byteLength <= maxBytes
+      ? new Uint8Array(result.buffer, result.byteOffset, result.byteLength).slice()
+      : null;
+  }
+  if (typeof result?.getReader === 'function') {
+    return readBoundedStream(result.getReader(), maxBytes);
+  }
+  if (typeof result?.body?.getReader === 'function') {
+    return readCappedBytes(result, maxBytes);
+  }
+  if (typeof result?.image === 'string' && result.image.length > 0) {
+    const maxB64Chars = maxBytes === MAX_IMAGE_BYTES
+      ? MAX_IMAGE_BASE64_CHARS
+      : Math.ceil(maxBytes / 3) * 4 + 1024;
+    if (result.image.length > maxB64Chars + 64) return null;
+    const stripped = result.image.replace(DATA_IMAGE_BASE64_PREFIX_RE, '');
+    if (!stripped || stripped.length > maxB64Chars) return null;
+    return decodeBoundedImageBase64(stripped, maxBytes);
+  }
+  return null;
 }
 
 export function isMediaGenEnabled(env = {}) {
@@ -114,8 +169,11 @@ export function parseVoiceGenRequest(text) {
   };
 }
 
-function decodeBoundedImageBase64(rawData) {
-  if (typeof rawData !== 'string' || !rawData || rawData.length > MAX_IMAGE_BASE64_CHARS) {
+function decodeBoundedImageBase64(rawData, maxBytes = MAX_IMAGE_BYTES) {
+  const maxB64Chars = maxBytes === MAX_IMAGE_BYTES
+    ? MAX_IMAGE_BASE64_CHARS
+    : Math.ceil(maxBytes / 3) * 4 + 1024;
+  if (typeof rawData !== 'string' || !rawData || rawData.length > maxB64Chars) {
     return null;
   }
   const cleaned = /\s/.test(rawData) ? rawData.replace(/\s+/g, '') : rawData;
@@ -124,7 +182,7 @@ function decodeBoundedImageBase64(rawData) {
   }
   try {
     const bin = atob(cleaned);
-    if (!bin.length || bin.length > MAX_IMAGE_BYTES) return null;
+    if (!bin.length || bin.length > maxBytes) return null;
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
     return bytes;
@@ -224,14 +282,27 @@ export async function generatePollinationsImage({ prompt, width = 768, height = 
   const safeH = Math.max(256, Math.min(1536, Math.trunc(height) || 768));
   const safePrompt = String(prompt ?? '').slice(0, MAX_PROMPT);
   const rawUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(safePrompt)}?width=${safeW}&height=${safeH}&nologo=true`;
-  let url;
+  let currentUrl;
   try {
-    url = assertPublicUrl(rawUrl);
+    currentUrl = assertPublicUrl(rawUrl);
   } catch {
     return { ok: false, provider: 'pollinations' };
   }
   try {
-    const res = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
+    let res = null;
+    for (let hop = 0; hop <= 2; hop += 1) {
+      res = await fetchImpl(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(25000) });
+      if (!POLLINATIONS_REDIRECT_STATUSES.has(res.status)) break;
+      const loc = res.headers?.get?.('location');
+      try { await res?.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
+      if (!loc || hop === 2) return { ok: false, provider: 'pollinations' };
+      try {
+        currentUrl = assertPublicUrl(new URL(loc, currentUrl).toString());
+      } catch {
+        return { ok: false, provider: 'pollinations' };
+      }
+    }
+    if (!res) return { ok: false, provider: 'pollinations' };
     const type = res.headers?.get?.('content-type') || '';
     if (!res.ok || res.status >= 300 || !/^image\//i.test(type)) {
       try { await res?.body?.cancel?.(); } catch { /* non-fatal: ignore stream cancel error */ }
@@ -245,25 +316,34 @@ export async function generatePollinationsImage({ prompt, width = 768, height = 
   }
 }
 
-export async function generateMediaImage({ prompt, env = {}, fetchImpl = fetch } = {}) {
+export async function generateMediaImage({ prompt, env = {}, fetchImpl = fetch, state = null } = {}) {
   const attempts = [];
   if (env.AI?.run) {
-    for (const model of ['@cf/black-forest-labs/flux-1-schnell', '@cf/stabilityai/stable-diffusion-xl-base-1.0']) {
+    for (const model of WORKERS_AI_IMAGE_MODELS) {
       try {
-        const r = await env.AI.run(model, { prompt });
-        if (typeof r?.image === 'string' && r.image.length > MAX_IMAGE_BASE64_CHARS) {
+        const guarded = await runWorkersAiGuarded({ env, model, input: { prompt }, state });
+        if (guarded.blocked) {
+          attempts.push({ provider: 'workers-ai', model, status: 'blocked', reason: guarded.reason || 'workers_ai_daily_budget_exceeded' });
+          if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+          continue;
+        }
+        const r = guarded.result;
+        if (typeof r?.image === 'string' && r.image.length > MAX_IMAGE_BASE64_CHARS + 64) {
           attempts.push({ provider: 'workers-ai', model, status: 'too_large' });
           continue;
         }
-        const bytes = r instanceof Uint8Array
-          ? r
-          : typeof r?.image === 'string' && r.image.length > 0
-            ? Uint8Array.from(atob(r.image), (c) => c.charCodeAt(0))
-            : null;
-        if (bytes?.byteLength && bytes.byteLength <= MAX_IMAGE_BYTES) {
+        const bytes = await extractWorkersAiImageBytes(r, MAX_IMAGE_BYTES);
+        if (bytes?.byteLength) {
           return { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', model };
         }
-        attempts.push({ provider: 'workers-ai', model, status: 'empty_output' });
+        const strippedLen = typeof r?.image === 'string'
+          ? r.image.replace(DATA_IMAGE_BASE64_PREFIX_RE, '').length
+          : 0;
+        attempts.push({
+          provider: 'workers-ai',
+          model,
+          status: strippedLen > MAX_IMAGE_BASE64_CHARS ? 'too_large' : 'empty_output',
+        });
       } catch {
         attempts.push({ provider: 'workers-ai', model, status: 'failed' });
       }
@@ -371,6 +451,7 @@ export async function handleGatedMediaGen({
   daemonsConnected = null,
   deps = {},
   fetchImpl = fetch,
+  state = null,
 } = {}) {
   if (!isMediaGenEnabled(env)) return { handled: false };
   const req = parseMediaGenRequest(text);
@@ -479,12 +560,13 @@ export async function handleGatedMediaGen({
       generated_media: { kind: 'video', provider: vid.provider, content_type: vid.contentType },
     };
   }
-  const gen = await generateMediaImage({ prompt: req.prompt, env, fetchImpl });
+  const gen = await generateMediaImage({ prompt: req.prompt, env, fetchImpl, state });
   if (!gen.ok) {
     return {
       handled: true,
       kind: 'image',
       unavailable: true,
+      attempts: gen.attempts,
       delivered: await sendReply(env, chatId, mediaGenReply('image', { arabic }), threadId),
     };
   }
@@ -522,6 +604,7 @@ export async function handleTelegramStickerImageVoiceIntent({
   generateFreeImage,
   generateFreeSpeech,
   fetchImpl = fetch,
+  state = null,
 } = {}) {
   const sample = String(text ?? '').trim();
   if (!sample) return { handled: false };
@@ -553,16 +636,18 @@ export async function handleTelegramStickerImageVoiceIntent({
         gen = null;
       }
     } else if (env.AI?.run) {
-      for (const model of ['@cf/black-forest-labs/flux-1-schnell', '@cf/stabilityai/stable-diffusion-xl-base-1.0']) {
+      for (const model of WORKERS_AI_IMAGE_MODELS) {
         try {
-          const r = await env.AI.run(model, { prompt: sample, width, height });
-          if (typeof r?.image === 'string' && r.image.length > MAX_IMAGE_BASE64_CHARS) continue;
-          const bytes = r instanceof Uint8Array
-            ? r
-            : typeof r?.image === 'string' && r.image.length > 0
-              ? Uint8Array.from(atob(r.image), (c) => c.charCodeAt(0))
-              : null;
-          if (bytes?.byteLength && bytes.byteLength <= MAX_IMAGE_BYTES) {
+          const input = model === '@cf/black-forest-labs/flux-1-schnell'
+            ? { prompt: sample }
+            : { prompt: sample, width, height };
+          const guarded = await runWorkersAiGuarded({ env, model, input, state });
+          if (guarded.blocked) {
+            if (guarded.reason === 'workers_ai_daily_budget_exceeded' || guarded.reason === 'workers_ai_disabled') break;
+            continue;
+          }
+          const bytes = await extractWorkersAiImageBytes(guarded.result, MAX_IMAGE_BYTES);
+          if (bytes?.byteLength) {
             gen = { ok: true, bytes, contentType: 'image/png', provider: 'workers-ai', model, kind: isSticker ? 'sticker' : 'photo' };
             break;
           }

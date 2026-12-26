@@ -3,7 +3,14 @@ import test from 'node:test';
 import { routeLocalTask } from '../local/bridge-router.mjs';
 import { executeLlmMeshCascade } from '../src/llm-mesh.mjs';
 import { isCorruptedReasoningOutput, stripReasoningLeak } from '../src/telegram-renderer.mjs';
-import { verifySupportingSources } from '../src/telegram-superpower.mjs';
+import { formatAnswerWithVerifiedSources, verifySupportingSources } from '../src/telegram-superpower.mjs';
+
+test('research output removes unvisited Markdown and bare URLs identified by the verifier', () => {
+  const answer = 'Read [the paper](https://example.com/invented) and https://example.org/unvisited.';
+  const output = formatAnswerWithVerifiedSources(answer, verifySupportingSources(answer, []));
+  assert.match(output, /the paper/);
+  assert.doesNotMatch(output, /https?:/);
+});
 
 test('W22 (a): routeLocalTask per-candidate cap fails over without latching budgetExhausted', async () => {
   const calls = [];

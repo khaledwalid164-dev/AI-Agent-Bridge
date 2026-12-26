@@ -10,6 +10,8 @@ https://api.openweathermap.org
 - Pass as query parameter: `&appid=YOUR_KEY`
 - Free tier key activates within a few hours of registration.
 
+> **`$0` Budget Hard-Stop:** Under AI-Agent-Bridge's strict `$0` rule, prefer keyless **Open-Meteo** (`https://api.open-meteo.com`) for weather and geocoding lookups. OpenWeatherMap One Call 3.0/4.0 require a subscription / credit card on file and MUST NOT be called under `$0` defaults without explicit owner opt-in.
+
 ## Rate Limits (Free Tier)
 - Quotas depend on product and subscription; check the account and [pricing page](https://openweathermap.org/price) before a batch.
 - **Current weather, 5-day forecast, geocoding:** Available on free tier.

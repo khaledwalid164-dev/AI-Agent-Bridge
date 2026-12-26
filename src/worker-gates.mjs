@@ -11,8 +11,9 @@ export function sanitizeConversationContent(value, sensitiveValues = [], maxLeng
   let text = String(value ?? '')
     .replace(/#< CLIXML[\s\S]*?(?:<\/Objs>|$)/gi, '')
     .replace(/<Objs[\s\S]*?<\/Objs>/gi, '')
+    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, '')
     .replace(/\x1B\[[0-9;]*[A-Za-z]/g, '')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\uFEFF]/g, '');
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
   text = redactSensitiveText(text, sensitiveValues, Number.POSITIVE_INFINITY).trim();
   if (text.length > maxLength) {
     text = text.slice(0, maxLength).trim();
@@ -66,11 +67,52 @@ export function verifyPreCommitJobOutcome(output, { mode = null, expectedAgent =
 // stored string valid JSON for audit_events' json_valid CHECK.
 // Oversized details collapse to the core fields + truncated marker
 // instead of a mid-string slice that would fail the CHECK.
+function safeAuditJsonStringify(value) {
+  const seen = new WeakSet();
+  return JSON.stringify(value, (_key, v) => {
+    if (typeof v === 'bigint') return v.toString();
+    if (v && typeof v === 'object') {
+      if (seen.has(v)) return '[Circular]';
+      seen.add(v);
+    }
+    return v;
+  });
+}
+
 export function boundedAuditDetail(detailObj, sensitiveValues = []) {
-  const redacted = redactSensitiveText(JSON.stringify(detailObj), sensitiveValues, Number.POSITIVE_INFINITY);
+  let serialized;
+  try {
+    serialized = safeAuditJsonStringify(detailObj);
+  } catch {
+    serialized = JSON.stringify({ truncated: true, serialization_error: true });
+  }
+  if (typeof serialized !== 'string') {
+    serialized = JSON.stringify(null);
+  }
+  const redacted = redactSensitiveText(serialized, sensitiveValues, Number.POSITIVE_INFINITY);
   if (redacted.length <= 4000) return redacted;
-  const { job_id, event, agent, status, latency_ms, created_at } = detailObj;
-  return JSON.stringify({ job_id, event, agent, status, latency_ms, created_at, truncated: true });
+  const src = detailObj && typeof detailObj === 'object' ? detailObj : {};
+  const { job_id, event, agent, status, latency_ms, created_at } = src;
+  let fallback;
+  try {
+    fallback = safeAuditJsonStringify({ job_id, event, agent, status, latency_ms, created_at, truncated: true });
+  } catch {
+    fallback = JSON.stringify({ truncated: true, serialization_error: true });
+  }
+  const redactedFallback = redactSensitiveText(fallback, sensitiveValues, Number.POSITIVE_INFINITY);
+  if (redactedFallback.length <= 4000) return redactedFallback;
+  const boundField = (v) => (typeof v === 'string'
+    ? redactSensitiveText(v, sensitiveValues, 128)
+    : (typeof v === 'bigint' ? v.toString() : v));
+  return JSON.stringify({
+    job_id: boundField(job_id),
+    event: boundField(event),
+    agent: boundField(agent),
+    status: boundField(status),
+    latency_ms: boundField(latency_ms),
+    created_at: boundField(created_at),
+    truncated: true,
+  });
 }
 
 // Telegram User Intelligence Functions

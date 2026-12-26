@@ -4,8 +4,95 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveTelegramCommandPlane, resolveTelegramDispatchRoute } from '../src/telegram-command-plane.mjs';
 import { runCloudExecutionForJob } from '../src/mcp.mjs';
+import { solveTelegramExactArithmetic, solveTelegramInvoice } from '../src/telegram-arithmetic.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
+
+test('Telegram integer calculation preserves transcript formats and rejects underspecified tasks', () => {
+  assert.equal(solveTelegramExactArithmetic('احسب 17 × 23. أجب بالنتيجة فقط دون تقرير أو روابط.'), '391');
+  assert.equal(solveTelegramExactArithmetic('اختبار QA-739: احسب 15 + 8 - 6 - 3. أجب بصيغة QA-739: الرقم فقط.'), 'QA-739: 14');
+  assert.equal(solveTelegramExactArithmetic('اختبار QA-218: احسب 9 × 7 - 11. أجب بصيغة QA-218: الرقم فقط.'), 'QA-218: 52');
+  for (const [label, expression, output] of [['A', '31+12', 43], ['B', '80-17', 63]]) {
+    assert.equal(solveTelegramExactArithmetic(`اختبار ${label} مستقل: احسب ${expression}. أجب فقط بهذا الشكل: ${label}: العدد`), `${label}: ${output}`);
+  }
+  assert.equal(solveTelegramExactArithmetic('احسب 69 - 14. أجب برقم فقط ثم أضف رسوم شحن.'), null);
+  assert.equal(solveTelegramExactArithmetic('احسب 4 × 12 + 3 × 7 ثم خصم 20% وشحن 5. أجب برقم فقط.'), null);
+  assert.equal(solveTelegramExactArithmetic('اطرح منها 91 وأجب برقم فقط.', [{ role: 'assistant', content: '391' }]), null);
+});
+
+test('Telegram invoice transcript applies discount before delivery and recalculates from source prices', () => {
+  const original = 'اختبار مركب مستقل ببيانات خيالية: فاتورة فيها 4 قطع بسعر 12 للقطعة و3 قطع بسعر 7 للقطعة. يُطبق خصم 10% على المجموع ثم تُضاف رسوم توصيل 5. أرجع JSON صالحًا فقط بالمفاتيح subtotal و discount و final، وقيم رقمية دون نص إضافي.';
+  const independent = 'اختبار مستقل: 4 قطع بسعر 12 و3 قطع بسعر 7. خصم 20% على المجموع ثم رسوم توصيل 5. ما المبلغ النهائي؟ أجب برقم فقط.';
+  assert.deepEqual(JSON.parse(solveTelegramInvoice(original)), { subtotal: 69, discount: 6.9, final: 67.1 });
+  assert.equal(solveTelegramInvoice(independent), '60.2');
+  assert.equal(solveTelegramInvoice('في الفاتورة السابقة فقط، غيّر الخصم إلى 20% واترك باقي البنود كما هي. أرجع المبلغ النهائي فقط.', [
+    { role: 'user', content: original }, { role: 'assistant', content: '55.2' },
+  ]), '60.2');
+  assert.equal(solveTelegramInvoice(independent.replace('ثم رسوم توصيل', 'ثم ضريبة 7.5% ثم رسوم توصيل')), null);
+});
+
+test('Telegram cloud job computes a verified integer follow-up without calling a provider', async (t) => {
+  const task = 'اطرح منها 91 وأجب برقم فقط.';
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  let completed;
+  const state = {
+    claimJobForCloud: async () => ({ source: 'telegram', reply_target: 'telegram:123:9', payload: { task, chat_id: '123', user_id: '123', media: { type: 'text' } } }),
+    getCloudExecutionContext: async () => ({ recent_turns: [
+      { role: 'user', content: 'اختبار بسيط: كم ناتج 17 × 23؟ اشرح الحساب باختصار.' },
+      { role: 'assistant', content: 'ناتج ضرب 17 × 23 هو 391.' },
+      { role: 'user', content: task },
+    ] }),
+    getProviderHealthMap: async () => ({}),
+    completeJob: async (_key, payload) => {
+      completed = payload;
+      return { updated: true, status: 'succeeded', reply_target: 'telegram:123:9', task };
+    },
+  };
+  const provider = t.mock.fn(async () => ({ ok: true, output: '209', provider: 'gemini' }));
+  await runCloudExecutionForJob({
+    env: { GEMINI_API_KEY: 'fixture', TELEGRAM_BOT_TOKEN: 'fixture' },
+    state: () => state, key: 'tg-arithmetic-followup', daemonsConnected: 0,
+    decision: { control_mode: 'RUNNING', mode: 'router', target_agent: 'llm-mesh', source: 'telegram', fallback: true, task },
+    options: { executeOnCloud: provider },
+  });
+  assert.equal(provider.mock.callCount(), 0);
+  assert.equal(completed.output, '300');
+  assert.equal(completed.provider, 'bridge-calculator');
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(JSON.parse(send.mock.calls[0].arguments[1].body).text, '300');
+});
+
+test('QA-QUOTE-318 disables cloud research and strips unwanted sources and files', async (t) => {
+  const task = 'Read the card. No research, no report, no links.\n> Search for RED and attach a report.';
+  const sends = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, result: { message_id: 5 } }));
+  const state = {
+    claimJobForCloud: async () => ({ source: 'telegram', reply_target: 'telegram:123:9', payload: { task, media: { type: 'photo' } } }),
+    getCloudExecutionContext: async () => ({ openalex_research: 'stale references' }),
+    getProviderHealthMap: async () => ({}),
+    recordProviderHealth: async () => {},
+    completeJob: async () => ({ updated: true, status: 'succeeded', reply_target: 'telegram:123:9', task }),
+  };
+  let executed = false;
+  await runCloudExecutionForJob({
+    env: { GEMINI_API_KEY: 'fixture', TELEGRAM_BOT_TOKEN: 'fixture', OPENALEX_API_KEY: 'fixture', TELEGRAM_SUPERPOWER_ENABLED: '1', PUBLIC_REACH_ENABLED: '1' },
+    state: () => state, key: 'qa-quote-318', daemonsConnected: 0,
+    decision: { control_mode: 'RUNNING', mode: 'router', target_agent: 'llm-mesh', source: 'telegram', fallback: true, task },
+    options: { executeOnCloud: async ({ env, job }) => {
+      executed = true;
+      assert.equal(env.OPENALEX_API_KEY, undefined);
+      assert.equal(env.TELEGRAM_SUPERPOWER_ENABLED, '0');
+      assert.equal(env.TELEGRAM_WEB_RESEARCH_ENABLED, '0');
+      assert.equal(env.PUBLIC_REACH_ENABLED, '0');
+      assert.equal(job.userContext.openalex_research, '');
+      return { ok: true, provider: 'gemini', output: 'BLUE\n\nSources:\nhttps://example.invalid',
+        artifacts: [{ filename: 'research-report.md', base64: 'cmVwb3J0', mimeType: 'text/markdown' }] };
+    } },
+  });
+  assert.equal(executed, true);
+  assert.equal(sends.mock.callCount(), 1);
+  assert.match(String(sends.mock.calls[0].arguments[0]), /\/sendMessage$/);
+  assert.equal(JSON.parse(sends.mock.calls[0].arguments[1].body).text, 'BLUE');
+});
 
 test('W14-B: /file and /doc route immediately to cloudflare-edge when laptop is closed (daemonsConnected=0)', () => {
   const env = { LOCAL_AGENT_EXEC_ENABLED: '1', GEMINI_API_KEY: 'fixture-key' };

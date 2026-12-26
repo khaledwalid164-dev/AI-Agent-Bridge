@@ -108,6 +108,12 @@ async function verifyEs256SignatureEntry(sigObj, payloadB64, jwksKeys) {
   if (!header || typeof header !== 'object' || header.alg !== 'ES256') {
     return { ok: false, error: `Unsupported JWS alg "${header?.alg ?? 'missing'}" (expected ES256)` };
   }
+  if (Object.prototype.hasOwnProperty.call(header, 'crit') && header.crit !== undefined) {
+    return { ok: false, error: 'Unsupported JWS protected header "crit" (RFC 7515 §4.1.11)' };
+  }
+  if (Object.prototype.hasOwnProperty.call(header, 'b64') && header.b64 !== undefined) {
+    return { ok: false, error: 'Unsupported JWS protected header "b64" (RFC 7797)' };
+  }
   const kid = typeof header.kid === 'string' ? header.kid.trim() : '';
   if (!kid) {
     return { ok: false, error: 'Missing JWS protected header kid' };
@@ -116,34 +122,53 @@ async function verifyEs256SignatureEntry(sigObj, payloadB64, jwksKeys) {
   if (sigBytes.length !== 64) {
     return { ok: false, error: `Invalid ES256 signature byte length (${sigBytes.length}, expected 64)` };
   }
-  const jwk = jwksKeys.find(
-    (k) => k && typeof k === 'object' && k.kid === kid && k.kty === 'EC' && k.crv === 'P-256'
-      && (!k.alg || k.alg === 'ES256') && (!k.use || k.use === 'sig')
-      && typeof k.x === 'string' && typeof k.y === 'string',
-  );
-  if (!jwk) {
+  const candidates = jwksKeys.filter((k) => {
+    if (!k || typeof k !== 'object' || Array.isArray(k)) return false;
+    if (k.kid !== kid || k.kty !== 'EC' || k.crv !== 'P-256') return false;
+    if (k.alg && k.alg !== 'ES256') return false;
+    if (k.use && k.use !== 'sig') return false;
+    if (k.key_ops !== undefined && (!Array.isArray(k.key_ops) || !k.key_ops.includes('verify'))) return false;
+    return typeof k.x === 'string' && typeof k.y === 'string';
+  });
+  if (candidates.length === 0) {
     return { ok: false, error: `No matching ES256 P-256 key in JWKS for kid "${kid}"` };
   }
-  const publicJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true };
-  let cryptoKey;
-  try {
-    cryptoKey = await crypto.subtle.importKey('jwk', publicJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-  } catch {
-    return { ok: false, error: `Invalid EC P-256 JWK for kid "${kid}"` };
+  if (typeof crypto?.subtle?.importKey !== 'function') {
+    return { ok: false, error: 'WebCrypto crypto.subtle.importKey is unavailable (requires Node.js >=24; see .nvmrc)' };
   }
   const signingInput = new TextEncoder().encode(`${sigObj.protected}.${payloadB64}`);
-  const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, cryptoKey, sigBytes, signingInput);
-  if (!valid) {
-    return { ok: false, error: `ES256 JWS signature verification failed for kid "${kid}"` };
+  let importedAny = false;
+  let lastImportError = null;
+  for (const jwk of candidates) {
+    const publicJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true };
+    let cryptoKey;
+    try {
+      cryptoKey = await crypto.subtle.importKey('jwk', publicJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    } catch (err) {
+      lastImportError = err;
+      continue;
+    }
+    importedAny = true;
+    const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, cryptoKey, sigBytes, signingInput);
+    if (valid) {
+      return { ok: true, kid };
+    }
   }
-  return { ok: true, kid };
+  if (!importedAny) {
+    const detail = lastImportError?.message ? `: ${lastImportError.message}` : '';
+    return { ok: false, error: `Invalid EC P-256 JWK for kid "${kid}"${detail}` };
+  }
+  return { ok: false, error: `ES256 JWS signature verification failed for kid "${kid}"` };
 }
 
 async function verifyAgentCardSignatures(card, getJwks, { requireSignature = false } = {}) {
   const hasSignaturesField = Object.prototype.hasOwnProperty.call(card, 'signatures');
   if (!hasSignaturesField) {
     const jwks = await getJwks();
-    const publishedKeys = jwks.ok && Array.isArray(jwks.json?.keys) ? jwks.json.keys : [];
+    if (!jwks.ok) {
+      return { ok: false, error: `Failed to fetch same-origin JWKS: ${jwks.error}` };
+    }
+    const publishedKeys = Array.isArray(jwks.json?.keys) ? jwks.json.keys : [];
     if (requireSignature || publishedKeys.length > 0) {
       return { ok: false, error: 'Missing required ES256 JWS signatures on agent card' };
     }
@@ -292,6 +317,12 @@ export async function verifyA2aEndpoints(rawBaseUrl = DEFAULT_BASE_URL, { fetchI
 }
 
 async function main() {
+  const nodeMajor = Number(String(process.versions?.node || '0').split('.')[0]);
+  if (!Number.isFinite(nodeMajor) || nodeMajor < 24) {
+    process.stderr.write(`Error: Node.js >=24 is required to run scripts/verify-a2a.mjs (detected ${process.versions?.node || 'unknown'}). See .nvmrc.\n`);
+    process.exitCode = 1;
+    return;
+  }
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     process.stdout.write('Usage: node scripts/verify-a2a.mjs [--json] [--require-signature] [baseUrl]\n');

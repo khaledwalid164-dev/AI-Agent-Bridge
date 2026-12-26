@@ -174,13 +174,15 @@ export async function sha256Hex(text) {
 let envelopeCounter = 0;
 export async function createEnvelope({
   from, to, kind, payload, correlationId = null, hlc, ttlHops = MESH_MAX_TTL_HOPS,
-  nowMs = Date.now(), lifetimeMs = 600_000, secret, secretForAgent = null, id = null,
+  nowMs = Date.now(), lifetimeMs = 600_000, secret, secretForAgent = null,
+  allowSharedSecret = false, id = null,
 } = {}) {
   if (!from || !to || !kind) throw new TypeError('envelope requires from, to, kind');
-  // Prefer secretForAgent(from): the sender's OWN secret. A bare
-  // shared `secret` is membership-only legacy and cannot prove
-  // authorship; resolveMeshSecret() is the env resolver for callers.
-  const signingSecret = typeof secretForAgent === 'function' ? secretForAgent(from) : secret;
+  // Require secretForAgent(from): the sender's OWN secret. Legacy shared
+  // `secret` is only accepted when the caller explicitly sets allowSharedSecret: true.
+  const signingSecret = typeof secretForAgent === 'function'
+    ? secretForAgent(from)
+    : (allowSharedSecret === true ? secret : null);
   if (!signingSecret) throw new TypeError('envelope requires the sender per-agent signing secret at runtime (name: MESH_SECRET_<AGENT>)');
   const payloadJson = canonicalJcs(payload ?? null);
   if (enc.encode(payloadJson).length > MESH_MAX_PAYLOAD_BYTES) throw new TypeError('payload_too_large');
@@ -204,10 +206,14 @@ export async function createEnvelope({
 // Verify signature, shape, expiry and clock skew. Fail-closed: any
 // doubt returns {ok:false, reason}; a relay may decrement ttl_hops only
 // by re-signing as itself (see relayEnvelope), never by editing in place.
-export async function verifyEnvelope(envelope, { secret, secretForAgent = null, nowMs = Date.now(), skewMs = MESH_DEFAULT_SKEW_MS, knownAgents = null } = {}) {
+export async function verifyEnvelope(envelope, {
+  secret, secretForAgent = null, allowSharedSecret = false,
+  nowMs = Date.now(), skewMs = MESH_DEFAULT_SKEW_MS, knownAgents = null,
+} = {}) {
   if (!envelope || typeof envelope !== 'object') return { ok: false, reason: 'not_an_object' };
   const signingSecret = typeof secretForAgent === 'function'
-    ? secretForAgent(envelope.from) : secret;
+    ? secretForAgent(envelope.from)
+    : (allowSharedSecret === true ? secret : null);
   if (!signingSecret) return { ok: false, reason: 'no_secret_configured' };
   const { signature, ...unsigned } = envelope;
   if (typeof signature !== 'string' || !signature) return { ok: false, reason: 'missing_signature' };
@@ -247,18 +253,27 @@ export async function verifyEnvelope(envelope, { secret, secretForAgent = null, 
 // Intermediary relay: wraps the original envelope untouched inside a new
 // signed envelope from the relay, with ttl-1. The original author stays
 // attributable; the relay can never impersonate the sender. ttl 0 = drop.
-export async function relayEnvelope(envelope, { relay, secret, secretForAgent = null, nowMs = Date.now() } = {}) {
-  if (!envelope || envelope.ttl_hops <= 0) return { ok: false, reason: 'ttl_exhausted' };
+export async function relayEnvelope(envelope, {
+  relay, secret, secretForAgent = null, allowSharedSecret = false,
+  nowMs = Date.now(), skewMs = MESH_DEFAULT_SKEW_MS, knownAgents = null,
+} = {}) {
+  if (!envelope || typeof envelope !== 'object') return { ok: false, reason: 'not_an_object' };
+  if (!Number.isInteger(envelope.ttl_hops) || envelope.ttl_hops <= 0) {
+    return { ok: false, reason: Number.isInteger(envelope.ttl_hops) ? 'ttl_exhausted' : 'bad_ttl' };
+  }
   if (relay === envelope.from) return { ok: false, reason: 'origin_cannot_relay_own' };
   if (!Number.isFinite(envelope.expires_at_ms) || envelope.expires_at_ms <= nowMs) {
     return { ok: false, reason: 'expired' };
   }
+  const verified = await verifyEnvelope(envelope, { secret, secretForAgent, allowSharedSecret, nowMs, skewMs, knownAgents });
+  if (!verified.ok) return verified;
+  const lifetimeMs = Math.max(1_000, Math.min(86_400_000, envelope.expires_at_ms - nowMs));
   const wrapped = await createEnvelope({
     from: relay, to: envelope.to, kind: 'mesh.relay',
     payload: { original: envelope, relayed_by: relay },
     correlationId: envelope.correlation_id ?? envelope.id,
-    ttlHops: envelope.ttl_hops - 1, nowMs, secret, secretForAgent,
-    lifetimeMs: envelope.expires_at_ms - nowMs,
+    ttlHops: envelope.ttl_hops - 1, nowMs, secret, secretForAgent, allowSharedSecret,
+    lifetimeMs,
   });
   return { ok: true, envelope: wrapped };
 }
@@ -271,7 +286,7 @@ export class DedupStore {
     this.maxEntries = maxEntries; this.ttlMs = ttlMs; this.seen = new Map();
   }
   checkAndMark(envelope, nowMs = Date.now()) {
-    const key = `${envelope?.from ?? ''}:${envelope?.id ?? ''}`;
+    const key = JSON.stringify([String(envelope?.from ?? ''), String(envelope?.id ?? '')]);
     this.prune(nowMs);
     if (this.seen.has(key)) return { duplicate: true, key };
     this.seen.set(key, nowMs);
@@ -315,19 +330,24 @@ export class ClaimTable {
   }
   // Merge a peer's claim view; deterministic winner, loser is told.
   merge(remoteClaims, nowMs = Date.now()) {
+    const MAX_LEASE_MS = 300_000;
+    const maxExpiry = nowMs + MAX_LEASE_MS;
     const conflicts = [];
     for (const remote of remoteClaims ?? []) {
-      if (!remote?.task_id || remote.expires_at_ms <= nowMs) continue;
-      const local = this.claims.get(remote.task_id);
-      if (!local || local.expires_at_ms <= nowMs) { this.claims.set(remote.task_id, remote); continue; }
-      if (local.agent === remote.agent) {
-        if (remote.expires_at_ms > local.expires_at_ms) this.claims.set(remote.task_id, remote);
+      if (!remote?.task_id || !remote?.agent || !Number.isFinite(remote.expires_at_ms) || remote.expires_at_ms <= nowMs) continue;
+      const clampedRemote = remote.expires_at_ms > maxExpiry
+        ? { ...remote, expires_at_ms: maxExpiry }
+        : remote;
+      const local = this.claims.get(clampedRemote.task_id);
+      if (!local || local.expires_at_ms <= nowMs) { this.claims.set(clampedRemote.task_id, clampedRemote); continue; }
+      if (local.agent === clampedRemote.agent) {
+        if (clampedRemote.expires_at_ms > local.expires_at_ms) this.claims.set(clampedRemote.task_id, clampedRemote);
         continue;
       }
-      const cmp = hlcCompare(local.hlc, remote.hlc) || local.agent.localeCompare(remote.agent);
-      const winner = cmp <= 0 ? local : remote;
-      conflicts.push({ task_id: remote.task_id, winner: winner.agent, loser: winner === local ? remote.agent : local.agent });
-      this.claims.set(remote.task_id, winner);
+      const cmp = hlcCompare(local.hlc, clampedRemote.hlc) || String(local.agent).localeCompare(String(clampedRemote.agent));
+      const winner = cmp <= 0 ? local : clampedRemote;
+      conflicts.push({ task_id: clampedRemote.task_id, winner: winner.agent, loser: winner === local ? clampedRemote.agent : local.agent });
+      this.claims.set(clampedRemote.task_id, winner);
     }
     return { conflicts };
   }

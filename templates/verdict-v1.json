@@ -1,5 +1,7 @@
 {
   "verdict_version": 1,
+  "schema_ref": "bridge.verdict.v1",
+  "schema_note": "registry/schemas.json bridge.verdict.v1 gates completion status to succeeded|partial; src/verdict.mjs accepts succeeded|failed|blocked|partial|unknown.",
   "job_id": "<idempotency_key>",
   "agent": "muse|instinct|dot|codex",
   "status": "succeeded|failed|blocked|partial|unknown",

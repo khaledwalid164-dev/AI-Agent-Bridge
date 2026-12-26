@@ -10,6 +10,8 @@ import { recommendModelForUser, renderClientAnalyticsReport } from './client-int
 import { capabilitySummary, planUniversalRoute } from './universal-router.mjs';
 import { PUBLIC_REACH_MCP_TOOL, publicReachStatus, runPublicReachTool } from './public-reach.mjs';
 import { attachPreparedArtifacts, prepareCloudArtifacts } from './cloud-artifact-attachment.mjs';
+import { requestsTelegramReport, telegramReplyRestrictions } from './telegram-artifacts.mjs';
+import { solveTelegramExactArithmetic, solveTelegramInvoice } from './telegram-arithmetic.mjs';
 import { checkWorkspaceBinding, resolveWorkspaceDoName } from './sync-catchup.mjs';
 
 const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
@@ -174,6 +176,10 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
     const claimedPayload = claimed.payload ?? {};
     const task = decision?.task || claimedPayload?.task || '';
     const replyTargetForContext = claimed.reply_target ?? decision?.reply_target ?? claimedPayload?.reply_target ?? '';
+    const telegramUserPrompt = claimedPayload.task_text || String(task).split('\n\n', 1)[0];
+    const telegramPolicy = String(replyTargetForContext).startsWith('telegram:')
+      ? telegramReplyRestrictions(telegramUserPrompt)
+      : null;
     const tgContextMatch = typeof replyTargetForContext === 'string' ? /^telegram:([^:]+)/.exec(replyTargetForContext) : null;
     const contextUserId = claimedPayload?.user_id ?? claimedPayload?.media?.user_id ?? decision?.user_id ?? null;
     const contextChatId = claimedPayload?.chat_id ?? claimedPayload?.media?.chat_id ?? decision?.chat_id ?? tgContextMatch?.[1] ?? null;
@@ -193,6 +199,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
     const normalizedUserContext = userContext && typeof userContext === 'object'
       ? {
           ...userContext,
+          ...(telegramPolicy?.noSearch ? { openalex_research: '' } : {}),
           preferred_name: userContext.preferred_name ?? userContext.profile?.preferred_name ?? userContext.profile?.display_name ?? null,
           preferred_model: userContext.preferred_model ?? userContext.profile?.preferred_model ?? null,
           language: userContext.language ?? userContext.profile?.language ?? claimedPayload?.language_code ?? null,
@@ -244,8 +251,23 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
     };
 
     try {
-      const execResult = await executeCloud({
-        env,
+      const telegramTextOnly = telegramPolicy && (!payload.media?.type || payload.media.type === 'text')
+        && !claimedPayload.reply_media_reference && !claimedPayload.media_reference;
+      const privateChatHistory = contextChatId && String(contextChatId) === String(contextUserId)
+        && !claimedPayload.message_thread_id ? recentTurns : [];
+      const arithmetic = telegramTextOnly && jobFallbackFlag !== false
+        && ['auto', 'llm-mesh', 'router', 'chat', 'ask'].includes(targetAgent)
+        && ['router', 'solo', 'ask'].includes(decision?.mode || 'router')
+        ? solveTelegramInvoice(telegramUserPrompt, privateChatHistory)
+          ?? (!telegramPolicy.jsonOnly ? solveTelegramExactArithmetic(telegramUserPrompt, privateChatHistory) : null)
+        : null;
+      const execResult = arithmetic !== null
+        ? { ok: true, output: arithmetic, provider: 'bridge-calculator', exitCode: 0, telemetry: [] }
+        : await executeCloud({
+        env: telegramPolicy?.noSearch ? {
+          ...env, OPENALEX_API_KEY: undefined, TELEGRAM_SUPERPOWER_ENABLED: '0',
+          TELEGRAM_WEB_RESEARCH_ENABLED: '0', PUBLIC_REACH_ENABLED: '0',
+        } : env,
         healthMap,
         onProviderAttempt: attempt => { if (attempt && typeof attempt === 'object') providerAttempts.push(attempt); },
         job: {
@@ -343,18 +365,30 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
           const secrets = envSecrets(env);
           const rawTask = completeResult.task ?? decision?.task ?? key;
           const taskSummary = redactSensitiveText(String(rawTask).replace(/[\r\n]+/g, ' '), secrets).slice(0, 180);
+          const isTelegram = String(replyTarget).startsWith('telegram:');
+          const jsonOnly = isTelegram && telegramPolicy?.jsonOnly;
+          const noAttachments = isTelegram && telegramPolicy?.noAttachments;
           // B04: Build full redacted UTF-8-byte-safe attachments BEFORE completionReplySummary truncates to 16k.
-          preparedAttachments = deliveryPayload.ok ? prepareCloudArtifacts({
+          preparedAttachments = deliveryPayload.ok && !jsonOnly && !noAttachments ? prepareCloudArtifacts({
             execResult,
             deliveryPayload,
             task: rawTask,
+            requireReportRequest: isTelegram,
             secrets,
             depthMode: execResult?.depth_plan?.mode || 'balanced',
             sources: execResult?.citedSources || execResult?.sources || [],
             images: execResult?.images || [],
             arabic: /[\u0600-\u06ff]/u.test(rawTask),
           }) : null;
-          const deliveryBody = attachPreparedArtifacts(deliveryPayload, preparedAttachments);
+          const deliveryBody = attachPreparedArtifacts({
+            ...deliveryPayload,
+            ...(jsonOnly ? { telegram_json_only: true } : {}),
+            ...(noAttachments ? { telegram_no_attachments: true } : {}),
+            ...(arithmetic !== null && deliveryPayload.ok ? { telegram_no_attachments: true } : {}),
+            ...(isTelegram && requestsTelegramReport(telegramUserPrompt) ? { telegram_report_requested: true } : {}),
+            ...(isTelegram && telegramPolicy?.noLinks ? { telegram_no_links: true } : {}),
+            ...(isTelegram && telegramPolicy?.allowedLinks.length ? { telegram_allowed_links: telegramPolicy.allowedLinks } : {}),
+          }, preparedAttachments);
           const resultSummary = completionReplySummary(deliveryPayload, replyTarget, secrets);
           const replyStatus = await deliverViaOutbox({
             state: doState, intent: completeResult.delivery_outbox?.[0] ?? null,

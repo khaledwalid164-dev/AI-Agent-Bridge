@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createReminder, collectDueReminders } from '../src/telegram-reminders.mjs';
+import { createReminder } from '../src/telegram-reminders.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, '..');
@@ -34,7 +34,6 @@ test('A17: executePruneExpired removes expired terminal reminders while keeping 
     assert.equal(createReminder(sql, { id: 'r-recent-fired', userId: 'u1', chatId: 'c1', text: 'recent fired', now: recentDue - 1000, dueAt: recentDue }).ok, true);
     assert.equal(createReminder(sql, { id: 'r-pending', userId: 'u1', chatId: 'c1', text: 'active pending', now, dueAt: futureDue }).ok, true);
 
-    collectDueReminders(sql, { now: oldDue + 1000 });
     h.db.prepare("UPDATE telegram_reminders SET status='fired', fired_at=? WHERE id='r-old-fired'").run(oldDue + 1000);
     h.db.prepare("UPDATE telegram_reminders SET status='cancelled', fired_at=? WHERE id='r-old-cancelled'").run(oldDue + 1000);
     h.db.prepare("UPDATE telegram_reminders SET status='failed', fired_at=? WHERE id='r-old-failed'").run(oldDue + 1000);

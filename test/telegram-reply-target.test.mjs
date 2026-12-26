@@ -55,6 +55,114 @@ test('Telegram identity migration is SQLite-valid and constructor-style column g
   } finally { db.close(); }
 });
 
+test('Telegram delivers text without a document even when a provider included a declined report', async (t) => {
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, result: { message_id: 9 } }));
+  for (const [taskSummary, resultSummary] of [
+    ['Explain the result. Do not attach a report.', 'The result is 300.'],
+    ['Read the attached CSV. No attachments in your reply.', 'The stock counts are 11 and 14.'],
+    ['Summarize the DOCX. Do not create a report.', 'The document records two decisions.'],
+    ['QA-COMPLEX-451: Change only damaged C from 2 to 4. No report.', 'C: Wednesday, red, 6 intact. Total: 78.'],
+    ['QA-ROUND-618: Change shipping to 7.20. Do not attach a report.', 'Shipping: 7.20. Total: 56.87.'],
+    ['QA-CONSTRAINT-572: Follow the constraints. No report.', 'Constraints satisfied.'],
+    ['QA-AMBIG-206: Explain the ambiguity. No report.', 'The supplied information is ambiguous.'],
+  ]) {
+    const result = await deliverReplyTarget({
+      env: { TELEGRAM_BOT_TOKEN: 'fixture-token' },
+      replyTarget: 'telegram:1234567:8',
+      idempotencyKey: 'tg-no-report',
+      taskSummary,
+      resultSummary,
+      ok: true,
+      body: { artifacts: [{ filename: 'research-report.md', base64: 'cmVwb3J0', mimeType: 'text/markdown' }] },
+    });
+    assert.equal(result.delivered, true);
+    const [url, request] = send.mock.calls.at(-1).arguments;
+    assert.match(String(url), /\/sendMessage$/);
+    assert.equal(JSON.parse(request.body).text, resultSummary);
+  }
+  assert.equal(send.mock.callCount(), 7);
+});
+
+test('Telegram JSON-only format removes the research footer without adding HTML or attachments', async (t) => {
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, result: { message_id: 9 } }));
+  const base = {
+    env: { TELEGRAM_BOT_TOKEN: 'fixture-token' },
+    replyTarget: 'telegram:1234567:8',
+    idempotencyKey: 'tg-json',
+    taskSummary: 'Return JSON only.',
+    ok: true,
+    body: { artifacts: [{ filename: 'research-report.md', base64: 'cmVwb3J0', mimeType: 'text/markdown' }] },
+  };
+  for (const [resultSummary, expected] of [
+    ['`'.repeat(3) + 'json\n{"stock":[11,14],"symbol":"<"}\n' + '`'.repeat(3) + '\n\nSources:\n- https://example.invalid', { stock: [11, 14], symbol: '<' }],
+    ['Here is a malformed answer: {', { error: 'invalid_json_output' }],
+    [JSON.stringify({ text: 'x'.repeat(4100) }), { error: 'json_output_too_long' }],
+  ]) {
+    assert.equal((await deliverReplyTarget({ ...base, resultSummary })).delivered, true);
+    const [url, request] = send.mock.calls.at(-1).arguments;
+    assert.match(String(url), /\/sendMessage$/);
+    const payload = JSON.parse(request.body);
+    assert.equal(payload.parse_mode, undefined);
+    assert.equal(payload.reply_to_message_id, 8);
+    assert.deepEqual(JSON.parse(payload.text), expected);
+  }
+  assert.equal(send.mock.callCount(), 3);
+});
+
+test('QA-PLAN-741 preserves independently calculated values and exactly five JSON keys', async (t) => {
+  const expected = {
+    stock_A: 24 - 4 - 8 + 10, stock_B: 16 - 2 - 6 + 5, stock_C: 10 - 3 - 4 + 7,
+    purchase_total: ((10 * 3 + 5 * 4) * 90 + (7 * 2 + 6) * 100) / 100,
+    finish_time: `09:${Math.max(20, 30) + 15}`,
+  };
+  assert.deepEqual(expected, { stock_A: 22, stock_B: 13, stock_C: 10, purchase_total: 65, finish_time: '09:45' });
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const result = await deliverReplyTarget({
+    env: { TELEGRAM_BOT_TOKEN: 'fixture' }, replyTarget: 'telegram:123:9',
+    idempotencyKey: 'qa-plan-741', ok: true,
+    taskSummary: 'أرجع JSON فقط، بلا بحث أو ملف أو روابط.',
+    resultSummary: JSON.stringify(expected) + '\n\nSources:\nhttps://example.invalid',
+    body: { artifacts: [{ filename: 'research-report.md', base64: 'cmVwb3J0' }] },
+  });
+  assert.equal(result.delivered, true);
+  assert.equal(send.mock.callCount(), 1);
+  assert.match(String(send.mock.calls[0].arguments[0]), /\/sendMessage$/);
+  const payload = JSON.parse(send.mock.calls[0].arguments[1].body);
+  assert.deepEqual(JSON.parse(payload.text), expected);
+  assert.equal(payload.parse_mode, undefined);
+});
+
+test('QA-FMT-462 keeps the supplied link verbatim, omits extra links, and sends no file', async (t) => {
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const link = 'https://example.com/docs?q=qa&lang=ar';
+  const result = await deliverReplyTarget({
+    env: { TELEGRAM_BOT_TOKEN: 'fixture' }, replyTarget: 'telegram:123:9', idempotencyKey: 'qa-fmt-462',
+    taskSummary: `احسب 3×4+2 ثم أجب في سطرين فقط دون ملف أو روابط إضافية: السطر الأول «المجموع: النتيجة»، والثاني الرابط التالي كما هو: ${link}`,
+    resultSummary: `المجموع: 14\n[${link}](${link})\n\nRelated search references (unverified):\nhttps://example.invalid/extra`,
+    body: { artifacts: [{ filename: 'research-report.md', base64: 'cmVwb3J0' }] }, ok: true,
+  });
+  assert.equal(result.delivered, true);
+  assert.equal(send.mock.callCount(), 1);
+  const [url, request] = send.mock.calls[0].arguments;
+  assert.match(String(url), /\/sendMessage$/);
+  const payload = JSON.parse(request.body);
+  assert.equal(payload.text, `المجموع: 14\n${link}`);
+  assert.equal(payload.parse_mode, undefined);
+});
+
+test('a normal short answer does not upload a provider-created research-report', async (t) => {
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const result = await deliverReplyTarget({
+    env: { TELEGRAM_BOT_TOKEN: 'fixture' }, replyTarget: 'telegram:123:9', idempotencyKey: 'tg-short-report',
+    taskSummary: 'كم ناتج 17 × 23؟ اشرح الحساب باختصار.',
+    resultSummary: '17 × 23 = 391.',
+    body: { artifacts: [{ filename: 'research-report.md', base64: 'cmVwb3J0' }] }, ok: true,
+  });
+  assert.equal(result.delivered, true);
+  assert.equal(send.mock.callCount(), 1);
+  assert.match(String(send.mock.calls[0].arguments[0]), /\/sendMessage$/);
+});
+
 test('Telegram completion strips internal cloud fallback banners', () => {
   assert.equal(completionReplySummary({ ok: true, output: '[Cloud fallback: workers-ai]\nHere is your answer.' }, 'telegram:123', [], 'succeeded'), 'Here is your answer.');
 });

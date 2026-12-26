@@ -234,6 +234,7 @@ export function prepareCloudArtifacts({
   sources = [],
   images = [],
   arabic = false,
+  requireReportRequest = false,
 } = {}) {
   const explicit = Array.isArray(execResult?.artifacts) && execResult.artifacts.length > 0
     ? execResult.artifacts
@@ -276,9 +277,15 @@ export function prepareCloudArtifacts({
     return { artifacts: [], artifact_status: 'none', artifact_manifest: [] };
   }
   const p = String(task ?? '').trim();
-  const wantsReport = /^\/(?:deep|research)\b/i.test(p)
-    || /\b(?:report|file|markdown|doc)\b|تقرير|ملف/i.test(p)
-    || shouldAutoDeliverDocument({ prompt: p, replyText: fullOutput, depthMode });
+  const request = p.split('\n\n', 1)[0];
+  const wantsReport = /^\/(?:deep|research)\b/i.test(request)
+    || (requireReportRequest
+      ? /\b(?:create|write|export|attach|send|save)\s+(?:(?:me|a|an|the|as|this)\s+)*(?:report|file|markdown|document|pdf|html)\b|(?:أنشئ|اكتب|أرسل|صدّر)\s+(?:لي\s+)?(?:تقرير|ملف)/iu.test(request)
+      : /\b(?:report|file|markdown|doc)\b|تقرير|ملف/i.test(p)
+        || shouldAutoDeliverDocument({ prompt: p, replyText: fullOutput, depthMode }));
+  if (requireReportRequest && !wantsReport) {
+    return { artifacts: [], artifact_status: 'none', artifact_manifest: [] };
+  }
   // O(1) length pre-check before allocating a Uint8Array via TextEncoder.
   if (wantsReport && fullOutput.length > maxBytes * maxArtifacts) {
     return {
@@ -317,7 +324,7 @@ export function prepareCloudArtifacts({
 
   const single = maybeBuildResearchReportArtifact(fullRedacted, {
     prompt: task,
-    depthMode,
+    depthMode: requireReportRequest && depthMode === 'balanced' ? 'document' : depthMode,
     sources,
     images,
     arabic,

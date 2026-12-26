@@ -6,13 +6,15 @@ Operational guidelines, credential tables, query safety rules, pagination, and r
 
 1. **Probe only what the current query needs** — check at most the named variable for the selected database, and only when the next request actually requires it.
 2. **Keep credential status out of normal output** — omit local key presence/absence unless asked about setup/debugging or the missing credential blocks the lookup.
-3. **Check only the named key in `.env` if needed** — never read or display the whole `.env` file.
+3. **Check only env var presence in `os.environ`** — never read `.env` files from disk or print variable values.
 4. **If neither source has it** — proceed without the key when anonymous lower-rate access is allowed, or tell the user which credential is needed and how to obtain it.
 5. **Never include secrets in provenance** — report only authenticated vs. unauthenticated access; never include token values, auth headers, signed URLs, or full environment contents.
 
 ### Silent Key Presence Pattern
 ```bash
 test -n "${FRED_API_KEY:-}"
+# Or cross-platform Python (prints True/False only, never the value):
+python -c "import os; print(bool(os.environ.get('FRED_API_KEY', '').strip()))"
 ```
 
 ### Credentials Table (Requirements Depend on Endpoint and Plan)

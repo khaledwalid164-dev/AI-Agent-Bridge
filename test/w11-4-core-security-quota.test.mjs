@@ -272,19 +272,19 @@ test('CORE-09: evaluateTaskPolicy fails closed when isOwner is omitted or freefa
 test('CORE-10: verifyEnvelope enforces expires_at > issued_at and payload cap; relayEnvelope rejects expired', async () => {
   const secret = 'mesh-agent-secret';
   const nowMs = 1_700_000_000_000;
-  const valid = await createEnvelope({ from: 'muse', to: 'dot', kind: 'task', payload: { ok: true }, nowMs, lifetimeMs: 60_000, secret });
-  assert.equal((await verifyEnvelope(valid, { secret, nowMs: nowMs + 1000 })).ok, true);
+  const valid = await createEnvelope({ from: 'muse', to: 'dot', kind: 'task', payload: { ok: true }, nowMs, lifetimeMs: 60_000, secret, allowSharedSecret: true });
+  assert.equal((await verifyEnvelope(valid, { secret, allowSharedSecret: true, nowMs: nowMs + 1000 })).ok, true);
 
   // expires_at_ms <= issued_at_ms
-  const badOrder = await createEnvelope({ from: 'muse', to: 'dot', kind: 'task', payload: { ok: true }, nowMs, lifetimeMs: 0, secret });
-  assert.equal((await verifyEnvelope(badOrder, { secret, nowMs })).reason, 'bad_expiry');
+  const badOrder = await createEnvelope({ from: 'muse', to: 'dot', kind: 'task', payload: { ok: true }, nowMs, lifetimeMs: 0, secret, allowSharedSecret: true });
+  assert.equal((await verifyEnvelope(badOrder, { secret, allowSharedSecret: true, nowMs })).reason, 'bad_expiry');
 
   // Oversized payload (> 64 KiB) crafted manually bypassing createEnvelope
   const bigPayload = { data: 'a'.repeat(MESH_MAX_PAYLOAD_BYTES + 100) };
-  assert.equal((await verifyEnvelope({ ...valid, payload: bigPayload }, { secret, nowMs })).reason, 'payload_too_large');
+  assert.equal((await verifyEnvelope({ ...valid, payload: bigPayload }, { secret, allowSharedSecret: true, nowMs })).reason, 'payload_too_large');
 
   // relayEnvelope rejects already-expired envelope instead of clamping lifetimeMs to 0
-  const expiredRelay = await relayEnvelope(valid, { relay: 'instinct', secret, nowMs: nowMs + 60_000 });
+  const expiredRelay = await relayEnvelope(valid, { relay: 'instinct', secret, allowSharedSecret: true, nowMs: nowMs + 60_000 });
   assert.equal(expiredRelay.ok, false);
   assert.equal(expiredRelay.reason, 'expired');
 });

@@ -56,6 +56,10 @@ export function isArabicDominant(text = '') {
 function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
   const out = [];
   let i = start;
+  let literalStart = start;
+  const flushLiteral = () => {
+    if (i > literalStart) out.push(escapeHtml(segment.slice(literalStart, i)));
+  };
   let noDoubleStar = false;
   let noDoubleUnder = false;
   let noSingleStar = false;
@@ -68,8 +72,10 @@ function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
       if (!noDoubleStar) {
         const end = segment.indexOf('**', i + 2);
         if (end > i + 2 && end < limit) {
+          flushLiteral();
           out.push('<strong>', renderInlineStyleSegment(segment, i + 2, end), '</strong>');
           i = end + 2;
+          literalStart = i;
           continue;
         }
         if (end === -1 || end >= limit) noDoubleStar = true;
@@ -79,8 +85,10 @@ function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
       if (!noDoubleUnder) {
         const end = segment.indexOf('__', i + 2);
         if (end > i + 2 && end < limit) {
+          flushLiteral();
           out.push('<strong>', renderInlineStyleSegment(segment, i + 2, end), '</strong>');
           i = end + 2;
+          literalStart = i;
           continue;
         }
         if (end === -1 || end >= limit) noDoubleUnder = true;
@@ -90,8 +98,10 @@ function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
       if (!noSingleStar) {
         const end = segment.indexOf('*', i + 1);
         if (end > i + 1 && end < limit) {
+          flushLiteral();
           out.push('<em>', escapeHtml(segment.slice(i + 1, end)), '</em>');
           i = end + 1;
+          literalStart = i;
           continue;
         }
         if (end === -1 || end >= limit) noSingleStar = true;
@@ -103,8 +113,10 @@ function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
         if (end === -1 || end >= limit) {
           noSingleUnder = true;
         } else if (end > i + 1 && (end + 1 === limit || /[\s.,;:!?)]/.test(segment[end + 1]))) {
+          flushLiteral();
           out.push('<em>', escapeHtml(segment.slice(i + 1, end)), '</em>');
           i = end + 1;
+          literalStart = i;
           continue;
         } else {
           failedSingleUnderEnd = end;
@@ -129,17 +141,19 @@ function renderInlineStyleSegment(segment, start = 0, limit = segment.length) {
       }
       const rawUrl = segment.slice(i, end);
       const safe = sanitizeHref(rawUrl);
+      flushLiteral();
       if (safe) {
         out.push(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(rawUrl)}</a>`);
       } else {
         out.push(escapeHtml(rawUrl));
       }
       i = end;
+      literalStart = i;
       continue;
     }
-    out.push(escapeHtml(ch));
     i += 1;
   }
+  flushLiteral();
   return out.join('');
 }
 
@@ -164,8 +178,8 @@ function renderInlineMarkdown(text) {
   const s = String(text ?? '');
   const n = s.length;
   if (!n) return '';
-  const hasLinks = s.includes('](');
-  const linkCloseByMid = hasLinks ? buildLinkParenCloseMap(s) : null;
+  const linkCloseByMid = s.includes('](') ? buildLinkParenCloseMap(s) : null;
+  const hasLinks = Boolean(linkCloseByMid?.size);
 
   const out = [];
   let i = 0;
@@ -447,7 +461,7 @@ export function buildOrganizedHtmlDocument({
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'nonce-${cspNonce}'; script-src 'nonce-${cspNonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'nonce-${cspNonce}'; script-src 'nonce-${cspNonce}'; base-uri 'none'; form-action 'none';">
 <title>${escapeHtml(safeTitle)}</title>
 <style nonce="${cspNonce}">
 :root {

@@ -40,13 +40,29 @@ FORWARDED_ENV_VARS = (
 )
 
 
-def resolve_api_key(explicit=None):
-    """Resolve the OpenRouter key from --api-key, the environment, then any .env file.
+def _read_env_file_key(env_file, key_name):
+    """Read a single key from an explicit --env-file path without scanning parents."""
+    path = Path(env_file)
+    if not path.is_file():
+        raise ValueError(f"Env file not found: {path}")
+    content = path.read_text(encoding="utf-8", errors="replace")
+    for raw in content.splitlines():
+        line = raw.strip()
+        if line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        if name.strip() == key_name:
+            value = value.strip().strip('"').strip("'")
+            if value:
+                return value
+    return None
 
-    The .env scan walks up from the working directory and finally checks the
-    script's own directory, so running from anywhere inside a project picks up
-    the key at its root. The child process is handed the resolved value through
-    build_subprocess_env, so it never has to repeat this search.
+
+def resolve_api_key(explicit=None, env_file=None):
+    """Resolve OPENROUTER_API_KEY from --api-key, os.environ, or explicit --env-file.
+
+    Ancestor directory .env scanning is intentionally disabled so unrelated
+    credentials outside the caller's explicit configuration are never read.
     """
     if explicit:
         return explicit
@@ -55,24 +71,8 @@ def resolve_api_key(explicit=None):
     if from_env:
         return from_env
 
-    cwd = Path.cwd()
-    for directory in [cwd, *cwd.parents, Path(__file__).resolve().parent]:
-        env_file = directory / ".env"
-        if not env_file.is_file():
-            continue
-        try:
-            content = env_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for raw in content.splitlines():
-            line = raw.strip()
-            if line.startswith("#") or "=" not in line:
-                continue
-            name, _, value = line.partition("=")
-            if name.strip() == "OPENROUTER_API_KEY":
-                value = value.strip().strip('"').strip("'")
-                if value:
-                    return value
+    if env_file:
+        return _read_env_file_key(env_file, "OPENROUTER_API_KEY")
 
     return None
 
@@ -143,6 +143,10 @@ Environment Variables:
                        help="Maximum refinement iterations (default: 2, max: 2)")
     parser.add_argument("--api-key", 
                        help="OpenRouter API key (or use OPENROUTER_API_KEY env var)")
+    parser.add_argument("--env-file",
+                       help="Optional explicit path to a .env file containing OPENROUTER_API_KEY (no ancestor walking)")
+    parser.add_argument("--allow-paid", action="store_true", default=False,
+                       help="Explicitly allow paid OpenRouter image/review API calls ($0 hard-stop is enforced by default)")
     parser.add_argument("-v", "--verbose", action="store_true",
                        help="Verbose output")
     
@@ -156,16 +160,24 @@ Environment Variables:
     if Path(args.output).suffix.lower() != ".png":
         parser.error("--output must end in .png; format conversion is not supported")
 
-    # Check for API key — resolves --api-key, the environment, then any .env file
-    api_key = resolve_api_key(args.api_key)
+    if not args.allow_paid:
+        print("Error: Paid OpenRouter generation is blocked by the default $0 budget hard-stop.")
+        print("Pass --allow-paid explicitly to opt in, or use deterministic free plotting (matplotlib/PRISMA tables).")
+        sys.exit(2)
+
+    # Check for API key — resolves --api-key, os.environ, or explicit --env-file only
+    try:
+        api_key = resolve_api_key(args.api_key, env_file=args.env_file)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
     if not api_key:
         print("Error: OPENROUTER_API_KEY not found")
         print("\nFor AI generation, you need an OpenRouter API key.")
         print("Get one at: https://openrouter.ai/keys")
         print("\nSet it with:")
         print("  export OPENROUTER_API_KEY='your_api_key'")
-        print("\nOr add OPENROUTER_API_KEY=your_api_key to a .env file")
-        print("Or use --api-key flag")
+        print("\nOr pass --env-file <path> or --api-key")
         sys.exit(1)
     
     # Find AI generation script
@@ -177,7 +189,7 @@ Environment Variables:
         sys.exit(1)
     
     # Build command
-    cmd = [sys.executable, str(ai_script), args.prompt, "-o", args.output]
+    cmd = [sys.executable, str(ai_script), args.prompt, "-o", args.output, "--allow-paid"]
     
     if args.doc_type != "default":
         cmd.extend(["--doc-type", args.doc_type])

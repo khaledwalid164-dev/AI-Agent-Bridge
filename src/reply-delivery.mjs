@@ -1,6 +1,6 @@
 import { MAX_EDGE_SUBREQUESTS, consumeSubrequest, createSubrequestBudget } from './llm-mesh.mjs';
 import { assertPublicUrl, hmacSha256Hex, readBoundedJsonBody, redactSensitiveText, safeFetch } from './security.mjs';
-import { maybeBuildResearchReportArtifact, normalizeArtifacts, sanitizeArtifactFilename } from './telegram-artifacts.mjs';
+import { normalizeArtifacts, requestsTelegramReport, sanitizeArtifactFilename, telegramReplyRestrictions } from './telegram-artifacts.mjs';
 import { formatTelegramChunks, renderTelegramReply, sanitizeTelegramText, stripInternalTelegramTags, telegramHtmlToPlain } from './telegram-renderer.mjs';
 import { stripForeignAuthorTags } from './telegram-agents.mjs';
 import { enforceNoSubstitution } from './telegram-routing.mjs';
@@ -563,7 +563,14 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const consensusLane = consensusLaneParticipants(trustedAuthorAgent) ? trustedAuthorAgent
         : (!trustedAuthorAgent && consensusLaneParticipants(provider)) ? provider : null;
       const consensusTags = consensusLane ? consensusAllowedAuthorTags(consensusLaneParticipants(provider) ? provider : consensusLane) : null;
-      if (ok && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
+      const preferences = telegramReplyRestrictions(taskSummary);
+      const jsonOnly = body?.telegram_json_only === true || preferences.jsonOnly;
+      const exactArithmetic = ok && provider === 'bridge-calculator' && /^(?:[A-Za-z0-9-]{1,24}: )?-?\d+(?:\.\d+)?$/u.test(String(resultSummary));
+      const textOnly = jsonOnly || body?.telegram_no_attachments === true || preferences.noAttachments;
+      const noLinks = body?.telegram_no_links === true || preferences.noLinks;
+      const allowedLinks = new Set(body?.telegram_allowed_links ?? preferences.allowedLinks);
+      const preservePlainText = exactArithmetic || (noLinks && allowedLinks.size > 0);
+      if (ok && !jsonOnly && body?.media_reply && Boolean(MEDIA_METHODS[body.media_reply.kind])) {
         // Caption is provider text: strip internal tags/reasoning and
         // lead with the trusted author tag (never body.author).
         const authorName = consensusTags ?? TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? null;
@@ -578,7 +585,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
         if (mediaResult.ambiguous) return { delivered: false, channel: 'telegram', media: body.media_reply.kind, ambiguous: true, error: 'ambiguous_media_delivery' };
       }
       // B02/B04: Refuse false success when a required artifact was explicitly rejected before upload.
-      if (ok && body?.artifact_rejection && body.artifact_rejection.status === 'rejected_oversized') {
+      if (ok && !textOnly && body?.artifact_rejection && body.artifact_rejection.status === 'rejected_oversized') {
         return {
           delivered: false,
           channel: 'telegram',
@@ -595,9 +602,10 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       let failedRequiredArtifacts = 0;
       let ambiguousRequiredArtifacts = 0;
       const priorArtifactStates = Array.isArray(body?.artifact_states) ? body.artifact_states : [];
-      const rawArtifacts = (Array.isArray(body?.artifacts) && body.artifacts.length > 0)
-        ? body.artifacts
-        : (ok ? [maybeBuildResearchReportArtifact(resultSummary, { prompt: taskSummary })].filter(Boolean) : []);
+      const rawArtifacts = (!textOnly && Array.isArray(body?.artifacts))
+        ? body.artifacts.filter(item => body?.telegram_report_requested === true || requestsTelegramReport(taskSummary)
+          || !/^research-report(?:-part\d+)?\.(?:md|html)$/iu.test(String(item?.filename ?? '')))
+        : [];
       if (ok && rawArtifacts.length > 0) {
         const hasPlaceholders = rawArtifacts.some(item =>
           item && typeof item === 'object' && (item.missing_payload === true || (item.persisted === false && typeof item.base64 !== 'string')),
@@ -743,14 +751,38 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       }
       const priorTextSent = body?.text_sent === true;
       const priorSentMessageIds = Array.isArray(body?.sent_message_ids) ? body.sent_message_ids : [];
-      const safeSummary = (resultSummary && String(resultSummary).trim()) || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
+      const unformatted = String(resultSummary ?? '').trim();
+      const permittedSummary = noLinks
+        ? unformatted
+          .split(/\n\s*\n(?:Sources|Related search references \(unverified\)|المصادر|المراجع)\s*:/iu, 1)[0]
+          .replace(/\[([^\]\n]*)\]\(((?:https?:\/\/|www\.)[^\s)]+)\)/giu,
+            (_, label, url) => allowedLinks.has(url) ? url : label)
+          .replace(/(?:https?:\/\/|www\.)[^\s<>"\]]+/giu, url => allowedLinks.has(url) ? url : '')
+          .trim()
+        : unformatted;
+      const safeSummary = permittedSummary || (ok ? '(Completed with no text output)' : '(Failed with no error details)');
+      let jsonText = null;
+      if (jsonOnly) {
+        // Only remove a recognized sources footer or an enclosing JSON fence.
+        // Never pull a guessed substring out of arbitrary provider prose.
+        const withoutSources = safeSummary.split(/\n\s*\n(?:Sources|Related search references \(unverified\)|المصادر|المراجع)\s*:/iu, 1)[0].trim();
+        const fenced = withoutSources.match(/^\x60{3}(?:json)?\s*\n([\s\S]*?)\n\x60{3}$/i);
+        const candidate = fenced?.[1]?.trim() ?? withoutSources;
+        try {
+          const redacted = redactSensitiveText(candidate, secrets.length ? secrets : envSecrets(env), candidate.length + 128);
+          JSON.parse(redacted);
+          jsonText = redacted.length <= 4096 ? redacted : '{"error":"json_output_too_long"}';
+        } catch {
+          jsonText = '{"error":"invalid_json_output"}';
+        }
+      }
       const explicitParseMode = body?.parse_mode || body?.options?.parse_mode || null;
       const authorDisplay = consensusLane ? 'Consensus' : (TRUSTED_AUTHOR_DISPLAY[trustedAuthorAgent] ?? (['auto', 'llm-mesh'].includes(String(trustedAuthorAgent ?? '').toLowerCase()) ? renderTelegramReply('', { provider }).author : null)); // P0: body.author never trusted
       const strippedSummary = sanitizeTelegramText(safeSummary, { authorDisplay, trustedAuthors: consensusTags });
       const hasPlainLead = consensusTags
         ? consensusTags.some(t => strippedSummary === `[${t}]` || strippedSummary.startsWith(`[${t}] `) || strippedSummary.startsWith(`[${t}]\n`))
         : (authorDisplay && strippedSummary.startsWith(`[${authorDisplay}]`));
-      const chunks = explicitParseMode && explicitParseMode !== 'HTML'
+      const chunks = jsonOnly ? [jsonText] : preservePlainText ? splitTelegramReply(safeSummary) : explicitParseMode && explicitParseMode !== 'HTML'
         ? splitTelegramReply(authorDisplay && !hasPlainLead
           ? `[${authorDisplay}]\n${strippedSummary}` : strippedSummary)
         : renderTelegramReply(safeSummary, { author: consensusLane ? 'Consensus' : authorDisplay, targetAgent: trustedAuthorAgent, provider }).htmlChunks;
@@ -760,7 +792,7 @@ export async function deliverReplyTarget({ env, replyTarget, idempotencyKey, tas
       const alreadyTextSent = priorTextSent || priorChunksSent >= total_chunks;
       chunksSent = alreadyTextSent ? total_chunks : priorChunksSent;
       let effectiveThreadId = threadId;
-      const initialParseMode = body?.parse_mode || body?.options?.parse_mode || 'HTML';
+      const initialParseMode = jsonOnly || preservePlainText ? null : (body?.parse_mode || body?.options?.parse_mode || 'HTML');
       const budget = { remainingMs: TELEGRAM_RETRY_BUDGET_MS };
 
       if (!alreadyTextSent) for (let index = chunksSent; index < total_chunks; index++) {

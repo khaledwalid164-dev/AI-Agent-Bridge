@@ -227,6 +227,124 @@ test('/webhooks/github verifies x-hub-signature-256, ignores bot loops, downgrad
   assert.equal(dispatched[0].decision.reply_target ?? null, null); // N143 github target unsupported
 });
 
+test('Telegram cloud prompt preserves the previous answer and the full current request', async () => {
+  const { buildEnrichedCloudMessages } = await import('../src/cloud-executor.mjs');
+  const followup = 'Subtract 91 from that result.';
+  const messages = await buildEnrichedCloudMessages({
+    source: 'telegram',
+    task: followup,
+    userContext: { recent_turns: [
+      { role: 'user', content: 'What is 17 × 23?' },
+      { role: 'assistant', content: '391' },
+      { role: 'user', content: followup },
+    ] },
+  });
+  assert.deepEqual(messages.slice(1).map(({ role, content }) => [role, content]), [
+    ['user', 'What is 17 × 23?'], ['assistant', '391'], ['user', followup],
+  ]);
+  const previous = 'Calculate 20% of 69.';
+  const revised = 'Calculate 20% of 69. Then explain how to deduct it and add 5 for delivery.';
+  const revisedMessages = await buildEnrichedCloudMessages({
+    source: 'telegram',
+    task: revised,
+    userContext: { recent_turns: [{ role: 'user', content: previous }] },
+  });
+  assert.deepEqual(revisedMessages.slice(1).map(({ content }) => content), [previous, revised]);
+});
+
+test('Telegram visual requests do not send older image answers to the cloud model', async () => {
+  const { buildEnrichedCloudMessages } = await import('../src/cloud-executor.mjs');
+  const messages = await buildEnrichedCloudMessages({
+    source: 'telegram',
+    task: 'What is in this picture?\n\nImage description: blue square and red circle.',
+    media: { type: 'document', mime_type: 'image/png' },
+    userContext: {
+      conversation_summary: 'The assistant said an apple is a fruit.',
+      recent_turns: [{ role: 'assistant', content: 'An apple is a fruit.' }],
+    },
+  });
+  assert.match(messages.at(-1).content, /blue square and red circle/);
+  assert.doesNotMatch(JSON.stringify(messages), /apple is a fruit/);
+});
+
+test('QA-COMPLEX-451 keeps the current correction and prior source facts in order', async () => {
+  const { buildEnrichedCloudMessages } = await import('../src/cloud-executor.mjs');
+  const rows = [
+    { label: 'A', day: 'Monday', color: 'yellow', received: 21, damaged: 0 },
+    { label: 'B', day: 'Tuesday', color: 'blue', received: 33, damaged: 0 },
+    { label: 'C', day: 'Wednesday', color: 'red', received: 10, damaged: 2 },
+    { label: 'D', day: 'Thursday', color: 'green', received: 18, damaged: 0 },
+  ];
+  const corrected = rows.map(row => ({ ...row, intact: row.received - (row.label === 'C' ? 4 : row.damaged) }));
+  assert.deepEqual(corrected.map(row => row.intact), [21, 33, 6, 18]);
+  assert.equal(corrected.reduce((sum, row) => sum + row.intact, 0), 78);
+  assert.deepEqual([corrected[2].day, corrected[2].color], ['Wednesday', 'red']);
+  const original = JSON.stringify(rows);
+  const answer = 'Intact: A=21, B=33, C=8, D=18. Total 80.';
+  const correction = 'Change only damaged C from 2 to 4. Keep its day and color. No report.';
+  const messages = await buildEnrichedCloudMessages({
+    source: 'telegram', task: correction, userContext: { recent_turns: [
+      { role: 'user', content: original }, { role: 'assistant', content: answer },
+      { role: 'user', content: correction },
+    ] },
+  });
+  assert.deepEqual(messages.slice(1).map(({ content }) => content), [original, answer, correction]);
+});
+
+test('QA-ROUND-618 preserves the original prices and a shipping-only follow-up', async () => {
+  const { buildEnrichedCloudMessages } = await import('../src/cloud-executor.mjs');
+  const net = 3 * 1200 + (4 - 1) * 550;
+  const discount = Math.floor((net * 12 + 50) / 100);
+  const tax = Math.floor(((net - discount) * 75 + 500) / 1000);
+  assert.deepEqual({ net, discount, tax, initial: net - discount + tax + 420, revised: net - discount + tax + 720 },
+    { net: 5250, discount: 630, tax: 347, initial: 5387, revised: 5687 });
+  const original = '3 at 12 and 4 at 5.50; return one of the second. Discount 12%. Tax 7.5% after discount, round half-up to 2 decimals. Shipping 4.20 is untaxed.';
+  const prior = 'Net 52.50, discount 6.30, tax 3.47, shipping 4.20, total 53.87.';
+  const correction = 'Change shipping only to 7.20. Answer JSON only, no report.';
+  const messages = await buildEnrichedCloudMessages({
+    source: 'telegram', task: correction, userContext: { recent_turns: [
+      { role: 'user', content: original }, { role: 'assistant', content: prior },
+    ] },
+  });
+  assert.deepEqual(messages.slice(1).map(({ content }) => content), [original, prior, correction]);
+});
+
+test('Telegram reports unreadable photos and image documents without dispatching a text answer', async (t) => {
+  const replies = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url).endsWith('/sendMessage')) {
+      replies.push(JSON.parse(init.body));
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ok: false }, { status: 404 });
+  });
+  const dispatch = t.mock.fn(async () => ({ status: 'queued' }));
+  const env = {
+    TELEGRAM_WEBHOOK_SECRET: 'test-secret',
+    TELEGRAM_BOT_TOKEN: 'test-bot',
+    TELEGRAM_ALLOWED_CHAT_ID: '500',
+    BRIDGE_STATE: { getByName: () => ({ dispatchEvent: dispatch }) },
+  };
+  for (const [index, attachment] of [
+    { photo: [{ file_id: 'photo', width: 80, height: 80 }] },
+    { document: { file_id: 'document', file_name: 'shapes.png', mime_type: 'image/png' } },
+  ].entries()) {
+    const id = index + 500;
+    const response = await handleIngress(new Request('https://bridge.test/webhooks/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'test-secret' },
+      body: JSON.stringify({ update_id: id, message: {
+        ...attachment, message_id: id, chat: { id: 500 }, from: { id: 500, language_code: 'en' },
+        caption: 'Which shapes are in this image?',
+      } }),
+    }), env);
+    assert.equal(response.status, 200);
+    assert.match(replies.at(-1)?.text ?? '', /could not see the image/i);
+    assert.equal(replies.at(-1)?.reply_to_message_id, id);
+  }
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
 test('Telegram transparent first-use onboarding, preferred name update, personal plans, and backed muse routing', async () => {
   const sentMessages = [];
   const profiles = new Map();

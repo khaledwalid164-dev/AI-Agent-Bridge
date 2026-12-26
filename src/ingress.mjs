@@ -32,7 +32,7 @@ import {
   callGeminiInline,
   callGeminiInlineDetailed,
   describeMediaWithFreeVision,
-  extractPdfTextFromBytes,
+  extractPdfTextFromBytesAsync,
   formatStickerDescription,
   getTelegramMediaBytes,
   mediaAttempt,
@@ -68,11 +68,17 @@ import { deliverDirectCommandReply } from './telegram-receipts.mjs';
 import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 import { runWorkersAiGuarded, secondsUntilNextUtcDay } from './workers-ai-budget.mjs';
 
+const AGENT_CARD_CACHE_MAX = 8;
+const agentCardCache = new Map();
+
 export function withSecurityHeaders(response, request) {
   if (!response || response.status === 101 || response.webSocket) return response;
   let isHttps = false;
+  let reqPath = '';
   try {
-    isHttps = new URL(request?.url || 'http://localhost').protocol === 'https:';
+    const parsedUrl = new URL(request?.url || 'http://localhost');
+    isHttps = parsedUrl.protocol === 'https:';
+    reqPath = parsedUrl.pathname;
   } catch { /* non-fatal */ }
   const applyHeaders = headers => {
     if (!headers.has('x-content-type-options')) headers.set('x-content-type-options', 'nosniff');
@@ -82,8 +88,19 @@ export function withSecurityHeaders(response, request) {
       headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
     }
     const ct = (headers.get('content-type') || '').toLowerCase();
-    if (!headers.has('content-security-policy') && ct && !ct.includes('text/html')) {
+    if (!headers.has('content-security-policy') && !ct.includes('text/html')) {
       headers.set('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    }
+    if (!headers.has('cache-control') && (
+      response.status >= 400
+      || reqPath === '/' || reqPath === '/robots.txt'
+      || reqPath === '/health' || reqPath === '/mcp' || reqPath === '/status'
+      || reqPath.startsWith('/jobs/') || reqPath.startsWith('/admin/')
+    )) {
+      headers.set('cache-control', 'no-store');
+    }
+    if (ct.includes('text/html') && !headers.has('permissions-policy')) {
+      headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
     }
   };
   try {
@@ -363,7 +380,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       const geminiText = env.GEMINI_API_KEY ? await callGeminiInline(env, bytes, 'application/pdf', pdfPrompt) : null;
       if (geminiText) result.document_excerpt = redactSensitiveText(geminiText, envSecrets(env), 12000);
       if (!result.document_excerpt) {
-        const pdfText = extractPdfTextFromBytes(bytes, 12000);
+        const pdfText = await extractPdfTextFromBytesAsync(bytes, 12000);
         if (pdfText) result.document_excerpt = redactSensitiveText(pdfText, envSecrets(env), 12000);
       }
     } else if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp|epub)$/i.test(fileName) || /wordprocessingml|spreadsheetml|presentationml|opendocument|epub/i.test(type)) {
@@ -452,7 +469,7 @@ export async function handleTelegramGenerationIntent({ text, media = { type: 'te
   const st = (await Promise.resolve().then(() => doState?.status?.()).catch(() => null)) ?? null;
   const daemonsConnected = typeof st?.daemons_connected === 'number' ? st.daemons_connected : null;
   const deps = { sendReply: sendTelegramReply, sendMultipart: sendTelegramMultipart };
-  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps }); if (g.handled || g.routeToLocalVideo) return g; }
+  { const g = await handleGatedMediaGen({ text: sample, env, chatId, threadId, arabic, daemonsConnected, deps, state: doState }); if (g.handled || g.routeToLocalVideo) return g; }
   { const f = await handleTelegramCloudFileGen({ text: sample, env, chatId, threadId, arabic, isOwner, daemonsConnected: daemonsConnected ?? 0, expectedBotUsername: env.TELEGRAM_BOT_USERNAME, deps }); if (f.handled) return f; }
   const isChart = /(?:رسم\s+بياني|مخطط\s+بياني|احصائياتي|إحصائياتي|تقرير\s+مرئي|\bmy\s+chart\b|\banalytics\s+chart\b|\bplot\s+chart\b)/i.test(sample);
   if (isChart) {
@@ -906,7 +923,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     }
     if (dualCommand) {
       const { participants, note: rosterNote } = resolveConsensusCommandRoster(dualCommand, env);
-      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => isBlockedTarget({ target: a, env, consensus: true, isOwner, source: 'telegram' }).blocked || !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
+      if (!isConsensusModeEnabled(dualCommand.mode, env) || participants.some(a => isBlockedTarget({ target: a, env, consensus: true, isOwner, optedIn: isOwner, humanApproved: isOwner, source: 'telegram' }).blocked || !validateTelegramRoutingTarget({ target: a, env, fallback: false, consensus: true, source: 'telegram' }).ok)) {
         await dReply(dualCommand.mode, formatDisabledAgentRefusal({ mode: dualCommand.mode, env, arabic: arabicUser }));
         return;
       }
@@ -1044,10 +1061,31 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
 
   const effectiveText = nameIntent && !nameIntent.standalone ? nameIntent.remainder : text;
   const planIntent = media.type === 'text' ? extractPlanOrDigestIntent(effectiveText, env.TELEGRAM_BOT_USERNAME, { tzOffsetMin: Number(existingProfile?.timezone_offset_min) || 120 }) : null;
-  if (planIntent?.kind === 'one_shot_reminder' && await executeTelegramLifeCommand({ text: `/remind ${planIntent.prompt}`, env, doState, userId, chatId, threadId, arabic: arabicUser, isOwner, sendReply: sendTelegramReply })) {
-    typingHeartbeat?.stop();
-    await recAct({ media_type: 'text', text: effectiveText });
-    return;
+  if (planIntent?.kind === 'one_shot_reminder') {
+    const remRes = await executeTelegramLifeCommand({
+      text: `/remind ${planIntent.prompt}`,
+      env,
+      doState,
+      userId,
+      chatId,
+      threadId,
+      messageId: message.message_id,
+      update,
+      arabic: arabicUser,
+      isOwner,
+      sendReply: sendTelegramReply,
+    });
+    if (remRes?.handled === true) {
+      typingHeartbeat?.stop();
+      await recAct({ media_type: 'text', text: effectiveText });
+      if (remRes.delivered === false) {
+        await Promise.resolve(doState.recordHopTelemetry?.(eventId, 'telegram_life_reply_failed', { agent: 'bridge', status: 'delivery_failed', source: 'telegram', extra: { command: 'remind', reason: remRes?.deliveryError || (remRes?.ambiguous === true ? 'ambiguous' : 'rejected') } })).catch(() => {});
+        if (!remRes.permanent && remRes.ambiguous !== true && env?.TELEGRAM_BOT_TOKEN) {
+          throw Object.assign(new Error('telegram_life_reply_failed'), { status: remRes?.status ?? null, retryAfterSec: remRes?.retryAfterSec ?? 0, transient: true });
+        }
+      }
+      return;
+    }
   }
   if (planIntent?.kind === 'digest_toggle') {
     typingHeartbeat?.stop();
@@ -1163,6 +1201,22 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   const replyUnderstood = media.type === 'text' && replyContext?.media?.file_id
     ? await processTelegramMedia(replyContext.media, env, effectiveText, message.from ?? {})
     : null;
+  const visualSubject = media.type === 'text' ? replyContext?.media : media;
+  const visualResult = media.type === 'text' ? replyUnderstood : understood;
+  const isImage = visualSubject?.type === 'photo'
+    || (visualSubject?.type === 'document' && /^image\//i.test(visualSubject.mime_type ?? ''));
+  if (isImage && effectiveText.trim() && !/^(?:hi|hello|hey|مرحب[اًًاا]*|أهلا|اهلا)[!. ]*$/iu.test(effectiveText.trim())
+      && visualResult?.media_unreadable && !visualResult.media_reference_queued && !albumAnalysis) {
+    typingHeartbeat?.stop();
+    await deliverDirectCommandReply({ env, doState, update, command: 'image_unreadable', eventId, chatId,
+      threadId: message.message_thread_id,
+      sendReply: (e, c, t, th, _replyId, markup) => sendRaw(e, c, t, th, message.message_id, markup),
+      text: arabicUser
+      ? 'لم أتمكن من رؤية محتوى الصورة. أعد إرسالها كصورة واضحة وحاول مرة أخرى.'
+      : 'I could not see the image contents. Please resend it as a clear photo and try again.',
+    });
+    return;
+  }
   const urlExcerpts = effectiveText ? await extractTelegramUrlExcerpts(effectiveText, env, isOwner, [...(message.entities ?? []), ...(message.caption_entities ?? [])], effectiveText, message.from ?? {}) : [];
   const oversizeNotice = assessTelegramMediaHonesty({ media, understood, arabic: arabicUser, capBytes: telegramMediaCapBytes(media.type) }).promptInstruction;
   const chatContext = applyTelegramChatContext({ store: env.__telegramChatContextStore, chatId, messageType: media.type, text: effectiveText, media, understood, messageId: message.message_id });
@@ -1634,6 +1688,19 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
   const oauthResponse = await handleOAuthRequest(request, env, oauthState);
   if (oauthResponse) return oauthResponse;
 
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/') {
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
+    return Response.json({
+      ok: true, service: 'AI-Agent-Bridge', version: '3.21.0',
+      dashboard: '/dashboard', health: '/health',
+      agent_card: '/.well-known/agent-card.json',
+      docs: 'https://khaledwalid164-dev.github.io/AI-Agent-Bridge/',
+    });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/robots.txt') {
+    const robots = 'User-agent: *\nDisallow: /admin/\nDisallow: /webhooks/\nAllow: /dashboard\nAllow: /.well-known/\n';
+    return new Response(request.method === 'HEAD' ? null : robots, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
   if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
@@ -1653,7 +1720,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
     try { jwk = JSON.parse(env.A2A_JWS_PUBLIC_JWK); } catch { return Response.json({ error: 'A2A signing misconfigured' }, { status: 503 }); }
     // N149: allowlist public fields only.
     const publicJwk = Object.fromEntries(['kty','crv','x','y','kid','use','alg','n','e'].filter(k => typeof jwk?.[k] === 'string').map(k => [k, jwk[k]]));
-    return Response.json({ keys: [publicJwk] });
+    return Response.json({ keys: [publicJwk] }, { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
   }
   if (request.method === 'GET' && (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json')) {
     const card = {
@@ -1670,9 +1737,18 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
       skills: [{ id: 'route_event', name: 'Route Bridge Event', description: 'Routes authenticated bridge events.', tags: ['webhooks', 'routing'], examples: [], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [{ bearerAuth: [] }] }],
     };
     if (env.A2A_JWS_PRIVATE_JWK && env.A2A_JWS_PUBLIC_JWK) {
-      card.signatures = [await signAgentCard(card, env.A2A_JWS_PRIVATE_JWK, env.A2A_JWS_PUBLIC_JWK)];
+      const wv = workerVersionMetadata(env);
+      const cacheKey = `${url.origin}|${String(env.A2A_JWS_PUBLIC_JWK)}|${wv?.id ?? ''}`;
+      let cachedBody = agentCardCache.get(cacheKey);
+      if (!cachedBody) {
+        card.signatures = [await signAgentCard(card, env.A2A_JWS_PRIVATE_JWK, env.A2A_JWS_PUBLIC_JWK)];
+        cachedBody = JSON.stringify(card);
+        if (agentCardCache.size >= AGENT_CARD_CACHE_MAX) agentCardCache.delete(agentCardCache.keys().next().value);
+        agentCardCache.set(cacheKey, cachedBody);
+      }
+      return new Response(cachedBody, { headers: { 'content-type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
     }
-    return Response.json(card);
+    return Response.json(card, { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' } });
   }
   if (request.method === 'GET' && path === '/status') {
     const workerVersion = workerVersionMetadata(env);
@@ -1755,6 +1831,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
     const guarded = await runWorkersAiGuarded({
       env,
       model,
+      state: env.BRIDGE_STATE ? state() : null,
       input: { messages: [{ role: 'system', content: 'Follow the user prompt formatting instructions literally and concisely.' }, { role: 'user', content: parsed.data.task }] },
     });
     if (guarded.blocked) {
@@ -1942,6 +2019,8 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
       latency_ms: body.latency_ms ?? null,
       execution_plane: body.execution_plane ?? null,
       executor: (body.executor && typeof body.executor === 'object') ? body.executor : null,
+      cloud_failover_eligible: body.cloud_failover_eligible === true,
+      retry_on_cloud: body.retry_on_cloud === true,
       ...(Array.isArray(body.artifacts) ? { artifacts: body.artifacts } : {}),
     });
     if (result.substitution_forbidden) return Response.json({ error: `Substitution forbidden: ${result.reason}`, substitution_forbidden: true, reason: result.reason }, { status: 409 });

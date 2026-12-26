@@ -37,7 +37,8 @@ Defense-in-depth runtime guardrails extracted from `src/security.mjs`, `src/verd
 3. **Verify:** Test loopback/private IP rejection, redirect rejection, oversized body rejection, tampered HMAC rejection, secret redaction, and prompt-injected `"approved"` + rejection conflicts.
 
 ## Reference Anchors
-- `src/security.mjs` — `assertPublicUrl`, `safeFetch`, `redactSensitiveText`, `timingSafeEqual`, `verifyBridgeHmac`, `readBoundedJsonBody`.
+- `src/security.mjs` — `assertPublicUrl`, `safeFetch`, `redactSensitiveText`, `timingSafeEqual`, `verifyBridgeHmac`, `verifySlackSignature`, `verifyNotionSignature`, `isTimestampFresh`, `readBoundedTextBody`, `readBoundedJsonBody`.
+- `src/llm-mesh.mjs` — `assertMeshProviderUrl` (explicit provider host allowlist).
 - `src/verdict.mjs` — `evaluateStrictVerdictGate`, `detectArabicRejection`, `BRIDGE_REVIEW_JSON_SCHEMA`.
 
 ## Thinking / Cache

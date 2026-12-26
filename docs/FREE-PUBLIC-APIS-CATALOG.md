@@ -6,15 +6,21 @@ Curated, **zero-key, HTTPS-only** public APIs and open-source/MIT MCP server pat
 
 ## 1. Wired Zero-Key Daily-Life APIs (`src/public-apis-toolkit.mjs`)
 
+16 allowlisted HTTPS hosts and 16 command/alias routes wired in `PUBLIC_API_ALLOWED_HOSTS` and `PUBLIC_API_COMMANDS`:
+
 | Command | Category | Base Host | Auth | Rate / Notes | Example |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `/weather` | Weather | `api.open-meteo.com`, `geocoding-api.open-meteo.com` | None | Free non-commercial forecasts & geocoding | `/weather Cairo` or `/weather 30.04,31.24` |
-| `/fx` | Finance / FX | `api.frankfurter.app` | None | ECB reference exchange rates, no key | `/fx 100 USD to EGP` |
+| `/fx` | Finance / FX | `api.frankfurter.dev`, `api.frankfurter.app`, `open.er-api.com` | None | ECB & open.er-api 166-currency exchange rates (incl. EGP) | `/fx 100 USD to EGP` |
 | `/nasa` (`/apod`) | Space | `api.nasa.gov` | `DEMO_KEY` | Astronomy Picture of the Day (`api_key=DEMO_KEY`) | `/nasa` |
 | `/paper` | Science | `api.openalex.org` | None | Scholarly papers, DOIs, citation counts | `/paper catalyst selectivity` |
 | `/define` | Dictionary | `api.dictionaryapi.dev` | None | Instant English definitions & examples | `/define entropy` |
 | `/holiday` | Calendar | `date.nager.at` | None | Public holidays by ISO country code & year | `/holiday EG 2026` |
-| `/country` | Geography | `restcountries.com` | None | Capital, region, population, currencies | `/country Egypt` |
+| `/country` | Geography | `restcountries.com`, `api.worldbank.org` | None | Capital, region, population, currencies (World Bank fallback) | `/country Egypt` |
+| `/chem` (`/pubchem`) | Chemistry | `pubchem.ncbi.nlm.nih.gov` | None | Molecular formula, MW, IUPAC & SMILES via PUG REST | `/chem aspirin` |
+| `/arxiv` | Preprints | `export.arxiv.org` | None | Atom XML preprint search (linear $O(n)$ parser, zero ReDoS) | `/arxiv quantum error correction` |
+| `/hn` (`/hackernews`) | Tech News | `hacker-news.firebaseio.com` | None | Hacker News Top 5 stories (bounded subrequests) | `/hn` |
+| `/wiki` (`/wikipedia`) | Encyclopedic | `en.wikipedia.org`, `ar.wikipedia.org` | None | Concise REST v1 EN/AR topic summaries | `/wiki Cairo` |
 | `/time` | Clock | Pure `Intl.DateTimeFormat` | None | **0 network calls** — Cairo, UTC, Riyadh, London, New York, Tokyo | `/time` |
 
 ---
@@ -27,9 +33,6 @@ Curated, **zero-key, HTTPS-only** public APIs and open-source/MIT MCP server pat
 | :--- | :--- | :--- | :--- | :--- |
 | Books / Literature | Open Library | `https://openlibrary.org/search.json` | None | ISBN, book metadata, reading lists |
 | Biomedical | PubMed E-utilities | `https://eutils.ncbi.nlm.nih.gov` | None | Peer-reviewed medical abstracts (low RPS without key) |
-| Physics / CS Preprints | arXiv API | `https://export.arxiv.org/api/query` | None | Preprints & LaTeX papers |
-| Encyclopedic | Wikipedia REST | `https://en.wikipedia.org/api/rest_v1` | None | Concise topic summaries |
-| Chemistry | PubChem PUG REST | `https://pubchem.ncbi.nlm.nih.gov/rest/pug` | None | Molecular formula, MW, properties |
 | Earthquakes | USGS GeoJSON | `https://earthquake.usgs.gov/earthquakes/feed/v1.0` | None | Real-time seismic feeds |
 | Air Quality | Open-Meteo Air Quality | `https://air-quality-api.open-meteo.com` | None | PM2.5, PM10, AQI forecasts |
 | Programming / Packages | npm Registry / PyPI JSON | `https://registry.npmjs.org` / `https://pypi.org/pypi` | None | Package version & metadata checks |
