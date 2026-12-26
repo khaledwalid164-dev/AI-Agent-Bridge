@@ -18,9 +18,3 @@ description = "Synthetic redaction-fixture dummy value in ops-sync test only; ex
 condition = "AND"
 paths = ['^test/ops-sync-automation\.test\.mjs$']
 regexes = ['1234567890abcdef']
-
-[[allowlists]]
-description = "Historical pre-split synthetic .env fixture in commit c410537 only (already split in HEAD)"
-condition = "AND"
-commits = ['c41053758d087e89d821cad428f940086dd4140f']
-paths = ['^test/omega15-security-wave\.test\.mjs$']

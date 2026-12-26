@@ -14,3 +14,5 @@
 669f30a7709401f189c17f5dc3083d5e3df6a8a3:.agents/skills/workers-best-practices/references/configuration.md:generic-api-key:82
 8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:126
 8833e2cc38ce622d0e32365cabc3fd109a6a4b3b:test/wave3-reply-delivery.test.mjs:generic-api-key:151
+# Historical pre-split synthetic .env fixture in omega15 (already split in HEAD; exposed once SURF-01 set condition="AND")
+c41053758d087e89d821cad428f940086dd4140f:test/omega15-security-wave.test.mjs:generic-api-key:230
