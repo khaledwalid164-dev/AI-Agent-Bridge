@@ -47,6 +47,7 @@ Across 9 contest iterations (`v2` through `v10+`, tracked in [OWNER-CHANGE-LOG.m
   - Solve the **`k = 12` subproblem to exact optimality via Bitmask DP** (`2^12 = 4,096` states — microseconds per window) while holding surrounding schedule anchors fixed.
 - **Validation & Peak Score:**
   - Peak live contest submission: **`878.233 pts`** (`v11_final`, submission `#402642550`; prior `v8` `876.02 pts`, `#402626206`), plus **`v12`** gaining **`+64.416 pts`** aggregate over `v11_final` across the `350/350` valid local suite (`8072.502` vs `8008.086`, `max_t = 3777.6 ms`, `max_rss = 94.52 MB`).
+  - **`v13` ablation build (`solvers/solver_2291_a_v13.cpp` + [`README_v13.md`](https://github.com/khaledwalid164-dev/codeforces-2291-solver/blob/main/README_v13.md)):** Built on `v12` with the **narrow-window frontier DP enabled by default** (`-DV13_NO_DP` disables it) and three **opt-in `-D` ablation switches** (off by default): `-DV13_ENABLE_REV` (segment-reversal move), `-DV13_ENABLE_COST` (cost-priced SA wave on tight budgets), and `-DV13_ENABLE_GAMMA` (secant gamma step in the cycle-cover phase). No live Codeforces submission score is claimed for `v13`.
   - Stress harness verification: **`350/350 VALID`** across `cf_special_20`, `cf_mimic_50`, `suite_30`, `stress_50`, and `stress_200` (plus `111/111 AC` in `scripts/cp-stress-harness.mjs`) in [`khaledwalid164-dev/codeforces-2291-solver`](https://github.com/khaledwalid164-dev/codeforces-2291-solver).
 
 ---
