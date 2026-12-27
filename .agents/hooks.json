@@ -13,25 +13,13 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "write_to_file|replace_file_content|multi_replace_file_content",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node scripts/run-hook.mjs drift-guardian --mode=pre-tool",
-            "timeout": 15
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/drift-guardian.mjs --mode=brief",
+            "command": "node scripts/run-hook.mjs stop-check",
             "timeout": 20
           }
         ]

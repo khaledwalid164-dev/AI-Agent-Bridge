@@ -113,7 +113,7 @@ test('W24-CI-02: dependabot.yml tracks Cargo dependencies weekly with chore(deps
   );
 });
 
-test('W24-VER-01: Cargo.toml workspace version matches package.json 3.20.0', () => {
+test('W24-VER-01: Cargo.toml workspace version matches package.json 3.22.0', () => {
   const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const cargoToml = readFileSync(path.join(REPO_ROOT, 'Cargo.toml'), 'utf8');
   let inWorkspacePkg = false;
@@ -134,7 +134,7 @@ test('W24-VER-01: Cargo.toml workspace version matches package.json 3.20.0', () 
     }
   }
   assert.ok(cargoVersion, 'Cargo.toml [workspace.package] missing version');
-  assert.equal(pkg.version, '3.20.0');
+  assert.equal(pkg.version, '3.22.0');
   assert.equal(cargoVersion, pkg.version, `Cargo.toml version (${cargoVersion}) must equal package.json (${pkg.version})`);
 });
 

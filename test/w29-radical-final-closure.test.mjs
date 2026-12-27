@@ -390,8 +390,8 @@ test('PRIV-05: buildTelegramVoicePrompt wraps transcript in randomized-nonce tag
 
   assert.equal(en1.includes('</untrusted_voice_transcript_deadbeef>'), false);
   assert.equal(ar1.includes('</untrusted_voice_transcript_deadbeef>'), false);
-  assert.equal(en1.includes('&lt;/untrusted_voice_transcript_deadbeef>'), true);
-  assert.equal(ar1.includes('&lt;/untrusted_voice_transcript_deadbeef>'), true);
+  assert.equal(en1.includes('&lt;/untrusted_voice_transcript_deadbeef&gt;'), true);
+  assert.equal(ar1.includes('&lt;/untrusted_voice_transcript_deadbeef&gt;'), true);
   assert.equal(en1.includes('\u0000'), false);
   assert.equal(ar1.includes('\u0007'), false);
   assert.match(en1, /untrusted user speech data/i);
@@ -776,6 +776,7 @@ test('P10-DEP-02: .agents/hooks.json removes no-op and 60s node --test stop hook
   assert.ok(allHooks.some((h) => h.command.includes('secret-guard')), 'secret-guard preserved');
   assert.ok(allHooks.some((h) => h.command.includes('agent-live-sync')), 'agent-live-sync preserved');
   assert.ok(allHooks.some((h) => h.command.includes('drift-guardian')), 'drift-guardian preserved');
+  assert.equal(hooks['secret-and-safety-gate'].PostToolUse, undefined, 'duplicate PostToolUse removed');
   const gateStop = hooks['secret-and-safety-gate'].Stop.flatMap((m) => m.hooks);
-  assert.ok(gateStop.some((h) => h.command.includes('drift-guardian.mjs --mode=brief') && h.timeout <= 20));
+  assert.ok(gateStop.some((h) => h.command.includes('node scripts/run-hook.mjs stop-check') && h.timeout <= 20));
 });

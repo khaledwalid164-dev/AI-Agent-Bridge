@@ -55,7 +55,8 @@ export function solveTelegramExactArithmetic(prompt, recentTurns = []) {
   const priorValue = priorExpression ? evaluate(priorExpression) : null;
   if (priorValue === null || !normalize(answer.content).match(/-?\d+/gu)?.includes(priorValue.toString())) return null;
   const subtract = task.match(/\d{1,9}/u)[0];
-  return (priorValue - BigInt(subtract)).toString();
+  const diff = priorValue - BigInt(subtract);
+  return diff >= -9_007_199_254_740_991n && diff <= 9_007_199_254_740_991n ? diff.toString() : null;
 }
 
 // Recognize a complete two-line invoice, not isolated amounts from general

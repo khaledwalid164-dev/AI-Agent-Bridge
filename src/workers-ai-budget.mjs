@@ -209,8 +209,58 @@ export async function reserveWorkersAiNeurons({ env = {}, model = '', input = {}
   });
 }
 
-export async function runWorkersAiGuarded({ env = {}, model, input, options = undefined, neurons = null, state = null, now = Date.now(), fallback = null } = {}) {
-  const reservation = await reserveWorkersAiNeurons({ env, model, input, neurons, state, now });
+async function checkWorkersAiBudgetAllowed({ env = {}, state = null, now = Date.now() } = {}) {
+  const day = utcDayKey(now);
+  const cap = resolveWorkersAiSoftCap(env);
+  const map = getBucketMap(env);
+
+  return runSerialized(map, day, async () => {
+    pruneOldDays(map, day);
+    let used = Math.max(0, Number(map.get(day)) || 0);
+    if (typeof state?.getWorkersAiUsage === 'function') {
+      const persisted = await Promise.resolve(state.getWorkersAiUsage(day)).catch(() => null);
+      if (Number.isFinite(Number(persisted)) && Number(persisted) > used) {
+        used = Math.trunc(Number(persisted));
+      }
+    }
+    if (env?.WORKERS_AI_ENABLED === '0' || !env?.AI || typeof env.AI.run !== 'function') {
+      return {
+        allowed: false,
+        reason: env?.WORKERS_AI_ENABLED === '0' ? 'workers_ai_disabled' : 'workers_ai_unavailable',
+        utc_day: day,
+        used,
+        estimated: 0,
+        cap,
+        remaining: Math.max(0, cap - used),
+      };
+    }
+    if (used >= cap) {
+      return {
+        allowed: false,
+        reason: 'workers_ai_daily_budget_exceeded',
+        utc_day: day,
+        used,
+        estimated: 0,
+        cap,
+        remaining: 0,
+        retry_after_sec: secondsUntilNextUtcDay(now),
+      };
+    }
+    return {
+      allowed: true,
+      utc_day: day,
+      used,
+      estimated: 0,
+      cap,
+      remaining: Math.max(0, cap - used),
+    };
+  });
+}
+
+export async function runWorkersAiGuarded({ env = {}, model, input, options = undefined, neurons = null, state = null, now = Date.now(), fallback = null, skipReservation = false } = {}) {
+  const reservation = skipReservation === true
+    ? await checkWorkersAiBudgetAllowed({ env, state, now })
+    : await reserveWorkersAiNeurons({ env, model, input, neurons, state, now });
   if (!reservation.allowed) {
     if (typeof fallback === 'function') {
       const fb = await Promise.resolve(fallback({ reason: reservation.reason, budget: reservation }));

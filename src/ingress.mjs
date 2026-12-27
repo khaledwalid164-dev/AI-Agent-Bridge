@@ -67,7 +67,7 @@ import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-li
 import { deliverDirectCommandReply } from './telegram-receipts.mjs';
 import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 import { runWorkersAiGuarded, secondsUntilNextUtcDay } from './workers-ai-budget.mjs';
-import { buildProjectBrief, CURRENT_RELEASE, renderLlmsTxt } from './project-brief.mjs';
+import { BRIDGE_VERSION, buildProjectBrief, CURRENT_RELEASE, renderLlmsTxt } from './project-brief.mjs';
 
 const AGENT_CARD_CACHE_MAX = 8;
 const agentCardCache = new Map();
@@ -95,7 +95,7 @@ export function withSecurityHeaders(response, request) {
     if (!headers.has('cache-control') && (
       response.status >= 400
       || reqPath === '/' || reqPath === '/robots.txt'
-      || reqPath === '/health' || reqPath === '/mcp' || reqPath === '/status'
+      || reqPath === '/health' || reqPath === '/version' || reqPath === '/mcp' || reqPath === '/status'
       || reqPath.startsWith('/jobs/') || reqPath.startsWith('/admin/')
     )) {
       headers.set('cache-control', 'no-store');
@@ -206,7 +206,7 @@ function markMediaUnreadable(result, reason) {
   return result;
 }
 
-export async function processTelegramMedia(media, env, userPrompt = null, from = null) {
+export async function processTelegramMedia(media, env, userPrompt = null, from = null, state = null) {
   const result = { media };
   result.media_reference = telegramMediaReference(media);
   result.media_size_class = classifyTelegramMediaSize(media);
@@ -250,7 +250,7 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
       const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
         const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env,
-          `Describe this thumbnail only; the full file was not downloaded. ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`);
+          `Describe this thumbnail only; the full file was not downloaded. ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`, null, typeof state === 'function' ? state() : state);
         if (desc) result.thumbnail_description = desc.slice(0, 4000);
       }
     }
@@ -264,13 +264,14 @@ export async function processTelegramMedia(media, env, userPrompt = null, from =
     if (media.type === 'sticker') result.image_description = result.sticker_description;
     return result;
   }
-  return processTelegramMediaBytes(media, bytes, env, userPrompt, from, result);
+  return processTelegramMediaBytes(media, bytes, env, userPrompt, from, result, state);
 }
 
 // Bytes-level understanding shared by Telegram downloads and direct
 // HTTPS file links: every extension family is either understood or
 // explicitly marked media_unreadable — never silently dropped.
-export async function processTelegramMediaBytes(media, bytes, env, userPrompt = null, from = null, result = { media }) {
+export async function processTelegramMediaBytes(media, bytes, env, userPrompt = null, from = null, result = { media }, state = null) {
+  const doInst = typeof state === 'function' ? state() : state;
   if (media.type === 'sticker' && !result.sticker_description) result.sticker_description = formatStickerDescription(media);
   if (bytes.byteLength > telegramMediaCapBytes(media.type)) {
     result.media_oversized = true;
@@ -288,18 +289,18 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
   if (sniffedMime) result.sniffed_mime_type = sniffedMime;
   const isAudio = ['voice', 'audio'].includes(media.type);
   if (isAudio) {
-    const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt, from, attempts);
+    const transcript = await transcribeAudioBytes(bytes, media, env, userPrompt, from, attempts, doInst);
     if (transcript) result.transcript = transcript;
     else markMediaUnreadable(result, 'transcription_failed');
   } else if (media.type === 'photo' || (media.type === 'paid_media' && media.paid_media_kind !== 'video')) {
-    let desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt, attempts);
+    let desc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt, attempts, doInst);
     if (!desc && bytes.byteLength > 14 * 1024 * 1024 && media.reduced_file_id) {
       // 14-19.5MiB dead zone, Files gate off: read Telegram's own
       // <=14MiB size variant instead of failing vision outright.
       const reducedBytes = await getTelegramMediaBytes({ file_id: media.reduced_file_id, type: 'photo' }, env).catch(() => null);
       if (reducedBytes?.byteLength && reducedBytes.byteLength <= 14 * 1024 * 1024) {
         const reducedDesc = await describeMediaWithFreeVision(
-          reducedBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt, attempts,
+          reducedBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt, attempts, doInst,
         );
         if (reducedDesc) desc = `[reduced-size copy] ${reducedDesc}`;
       }
@@ -318,7 +319,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
       if (thumbBytes) {
         const geminiCooling = attempts.some(a => a.provider === 'gemini-video' && a.status === 'failed' && /429|quota|cooling/i.test(String(a.reason ?? '')));
-        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, geminiCooling ? { ...env, GEMINI_API_KEY: undefined } : env, effectivePrompt, attempts);
+        const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, geminiCooling ? { ...env, GEMINI_API_KEY: undefined } : env, effectivePrompt, attempts, doInst);
         if (desc) result.image_description = `[thumbnail only] ${desc}`;
       }
     }
@@ -345,7 +346,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
         } catch { /* non-fatal: ignore malformed TGS JSON */ }
       }
     } else if (!media.mime_type || /webp|png|jpeg|jpg|gif/i.test(media.mime_type)) {
-      visionDesc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt);
+      visionDesc = await describeMediaWithFreeVision(bytes, media, env, effectivePrompt, null, doInst);
     }
     if (!visionDesc) markMediaUnreadable(result, 'vision_failed');
     result.image_description = visionDesc ? `${result.sticker_description} — ${visionDesc}`.slice(0, 4000) : result.sticker_description;
@@ -400,7 +401,7 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       }
     } else if (/^audio\//.test(type) || /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|wma|amr|aiff?)$/i.test(fileName)) {
       const mime = type.startsWith('audio/') ? type : (/\.mp3$/i.test(fileName) ? 'audio/mpeg' : /\.wav$/i.test(fileName) ? 'audio/wav' : /\.m4a$/i.test(fileName) ? 'audio/mp4' : /\.(ogg|oga|opus)$/i.test(fileName) ? 'audio/ogg' : '');
-      const transcript = await transcribeAudioBytes(bytes, { ...media, mime_type: mime || media.mime_type }, env, userPrompt, from, attempts);
+      const transcript = await transcribeAudioBytes(bytes, { ...media, mime_type: mime || media.mime_type }, env, userPrompt, from, attempts, doInst);
       if (transcript) result.transcript = transcript;
       else markMediaUnreadable(result, 'transcription_failed');
     } else if (/^video\//.test(type) || /\.(mp4|mov|webm|mkv|avi|m4v|3gp|wmv|flv)$/i.test(fileName)) {
@@ -412,14 +413,14 @@ ${TELEGRAM_MEDIA_EXTRACTION_PROMPT}`;
       else if (media.thumbnail_file_id) {
         const thumbBytes = await getTelegramMediaBytes({ file_id: media.thumbnail_file_id, type: 'photo' }, env).catch(() => null);
         if (thumbBytes) {
-          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt, attempts);
+          const desc = await describeMediaWithFreeVision(thumbBytes, { type: 'photo', mime_type: 'image/jpeg' }, env, effectivePrompt, attempts, doInst);
           if (desc) result.image_description = `[thumbnail only] ${desc}`;
         }
       }
       if (!result.image_description) markMediaUnreadable(result, 'vision_failed');
     } else if (/^image\//.test(type) || /\.(jpe?g|png|webp|gif|bmp|tiff?|heic|heif|avif)$/i.test(fileName)) {
       const imgMime = type.startsWith('image/') ? type : sniffedMime?.startsWith('image/') ? sniffedMime : (/\.png$/i.test(fileName) ? 'image/png' : /\.webp$/i.test(fileName) ? 'image/webp' : /\.gif$/i.test(fileName) ? 'image/gif' : /\.(jpe?g)$/i.test(fileName) ? 'image/jpeg' : '');
-      const desc = imgMime ? await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt, attempts) : '';
+      const desc = imgMime ? await describeMediaWithFreeVision(bytes, { ...media, mime_type: imgMime, type: 'photo' }, env, effectivePrompt, attempts, doInst) : '';
       if (desc) result.image_description = desc;
       else markMediaUnreadable(result, 'vision_failed');
     }
@@ -932,7 +933,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
         await dReply(dualCommand.mode, `Usage: /${dualCommand.word} <question>`);
         return;
       }
-      const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}) : { media };
+      const dualUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, dualCommand.task || null, message.from ?? {}, doState) : { media };
       const dualLinks = dualCommand.task ? await extractTelegramUrlExcerpts(dualCommand.task, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], dualCommand.task, message.from ?? {}) : [];
       const dualQuestion = [dualCommand.task || `Analyze the attached ${media.type}.`,
         dualUnderstood.transcript && `Transcript: ${dualUnderstood.transcript}`,
@@ -960,7 +961,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
       await dReply(agent, `Usage: /${entry.command} <task>`);
       return;
     }
-    const agentUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}) : { media };
+    const agentUnderstood = media.type !== 'text' ? await processTelegramMedia(media, env, agentTask || null, message.from ?? {}, doState) : { media };
     const agentLinks = agentTask ? await extractTelegramUrlExcerpts(agentTask, env, true, [...(message.entities ?? []), ...(message.caption_entities ?? [])], agentTask, message.from ?? {}) : [];
     const agentFullTask = [
       agentTask || `Analyze the attached ${media.type}.`,
@@ -1185,14 +1186,14 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
     return;
   }
 
-  const understood = media.type !== 'text' ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}) : { media };
+  const understood = media.type !== 'text' ? await processTelegramMedia(media, env, effectiveText, message.from ?? {}, doState) : { media };
   // Album all-media (expand-2102, gate-off): budgeted analysis of the
   // carried non-primary items; primary is not re-spent. Gate off =
   // primary-only + reference metadata, as before.
   const albumAnalysis = message.__album && isTelegramAlbumAllMediaEnabled(env)
     ? await analyzeTelegramAlbumItems({
       album: message.__album, env, primaryFileId: media.file_id ?? null,
-      analyzeItem: itemMedia => processTelegramMedia(itemMedia, env, effectiveText, message.from ?? {}),
+      analyzeItem: itemMedia => processTelegramMedia(itemMedia, env, effectiveText, message.from ?? {}, doState),
     }).catch(() => null)
     : null;
   // Replied-to media understanding: only when the current message has
@@ -1200,7 +1201,7 @@ async function processClaimedTelegramUpdate(update, env, ctx, state, doState) {
   // own media attached, the reply reference is carried in the payload
   // without a second download/analysis spend.
   const replyUnderstood = media.type === 'text' && replyContext?.media?.file_id
-    ? await processTelegramMedia(replyContext.media, env, effectiveText, message.from ?? {})
+    ? await processTelegramMedia(replyContext.media, env, effectiveText, message.from ?? {}, doState)
     : null;
   const visualSubject = media.type === 'text' ? replyContext?.media : media;
   const visualResult = media.type === 'text' ? replyUnderstood : understood;
@@ -1692,7 +1693,7 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
     return Response.json({
-      ok: true, service: 'AI-Agent-Bridge', version: CURRENT_RELEASE,
+      ok: true, service: 'AI-Agent-Bridge', version: BRIDGE_VERSION,
       dashboard: '/dashboard', health: '/health',
       llms_txt: '/llms.txt', project_brief: '/project-brief.json', mcp: '/mcp',
       agent_card: '/.well-known/agent-card.json',
@@ -1716,11 +1717,11 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
   if (path === '/dashboard') return handleEdgeDashboardRequest(request, env);
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, version: '3.20.0', budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
+    return Response.json({ ok: true, version: BRIDGE_VERSION, budget: '$0', a2a: 'v1.0', modes: ['solo', 'router', 'council', 'builder-reviewer', 'parallel-research', 'autonomous-pipeline'] });
   }
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/version') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
-    return Response.json({ ok: true, version: '3.20.0', worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
+    return Response.json({ ok: true, version: BRIDGE_VERSION, worker_version_id: env.CF_VERSION_METADATA?.id ?? null });
   }
   if (request.method === 'GET' && path === '/ws/daemon') {
     if (!daemonAuthorized()) return new Response('Unauthorized', { status: 401 });

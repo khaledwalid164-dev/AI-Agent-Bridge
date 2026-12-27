@@ -134,30 +134,35 @@ export async function runWorkersAiVision(env, bytes, prompt, attempts = null, st
     const label = vModel.includes('llama-3.2') ? 'workers-ai-llama32-vision' : 'workers-ai-llava';
     try {
       let guarded;
+      const isLlama32 = vModel === '@cf/meta/llama-3.2-11b-vision-instruct';
+      const primaryInput = isLlama32
+        ? {
+            messages: [{
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: `data:${safeMime};base64,${bytesToBase64Chunked(imageBytes)}` } },
+              ],
+            }],
+            max_tokens: 1024,
+          }
+        : { image: imageBytes, prompt };
       try {
         guarded = await runWorkersAiGuarded({
           env,
           model: vModel,
-          input: { image: imageBytes, prompt },
+          input: primaryInput,
           state,
         });
       } catch (err) {
         if (!isWorkersAiSchemaError(err)) throw err;
-        if (vModel === '@cf/meta/llama-3.2-11b-vision-instruct') {
+        if (isLlama32) {
           guarded = await runWorkersAiGuarded({
             env,
             model: vModel,
-            input: {
-              messages: [{
-                role: 'user',
-                content: [
-                  { type: 'text', text: prompt },
-                  { type: 'image_url', image_url: { url: `data:${safeMime};base64,${bytesToBase64Chunked(imageBytes)}` } },
-                ],
-              }],
-              max_tokens: 1024,
-            },
+            input: { image: imageBytes, prompt },
             state,
+            skipReservation: true,
           });
         } else if (vModel === '@cf/llava-hf/llava-1.5-7b-hf' && imageBytes.byteLength <= 1_500_000) {
           guarded = await runWorkersAiGuarded({
@@ -165,6 +170,7 @@ export async function runWorkersAiVision(env, bytes, prompt, attempts = null, st
             model: vModel,
             input: { image: Array.from(imageBytes), prompt },
             state,
+            skipReservation: true,
           });
         } else {
           throw err;
@@ -186,7 +192,7 @@ export async function runWorkersAiVision(env, bytes, prompt, attempts = null, st
   return { text: '', weakFallback };
 }
 
-export async function describeMediaWithFreeVision(bytes, media, env, prompt = null, attempts = null) {
+export async function describeMediaWithFreeVision(bytes, media, env, prompt = null, attempts = null, state = null) {
   const defaultPrompt = !prompt
     ? buildTelegramMediaExtractionPrompt(media)
     : (prompt.includes('Read the attached media exactly') || prompt.includes('precise media-understanding'))
@@ -239,7 +245,7 @@ export async function describeMediaWithFreeVision(bytes, media, env, prompt = nu
     attempts?.push(mediaAttempt('zai', env.ZAI_API_KEY ? 'unsupported' : 'not_configured', env.ZAI_API_KEY ? (bytes.byteLength > 14 * 1024 * 1024 ? 'provider_too_large' : 'unsupported_mime') : 'ZAI_API_KEY_missing'));
   }
   if (env.AI?.run && canUseImageVision && bytes.byteLength <= LLAVA_MAX_IMAGE_BYTES) {
-    const workers = await runWorkersAiVision(env, bytes, defaultPrompt, attempts, null, geminiMime || mimeType);
+    const workers = await runWorkersAiVision(env, bytes, defaultPrompt, attempts, state, geminiMime || mimeType);
     if (workers.text) return workers.text;
     if (workers.weakFallback && !weakFallback) weakFallback = workers.weakFallback;
   } else if (canUseImageVision) {
@@ -376,7 +382,7 @@ export async function runWorkersAiWhisper(env, bytes, attempts = null, state = n
   }
 }
 
-export async function transcribeAudioBytes(bytes, media, env, userPrompt = null, from = null, attempts = null) {
+export async function transcribeAudioBytes(bytes, media, env, userPrompt = null, from = null, attempts = null, state = null) {
   const arabic = isArabicTelegramUser(from ?? {}, userPrompt || '');
   if (env.GROQ_API_KEY) {
     try {
@@ -412,7 +418,7 @@ export async function transcribeAudioBytes(bytes, media, env, userPrompt = null,
   } else {
     attempts?.push(mediaAttempt('gemini-audio', 'not_configured', 'GEMINI_API_KEY_missing'));
   }
-  const workersTranscript = await runWorkersAiWhisper(env, bytes, attempts);
+  const workersTranscript = await runWorkersAiWhisper(env, bytes, attempts, state);
   return workersTranscript || null;
 }
 
@@ -792,7 +798,7 @@ export function extractPdfTextFromBytes(bytes, maxLen = 12000) {
   return isReadableExtractedText(extracted) ? extracted : '';
 }
 
-async function inflatePdfStreamWithFormat(rawBytes, format, maxBytes) {
+async function inflatePdfStreamWithFormat(rawBytes, format, maxBytes, timeoutMs = 2500) {
   if (typeof DecompressionStream !== 'function' || maxBytes <= 0 || !rawBytes?.byteLength) {
     return { bytes: null, overflow: false };
   }
@@ -803,26 +809,82 @@ async function inflatePdfStreamWithFormat(rawBytes, format, maxBytes) {
   const chunks = [];
   let total = 0;
   let overflow = false;
+  let timedOut = false;
+  let timer = null;
+  const budgetMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 2500;
+  const deadline = Date.now() + budgetMs;
+  let readError = false;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        timedOut = true;
+        reader.cancel().catch(() => {});
+        writer.abort().catch(() => {});
+        break;
+      }
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(() => {
+          timer = null;
+          resolve({ timeout: true });
+        }, remainingMs);
+      });
+      let step;
+      try {
+        step = await Promise.race([
+          reader.read().then((res) => ({ timeout: false, res })),
+          timeoutPromise,
+        ]);
+      } finally {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      }
+      if (step.timeout) {
+        timedOut = true;
+        reader.cancel().catch(() => {});
+        writer.abort().catch(() => {});
+        break;
+      }
+      const { done, value } = step.res;
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
       if (total > maxBytes) {
         overflow = true;
-        try { await reader.cancel(); } catch { /* noop */ }
-        try { await writer.abort(); } catch { /* noop */ }
+        reader.cancel().catch(() => {});
+        writer.abort().catch(() => {});
         break;
       }
       chunks.push(value);
     }
   } catch {
-    return { bytes: null, overflow: false };
+    readError = true;
+    reader.cancel().catch(() => {});
+    writer.abort().catch(() => {});
   } finally {
-    await writePromise;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
   }
-  if (overflow) return { bytes: null, overflow: true };
+  if (overflow || timedOut) return { bytes: null, overflow: true, ...(timedOut ? { timedOut: true } : {}) };
+  let settleTimer = null;
+  try {
+    await Promise.race([
+      writePromise,
+      new Promise((resolve) => {
+        settleTimer = setTimeout(() => {
+          settleTimer = null;
+          resolve();
+        }, Math.min(500, budgetMs));
+      }),
+    ]);
+  } finally {
+    if (settleTimer !== null) clearTimeout(settleTimer);
+  }
+  if (readError) return { bytes: null, overflow: false };
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const c of chunks) {

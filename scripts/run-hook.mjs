@@ -169,6 +169,27 @@ async function main() {
     return;
   }
 
+  if (target === 'stop-check') {
+    const scriptPath = path.join(ROOT, 'scripts/drift-guardian.mjs');
+    const result = spawnSync(
+      process.execPath,
+      [scriptPath, '--mode=brief'],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        shell: false,
+        windowsHide: true,
+        timeout: 15_000,
+      },
+    );
+    const out = result.status === 0
+      ? { decision: 'allow' }
+      : { decision: 'continue', reason: 'drift-guardian brief failed' };
+    process.stdout.write(`${JSON.stringify(out)}\n`);
+    process.exitCode = 0;
+    return;
+  }
+
   const relScript = TARGET_SCRIPTS[target];
   if (!relScript) {
     process.stderr.write(`[run-hook] Unknown hook target: ${target || '(missing)'}\n`);

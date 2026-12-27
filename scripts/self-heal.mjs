@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
+import { assertPublicUrl, readBoundedJsonBody } from '../src/security.mjs'; // round14 capped bridge body
 import { spawnSync } from 'node:child_process';
 import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -140,6 +140,9 @@ function validateBridgeEndpointUrl(rawUrl, label = 'BRIDGE_WORKER_URL') {
   const isLoopbackHttp = parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
   if (!isHttps && !isLoopbackHttp) {
     throw new Error(`${label} must use https: or strict loopback http://`);
+  }
+  if (isHttps && !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    assertPublicUrl(trimmed);
   }
   return trimmed;
 }

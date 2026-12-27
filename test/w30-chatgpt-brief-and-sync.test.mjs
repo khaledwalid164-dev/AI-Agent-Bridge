@@ -115,7 +115,7 @@ test('GET /project-brief.json returns public W30 v3.22.0 brief without recent_sy
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   const body = await res.json();
   assert.equal(body.release, '3.22.0');
-  assert.equal(body.wave, 'W30');
+  assert.equal(body.wave, 'W31');
   assert.equal(Object.hasOwn(body, 'recent_sync_chat'), false);
 });
 

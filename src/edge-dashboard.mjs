@@ -1,3 +1,5 @@
+import { BRIDGE_VERSION } from './project-brief.mjs';
+
 function generateCspNonce() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -561,7 +563,7 @@ node examples/custom-plugin-demo.mjs</pre>
 
     <footer class="footer-note">
       <span data-en="Strict read-only edge view · CSP locked · Zero PII or secrets" data-ar="عرض للقراءة فقط · سياسة أمان صارمة · بدون بيانات شخصية أو أسرار">Strict read-only edge view · CSP locked · Zero PII or secrets</span>
-      <span>AI-Agent-Bridge v3.20.0</span>
+      <span>AI-Agent-Bridge v${BRIDGE_VERSION}</span>
     </footer>
   </div>
 
@@ -632,7 +634,7 @@ node examples/custom-plugin-demo.mjs</pre>
           onFailure('Offline fallback');
           return;
         }
-        fetch(url, { headers: { accept: 'application/json' } })
+        fetch(url, { headers: { accept: 'application/json' }, signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined })
           .then(function (res) {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return res.json();

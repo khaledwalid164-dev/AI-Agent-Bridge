@@ -147,7 +147,9 @@ test('Telegram video never sends raw video bytes to LLaVA and falls back from Ge
     const env = makeEnv(stub.instance, {
       AI: {
         async run(model, input) {
-          aiModels.push({ model, imageLen: input.image?.length ?? 0 });
+          const dataUrl = input.messages?.[0]?.content?.find(c => c?.type === 'image_url')?.image_url?.url;
+          const decodedLen = dataUrl ? Buffer.from(dataUrl.split(',')[1] || '', 'base64').length : 0;
+          aiModels.push({ model, imageLen: input.image?.length ?? decodedLen });
           return { description: 'Thumbnail shows oscilloscope trace.' };
         },
       },

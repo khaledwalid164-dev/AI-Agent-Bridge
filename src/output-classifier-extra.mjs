@@ -24,7 +24,7 @@ export function stripHistoryScopes(text) {
         else if ((ch === '}' || ch === ']') && --depth === 0) { i += 1; break; }
       }
     } else {
-      const scalar = /^("[^"]*"|'[^']*'|[^,;\n}\]]+)/.exec(text.slice(i));
+      const scalar = /^("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,;\n}\]]+)/.exec(text.slice(i));
       i += scalar ? scalar[0].length : 0;
     }
     out += text.slice(last, m.index) + ' '; last = i; re.lastIndex = i;

@@ -1,9 +1,10 @@
-export const CURRENT_RELEASE = '3.22.0';
-export const CURRENT_WAVE = 'W30';
+export const BRIDGE_VERSION = '3.22.0';
+export const CURRENT_RELEASE = BRIDGE_VERSION;
+export const CURRENT_WAVE = 'W31';
 export const PROJECT_REPO_URL = 'https://github.com/khaledwalid164-dev/AI-Agent-Bridge';
 export const PROJECT_PAGES_URL = 'https://khaledwalid164-dev.github.io/AI-Agent-Bridge/';
 
-const PROTOCOL_VERSION = '3.20.0';
+const PROTOCOL_VERSION = BRIDGE_VERSION;
 
 function normalizeOrigin(origin) {
   return typeof origin === 'string' ? origin.trim().replace(/\/+$/, '') : '';
@@ -143,7 +144,7 @@ export function renderLlmsTxt({ origin = '', workerVersion = null } = {}) {
     '## Notes',
     '',
     '- Zero secrets or PII are exposed on public endpoints.',
-    '- Keep `/health`, `/version`, and MCP `initialize.serverInfo.version` pinned to protocol `3.20.0`.',
+    `- Keep \`/\`, \`/health\`, \`/version\`, and MCP \`initialize.serverInfo.version\` unified at \`v${BRIDGE_VERSION}\`.`,
     '',
   ];
   return lines.join('\n');
@@ -151,7 +152,7 @@ export function renderLlmsTxt({ origin = '', workerVersion = null } = {}) {
 
 export const PROJECT_BRIEF_MCP_TOOL = Object.freeze({
   name: 'bridge_project_brief',
-  description: 'Return the latest live AI-Agent-Bridge v3.22.0 project brief, architecture, endpoints, and ChatGPT multi-AI sync protocol. Includes recent cross-agent sync chat only with mcp:private scope.',
+  description: `Return the latest live AI-Agent-Bridge v${BRIDGE_VERSION} project brief, architecture, endpoints, and ChatGPT multi-AI sync protocol. Includes recent cross-agent sync chat only with mcp:private scope.`,
   inputSchema: {
     type: 'object',
     properties: {

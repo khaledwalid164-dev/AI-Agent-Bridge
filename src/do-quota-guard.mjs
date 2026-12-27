@@ -511,6 +511,8 @@ export function createDoQuotaGuard({
 
   function recordQuotaError(err, now = Date.now()) {
     if (!isQuotaExhaustedError(err)) return { quota_error: false, retry_after_sec: 0, backoff_until: quotaBackoffUntil };
+    const wasExhausted = quotaState === 'exhausted' && quotaBackoffUntil > now;
+    const prevBackoff = quotaBackoffUntil;
     consecutiveQuotaErrors += 1;
     stats.quota_exhausted_events += 1;
     lastQuotaErrorAt = now;
@@ -521,13 +523,15 @@ export function createDoQuotaGuard({
       random,
     });
     quotaBackoffUntil = Math.max(quotaBackoffUntil, now + delayMs);
-    try {
-      onQuotaTransition?.({
-        backoff_until: quotaBackoffUntil,
-        consecutive_quota_errors: consecutiveQuotaErrors,
-        last_quota_error_at: lastQuotaErrorAt,
-      });
-    } catch { /* non-fatal: caller persistence hook failed */ }
+    if (!wasExhausted || (quotaBackoffUntil - prevBackoff) >= 15_000) {
+      try {
+        onQuotaTransition?.({
+          backoff_until: quotaBackoffUntil,
+          consecutive_quota_errors: consecutiveQuotaErrors,
+          last_quota_error_at: lastQuotaErrorAt,
+        });
+      } catch { /* non-fatal: caller persistence hook failed */ }
+    }
     return {
       quota_error: true,
       retry_after_sec: Math.max(1, Math.ceil((quotaBackoffUntil - now) / 1000)),
