@@ -392,6 +392,9 @@ export function withTelegramInbox(Base) {
     }
 
     failTelegramInboxUpdate(updateId, error, now = Date.now(), leaseUntil = null) {
+      const safeNow = now !== null && now !== '' && Number.isFinite(Number(now))
+        ? Math.floor(Number(now))
+        : Date.now();
       return this.tx(() => {
         const row = this.ctx.storage.sql.exec(
           'SELECT attempts, status, next_attempt_at FROM telegram_inbox WHERE update_id=?', updateId,
@@ -407,20 +410,20 @@ export function withTelegramInbox(Base) {
         if (attempts >= TELEGRAM_INBOX_MAX_ATTEMPTS) {
           this.ctx.storage.sql.exec(
             "UPDATE telegram_inbox SET status='dead_letter', attempts=?, last_error=?, updated_at=? WHERE update_id=?",
-            attempts, message, now, updateId,
+            attempts, message, safeNow, updateId,
           );
           this.recordHopTelemetry(`tg-update:${updateId}`, 'telegram_inbox_dead_letter', {
             agent: 'telegram', status: 'dead_letter', source: 'telegram-inbox',
             extra: { attempts },
-          }, now);
+          }, safeNow);
           return { status: 'dead_letter', attempts };
         }
         const rawRetrySec = Number(error?.retryAfterSec);
         const retryAfterMs = Number.isFinite(rawRetrySec) && rawRetrySec > 0 ? Math.ceil(rawRetrySec * 1000) : 0;
-        const nextAttemptAt = now + Math.max(telegramInboxBackoffMs(attempts), retryAfterMs);
+        const nextAttemptAt = safeNow + Math.max(telegramInboxBackoffMs(attempts), retryAfterMs);
         this.ctx.storage.sql.exec(
           "UPDATE telegram_inbox SET status='pending', attempts=?, last_error=?, next_attempt_at=?, updated_at=? WHERE update_id=?",
-          attempts, message, nextAttemptAt, now, updateId,
+          attempts, message, nextAttemptAt, safeNow, updateId,
         );
         return { status: 'requeued', attempts, next_attempt_at: nextAttemptAt };
       });
