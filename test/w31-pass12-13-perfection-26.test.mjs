@@ -39,8 +39,8 @@ function read(rel) {
   return readFileSync(path.join(ROOT, rel), 'utf8');
 }
 
-test('P12-OPS-01 & P12-OPS-02 & P12-CORE-04: unified 3.22.0 across manifests, routes, MCP, dashboard, and /version no-store', async () => {
-  assert.equal(BRIDGE_VERSION, '3.22.0');
+test('P12-OPS-01 & P12-OPS-02 & P12-CORE-04: unified 3.23.0 across manifests, routes, MCP, dashboard, and /version no-store', async () => {
+  assert.equal(BRIDGE_VERSION, '3.23.0');
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const cargo = read('Cargo.toml');
@@ -48,7 +48,7 @@ test('P12-OPS-01 & P12-OPS-02 & P12-CORE-04: unified 3.22.0 across manifests, ro
   assert.equal(pkg.version, BRIDGE_VERSION);
   assert.equal(lock.version, BRIDGE_VERSION);
   assert.equal(lock.packages[''].version, BRIDGE_VERSION);
-  assert.match(cargo, /version\s*=\s*"3\.22\.0"/);
+  assert.match(cargo, /version\s*=\s*"3\.23\.0"/);
   assert.match(changelog, /v3\.20\.0.*v3\.21\.0|3\.20\.0.*superseded/is);
 
   const env = {
@@ -61,7 +61,7 @@ test('P12-OPS-01 & P12-OPS-02 & P12-CORE-04: unified 3.22.0 across manifests, ro
     const res = await handleIngress(new Request(`https://bridge.test${p}`), env);
     assert.equal(res.status, 200, p);
     const body = await res.json();
-    assert.equal(body.version, '3.22.0', p);
+    assert.equal(body.version, '3.23.0', p);
     assert.equal(res.headers.get('cache-control'), 'no-store', p);
   }
 
@@ -70,11 +70,11 @@ test('P12-OPS-01 & P12-OPS-02 & P12-CORE-04: unified 3.22.0 across manifests, ro
     headers: { authorization: `Bearer ${env.BRIDGE_MASTER_TOKEN}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
   }), env);
-  assert.equal((await initRes.json()).result.serverInfo.version, '3.22.0');
+  assert.equal((await initRes.json()).result.serverInfo.version, '3.23.0');
 
   const dashRes = handleEdgeDashboardRequest(new Request('https://bridge.test/dashboard'), env);
   const dash = await dashRes.text();
-  assert.match(dash, /AI-Agent-Bridge v3\.22\.0/);
+  assert.match(dash, /AI-Agent-Bridge v3\.23\.0/);
 });
 
 test('P12-CORE-01 & P12-CORE-02: Workers AI state threading and no double neuron reservation on schema retry', async () => {

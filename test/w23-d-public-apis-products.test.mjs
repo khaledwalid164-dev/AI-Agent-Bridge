@@ -232,7 +232,7 @@ test('W23-D docs/index.html & edge-dashboard: 4 live browser products, CF-2291, 
   for (const id of ['wbA2aBtn', 'wbApisCard', 'wbGuardRun', 'wbChemTabs', 'btnCalcIdeal', 'btnCalcCarnot', 'btnCalcLmtd', 'btnCalcUnits']) {
     assert.ok(html.includes(id), `docs/index.html missing interactive workbench element: ${id}`);
   }
-  for (const needle of ['v3.22.0', 'bridge-rs', 'CODEFORCES-2291-CASE-STUDY.md', 'codeforces-2291-solver', 'pubchem.ncbi.nlm.nih.gov', 'hacker-news.firebaseio.com']) {
+  for (const needle of ['v3.23.0', 'bridge-rs', 'CODEFORCES-2291-CASE-STUDY.md', 'codeforces-2291-solver', 'pubchem.ncbi.nlm.nih.gov', 'hacker-news.firebaseio.com']) {
     assert.ok(html.includes(needle), `docs/index.html missing ${needle}`);
   }
 
@@ -242,7 +242,7 @@ test('W23-D docs/index.html & edge-dashboard: 4 live browser products, CF-2291, 
   assert.equal(csp.includes('unsafe-inline'), false);
   const dashHtml = await dashRes.text();
   assert.equal(/style\s*=/.test(dashHtml), false);
-  assert.ok(dashHtml.includes('AI-Agent-Bridge v3.22.0'));
+  assert.ok(dashHtml.includes('AI-Agent-Bridge v3.23.0'));
   assert.ok(dashHtml.includes('Interactive Workbench'));
   assert.ok(dashHtml.includes('bridge-rs'));
   assert.ok(dashHtml.includes('CODEFORCES-2291-CASE-STUDY.md'));
@@ -259,7 +259,7 @@ test('W23-D SURF-02, README.md (0 Arabic chars), and CODEFORCES-2291-CASE-STUDY.
 
   const readme = read('README.md');
   assert.equal(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(readme), false);
-  assert.ok(readme.includes('v3.22.0'));
+  assert.ok(readme.includes('v3.23.0'));
   assert.ok(readme.includes('Live `$0` Products You Can Use Right Now'));
   assert.ok(readme.includes('docs/CODEFORCES-2291-CASE-STUDY.md'));
   assert.ok(readme.includes('bridge-rs'));

@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.23.0] - 2026-12-27
+- Wave 32 migrates the Rust HTTP client to `ureq` 3.6 and adds Rust fuzz targets with a GitHub Actions fuzz workflow.
+- Local launchers converge on `E:\AI-Workspace\bridge-main`. Git ignores `.agents/.sync-cursor-*.json.bak` backups.
+- Wave 32 incorporates multi-AI audit fixes and aligns the release version across manifests, discovery surfaces, and documentation.
+
 ## [3.22.0] - 2026-12-27
 - **Wave 31 — Pass 12+13 Perfection Closure (26/26) & Single-Source `BRIDGE_VERSION` (`P12-OPS-01/02`, `P12-CORE-01/04`, `P13-DEEP-05`):**
   - Exported single source of truth `BRIDGE_VERSION = '3.22.0'` from `src/project-brief.mjs` (`CURRENT_RELEASE = BRIDGE_VERSION`, `CURRENT_WAVE = 'W31'`, `PROTOCOL_VERSION = BRIDGE_VERSION`) and unified `/`, `/health`, `/version`, `/dashboard`, MCP `initialize.serverInfo.version`, `package.json`, `package-lock.json`, `Cargo.toml`, READMEs, and docs at `3.22.0`.

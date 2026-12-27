@@ -1,4 +1,4 @@
-export const BRIDGE_VERSION = '3.22.0';
+export const BRIDGE_VERSION = '3.23.0';
 export const CURRENT_RELEASE = BRIDGE_VERSION;
 export const CURRENT_WAVE = 'W31';
 export const PROJECT_REPO_URL = 'https://github.com/khaledwalid164-dev/AI-Agent-Bridge';
