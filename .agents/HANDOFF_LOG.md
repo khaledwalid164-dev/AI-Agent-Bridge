@@ -343,3 +343,4 @@ Append dated evidence only after observing it. Never include secret values, OAut
 - [2026-12-13T21:50:36.104Z] (cli) branch `main`: modified CHANGELOG.md, docs/khaled-actions.md, local/daemon.mjs, migrations/0012-delivery-outbox.sql, plugins/chemeng-core-mcp/server.py (+24 more).
 - [2026-12-13T22:09:56.295Z] (cli) branch `main`: modified local/daemon.mjs, scripts/gmail-instinct-apps-script.gs, src/ingress.mjs, src/mcp.mjs, src/oauth-mcp.mjs (+12 more).
 - [2026-12-24T06:12:09.397Z] (muse) branch `fix/w11-integration`: modified .agents/.sync-cursor-muse.json.bak.
+- [2026-12-27T17:07:24.664Z] (muse) branch `wave-31-perfection-26`: modified .agents/hooks.json, .github/workflows/rust-cli.yml, CHANGELOG.md, Cargo.lock, Cargo.toml (+42 more).

@@ -678,7 +678,10 @@ test('P10-SKL-01/02/06, P10-DEP-01, P10-DOC-01..08, P10-AUX-01/07 repository int
   // Aux: Oracle bootstrap, monotonic migrations, zero-cost evals
   const oracleSh = readRepoFile('deploy/oracle-ubuntu-24x7-bootstrap.sh');
   assert.match(oracleSh, /set -euo pipefail/, 'oracle bootstrap must set -euo pipefail');
-  assert.match(oracleSh, /setup_24\.x/, 'oracle bootstrap must install Node 24');
+  assert.match(oracleSh, /node_24\.x/, 'oracle bootstrap must install Node 24');
+  assert.match(oracleSh, /signed-by=\/etc\/apt\/keyrings\/nodesource\.gpg/, 'oracle bootstrap must use signed NodeSource keyring');
+  const oracleCode = oracleSh.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(oracleCode, /curl[^|\n]*\|[^\n]*bash/i, 'oracle bootstrap must not pipe curl to bash');
 
   const migrationFiles = fs.readdirSync(path.join(REPO_ROOT, 'migrations'))
     .filter((f) => /^\d{4}-.*\.sql$/.test(f))

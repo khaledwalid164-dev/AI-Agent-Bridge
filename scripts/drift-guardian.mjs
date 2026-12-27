@@ -330,6 +330,56 @@ function checkSecurityCodeInvariants(repo, mode, errors, { strictSecurityFiles =
   }
 }
 
+function extractTomlWorkspaceVersion(raw) {
+  let inSection = false;
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) {
+      inSection = /^\[workspace\.package\]\s*(?:#.*)?$/.test(trimmed);
+      continue;
+    }
+    if (inSection) {
+      const m = /^version\s*=\s*"([^"]+)"/.exec(trimmed);
+      if (m) return m[1];
+    }
+  }
+  return '';
+}
+
+function checkVersionParity(repo, errors) {
+  const found = [];
+  const pkgPath = path.join(repo, 'package.json');
+  if (statSync(pkgPath, { throwIfNoEntry: false })?.isFile()) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      if (typeof pkg.version === 'string' && pkg.version.trim()) found.push(['package.json', pkg.version.trim()]);
+      else errors.push('Version parity: package.json missing version string');
+    } catch { errors.push('Version parity: package.json unreadable or invalid JSON'); }
+  }
+  const cargoPath = path.join(repo, 'Cargo.toml');
+  if (statSync(cargoPath, { throwIfNoEntry: false })?.isFile()) {
+    try {
+      const cargoVer = extractTomlWorkspaceVersion(readFileSync(cargoPath, 'utf8'));
+      if (cargoVer) found.push(['Cargo.toml', cargoVer]);
+      else errors.push('Version parity: Cargo.toml [workspace.package] missing version');
+    } catch { errors.push('Version parity: Cargo.toml unreadable'); }
+  }
+  const briefPath = path.join(repo, 'src', 'project-brief.mjs');
+  if (statSync(briefPath, { throwIfNoEntry: false })?.isFile()) {
+    try {
+      const m = /export\s+const\s+BRIDGE_VERSION\s*=\s*['"]([^'"]+)['"]/.exec(readFileSync(briefPath, 'utf8'));
+      if (m?.[1]) found.push(['src/project-brief.mjs', m[1].trim()]);
+      else errors.push('Version parity: src/project-brief.mjs missing BRIDGE_VERSION');
+    } catch { errors.push('Version parity: src/project-brief.mjs unreadable'); }
+  }
+  if (found.length < 2) return;
+  const [baseName, baseVer] = found[0];
+  for (const [name, ver] of found.slice(1)) {
+    if (ver !== baseVer) errors.push(`Version parity mismatch: ${name} (${ver}) !== ${baseName} (${baseVer})`);
+  }
+}
+
 export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', input = '', env = process.env, fetchImpl = fetch, strictSecurityFiles = false } = {}) {
   const errors = [];
   const nodeMajor = Number.parseInt(process.versions.node.split('.')[0], 10);
@@ -353,6 +403,7 @@ export async function evaluate({ repo = ROOT, mode = 'brief', harness = 'cli', i
   checkWrangler(repo, invariant, errors);
   checkWindowsEnv(invariant, env, errors);
   checkSecurityCodeInvariants(repo, mode, errors, { strictSecurityFiles });
+  checkVersionParity(repo, errors);
   checkDiff(repo, mode, invariant, env, errors);
   if (mode === 'pre-push' || mode === 'ci') await checkLive(invariant, fetchImpl, errors);
   return { errors, pass: errors.length === 0 };

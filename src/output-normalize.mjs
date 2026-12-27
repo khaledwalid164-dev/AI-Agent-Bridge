@@ -10,17 +10,17 @@ const HOMOGLYPH_RE = /[\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u0
 const foldHomoglyphs = s => s.replace(HOMOGLYPH_RE, c => HOMOGLYPH_MAP[c] ?? c);
 
 export function decodeEscapes(text) {
-  const decoded = text
+  const decoded = String(text ?? '')
     // F5: NFKC folds fullwidth separators/letters (success\uFF1Afalse)
     // to ASCII; numeric/colon HTML entities decode to the separator.
     .normalize('NFKC')
     .replace(/&#(\d+);/g, (_, dec) => {
       const cp = Number(dec);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+      return cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : _;
     })
     .replace(/&#[xX]([0-9a-fA-F]+);/g, (_, hex) => {
       const cp = parseInt(hex, 16);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+      return cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : _;
     })
     .replace(/(?:%[0-9a-fA-F]{2})+/g, m => { try { return decodeURIComponent(m); } catch { return m; } }) // expand-2051 percent-encoded envelope
     .replace(/&colon;/gi, ':')
@@ -29,7 +29,7 @@ export function decodeEscapes(text) {
     .replace(/&equals;/gi, '=')
     .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {
       const cp = parseInt(hex, 16);
-      return cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+      return cp >= 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : _;
     })
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/[‘’]/g, "'")
@@ -49,7 +49,7 @@ export function decodeEscapes(text) {
 // Strip markdown decoration that hides a label at line start:
 // "> - **ERROR_CODE:** x", "### STATUS: FAIL", "`success: false`".
 export function normalizeLines(text) {
-  return text.split(/\r?\n/).map(line => {
+  return String(text ?? '').split(/\r?\n/).map(line => {
     let s = line;
     s = s.replace(/^\s*(?:>\s*)+/, ''); // blockquote
     s = s.replace(/^\s*#{1,6}\s+/, ''); // heading
@@ -69,7 +69,7 @@ export function normalizeLines(text) {
 export function canonicalizeShapes(text) {
   // Expand-2203 CSV header+row: "success,error\nfalse,boom" is the
   // same verdict table transposed; emit key: value lines generically.
-  const rawLines = text.split(/\r?\n/);
+  const rawLines = String(text ?? '').split(/\r?\n/);
   const expanded = [];
   for (let i = 0; i < rawLines.length; i += 1) {
     // Expand-2323 markdown-table transpose: header|separator|row is
@@ -139,7 +139,7 @@ export function canonicalizeShapes(text) {
 }
 
 export function stripFences(text) {
-  return text.replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
+  return String(text ?? '').replace(/```[^\n]*\r?\n[\s\S]*?\r?\n```/g, '');
 }
 
 export function fencedBlocks(text) {

@@ -167,20 +167,14 @@ pub fn redact_url_credentials_linear(text: &str) -> (String, usize) {
     }
 }
 
-fn is_bearer_or_basic_prefix(val: &str) -> bool {
-    let trimmed = val.trim_start();
-    let lower_len = trimmed.len();
-    if lower_len >= 6
-        && trimmed.as_bytes()[..6].eq_ignore_ascii_case(b"bearer")
-        && (lower_len == 6 || trimmed.as_bytes()[6].is_ascii_whitespace())
-    {
+fn is_already_redacted_auth(val: &str) -> bool {
+    let trimmed = val.trim();
+    if is_redacted_placeholder(trimmed) {
         return true;
     }
-    if lower_len >= 5
-        && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"basic")
-        && (lower_len == 5 || trimmed.as_bytes()[5].is_ascii_whitespace())
-    {
-        return true;
+    if let Some((scheme, rest)) = trimmed.split_once(char::is_whitespace) {
+        return (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+            && rest.trim() == "[REDACTED]";
     }
     false
 }
@@ -220,7 +214,7 @@ pub fn redact_secrets(input: &str) -> (String, usize) {
                 })
             }
             RedactAction::AuthHeader => re.replace_all(&current, |caps: &Captures<'_>| {
-                if is_bearer_or_basic_prefix(&caps[2]) || is_redacted_placeholder(&caps[2]) {
+                if is_already_redacted_auth(&caps[2]) {
                     Cow::Owned(caps[0].to_string())
                 } else {
                     rule_hits += 1;
@@ -228,7 +222,7 @@ pub fn redact_secrets(input: &str) -> (String, usize) {
                 }
             }),
             RedactAction::AuthJson => re.replace_all(&current, |caps: &Captures<'_>| {
-                if is_bearer_or_basic_prefix(&caps[2]) || is_redacted_placeholder(&caps[2]) {
+                if is_already_redacted_auth(&caps[2]) {
                     Cow::Owned(caps[0].to_string())
                 } else {
                     rule_hits += 1;
@@ -287,7 +281,11 @@ pub fn detect_false_success(input: &str) -> Vec<String> {
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
         && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
     {
-        let (contradiction, standalone_failure) = inspect_json_false_success(&parsed, 0);
+        let (contradiction, standalone_failure, depth_exceeded) =
+            inspect_json_false_success(&parsed, 0);
+        if depth_exceeded {
+            reasons.push("json_max_depth_exceeded".to_string());
+        }
         if contradiction {
             reasons.push("json_false_success_contradiction".to_string());
         } else if standalone_failure {
@@ -335,24 +333,26 @@ fn has_unclosed_think_tag(input: &str) -> bool {
     open_depth > 0
 }
 
-fn inspect_json_false_success(value: &Value, depth: usize) -> (bool, bool) {
+fn inspect_json_false_success(value: &Value, depth: usize) -> (bool, bool, bool) {
     if depth > MAX_JSON_DEPTH {
-        return (false, false);
+        return (false, false, true);
     }
 
     match value {
         Value::Array(items) => {
             let mut contradiction = false;
             let mut standalone = false;
+            let mut depth_exceeded = false;
             for item in items {
-                let (c, s) = inspect_json_false_success(item, depth + 1);
+                let (c, s, d) = inspect_json_false_success(item, depth + 1);
                 contradiction |= c;
                 standalone |= s;
-                if contradiction && standalone {
+                depth_exceeded |= d;
+                if contradiction && standalone && depth_exceeded {
                     break;
                 }
             }
-            (contradiction, standalone)
+            (contradiction, standalone, depth_exceeded)
         }
         Value::Object(obj) => {
             let claims_success = obj.get("status").and_then(Value::as_str).is_some_and(|s| {
@@ -385,18 +385,20 @@ fn inspect_json_false_success(value: &Value, depth: usize) -> (bool, bool) {
 
             let mut contradiction = claims_success && has_failure_flag;
             let mut standalone = has_failure_flag;
+            let mut depth_exceeded = false;
 
             for child in obj.values() {
-                let (c, s) = inspect_json_false_success(child, depth + 1);
+                let (c, s, d) = inspect_json_false_success(child, depth + 1);
                 contradiction |= c;
                 standalone |= s;
-                if contradiction && standalone {
+                depth_exceeded |= d;
+                if contradiction && standalone && depth_exceeded {
                     break;
                 }
             }
-            (contradiction, standalone)
+            (contradiction, standalone, depth_exceeded)
         }
-        _ => (false, false),
+        _ => (false, false, false),
     }
 }
 
@@ -562,14 +564,66 @@ mod tests {
     }
 
     #[test]
-    fn json_depth_cap_stops_excessive_nesting() {
+    fn redacts_short_bearer_and_basic_tokens() {
+        let short_hdr = "Authorization: Bearer abc1234";
+        let (redacted_hdr, count_hdr) = redact_secrets(short_hdr);
+        assert_eq!(redacted_hdr, "Authorization: [REDACTED]");
+        assert_eq!(count_hdr, 1);
+
+        let short_json = r#"{"authorization":"Basic xyz"}"#;
+        let (redacted_json, count_json) = redact_secrets(short_json);
+        assert_eq!(redacted_json, r#"{"authorization":"[REDACTED]"}"#);
+        assert_eq!(count_json, 1);
+
+        let trailing_secret = "Authorization: Bearer [REDACTED] extra123";
+        let (redacted_trailing, count_trailing) = redact_secrets(trailing_secret);
+        assert_eq!(redacted_trailing, "Authorization: [REDACTED]");
+        assert_eq!(count_trailing, 1);
+
+        let already_bearer = "Authorization: Bearer [REDACTED]";
+        assert_eq!(
+            redact_secrets(already_bearer),
+            (already_bearer.to_string(), 0)
+        );
+
+        let already_basic = r#"{"authorization":"basic [REDACTED]"}"#;
+        assert_eq!(
+            redact_secrets(already_basic),
+            (already_basic.to_string(), 0)
+        );
+    }
+
+    #[test]
+    fn json_depth_cap_fails_closed_on_excessive_nesting() {
         let mut val = serde_json::json!({"ok": false});
         for _ in 0..70 {
             val = serde_json::Value::Array(vec![val]);
         }
-        let (contradiction, standalone) = inspect_json_false_success(&val, 0);
+        let (contradiction, standalone, depth_exceeded) = inspect_json_false_success(&val, 0);
         assert!(!contradiction);
         assert!(!standalone);
+        assert!(depth_exceeded);
+
+        let deep_json = serde_json::to_string(&val).expect("serialize deep json");
+        let reasons = detect_false_success(&deep_json);
+        assert!(
+            reasons.contains(&"json_max_depth_exceeded".to_string()),
+            "expected json_max_depth_exceeded in {reasons:?}"
+        );
+
+        let report = run_guard(&deep_json, false, true);
+        assert!(!report.ok);
+        assert!(report.false_success);
+
+        // Depth 65 (exceeds MAX_JSON_DEPTH = 64) on a clean leaf must also fail closed.
+        let mut clean_deep = serde_json::json!({"ok": true});
+        for _ in 0..65 {
+            clean_deep = serde_json::Value::Array(vec![clean_deep]);
+        }
+        let clean_deep_json = serde_json::to_string(&clean_deep).expect("serialize depth 65");
+        assert!(
+            detect_false_success(&clean_deep_json).contains(&"json_max_depth_exceeded".to_string())
+        );
     }
 
     #[test]

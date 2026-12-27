@@ -225,8 +225,8 @@ test('W25 Track A: runWorkersAiVision sends Uint8Array first, retries schema err
     'image/png',
   );
   assert.equal(calls.length, 2);
-  assert.ok(calls[0].input.image instanceof Uint8Array);
-  assert.match(calls[1].input.messages[0].content[1].image_url.url, /^data:image\/png;base64,/);
+  assert.match(calls[0].input.messages[0].content[1].image_url.url, /^data:image\/png;base64,/);
+  assert.ok(calls[1].input.image instanceof Uint8Array);
   assert.match(out.text, /346\.50/);
   assert.ok(attempts.some(a => a.status === 'succeeded'));
 });
@@ -265,7 +265,8 @@ test('W25 Track A: describeMediaWithFreeVision falls back Gemini -> Z.ai -> Work
       attempts,
     );
     assert.equal(sawZai, true);
-    assert.ok(workersInput?.image instanceof Uint8Array);
+    assert.equal(Array.isArray(workersInput?.messages), true);
+    assert.match(workersInput.messages[0].content[1].image_url.url, /^data:image\/png;base64,/);
     assert.match(text, /INV-620/);
     assert.ok(attempts.some(a => a.provider === 'gemini'));
     assert.ok(attempts.some(a => a.provider === 'zai'));

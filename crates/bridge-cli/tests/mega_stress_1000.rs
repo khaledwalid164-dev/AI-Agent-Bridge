@@ -667,7 +667,7 @@ fn stress_guard() -> usize {
         n += 1;
     }
     let deep_capped = format!("{}{{\"ok\":false}}{}", "[".repeat(75), "]".repeat(75));
-    assert!(detect_false_success(&deep_capped).is_empty());
+    assert!(detect_false_success(&deep_capped).contains(&"json_max_depth_exceeded".to_string()));
     n += 1;
 
     // Unclosed <think> depth tracking

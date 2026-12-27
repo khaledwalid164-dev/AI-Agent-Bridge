@@ -1,5 +1,5 @@
-use std::io::Read;
-use std::net::IpAddr;
+use std::io::{self, Read};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 use url::Url;
 
@@ -236,9 +236,64 @@ pub fn join_endpoint(base: &Url, path: &str) -> Result<Url, String> {
     Ok(normalized)
 }
 
-/// Build an audited pure-Rust `ureq` agent with bounded timeouts.
+/// Reject private, loopback, link-local, documentation, multicast, or reserved IP addresses.
+pub fn validate_resolved_ip(ip: IpAddr) -> Result<(), String> {
+    match ip {
+        IpAddr::V4(v4) if is_blocked_ipv4(v4.octets()) => {
+            Err(format!("SSRF_BLOCKED: resolved private IPv4 '{v4}'"))
+        }
+        IpAddr::V6(v6) if is_blocked_ipv6(v6.segments()) => {
+            Err(format!("SSRF_BLOCKED: resolved private IPv6 '{v6}'"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn extract_netloc_host(netloc: &str) -> &str {
+    if let Some(rest) = netloc.strip_prefix('[') {
+        rest.split_once(']').map_or(rest, |(h, _)| h)
+    } else if netloc.matches(':').count() == 1 {
+        netloc.rsplit_once(':').map_or(netloc, |(h, _)| h)
+    } else {
+        netloc
+    }
+}
+
+/// Custom `ureq` DNS resolver that validates every resolved IP against SSRF rules.
+#[derive(Debug, Clone, Copy)]
+pub struct SafePublicResolver {
+    pub allow_loopback: bool,
+}
+
+impl SafePublicResolver {
+    fn check_addrs(&self, host: &str, addrs: Vec<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
+        for addr in &addrs {
+            let ip = addr.ip();
+            if self.allow_loopback && is_loopback_host(host) && ip.is_loopback() {
+                continue;
+            }
+            if let Err(reason) = validate_resolved_ip(ip) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+            }
+        }
+        Ok(addrs)
+    }
+}
+
+impl ureq::Resolver for SafePublicResolver {
+    fn resolve(&self, netloc: &str) -> io::Result<Vec<SocketAddr>> {
+        let host = normalize_host(extract_netloc_host(netloc));
+        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+        self.check_addrs(&host, addrs)
+    }
+}
+
+/// Build an audited pure-Rust `ureq` agent with bounded timeouts and SSRF-safe DNS resolution.
 pub fn build_agent(redirects: u32) -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .resolver(SafePublicResolver {
+            allow_loopback: true,
+        })
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(15))
         .timeout_write(Duration::from_secs(10))
@@ -414,6 +469,7 @@ mod tests {
     use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
+    use ureq::Resolver;
 
     #[test]
     fn rejects_non_https_remote_and_userinfo_urls() {
@@ -585,5 +641,79 @@ mod tests {
         assert!(msg_part.chars().count() <= 240);
 
         server.join().expect("join");
+    }
+
+    #[test]
+    fn validate_resolved_ip_and_safe_resolver_block_private_and_rebinding() {
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.168.1.1",
+            "::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = blocked.parse().expect("ip");
+            assert!(
+                validate_resolved_ip(ip).is_err(),
+                "expected validate_resolved_ip to reject {blocked}"
+            );
+        }
+        assert!(validate_resolved_ip("1.1.1.1".parse().expect("ip")).is_ok());
+        assert!(validate_resolved_ip("2606:4700:4700::1111".parse().expect("ip")).is_ok());
+
+        let strict = SafePublicResolver {
+            allow_loopback: false,
+        };
+        for target in [
+            "127.0.0.1:443",
+            "[::1]:443",
+            "169.254.169.254:80",
+            "10.0.0.1:443",
+        ] {
+            let err = strict.resolve(target).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(err.to_string().contains("SSRF_BLOCKED"));
+        }
+
+        let dev = SafePublicResolver {
+            allow_loopback: true,
+        };
+        assert!(dev.resolve("127.0.0.1:443").is_ok());
+        assert!(dev.resolve("[::1]:443").is_ok());
+        assert_eq!(
+            dev.resolve("169.254.169.254:80").unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        // DNS rebinding: non-loopback hostname resolving to loopback or mixed private IP must fail.
+        let rebind_err = dev
+            .check_addrs(
+                "evil.example.com",
+                vec!["127.0.0.1:443".parse().expect("addr")],
+            )
+            .unwrap_err();
+        assert_eq!(rebind_err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(rebind_err.to_string().contains("SSRF_BLOCKED"));
+
+        let mixed_err = dev
+            .check_addrs(
+                "api.example.com",
+                vec![
+                    "1.1.1.1:443".parse().expect("addr"),
+                    "10.0.0.1:443".parse().expect("addr"),
+                ],
+            )
+            .unwrap_err();
+        assert_eq!(mixed_err.kind(), io::ErrorKind::PermissionDenied);
+
+        let hosts_tamper_err = dev
+            .check_addrs(
+                "localhost",
+                vec!["169.254.169.254:80".parse().expect("addr")],
+            )
+            .unwrap_err();
+        assert_eq!(hosts_tamper_err.kind(), io::ErrorKind::PermissionDenied);
     }
 }

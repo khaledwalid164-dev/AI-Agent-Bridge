@@ -13,7 +13,7 @@ import { attachPreparedArtifacts, prepareCloudArtifacts } from './cloud-artifact
 import { requestsTelegramReport, telegramReplyRestrictions } from './telegram-artifacts.mjs';
 import { solveTelegramExactArithmetic, solveTelegramInvoice } from './telegram-arithmetic.mjs';
 import { checkWorkspaceBinding, resolveWorkspaceDoName } from './sync-catchup.mjs';
-import { CURRENT_RELEASE, PROJECT_BRIEF_MCP_TOOL, PROJECT_BRIEF_SEARCH_RE, loadProjectBrief } from './project-brief.mjs';
+import { BRIDGE_VERSION, CURRENT_RELEASE, PROJECT_BRIEF_MCP_TOOL, PROJECT_BRIEF_SEARCH_RE, loadProjectBrief } from './project-brief.mjs';
 
 const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
 
@@ -593,7 +593,7 @@ export async function handleMcpRequest({
   if (body.method === 'initialize') {
     const supported = ['2026-07-28', '2025-03-26'];
     const protocolVersion = supported.includes(body.params?.protocolVersion) ? body.params.protocolVersion : '2025-03-26';
-    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: '3.20.0' } };
+    result = { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'ai-agent-bridge', version: BRIDGE_VERSION } };
   } else if (body.method === 'tools/list') {
     result = {
       tools: [

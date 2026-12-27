@@ -269,13 +269,21 @@ export function executePurgeJobs(state, opts = {}) {
     }
 
     const archived = [];
+    if (matched.length > 0 && state._hasJobStatusDeleteTrigger === undefined) {
+      try {
+        state._hasJobStatusDeleteTrigger = sql.exec("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='trg_job_status_counts_delete' LIMIT 1").toArray().length > 0;
+      } catch { state._hasJobStatusDeleteTrigger = false; }
+    }
     for (let i = 0; i < matched.length; i += 50) {
       const chunk = matched.slice(i, i + 50);
       const placeholders = chunk.map(() => '?').join(',');
       const keys = chunk.map(row => row.idempotency_key);
       const del = sql.exec(`DELETE FROM jobs WHERE idempotency_key IN (${placeholders})`, ...keys);
+      const changes = del?.changes !== undefined && del?.changes !== null ? Number(del.changes) : NaN;
       const written = Number(del?.rowsWritten ?? del?.changes ?? 0);
-      if (written === chunk.length) {
+      const expectedFull = state._hasJobStatusDeleteTrigger ? chunk.length * 2 : chunk.length;
+      const isFullDelete = Number.isFinite(changes) ? changes === chunk.length : written === expectedFull;
+      if (isFullDelete) {
         for (const row of chunk) {
           state.trackJobStatusTransition?.(row.status, null);
           archived.push({ idempotency_key: row.idempotency_key, status: row.status });
