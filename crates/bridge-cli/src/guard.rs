@@ -70,7 +70,7 @@ const REDACT_RULES: &[(&str, RedactAction)] = &[
         RedactAction::Replace("[TOKEN_REDACTED]"),
     ),
     (
-        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}"']+)"#,
+        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)("(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|[^\s,;}"']+)"#,
         RedactAction::KvSecret,
     ),
 ];
@@ -675,5 +675,11 @@ mod tests {
         let (redacted_sq, count_sq) = redact_secrets(single_q);
         assert_eq!(redacted_sq, "secret='[REDACTED]'");
         assert_eq!(count_sq, 1);
+
+        let escaped = r#"password="abc\"def_secret_tail""#;
+        let (redacted_esc, count_esc) = redact_secrets(escaped);
+        assert_eq!(redacted_esc, r#"password="[REDACTED]""#);
+        assert!(!redacted_esc.contains("def_secret_tail"));
+        assert_eq!(count_esc, 1);
     }
 }

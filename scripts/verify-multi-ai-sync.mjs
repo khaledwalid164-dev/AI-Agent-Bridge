@@ -6,7 +6,7 @@ import { readVaultSecrets } from './lib/vault-secret.mjs';
 export const DEFAULT_EXPECTED_REPO = 'E:\\AI-Workspace\\bridge-main';
 export const DEFAULT_EDGE_URL = 'https://ai-agent-bridge.khaledwalid164.workers.dev';
 export const DEFAULT_SYNC_TOPIC = 'w30-real-sync-proof';
-export const DEFAULT_EXPECTED_RELEASE = '3.22.0';
+export const DEFAULT_EXPECTED_RELEASE = '3.23.0';
 
 export const DEFAULT_HARNESS_CONFIGS = Object.freeze([
   Object.freeze({ name: 'codex', path: 'C:\\Users\\khale\\.codex\\config.toml', requireBridgeRef: true }),

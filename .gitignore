@@ -19,6 +19,7 @@ __pycache__/
 .agents/ACTIVE_LOCKS.json
 .agents/vault-manifest.json
 .agents/.sync-cursor-*.json
+.agents/.sync-cursor-*.json.bak
 .agents/*.lock
 .claude/worktrees/
 /wrangler.local.jsonc

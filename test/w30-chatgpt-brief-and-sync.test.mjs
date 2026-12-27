@@ -83,38 +83,38 @@ function mcpReq(body, token = MASTER_SECRET) {
   });
 }
 
-test('GET / advertises v3.22.0, /llms.txt, /project-brief.json, and /mcp', async () => {
+test('GET / advertises v3.23.0, /llms.txt, /project-brief.json, and /mcp', async () => {
   const { env } = createFixture();
   const res = await handleIngress(new Request('https://bridge.test/'), env);
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(body.version, '3.22.0');
+  assert.equal(body.version, '3.23.0');
   assert.equal(body.llms_txt, '/llms.txt');
   assert.equal(body.project_brief, '/project-brief.json');
   assert.equal(body.mcp, '/mcp');
 });
 
-test('GET /llms.txt returns public plain-text guide for v3.22.0 with zero secrets', async () => {
+test('GET /llms.txt returns public plain-text guide for v3.23.0 with zero secrets', async () => {
   const { env } = createFixture();
   const res = await handleIngress(new Request('https://bridge.test/llms.txt'), env);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   assert.match(res.headers.get('content-type') || '', /^text\/plain\b/i);
   const text = await res.text();
-  assert.match(text, /v3\.22\.0/);
+  assert.match(text, /v3\.23\.0/);
   assert.match(text, /bridge_project_brief/);
   assert.equal(text.includes(BRIDGE_SECRET), false);
   assert.equal(text.includes(MASTER_SECRET), false);
   assert.equal(text.includes(env.CF_HMAC_SECRET), false);
 });
 
-test('GET /project-brief.json returns public W30 v3.22.0 brief without recent_sync_chat', async () => {
+test('GET /project-brief.json returns public W30 v3.23.0 brief without recent_sync_chat', async () => {
   const { env } = createFixture();
   const res = await handleIngress(new Request('https://bridge.test/project-brief.json'), env);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   const body = await res.json();
-  assert.equal(body.release, '3.22.0');
+  assert.equal(body.release, '3.23.0');
   assert.equal(body.wave, 'W31');
   assert.equal(Object.hasOwn(body, 'recent_sync_chat'), false);
 });
@@ -140,7 +140,7 @@ test('MCP bridge_project_brief enforces N148 privacy for mcp:read vs mcp:read mc
   const readJson = await readRes.json();
   assert.equal(readJson.result.isError, false);
   const readBrief = JSON.parse(readJson.result.content[0].text);
-  assert.equal(readBrief.release, '3.22.0');
+  assert.equal(readBrief.release, '3.23.0');
   assert.equal(Object.hasOwn(readBrief, 'recent_sync_chat'), false);
 
   const privateRes = await handleIngress(mcpReq({
@@ -153,7 +153,7 @@ test('MCP bridge_project_brief enforces N148 privacy for mcp:read vs mcp:read mc
   const privateJson = await privateRes.json();
   assert.equal(privateJson.result.isError, false);
   const privateBrief = JSON.parse(privateJson.result.content[0].text);
-  assert.equal(privateBrief.release, '3.22.0');
+  assert.equal(privateBrief.release, '3.23.0');
   const recentMessages = Array.isArray(privateBrief.recent_sync_chat)
     ? privateBrief.recent_sync_chat
     : privateBrief.recent_sync_chat?.messages;
@@ -162,7 +162,7 @@ test('MCP bridge_project_brief enforces N148 privacy for mcp:read vs mcp:read mc
   assert.equal(recentMessages[0].seq, 42);
 });
 
-test('MCP search("brief") and fetch("project-brief") expose live v3.22.0 project brief', async () => {
+test('MCP search("brief") and fetch("project-brief") expose live v3.23.0 project brief', async () => {
   const { env } = createFixture();
 
   const searchRes = await handleIngress(mcpReq({
@@ -185,9 +185,9 @@ test('MCP search("brief") and fetch("project-brief") expose live v3.22.0 project
   assert.equal(fetchRes.status, 200);
   const fetchPayload = JSON.parse((await fetchRes.json()).result.content[0].text);
   assert.equal(fetchPayload.id, 'project-brief');
-  assert.equal(fetchPayload.metadata?.release, '3.22.0');
+  assert.equal(fetchPayload.metadata?.release, '3.23.0');
   const briefFromText = JSON.parse(fetchPayload.text);
-  assert.equal(briefFromText.release, '3.22.0');
+  assert.equal(briefFromText.release, '3.23.0');
 });
 
 test('auditHarnessSyncConfigs flags stale paths and mismatched --repo without leaking secrets', () => {

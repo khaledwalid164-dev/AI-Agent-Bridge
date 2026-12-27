@@ -585,7 +585,7 @@ test('AI-02: Workers AI 8,500-neuron/day $0 shield blocks calls over cap and res
   }
 });
 
-test('EDGE-01, P6-MOD-01 & v3.22.0: security headers, dashboard CSP preserved, /memory off for owner, health/version 3.22.0', async () => {
+test('EDGE-01, P6-MOD-01 & v3.23.0: security headers, dashboard CSP preserved, /memory off for owner, health/version 3.23.0', async () => {
   const rig = createBridgeRig();
   try {
     const healthRes = await handleIngress(new Request('https://bridge.test/health'), rig.env);
@@ -595,12 +595,12 @@ test('EDGE-01, P6-MOD-01 & v3.22.0: security headers, dashboard CSP preserved, /
     assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(healthRes.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains');
     const healthJson = await healthRes.json();
-    assert.equal(healthJson.version, '3.22.0');
+    assert.equal(healthJson.version, '3.23.0');
 
     const versionRes = await handleIngress(new Request('https://bridge.test/version'), rig.env);
     assert.equal(versionRes.status, 200);
     assert.equal(versionRes.headers.get('cache-control'), 'no-store');
-    assert.equal((await versionRes.json()).version, '3.22.0');
+    assert.equal((await versionRes.json()).version, '3.23.0');
 
     const dashRes = await handleIngress(new Request('https://bridge.test/dashboard'), rig.env);
     assert.equal(dashRes.status, 200);

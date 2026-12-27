@@ -1,6 +1,10 @@
 use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
+use ureq::config::Config;
+use ureq::http::{Response, Uri, header};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -249,16 +253,6 @@ pub fn validate_resolved_ip(ip: IpAddr) -> Result<(), String> {
     }
 }
 
-fn extract_netloc_host(netloc: &str) -> &str {
-    if let Some(rest) = netloc.strip_prefix('[') {
-        rest.split_once(']').map_or(rest, |(h, _)| h)
-    } else if netloc.matches(':').count() == 1 {
-        netloc.rsplit_once(':').map_or(netloc, |(h, _)| h)
-    } else {
-        netloc
-    }
-}
-
 /// Custom `ureq` DNS resolver that validates every resolved IP against SSRF rules.
 #[derive(Debug, Clone, Copy)]
 pub struct SafePublicResolver {
@@ -280,32 +274,103 @@ impl SafePublicResolver {
     }
 }
 
-impl ureq::Resolver for SafePublicResolver {
-    fn resolve(&self, netloc: &str) -> io::Result<Vec<SocketAddr>> {
-        let host = normalize_host(extract_netloc_host(netloc));
-        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
-        self.check_addrs(&host, addrs)
+impl Resolver for SafePublicResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        _config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let (Some(scheme), Some(authority)) = (uri.scheme(), uri.authority()) else {
+            return Err(ureq::Error::HostNotFound);
+        };
+        let netloc =
+            DefaultResolver::host_and_port(scheme, authority).ok_or(ureq::Error::HostNotFound)?;
+        let host = normalize_host(authority.host());
+        let addrs = if timeout.after.is_not_happening() {
+            netloc.to_socket_addrs()?
+        } else {
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            std::thread::Builder::new().spawn(move || {
+                let _ = sender.send(netloc.to_socket_addrs());
+            })?;
+            match receiver.recv_timeout(*timeout.after) {
+                Ok(addrs) => addrs?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(ureq::Error::Timeout(timeout.reason));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ureq::Error::HostNotFound);
+                }
+            }
+        };
+        // The connector's bounded list must never truncate the DNS answer before validation.
+        let addrs = self.check_addrs(&host, addrs.collect())?;
+        let mut resolved = self.empty();
+        for addr in addrs {
+            if resolved.try_push(addr).is_err() {
+                break;
+            }
+        }
+        if resolved.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(resolved)
     }
 }
 
 /// Build an audited pure-Rust `ureq` agent with bounded timeouts and SSRF-safe DNS resolution.
 pub fn build_agent(redirects: u32) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .resolver(SafePublicResolver {
+    build_http_agent(
+        Duration::from_secs(8),
+        Duration::from_secs(15),
+        Duration::from_secs(10),
+        redirects,
+        USER_AGENT,
+    )
+}
+
+pub(crate) fn build_http_agent(
+    connect: Duration,
+    read: Duration,
+    write: Duration,
+    redirects: u32,
+    user_agent: &str,
+) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(
+            #[allow(deprecated)]
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .build();
+    let config = ureq::Agent::config_builder()
+        // Environment-configured proxies can perform their own target DNS resolution.
+        .proxy(None)
+        .tls_config(tls)
+        .timeout_connect(Some(connect))
+        .timeout_per_read(Some(read))
+        .timeout_per_write(Some(write))
+        .max_redirects(redirects)
+        .http_status_as_error(false)
+        .user_agent(user_agent)
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        DefaultConnector::default(),
+        SafePublicResolver {
             allow_loopback: true,
-        })
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(15))
-        .timeout_write(Duration::from_secs(10))
-        .redirects(redirects)
-        .user_agent(USER_AGENT)
-        .build()
+        },
+    )
 }
 
 /// Read an HTTP response body into a UTF-8 string with a strict byte ceiling and `Content-Length` pre-check.
-pub fn read_text_bounded(response: ureq::Response, max_bytes: usize) -> Result<String, String> {
+pub fn read_text_bounded(
+    response: Response<ureq::Body>,
+    max_bytes: usize,
+) -> Result<String, String> {
     let limit = max_bytes.min(MAX_RESPONSE_BYTES);
-    if let Some(cl) = response.header("content-length")
+    if let Some(cl) = response.headers().get(header::CONTENT_LENGTH)
+        && let Ok(cl) = cl.to_str()
         && let Ok(declared) = cl.trim().parse::<u64>()
         && declared > limit as u64
     {
@@ -314,7 +379,7 @@ pub fn read_text_bounded(response: ureq::Response, max_bytes: usize) -> Result<S
         ));
     }
     let mut buf = Vec::with_capacity(4096.min(limit));
-    let mut reader = response.into_reader().take((limit + 1) as u64);
+    let mut reader = response.into_body().into_reader().take((limit + 1) as u64);
     reader
         .read_to_end(&mut buf)
         .map_err(|e| format!("failed reading HTTP body: {e}"))?;
@@ -354,26 +419,34 @@ fn resolve_redirect_hop(
 
 /// Fetch a URL and return `(status_code, body_text)`.
 pub fn get_text(agent: &ureq::Agent, url: &str) -> Result<(u16, String), String> {
-    match agent.get(url).call() {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = read_text_bounded(resp, MAX_RESPONSE_BYTES)?;
-            Ok((status, text))
-        }
-        Err(ureq::Error::Status(status, resp)) => {
-            let text = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
-            let clean = sanitize_http_error_text(&text);
-            Err(format!("HTTP {status} from {url}: {clean}"))
-        }
-        Err(ureq::Error::Transport(err)) => {
-            let clean = sanitize_http_error_text(&err.to_string());
-            Err(format!("transport error fetching {url}: {clean}"))
-        }
+    let resp = agent
+        .get(url)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .map_err(|err| transport_error(url, err))?;
+    read_text_response(resp, url)
+}
+
+fn transport_error(url: &str, err: ureq::Error) -> String {
+    let clean = sanitize_http_error_text(&err.to_string());
+    format!("transport error fetching {url}: {clean}")
+}
+
+fn read_text_response(resp: Response<ureq::Body>, url: &str) -> Result<(u16, String), String> {
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let text = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
+        let clean = sanitize_http_error_text(&text);
+        return Err(format!("HTTP {status} from {url}: {clean}"));
     }
+    let text = read_text_bounded(resp, MAX_RESPONSE_BYTES)?;
+    Ok((status, text))
 }
 
 /// Fetch a public HTTPS URL with manual, allowlist-validated redirect following.
-/// Always pair with `build_agent(0)` so `ureq` never follows unvalidated redirects.
+/// Pair with `build_agent(0)` for SSRF-safe DNS resolution.
 pub fn get_text_safe(
     agent: &ureq::Agent,
     url: &str,
@@ -384,59 +457,33 @@ pub fn get_text_safe(
     let mut hops = 0usize;
 
     loop {
-        match agent.get(current.as_str()).call() {
-            Ok(resp) => {
-                let status = resp.status();
-                if is_redirect_status(status) {
-                    if hops >= max_redirects {
-                        return Err(format!(
-                            "exceeded max redirects ({max_redirects}) fetching {}",
-                            current.as_str()
-                        ));
-                    }
-                    let location = resp.header("location").ok_or_else(|| {
-                        format!(
-                            "HTTP {status} redirect from {} missing Location header",
-                            current.as_str()
-                        )
-                    })?;
-                    current = resolve_redirect_hop(&current, location, allowed_hosts)?;
-                    hops += 1;
-                    continue;
-                }
-                let text = read_text_bounded(resp, MAX_RESPONSE_BYTES)?;
-                return Ok((status, text));
-            }
-            Err(ureq::Error::Status(status, resp)) => {
-                if is_redirect_status(status) {
-                    if hops >= max_redirects {
-                        return Err(format!(
-                            "exceeded max redirects ({max_redirects}) fetching {}",
-                            current.as_str()
-                        ));
-                    }
-                    let location = resp.header("location").ok_or_else(|| {
-                        format!(
-                            "HTTP {status} redirect from {} missing Location header",
-                            current.as_str()
-                        )
-                    })?;
-                    current = resolve_redirect_hop(&current, location, allowed_hosts)?;
-                    hops += 1;
-                    continue;
-                }
-                let text = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
-                let clean = sanitize_http_error_text(&text);
-                return Err(format!("HTTP {status} from {}: {clean}", current.as_str()));
-            }
-            Err(ureq::Error::Transport(err)) => {
-                let clean = sanitize_http_error_text(&err.to_string());
-                return Err(format!(
-                    "transport error fetching {}: {clean}",
-                    current.as_str()
-                ));
-            }
+        let resp = agent
+            .get(current.as_str())
+            .config()
+            .max_redirects(0)
+            .proxy(None)
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(|err| transport_error(current.as_str(), err))?;
+        let status = resp.status().as_u16();
+        if !is_redirect_status(status) {
+            return read_text_response(resp, current.as_str());
         }
+        if hops >= max_redirects {
+            return Err(format!(
+                "exceeded max redirects ({max_redirects}) fetching {current}"
+            ));
+        }
+        let location = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                format!("HTTP {status} redirect from {current} missing Location header")
+            })?;
+        current = resolve_redirect_hop(&current, location, allowed_hosts)?;
+        hops += 1;
     }
 }
 
@@ -466,10 +513,22 @@ pub fn get_json_safe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread;
-    use ureq::Resolver;
+
+    fn resolve_for_test(
+        resolver: SafePublicResolver,
+        target: &str,
+    ) -> io::Result<ResolvedSocketAddrs> {
+        let uri = format!("https://{target}").parse().expect("test URI");
+        resolver
+            .resolve(&uri, &Config::default(), NextTimeout::default())
+            .map_err(|err| match err {
+                ureq::Error::Io(err) => err,
+                err => io::Error::other(err),
+            })
+    }
 
     #[test]
     fn rejects_non_https_remote_and_userinfo_urls() {
@@ -607,21 +666,31 @@ mod tests {
         let secret = ["sk", "-", &"z9y8".repeat(6)].concat();
         let body_secret = secret.clone();
         let server = thread::spawn(move || {
-            for idx in 0..2 {
+            for idx in 0..4 {
                 let (mut stream, _) = listener.accept().expect("accept");
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
-                if idx == 0 {
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\nhi";
-                    let _ = stream.write_all(resp.as_bytes());
-                } else {
-                    let payload = format!("fail\u{202e}\x07 {body_secret} {}", "أ".repeat(300));
-                    let resp = format!(
-                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                        payload.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
+                let headers: Vec<_> = BufReader::new(&mut stream)
+                    .lines()
+                    .map(|line| line.expect("request header"))
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                assert!(headers.iter().any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("user-agent") && value.trim() == USER_AGENT
+                    })
+                }));
+                let response: String = match idx {
+                    0 => "HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\nhi".into(),
+                    1 => {
+                        let payload = format!("fail\u{202e}\x07 {body_secret} {}", "أ".repeat(300));
+                        format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        )
+                    }
+                    2 => "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n".into(),
+                    _ => "HTTP/1.1 302 Found\r\nLocation: /never-follow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                };
+                stream.write_all(response.as_bytes()).expect("response");
             }
         });
 
@@ -639,6 +708,13 @@ mod tests {
         assert!(err_500.contains("[API_KEY_REDACTED]"));
         let msg_part = err_500.split_once(": ").expect("prefix").1;
         assert!(msg_part.chars().count() <= 240);
+
+        let response = agent.get(&url).call().expect("chunked response");
+        assert_eq!(
+            read_text_bounded(response, 4),
+            Err("HTTP response exceeded 4 byte cap".into())
+        );
+        assert_eq!(get_text(&agent, &url), Ok((302, String::new())));
 
         server.join().expect("join");
     }
@@ -673,7 +749,7 @@ mod tests {
             "169.254.169.254:80",
             "10.0.0.1:443",
         ] {
-            let err = strict.resolve(target).unwrap_err();
+            let err = resolve_for_test(strict, target).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
             assert!(err.to_string().contains("SSRF_BLOCKED"));
         }
@@ -681,10 +757,12 @@ mod tests {
         let dev = SafePublicResolver {
             allow_loopback: true,
         };
-        assert!(dev.resolve("127.0.0.1:443").is_ok());
-        assert!(dev.resolve("[::1]:443").is_ok());
+        assert!(resolve_for_test(dev, "127.0.0.1:443").is_ok());
+        assert!(resolve_for_test(dev, "[::1]:443").is_ok());
         assert_eq!(
-            dev.resolve("169.254.169.254:80").unwrap_err().kind(),
+            resolve_for_test(dev, "169.254.169.254:80")
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
         // DNS rebinding: non-loopback hostname resolving to loopback or mixed private IP must fail.
@@ -715,5 +793,27 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(hosts_tamper_err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn checks_dns_answers_beyond_ureq_capacity() {
+        let resolver = SafePublicResolver {
+            allow_loopback: false,
+        };
+        let mut answers = vec!["1.1.1.1:443".parse().expect("public address"); 20];
+        answers.push("[::1]:443".parse().expect("private address"));
+        let err = resolver
+            .check_addrs("api.example.com", answers)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn agent_blocks_unapproved_loopback_on_each_request() {
+        let agent = build_agent(0);
+        for _ in 0..2 {
+            let err = get_text(&agent, "http://127.0.0.2:80").unwrap_err();
+            assert!(err.contains("SSRF_BLOCKED: resolved private IPv4 '127.0.0.2'"));
+        }
     }
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.23.0] - 2026-12-27
+- Wave 32 migrates the Rust HTTP client to `ureq` 3.6.0 (preserving `SafePublicResolver` DNS-rebinding SSRF defense via `ureq::unversioned::resolver::Resolver`), fixes escaped-quote credential redaction in `crates/bridge-cli/src/guard.rs`, and adds Rust fuzz targets (`crates/bridge-cli/fuzz/`) with `.github/workflows/fuzz.yml`.
+- Closes four verified multi-AI audit P2 bugs across Worker/MCP/OAuth/Security: wildcard subject-router `LIMIT`-after-filter (`src/worker.mjs`), MCP negotiation aligned to implemented `2025-03-26` plus legacy `ping` `{}` (`src/mcp.mjs`), RFC 8707 §2.2 `resource` audience verification before code consumption (`src/oauth-mcp.mjs`, `src/oauth-state-do.mjs`), and UTF-8 BOM stripping in `readBoundedJsonBody` (`src/security.mjs`).
+- Local launchers converge on `E:\AI-Workspace\bridge-main`. Git ignores `.agents/.sync-cursor-*.json.bak` backups. Release version aligned to `3.23.0` across manifests, discovery surfaces, and documentation.
+
 ## [3.22.0] - 2026-12-27
 - **Wave 31 — Pass 12+13 Perfection Closure (26/26) & Single-Source `BRIDGE_VERSION` (`P12-OPS-01/02`, `P12-CORE-01/04`, `P13-DEEP-05`):**
   - Exported single source of truth `BRIDGE_VERSION = '3.22.0'` from `src/project-brief.mjs` (`CURRENT_RELEASE = BRIDGE_VERSION`, `CURRENT_WAVE = 'W31'`, `PROTOCOL_VERSION = BRIDGE_VERSION`) and unified `/`, `/health`, `/version`, `/dashboard`, MCP `initialize.serverInfo.version`, `package.json`, `package-lock.json`, `Cargo.toml`, READMEs, and docs at `3.22.0`.

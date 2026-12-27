@@ -1,0 +1,29 @@
+[package]
+name = "bridge-cli-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bridge-cli = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "fuzz_guard"
+path = "fuzz_targets/fuzz_guard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_http_url"
+path = "fuzz_targets/fuzz_http_url.rs"
+test = false
+doc = false
+bench = false

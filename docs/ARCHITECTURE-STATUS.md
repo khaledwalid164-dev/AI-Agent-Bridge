@@ -1,6 +1,6 @@
 # Architecture Status: Unwired Modules & A2A Alias Inventory
 
-**Updated:** 2026-12-27 (UTC) | **Wave:** W31 (`v3.22.0`, synced with `main`)
+**Updated:** 2026-12-27 (UTC) | **Wave:** W32 (`v3.23.0` release snapshot)
 
 This document tracks modules in `src/` that intentionally have **zero production importers** (tests only), pinned by the dead-module ratchet in [`test/expand-0243-wave.test.mjs`](../test/expand-0243-wave.test.mjs). None of these modules are deleted or moved so the exact inventory remains green and deliberate.
 

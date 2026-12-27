@@ -251,7 +251,7 @@ export class OAuthState extends DurableObject {
     return { ok: true, family_id: fid };
   }
 
-  consumeOAuthCode({ code, clientId, redirectUri, computedChallenge }) {
+  consumeOAuthCode({ code, clientId, redirectUri, computedChallenge, audience = null }) {
     const nowIso = new Date().toISOString();
     return this.tx(() => {
       const row = this.ctx.storage.sql.exec('SELECT code, client_id, redirect_uri, code_challenge, scope, audience, expires_at, used FROM oauth_codes WHERE code=?', code).toArray()[0];
@@ -271,6 +271,7 @@ export class OAuthState extends DurableObject {
       if (row.client_id !== clientId || row.redirect_uri !== redirectUri) return { ok: false, reason: 'Client or redirect_uri mismatch' };
       if (row.expires_at <= nowIso) return { ok: false, reason: 'Authorization code expired' };
       if (!timingSafeEqual(String(row.code_challenge ?? ''), String(computedChallenge ?? ''))) return { ok: false, reason: 'PKCE verification failed' };
+      if (audience !== null && audience !== row.audience) return { ok: false, reason: 'invalid_target' };
       this.ctx.storage.sql.exec('UPDATE oauth_codes SET used = 1 WHERE code=?', code);
       return { ok: true, scope: row.scope, audience: row.audience, family_id: fam?.family_id || null };
     });
