@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.22.0] - 2026-12-27
+- **Wave 30 — Live ChatGPT Sync, Public Discovery & Brief Tool (`src/project-brief.mjs`, `src/ingress.mjs`, `src/mcp.mjs`, `scripts/mcp-dynamic-gateway.mjs`, `docs/`):**
+  - Added pure, zero-secret, Worker-safe `src/project-brief.mjs` exporting `CURRENT_RELEASE` (`3.22.0`), `CURRENT_WAVE` (`W30`), `PROJECT_REPO_URL`, `PROJECT_PAGES_URL`, `buildProjectBrief`, and `renderLlmsTxt`.
+  - Added public `GET`/`HEAD /llms.txt` (`text/plain; charset=utf-8`, `Cache-Control: public, max-age=300`) and `GET`/`HEAD /project-brief.json` (`Cache-Control: public, max-age=300`) on `src/ingress.mjs`, and updated `GET /` to report `version: '3.22.0'` with `llms_txt`, `project_brief`, and `mcp` links while keeping `/health`, `/version`, and MCP `initialize.serverInfo.version` pinned to `'3.20.0'`.
+  - Added `bridge_project_brief` (`mcp:read`, `include_chat`, `chat_limit` `1..25`) to `src/mcp.mjs` and `GATEWAY_BRIDGE_ALLOWLIST` in `scripts/mcp-dynamic-gateway.mjs`; `recent_sync_chat` is omitted unless the caller holds `mcp:private` and `include_chat !== false`. Enhanced `search` (prepends `project-brief` for empty/overview/sync queries, capped at 20) and `fetch({ id: 'project-brief' })`.
+  - Added bilingual EN/AR `docs/CHATGPT_SYNC_CONTEXT.md`, updated `docs/chatgpt-integration.md`, and added an additive Wave 30 / `v3.22.0` live discovery card to `docs/index.html` (preserving `v3.20.0`). Updated `test/mcp-linear.test.mjs` expected `tools/list`.
+
 ## [3.21.1] - 2026-12-26
 - **Wave 29 Radical Final Closure (`DEEP-01..03`, `SYS-02`, `EDGE-01`, `TG-04..05`, `PRIV-02/05`, `IO-04`, `P6-CORE-03/08/09/10`, `P7-DO-09/10`, `P10-DEP-02`):**
   - **Reply & Secret Safety (`src/reply-delivery.mjs`):** `DEEP-01` falls back to `envSecrets(env)` in `deliverReplyTarget` email delivery when `secrets: []` is passed; `DEEP-02` scrubs `/bot<TOKEN>` and `envSecrets(env)` from thrown network error messages in `sendTelegramChunkWithFallback`; `DEEP-03` routes `sendTelegramText(..., { parseMode: 'HTML' })` through `splitTelegramHtml` so chunks never split mid-HTML-tag.

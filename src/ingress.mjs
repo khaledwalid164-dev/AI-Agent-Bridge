@@ -67,6 +67,7 @@ import { executeTelegramLifeCommand, isTelegramLifeCommand } from './telegram-li
 import { deliverDirectCommandReply } from './telegram-receipts.mjs';
 import { handleEmailWebhookDispatch, isBlockedTarget, loadShedResponse, parseAndVerifySlackEvent } from './ingress-wave11-guards.mjs';
 import { runWorkersAiGuarded, secondsUntilNextUtcDay } from './workers-ai-budget.mjs';
+import { buildProjectBrief, CURRENT_RELEASE, renderLlmsTxt } from './project-brief.mjs';
 
 const AGENT_CARD_CACHE_MAX = 8;
 const agentCardCache = new Map();
@@ -1691,11 +1692,22 @@ async function handleIngressInner(request, rawEnv, ctx = null) {
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/') {
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'content-type': 'application/json' } });
     return Response.json({
-      ok: true, service: 'AI-Agent-Bridge', version: '3.21.0',
+      ok: true, service: 'AI-Agent-Bridge', version: CURRENT_RELEASE,
       dashboard: '/dashboard', health: '/health',
+      llms_txt: '/llms.txt', project_brief: '/project-brief.json', mcp: '/mcp',
       agent_card: '/.well-known/agent-card.json',
       docs: 'https://khaledwalid164-dev.github.io/AI-Agent-Bridge/',
     });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/llms.txt') {
+    const headers = { 'content-type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' };
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
+    return new Response(renderLlmsTxt({ origin: url.origin, workerVersion: workerVersionMetadata(env) }), { status: 200, headers });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && path === '/project-brief.json') {
+    const headers = { 'content-type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' };
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
+    return Response.json(buildProjectBrief({ origin: url.origin, workerVersion: workerVersionMetadata(env) }), { headers });
   }
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/robots.txt') {
     const robots = 'User-agent: *\nDisallow: /admin/\nDisallow: /webhooks/\nAllow: /dashboard\nAllow: /.well-known/\n';

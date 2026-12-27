@@ -262,6 +262,7 @@ export async function readBridgeSecret({
 
 export const GATEWAY_BRIDGE_ALLOWLIST = new Set([
   'bridge_status',
+  'bridge_project_brief',
   'bridge_dispatch',
   'bridge_job_status',
   'bridge_job_result',

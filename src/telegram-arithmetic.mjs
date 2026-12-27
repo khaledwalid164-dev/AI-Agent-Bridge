@@ -1,7 +1,10 @@
 // Evaluate bounded integer expressions without invoking a shell or a model.
 // A strict request grammar prevents prose or attachment text becoming operands.
 const DIGITS = '٠١٢٣٤٥٦٧٨٩';
-const normalize = value => String(value ?? '').replace(/[٠-٩]/gu, digit => String(DIGITS.indexOf(digit)))
+const PERSIAN_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
+const normalize = value => String(value ?? '')
+  .replace(/[٠-٩]/gu, digit => String(DIGITS.indexOf(digit)))
+  .replace(/[۰-۹]/gu, digit => String(PERSIAN_DIGITS.indexOf(digit)))
   .replace(/×/gu, '*').replace(/−/gu, '-').trim();
 const CALCULATION = /(?:احسب|كم\s+ناتج|calculate|what is)\s+([0-9]+(?:\s*[+*-]\s*[0-9]+){1,7})\s*(?:[؟?!.]|\s*$)/iu;
 const EXACT_NUMBER = /(?:أجب\s+(?:برقم|بالعدد|بالنتيجة)\s+فقط|(?:answer|reply)(?:\s+with)?\s+(?:the\s+)?(?:number|result)\s+only)/iu;
@@ -57,7 +60,7 @@ export function solveTelegramExactArithmetic(prompt, recentTurns = []) {
 
 // Recognize a complete two-line invoice, not isolated amounts from general
 // prose. Returns null for unsupported operations (returns, taxes, etc.).
-const INVOICE = /^(?:اختبار[^:\n]{0,60}:\s*)?(?:فاتورة فيها\s+)?(\d{1,5})\s+قطع(?:ة)?\s+بسعر\s+(\d{1,7}(?:\.\d{1,2})?)(?:\s+للقطعة)?\s*و\s*(\d{1,5})\s+قطع(?:ة)?\s+بسعر\s+(\d{1,7}(?:\.\d{1,2})?)(?:\s+للقطعة)?[.،]\s*(?:يُ?طبق\s+)?خصم\s+(\d{1,3})%\s+على المجموع\s+ثم\s+(?:تُ?ضاف\s+)?رسوم توصيل\s+(\d{1,7}(?:\.\d{1,2})?)\.\s*(.*)$/u;
+const INVOICE = /^(?:اختبار[^:\n]{0,60}:\s*)?(?:فاتورة فيها\s+)?(\d{1,5})\s+قطع(?:ة)?\s+بسعر\s+(\d{1,7}(?:\.\d{1,2})?)(?:\s+للقطعة)?\s*و\s*(\d{1,5})\s+قطع(?:ة)?\s+بسعر\s+(\d{1,7}(?:\.\d{1,2})?)(?:\s+للقطعة)?[.،]\s*(?:[يت]ُ?طبق\s+)?خصم\s+(\d{1,3})%\s+على المجموع\s+ثم\s+(?:تُ?ضاف\s+)?رسوم توصيل\s+(\d{1,7}(?:\.\d{1,2})?)\.\s*(.*)$/u;
 
 function cents(text) {
   const [whole, fraction = ''] = text.split('.');
