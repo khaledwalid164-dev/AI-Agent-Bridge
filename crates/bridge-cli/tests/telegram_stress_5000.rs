@@ -262,7 +262,7 @@ fn stress_public_api_and_parsers() -> usize {
             4 => {
                 let (feed, lim) = parse_hn_query(&format!("top:{}", (i % 10) + 1));
                 assert_eq!(feed, "topstories");
-                assert!(lim >= 1 && lim <= 5);
+                assert!((1..=5).contains(&lim));
                 assert!(
                     parse_hn_items(
                         &[json!({"title":"S","score":i,"url":"https://example.org/p"})],
