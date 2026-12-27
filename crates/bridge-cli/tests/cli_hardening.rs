@@ -34,13 +34,13 @@ fn run_guard_stdin(input: &str) -> (i32, Value) {
 }
 
 #[test]
-fn version_reports_3_22_0() {
+fn version_reports_3_23_0() {
     let out = bin().arg("--version").output().expect("run --version");
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("3.22.0"),
-        "expected version 3.22.0 in '{stdout}'"
+        stdout.contains("3.23.0"),
+        "expected version 3.23.0 in '{stdout}'"
     );
 }
 
