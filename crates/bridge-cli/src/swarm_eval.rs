@@ -1,5 +1,7 @@
 use crate::guard::{redact_secrets, run_guard};
-use crate::http::{is_bidi_control, join_endpoint, read_text_bounded, validate_base_url};
+use crate::http::{
+    build_http_agent, is_bidi_control, join_endpoint, read_text_bounded, validate_base_url,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -148,13 +150,13 @@ fn validate_env_var_name(name: &str) -> Result<String, String> {
 
 fn build_eval_agent(timeout_secs: u64) -> ureq::Agent {
     let clamped = timeout_secs.clamp(5, 120);
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(clamped.min(10)))
-        .timeout_read(Duration::from_secs(clamped))
-        .timeout_write(Duration::from_secs(clamped.min(15)))
-        .redirects(0)
-        .user_agent(USER_AGENT)
-        .build()
+    build_http_agent(
+        Duration::from_secs(clamped.min(10)),
+        Duration::from_secs(clamped),
+        Duration::from_secs(clamped.min(15)),
+        0,
+        USER_AGENT,
+    )
 }
 
 fn sanitize_snippet(raw: &str, api_key: Option<&str>, max_chars: usize) -> String {
@@ -388,23 +390,22 @@ fn discover_models(
     let models_url = join_endpoint(base, "/v1/models")?;
     let mut req = agent
         .get(models_url.as_str())
-        .set("Accept", "application/json");
+        .header("Accept", "application/json");
     if let Some(key) = api_key {
-        req = req.set("Authorization", &format!("Bearer {key}"));
+        req = req.header("Authorization", format!("Bearer {key}"));
     }
 
-    let text = match req.call() {
-        Ok(resp) => read_text_bounded(resp, MAX_DISCOVERY_BYTES)?,
-        Err(ureq::Error::Status(status, resp)) => {
-            let raw = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
-            let clean = sanitize_snippet(&raw, api_key, MAX_ERROR_CHARS);
-            return Err(format!("GET /v1/models returned HTTP {status}: {clean}"));
-        }
-        Err(ureq::Error::Transport(err)) => {
-            let clean = sanitize_snippet(&err.to_string(), api_key, MAX_ERROR_CHARS);
-            return Err(format!("GET /v1/models transport error: {clean}"));
-        }
-    };
+    let resp = req.call().map_err(|err| {
+        let clean = sanitize_snippet(&err.to_string(), api_key, MAX_ERROR_CHARS);
+        format!("GET /v1/models transport error: {clean}")
+    })?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let raw = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
+        let clean = sanitize_snippet(&raw, api_key, MAX_ERROR_CHARS);
+        return Err(format!("GET /v1/models returned HTTP {status}: {clean}"));
+    }
+    let text = read_text_bounded(resp, MAX_DISCOVERY_BYTES)?;
 
     let parsed: Value =
         serde_json::from_str(&text).map_err(|e| format!("invalid JSON from /v1/models: {e}"))?;
@@ -441,17 +442,25 @@ fn call_chat_completion(
 
     let mut req = agent
         .post(chat_url)
-        .set("Content-Type", "application/json")
-        .set("Accept", "application/json");
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json");
     if let Some(key) = api_key {
-        req = req.set("Authorization", &format!("Bearer {key}"));
+        req = req.header("Authorization", format!("Bearer {key}"));
     }
 
     let started = Instant::now();
     match req.send_json(payload) {
         Ok(resp) => {
-            let status = resp.status();
+            let status = resp.status().as_u16();
             let latency_ms = started.elapsed().as_millis() as u64;
+            if status >= 400 {
+                let raw = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
+                return Err((
+                    status,
+                    sanitize_snippet(&raw, api_key, MAX_ERROR_CHARS),
+                    latency_ms,
+                ));
+            }
             let body_text = read_text_bounded(resp, MAX_CHAT_BYTES).map_err(|e| {
                 (
                     status,
@@ -475,16 +484,7 @@ fn call_chat_completion(
             })?;
             Ok((extract_message_content(&parsed), latency_ms))
         }
-        Err(ureq::Error::Status(status, resp)) => {
-            let latency_ms = started.elapsed().as_millis() as u64;
-            let raw = read_text_bounded(resp, 64 * 1024).unwrap_or_default();
-            Err((
-                status,
-                sanitize_snippet(&raw, api_key, MAX_ERROR_CHARS),
-                latency_ms,
-            ))
-        }
-        Err(ureq::Error::Transport(err)) => {
+        Err(err) => {
             let latency_ms = started.elapsed().as_millis() as u64;
             Err((
                 0,

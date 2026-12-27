@@ -70,7 +70,7 @@ const REDACT_RULES: &[(&str, RedactAction)] = &[
         RedactAction::Replace("[TOKEN_REDACTED]"),
     ),
     (
-        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}"']+)"#,
+        r#"(?i)\b((?:api[_-]?key|token|secret|password|passwd|client[_-]?secret|webhook[_-]?secret|x-api-key|x-auth-token)["']?\s*[:=]\s*)("(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|[^\s,;}"']+)"#,
         RedactAction::KvSecret,
     ),
 ];
