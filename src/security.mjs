@@ -461,7 +461,7 @@ export async function readBoundedTextBody(source, limit) {
     if (enc.encode(text).byteLength > limit) throw tooLarge();
     return text;
   }
-  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  const decoder = new TextDecoder('utf-8');
   let size = 0;
   let body = '';
   try {

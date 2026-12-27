@@ -956,14 +956,20 @@ export async function handleOAuthRequest(request, env, getState) {
     if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(body.code_verifier)) {
       return oauthJson({ error: 'invalid_grant', error_description: 'code_verifier violates RFC 7636 length/character requirements' }, 400);
     }
+    const { resource } = body;
+    if (resource !== undefined && typeof resource !== 'string') return oauthJson({ error: 'invalid_request', error_description: 'resource must be a string' }, 400);
+    if (resource?.includes('#')) return oauthJson({ error: 'invalid_target' }, 400);
+    try { if (resource !== undefined) new URL(resource.trim()); } catch { return oauthJson({ error: 'invalid_target' }, 400); }
     const computedChallenge = await sha256Base64Url(String(body.code_verifier));
     const consumed = await getState().consumeOAuthCode({
       code: await sha256Hex(String(body.code)),
       clientId: String(body.client_id),
       redirectUri: String(body.redirect_uri),
       computedChallenge,
+      audience: resource === undefined ? null : normalizeResourceUrl(resource),
     });
     if (!consumed?.ok) {
+      if (consumed?.reason === 'invalid_target') return oauthJson({ error: 'invalid_target' }, 400);
       return oauthJson({ error: 'invalid_grant', error_description: consumed?.reason || 'Invalid or expired authorization code' }, 400);
     }
     const accessToken = `ab_oauth_${randomTokenHex(32)}`;

@@ -2891,6 +2891,28 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     ).toArray()[0]?.offset_seq ?? 0;
   }
 
+  _scanSubjectEvents(pattern, offset, limit, columns) {
+    const sql = this.ctx.storage.sql;
+    if (!pattern.includes('*') && !pattern.includes('>')) {
+      return sql.exec(`SELECT ${columns} FROM event_log WHERE subject=? AND seq>? ORDER BY seq ASC LIMIT ?`, pattern, offset, limit).toArray();
+    }
+    // Published subjects contain only valid dot-separated tokens.
+    const tokens = pattern.split('.');
+    const hasTail = tokens.at(-1) === '>';
+    const subjectTokens = `('["' || replace(subject, '.', '","') || '"]')`;
+    return sql.exec(
+      `SELECT ${columns} FROM event_log
+       WHERE seq>? AND json_array_length(${subjectTokens}) ${hasTail ? '>=' : '='} ?
+         AND NOT EXISTS (
+           SELECT 1 FROM json_each(?) AS token
+           WHERE token.value NOT IN ('*', '>')
+             AND json_extract(${subjectTokens}, '$[' || token.key || ']') IS NOT token.value
+         )
+       ORDER BY seq ASC LIMIT ?`,
+      offset, tokens.length, JSON.stringify(tokens), limit,
+    ).toArray();
+  }
+
   pullSubject({ consumer, pattern, batch = 10, ackWaitMs = 30_000 } = {}) {
     if (!isSubjectRouterEnabled(this.env)) return { ok: false, reason: 'subject_router_disabled', messages: [] };
     const name = String(consumer ?? '').slice(0, 128);
@@ -2899,16 +2921,12 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
     const now = Date.now();
     return this.tx(() => {
       const offset = this._subjectOffset(name, pattern);
-      const exact = !pattern.includes('*') && !pattern.includes('>');
-      // Bounded scan window: rows-read is O(window), never O(table).
+      // Limit matching rows so unrelated subjects cannot fill the pull window.
       const window = Math.min(1000, limit * 10);
-      const rows = exact
-        ? this.ctx.storage.sql.exec('SELECT seq,subject,payload_json,trace_id,published_at FROM event_log WHERE subject=? AND seq>? ORDER BY seq ASC LIMIT ?', pattern, offset, window).toArray()
-        : this.ctx.storage.sql.exec('SELECT seq,subject,payload_json,trace_id,published_at FROM event_log WHERE seq>? ORDER BY seq ASC LIMIT ?', offset, window).toArray();
+      const rows = this._scanSubjectEvents(pattern, offset, window, 'seq,subject,payload_json,trace_id,published_at');
       const messages = [];
       for (const row of rows) {
         if (messages.length >= limit) break;
-        if (!subjectMatches(pattern, row.subject)) continue;
         const delivery = this.ctx.storage.sql.exec('SELECT deliveries,state,visible_at FROM event_deliveries WHERE consumer=? AND seq=?', name, row.seq).toArray()[0];
         if (delivery && ['acked', 'terminated', 'dead_letter'].includes(delivery.state)) continue;
         if (delivery && delivery.visible_at > now) continue; // in-flight, ack-wait not expired
@@ -2970,11 +2988,7 @@ export class BridgeState extends withConsensusSweep(withTelegramInbox(withTelegr
       }
       // Advance offset over contiguous resolved matching seqs (bounded).
       let offset = this._subjectOffset(name, pattern);
-      const exact = !pattern.includes('*') && !pattern.includes('>');
-      const candidates = exact
-        ? this.ctx.storage.sql.exec('SELECT seq FROM event_log WHERE subject=? AND seq>? ORDER BY seq ASC LIMIT 1000', pattern, offset).toArray()
-        : this.ctx.storage.sql.exec('SELECT seq,subject FROM event_log WHERE seq>? ORDER BY seq ASC LIMIT 1000', offset).toArray()
-          .filter(r => subjectMatches(pattern, r.subject));
+      const candidates = this._scanSubjectEvents(pattern, offset, 1000, 'seq');
       for (const cand of candidates) {
         const state = this.ctx.storage.sql.exec('SELECT state FROM event_deliveries WHERE consumer=? AND seq=?', name, cand.seq).toArray()[0]?.state;
         if (!['acked', 'terminated', 'dead_letter'].includes(state)) break;
