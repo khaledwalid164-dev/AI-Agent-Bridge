@@ -13,7 +13,7 @@ import { attachPreparedArtifacts, prepareCloudArtifacts } from './cloud-artifact
 import { requestsTelegramReport, telegramReplyRestrictions } from './telegram-artifacts.mjs';
 import { solveTelegramExactArithmetic, solveTelegramInvoice } from './telegram-arithmetic.mjs';
 import { checkWorkspaceBinding, resolveWorkspaceDoName } from './sync-catchup.mjs';
-import { buildProjectBrief, CURRENT_RELEASE } from './project-brief.mjs';
+import { CURRENT_RELEASE, PROJECT_BRIEF_MCP_TOOL, PROJECT_BRIEF_SEARCH_RE, loadProjectBrief } from './project-brief.mjs';
 
 const MCP_CORS_HEADERS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': EXPOSE_HEADERS };
 
@@ -599,18 +599,7 @@ export async function handleMcpRequest({
       tools: [
         { name: 'bridge_status', description: 'Read the BridgeState status dashboard.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
         { name: 'bridge_capabilities', description: 'Universal capability registry for every agent + honest route plan (routing/fallback/consensus/media/links/tools) for an optional request. Read-only; unknown capability fails closed; named agent never substituted.', inputSchema: { type: 'object', properties: { text: { type: 'string' }, mode: { type: 'string' }, named_agent: { type: 'string', enum: VALID_TARGET_AGENTS }, media: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, bytes: { type: 'number' } }, additionalProperties: false } }, links: { type: 'array', items: { type: 'string' } }, tools: { type: 'array', items: { type: 'string' } } }, additionalProperties: false } },
-        {
-          name: 'bridge_project_brief',
-          description: 'Return the latest live AI-Agent-Bridge v3.22.0 project brief, architecture, endpoints, and ChatGPT multi-AI sync protocol. Includes recent cross-agent sync chat only with mcp:private scope.',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              include_chat: { type: 'boolean', description: 'Include recent cross-agent sync chat (requires mcp:private scope).' },
-              chat_limit: { type: 'integer', minimum: 1, maximum: 25 },
-            },
-            additionalProperties: false,
-          },
-        },
+        PROJECT_BRIEF_MCP_TOOL,
         PUBLIC_REACH_MCP_TOOL,
         {
           name: 'bridge_dispatch',
@@ -804,35 +793,7 @@ export async function handleMcpRequest({
         },
       });
     }
-    const loadProjectBrief = async ({ includeChat = true, chatLimit = 10 } = {}) => {
-      let trimmedStatus = null;
-      if (typeof doState.status === 'function') {
-        try {
-          const rawStatus = await doState.status();
-          if (rawStatus && typeof rawStatus === 'object') {
-            trimmedStatus = {
-              control_mode: rawStatus.control_mode ?? null,
-              daemons_connected: rawStatus.daemons_connected ?? null,
-              jobs: rawStatus.jobs ?? null,
-              dead_letter: rawStatus.dead_letter ?? null,
-            };
-          }
-        } catch { trimmedStatus = null; }
-      }
-      let recentChat = null;
-      if (includeChat && hasRequiredScope(auth.scope, 'mcp:private')) {
-        try {
-          const fetched = await callBridgeState(env, `/chat/sync?limit=${chatLimit}`, {}, request, boundWs);
-          if (fetched != null) recentChat = fetched;
-        } catch { recentChat = null; }
-      }
-      return buildProjectBrief({
-        origin: url.origin,
-        workerVersion: workerVersionMetadata(env),
-        doStatus: trimmedStatus,
-        recentChat,
-      });
-    };
+    const getBrief = (includeChat = true, chatLimit = 10) => loadProjectBrief({ origin: url.origin, workerVersion: workerVersionMetadata(env), doState, includeChat, chatLimit, canReadPrivate: hasRequiredScope(auth.scope, 'mcp:private'), fetchChat: n => callBridgeState(env, `/chat/sync?limit=${n}`, {}, request, boundWs) });
     let value;
     try {
       if (name === 'bridge_status') {
@@ -854,11 +815,7 @@ export async function handleMcpRequest({
         value = { summary: capabilitySummary(), plan: planUniversalRoute({ request: { text: args.text ?? '', mode: args.mode ?? '', media: Array.isArray(args.media) ? args.media : [], links: Array.isArray(args.links) ? args.links : [], tools: Array.isArray(args.tools) ? args.tools : [] }, env, namedAgent: args.named_agent ?? null }),
           ecosystem: allToAllSummary(env), agent_mesh_routing: agentMeshRoutingStatus(env) };
       }
-      else if (name === 'bridge_project_brief') {
-        if (args.include_chat !== undefined && typeof args.include_chat !== 'boolean') throw new Error('include_chat must be a boolean');
-        if (args.chat_limit !== undefined && (!Number.isInteger(args.chat_limit) || args.chat_limit < 1 || args.chat_limit > 25)) throw new Error('chat_limit must be an integer from 1 to 25');
-        value = await loadProjectBrief({ includeChat: args.include_chat !== false, chatLimit: args.chat_limit ?? 10 });
-      }
+      else if (name === 'bridge_project_brief') { if (args.include_chat !== undefined && typeof args.include_chat !== 'boolean') throw new Error('include_chat must be a boolean'); if (args.chat_limit !== undefined && (!Number.isInteger(args.chat_limit) || args.chat_limit < 1 || args.chat_limit > 25)) throw new Error('chat_limit must be an integer from 1 to 25'); value = await getBrief(args.include_chat !== false, args.chat_limit ?? 10); }
       else if (name === 'bridge_public_reach') value = await runPublicReachTool(args, env);
       else if (name === 'bridge_email_route') value = await doState.routeEmail() ?? { error: 'providers unavailable' };
       else if (name === 'bridge_email_release') {
@@ -978,13 +935,7 @@ export async function handleMcpRequest({
         if (typeof args.query !== 'string') throw new Error('query must be a string');
         const q = args.query.trim().toLowerCase();
         const matches = [];
-        if (!q || /\b(brief|project|sync|version|architecture|chatgpt|overview|status|latest)\b/i.test(q)) {
-          matches.push({
-            id: 'project-brief',
-            title: 'AI-Agent-Bridge v3.22.0 Live Project Brief & Sync Guide',
-            url: `${url.origin}/project-brief.json`,
-          });
-        }
+        if (!q || PROJECT_BRIEF_SEARCH_RE.test(q)) matches.push({ id: 'project-brief', title: `AI-Agent-Bridge v${CURRENT_RELEASE} Live Project Brief & Sync Guide`, url: `${url.origin}/project-brief.json` });
         for (let page = 0; page < 1 && matches.length < 20; page += 1) { // N148 scan <=50
           const listed = await doState.listJobs({ limit: 50, offset: page * 50 });
           const rawJobs = Array.isArray(listed) ? listed : (listed?.jobs ?? []);
@@ -1005,16 +956,8 @@ export async function handleMcpRequest({
         value = { results: matches };
       } else if (name === 'fetch') {
         if (typeof args.id !== 'string' || !args.id) throw new Error('id is required');
-        if (args.id === 'project-brief') {
-          const brief = await loadProjectBrief({ includeChat: true, chatLimit: 10 });
-          value = {
-            id: 'project-brief',
-            title: 'AI-Agent-Bridge v3.22.0 Live Project Brief & Sync Guide',
-            text: JSON.stringify(brief, null, 2),
-            url: `${url.origin}/project-brief.json`,
-            metadata: { release: CURRENT_RELEASE, type: 'project_brief' },
-          };
-        } else {
+        if (args.id === 'project-brief') value = { id: 'project-brief', title: `AI-Agent-Bridge v${CURRENT_RELEASE} Live Project Brief & Sync Guide`, text: JSON.stringify(await getBrief(true, 10), null, 2), url: `${url.origin}/project-brief.json`, metadata: { release: CURRENT_RELEASE, type: 'project_brief' } };
+        else {
           const job = sanitizePublicJob(await doState.jobStatus(args.id), envSecrets(env));
           if (!job) value = { error: 'Job not found' };
           else {

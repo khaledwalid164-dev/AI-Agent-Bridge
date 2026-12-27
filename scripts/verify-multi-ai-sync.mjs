@@ -20,7 +20,7 @@ export const DEFAULT_HARNESS_CONFIGS = Object.freeze([
 ]);
 
 const SENSITIVE_LINE_RE = /\b(?:token|secret|key|authorization|bearer|password)\b/i;
-const STALE_REPO_RE = /c:(?:\\\\|\\|\/)+users(?:\\\\|\\|\/)+khale(?:\\\\|\\|\/)+ai-agent-bridge(?![a-z0-9._-])/gi;
+const STALE_REPO_RE = /c:(?:\\\\|\\|\/)users(?:\\\\|\\|\/)khale(?:\\\\|\\|\/)ai-agent-bridge(?![a-z0-9._-])/gi;
 const BRIDGE_REF_RE = /ai[-_]?agent[-_]?bridge|agent[-_]?live[-_]?sync/i;
 const SYNC_ENV_LINE_RE = /BRIDGE_LIVE_SYNC_REPO["']?\s*(?:=|:)\s*(?:"([^"]+)"|'([^']+)'|([^\s,;"'}\]]+))/gi;
 const REPO_FLAG_RE = /--repo(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;"'}\]]+))/gi;

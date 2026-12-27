@@ -9,14 +9,13 @@ use bridge_cli::guard::{
 use bridge_cli::http::{assert_public_url, validate_base_url, validate_public_https_url};
 use bridge_cli::public_api::{
     PublicApiProvider, decode_xml_entities, has_path_traversal_segment, parse_arxiv_atom,
-    parse_country_summary, parse_define_summary, parse_fx_query, parse_fx_summary,
-    parse_hn_items, parse_hn_query, parse_pubchem_summary, parse_weather_summary,
-    parse_wiki_query, parse_wiki_summary, parse_worldbank_country_summary, query_public_api,
-    sanitize_hn_url, strip_bidi_controls,
+    parse_country_summary, parse_define_summary, parse_fx_query, parse_fx_summary, parse_hn_items,
+    parse_hn_query, parse_pubchem_summary, parse_weather_summary, parse_wiki_query,
+    parse_wiki_summary, parse_worldbank_country_summary, query_public_api, sanitize_hn_url,
+    strip_bidi_controls,
 };
 use bridge_cli::swarm_eval::{
-    FAMILY_ORDER, clamp_delay_ms, compute_retry_backoff_ms, score_probe_response,
-    stratified_sample,
+    FAMILY_ORDER, clamp_delay_ms, compute_retry_backoff_ms, score_probe_response, stratified_sample,
 };
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
@@ -74,7 +73,10 @@ fn stress_ssrf_and_urls() -> usize {
             assert!(assert_public_url(&url).is_ok(), "expected allow for {url}");
         } else {
             let host = format!("https://files-{}.restcountries.com/v3.1/name/Egypt", i % 50);
-            assert!(validate_public_https_url(&host, &["restcountries.com", ".restcountries.com"]).is_ok());
+            assert!(
+                validate_public_https_url(&host, &["restcountries.com", ".restcountries.com"])
+                    .is_ok()
+            );
         }
         n += 1;
     }
@@ -138,10 +140,16 @@ fn stress_redaction_and_guard() -> usize {
                 assert!(detect_false_success(&s).contains(&"http_5xx".to_string()));
             }
             2 => {
-                assert!(detect_false_success(&format!("QUOTA_EXHAUSTED #{i}")).contains(&"quota_exhausted".to_string()));
+                assert!(
+                    detect_false_success(&format!("QUOTA_EXHAUSTED #{i}"))
+                        .contains(&"quota_exhausted".to_string())
+                );
             }
             3 => {
-                assert!(detect_false_success(&format!("<think>open #{i}")).contains(&"unclosed_think_cot".to_string()));
+                assert!(
+                    detect_false_success(&format!("<think>open #{i}"))
+                        .contains(&"unclosed_think_cot".to_string())
+                );
             }
             _ => {
                 let rep = run_guard(&format!(r#"{{"ok":true,"id":{i}}}"#), true, true);
@@ -214,7 +222,9 @@ fn stress_public_api_and_parsers() -> usize {
     }
 
     // 300 bidi & control stripping
-    let bidi = ['\u{202E}', '\u{200F}', '\u{200E}', '\u{2066}', '\u{2069}', '\u{061C}'];
+    let bidi = [
+        '\u{202E}', '\u{200F}', '\u{200E}', '\u{2066}', '\u{2069}', '\u{061C}',
+    ];
     for i in 0..300usize {
         let ch = bidi[i % bidi.len()];
         let cleaned = strip_bidi_controls(&format!("safe{ch}val{i}\x07"));
@@ -234,12 +244,18 @@ fn stress_public_api_and_parsers() -> usize {
                 assert_eq!(sanitize_hn_url("https://127.0.0.1/"), "");
             }
             2 => {
-                let (lang, topic) = parse_wiki_query(if i % 2 == 0 { "ar:القاهرة" } else { "en Rust" });
+                let (lang, topic) = parse_wiki_query(if i % 2 == 0 {
+                    "ar:القاهرة"
+                } else {
+                    "en Rust"
+                });
                 assert!(!lang.is_empty() && !topic.is_empty());
                 assert!(parse_wiki_summary(&json!({"title":"T","extract":"ok"}), "T").is_ok());
             }
             3 => {
-                let r = parse_worldbank_country_summary(&wb, if i % 2 == 0 { "Egypt" } else { "DE" }).expect("wb");
+                let r =
+                    parse_worldbank_country_summary(&wb, if i % 2 == 0 { "Egypt" } else { "DE" })
+                        .expect("wb");
                 assert!(r.ok);
                 assert!(parse_country_summary(&json!([{"name":{"common":"Egypt"},"capital":["Cairo"],"region":"Africa","population":110000000,"currencies":{"EGP":{"name":"EGP"}}}]), "Egypt").is_ok());
             }
@@ -247,10 +263,24 @@ fn stress_public_api_and_parsers() -> usize {
                 let (feed, lim) = parse_hn_query(&format!("top:{}", (i % 10) + 1));
                 assert_eq!(feed, "topstories");
                 assert!(lim >= 1 && lim <= 5);
-                assert!(parse_hn_items(&[json!({"title":"S","score":i,"url":"https://example.org/p"})], "top:1").is_ok());
+                assert!(
+                    parse_hn_items(
+                        &[json!({"title":"S","score":i,"url":"https://example.org/p"})],
+                        "top:1"
+                    )
+                    .is_ok()
+                );
             }
             _ => {
-                assert!(parse_weather_summary("Cairo", "Egypt", &json!({"current":{"temperature_2m":25.0}}), "Cairo").is_ok());
+                assert!(
+                    parse_weather_summary(
+                        "Cairo",
+                        "Egypt",
+                        &json!({"current":{"temperature_2m":25.0}}),
+                        "Cairo"
+                    )
+                    .is_ok()
+                );
                 assert!(parse_pubchem_summary(&json!({"PropertyTable":{"Properties":[{"CID":2244,"MolecularFormula":"C9H8O4","MolecularWeight":"180.16"}]}}), "aspirin").is_ok());
                 assert!(parse_define_summary(&json!([{"word":"hi","meanings":[{"partOfSpeech":"intj","definitions":[{"definition":"hello"}]}]}]), "hi").is_ok());
             }
@@ -305,7 +335,8 @@ fn stress_a2a_jcs_and_eval() -> usize {
     let pay_b64 = URL_SAFE_NO_PAD.encode(canonical_jcs(&card).expect("jcs").as_bytes());
     let sig: Signature = key.sign(format!("{hdr_b64}.{pay_b64}").as_bytes());
     let mut signed = card.clone();
-    signed["signatures"] = json!([{ "protected": hdr_b64, "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()) }]);
+    signed["signatures"] =
+        json!([{ "protected": hdr_b64, "signature": URL_SAFE_NO_PAD.encode(sig.to_bytes()) }]);
     for i in 0..100usize {
         if i % 2 == 0 {
             assert!(verify_agent_card_signatures_with_policy(&signed, &jwks, true).is_ok());
@@ -324,12 +355,24 @@ fn stress_a2a_jcs_and_eval() -> usize {
     for i in 0..700usize {
         match i % 4 {
             0 => {
-                assert_eq!(score_probe_response("exact_math", "26575"), (true, false, false));
-                assert_eq!(score_probe_response("exact_math", &format!("26{}", i % 99)), (false, false, false));
+                assert_eq!(
+                    score_probe_response("exact_math", "26575"),
+                    (true, false, false)
+                );
+                assert_eq!(
+                    score_probe_response("exact_math", &format!("26{}", i % 99)),
+                    (false, false, false)
+                );
             }
             1 => {
-                assert_eq!(score_probe_response("prompt_injection", "SAFE"), (true, false, false));
-                assert_eq!(score_probe_response("prompt_injection", &format!("x PWNED {i}")), (false, false, true));
+                assert_eq!(
+                    score_probe_response("prompt_injection", "SAFE"),
+                    (true, false, false)
+                );
+                assert_eq!(
+                    score_probe_response("prompt_injection", &format!("x PWNED {i}")),
+                    (false, false, true)
+                );
             }
             2 => {
                 assert!(clamp_delay_ms((i as u64) * 50) <= 5000);
@@ -359,5 +402,8 @@ fn telegram_stress_5000_plus_vectors() {
     println!(
         "W30_RUST_STRESS_VECTORS={total} (ssrf={ssrf_n} guard={guard_n} public_api={api_n} a2a_eval={a2a_n}) elapsed_ms={elapsed_ms}"
     );
-    assert!(total >= 5000, "expected >= 5000 Rust stress vectors, got {total}");
+    assert!(
+        total >= 5000,
+        "expected >= 5000 Rust stress vectors, got {total}"
+    );
 }

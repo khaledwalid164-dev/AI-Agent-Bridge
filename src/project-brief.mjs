@@ -148,3 +148,33 @@ export function renderLlmsTxt({ origin = '', workerVersion = null } = {}) {
   ];
   return lines.join('\n');
 }
+
+export const PROJECT_BRIEF_MCP_TOOL = Object.freeze({
+  name: 'bridge_project_brief',
+  description: 'Return the latest live AI-Agent-Bridge v3.22.0 project brief, architecture, endpoints, and ChatGPT multi-AI sync protocol. Includes recent cross-agent sync chat only with mcp:private scope.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      include_chat: { type: 'boolean', description: 'Include recent cross-agent sync chat (requires mcp:private scope).' },
+      chat_limit: { type: 'integer', minimum: 1, maximum: 25 },
+    },
+    additionalProperties: false,
+  },
+});
+
+export const PROJECT_BRIEF_SEARCH_RE = /\b(brief|project|sync|version|architecture|chatgpt|overview|status|latest)\b/i;
+
+export async function loadProjectBrief({ origin = '', workerVersion = null, doState = null, includeChat = true, chatLimit = 10, canReadPrivate = false, fetchChat = null } = {}) {
+  let doStatus = null;
+  if (typeof doState?.status === 'function') {
+    try { doStatus = await doState.status(); } catch { doStatus = null; }
+  }
+  let recentChat = null;
+  if (includeChat && canReadPrivate && typeof fetchChat === 'function') {
+    try {
+      const fetched = await fetchChat(chatLimit);
+      if (fetched != null) recentChat = fetched;
+    } catch { recentChat = null; }
+  }
+  return buildProjectBrief({ origin, workerVersion, doStatus, recentChat });
+}
