@@ -33,7 +33,7 @@ test('W35: BridgeState inherits domain methods from withMeshAndProfiles mixin wi
     assert.ok(new RegExp(`\\b${name}\\s*\\(`).test(mixinSrc), `Missing method in mixin: ${name}`);
   }
   const workerSrc = readFileSync(new URL('../src/worker.mjs', import.meta.url), 'utf8');
-  assert.match(workerSrc, /extends withMeshAndProfiles\(withConsensusSweep\(/);
+  assert.match(workerSrc, /extends\s+(?:withJobsAndConsensus\()?withMeshAndProfiles\(withConsensusSweep\(/);
   const workerLines = workerSrc.replace(/\r\n/g, '\n').split('\n').length;
   assert.ok(workerLines <= 2950, `src/worker.mjs should be <=2950L, got ${workerLines}`);
   const { withMeshAndProfiles } = await import('../src/worker-mesh-and-profiles.mjs');

@@ -39,7 +39,8 @@ test('P5Hn audit prune checkpoint binds retained window to pruned prefix', () =>
 });
 
 test('P5Hn source guards: dual media, ingress ladder, daemon lease, linear fallback, recommendations bound', () => {
-  const ingress = readFileSync(new URL('../src/ingress.mjs', import.meta.url), 'utf8');
+  const ingress = readFileSync(new URL('../src/ingress.mjs', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('../src/ingress-telegram-media.mjs', import.meta.url), 'utf8');
   assert.match(ingress, /mediaPayload: dualMediaPayload/);
   assert.match(ingress, /dualUnderstood\.thumbnail_description/);
   // root0919 Track C: ingress ladder unified into reply-delivery
