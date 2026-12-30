@@ -32,7 +32,7 @@ test('deep-sweep: vault spawn timeout + daemon child env/output caps', () => {
   const daemon = read('scripts/local-daemon.mjs');
   assert.match(daemon, /processClaimedJob/);
   assert.doesNotMatch(daemon, /env: \{\s*\n\s*\.\.\.process\.env,/);
-  const router = read('scripts/bridge-router.mjs');
+  const router = read('scripts/bridge-router.mjs') + read('scripts/bridge-router-core.mjs'); // wave34 cycle-break extraction
   assert.match(router, /MAX_CHILD_OUTPUT = 1024 \* 1024/);
   assert.match(router, /outputOverflow/);
 });

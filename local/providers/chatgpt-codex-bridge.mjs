@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { runProvider, runBuilderReviewer, routeTask, PROVIDERS } from '../../scripts/bridge-router.mjs';
+import { runProvider, runBuilderReviewer, routeTask, PROVIDERS } from '../../scripts/bridge-router-core.mjs';
 import { buildDiagnosticErrorDetails, isHelperFailureOutput, sanitizeProviderError } from '../lib/resilience.mjs';
 import { CODEX_CAP_ARGS } from '../lib/codex-launch-policy.mjs';
 

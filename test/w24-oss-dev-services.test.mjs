@@ -177,7 +177,7 @@ test('W24 templates, README.md, and docs/index.html: Eslah removed, 3 new servic
     'templates/ai-agent-handoff-guard.yml',
     'templates/AGENTS.starter.md',
     'BloomDay',
-    'v5.1.0',
+    'v7.2.0',
     'codeforces-2291-solver',
     'bridge-rs',
     'chemeng-core-mcp',

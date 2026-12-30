@@ -188,7 +188,7 @@ test('drift-guardian catches removal of trg_no_false_success_update or --sandbox
   writeFileSync(path.join(fakeRepo, 'wrangler.jsonc'), readFileSync(path.resolve('wrangler.jsonc'), 'utf8'));
   writeFileSync(path.join(fakeRepo, 'src', 'worker.mjs'), '// worker\n', 'utf8');
   writeFileSync(path.join(fakeRepo, 'src', 'false-success-trigger.mjs'), '// removed trigger\n', 'utf8');
-  writeFileSync(path.join(fakeRepo, 'scripts', 'bridge-router.mjs'), "return ['exec', '-'];\n", 'utf8');
+  writeFileSync(path.join(fakeRepo, 'scripts', 'bridge-router-core.mjs'), "return ['exec', '-'];\n", 'utf8');
 
   const res = await evaluateDrift({ repo: fakeRepo, mode: 'brief' });
   assert.equal(res.pass, false);

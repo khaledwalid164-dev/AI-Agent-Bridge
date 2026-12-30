@@ -7,7 +7,7 @@ import { runDshHarness } from './providers/dsh-bridge.mjs';
 import { runClaudeCode } from './providers/claude-bridge.mjs';
 import { ProviderSemaphore, ProviderCircuitBreaker, PROVIDER_LIMITS } from './lib/resilience.mjs';
 import { sanitizeProviderError } from './lib/resilience.mjs';
-import { routeTask, runParallelResearch, runAutonomousPipeline } from '../scripts/bridge-router.mjs';
+import { routeTask, runParallelResearch, runAutonomousPipeline } from '../scripts/bridge-router-core.mjs';
 import { readVaultSecrets } from '../scripts/lib/vault-secret.mjs';
 import { readBoundedJsonBody } from '../src/security.mjs'; // round14 capped provider body
 
