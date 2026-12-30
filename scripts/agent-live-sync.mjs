@@ -1424,6 +1424,9 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           syncWarning = `catchup_fetch_failed: ${syncError}`;
           break;
         }
+        if (res?.status === 304) {
+          break;
+        }
         if (!res?.ok) {
           pageFailed = true;
           const status = Number(res?.status) || 0;

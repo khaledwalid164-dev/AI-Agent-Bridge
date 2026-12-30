@@ -57,6 +57,7 @@ export { contentFingerprint };
 import { boundedAuditDetail, classifyJobFailure, pruneOAuthStorage, sanitizeConversationContent, verifyPreCommitJobOutcome } from './worker-gates.mjs';
 import { checkCompletionSubstitutionBeforeCommit, evictOldestDaemonSockets, executeClientAlarms, processOfflineNoticeQueue, recordBridgeHopTelemetry, runDoTx } from './worker-wave11-helpers.mjs';
 import { withConsolidatedFlags } from './feature-flags.mjs';
+import { buildChatSyncEtag, matchesIfNoneMatch } from './cf-edge-shield.mjs';
 export { verifyPreCommitJobOutcome };
 
 // Migration files in strict numeric order. A test asserts this list
@@ -121,30 +122,7 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
     this.env = withConsolidatedFlags(env ?? {});
     this.sensitiveValues = envSecrets(this.env);
     this._quotaMeter = installQuotaMeter(this.ctx);
-    let initialBackoffUntil = 0;
-    let initialConsecutiveErrors = 0;
-    try {
-      const qRows = this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('quota_backoff_until', 'consecutive_quota_errors')").toArray();
-      const qMap = Object.fromEntries(qRows.map(r => [r.key, r.value]));
-      const persistedBackoff = Number(qMap.quota_backoff_until) || 0;
-      if (persistedBackoff > Date.now()) {
-        initialBackoffUntil = persistedBackoff;
-        initialConsecutiveErrors = Number(qMap.consecutive_quota_errors) || 0;
-      }
-    } catch { /* non-fatal: bridge_meta absent before schema bootstrap */ }
-    this._quotaGuard = createDoQuotaGuard({
-      initialBackoffUntil,
-      initialConsecutiveErrors,
-      onQuotaTransition: ({ backoff_until = 0, consecutive_quota_errors = 0 } = {}) => {
-        try {
-          this.ctx.storage.sql.exec(
-            'INSERT INTO bridge_meta(key, value) VALUES (?, ?), (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-            'quota_backoff_until', String(Math.max(0, Number(backoff_until) || 0)),
-            'consecutive_quota_errors', String(Math.max(0, Math.trunc(Number(consecutive_quota_errors) || 0))),
-          );
-        } catch { /* non-fatal: best-effort quota state persistence */ }
-      },
-    });
+    this._liveChatHeadSeq = null;
     this._admission = createAdmissionController();
     this._lastTrace = null;
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -152,7 +130,31 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
     }
     this._quotaMeter.withScope('constructor', () => {
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-      const stamps = Object.fromEntries(this.ctx.storage.sql.exec("SELECT key, value FROM bridge_meta WHERE key IN ('migrations_applied', 'ctor_schema_stamp', 'trigger_schema_stamp', 'slice_a_schema_stamp', 'w4b_schema_stamp', 'schema_version', 'stream_epoch')").toArray().map(r => [r.key, r.value]));
+      const stamps = Object.fromEntries(
+        this.ctx.storage.sql.exec(
+          "SELECT key, value FROM bridge_meta WHERE key IN ('quota_backoff_until', 'consecutive_quota_errors', 'migrations_applied', 'ctor_schema_stamp', 'trigger_schema_stamp', 'slice_a_schema_stamp', 'w4b_schema_stamp', 'schema_version', 'stream_epoch')",
+        ).toArray().map(r => [r.key, r.value]),
+      );
+      let initialBackoffUntil = 0;
+      let initialConsecutiveErrors = 0;
+      const persistedBackoff = Number(stamps.quota_backoff_until) || 0;
+      if (persistedBackoff > Date.now()) {
+        initialBackoffUntil = persistedBackoff;
+        initialConsecutiveErrors = Number(stamps.consecutive_quota_errors) || 0;
+      }
+      this._quotaGuard = createDoQuotaGuard({
+        initialBackoffUntil,
+        initialConsecutiveErrors,
+        onQuotaTransition: ({ backoff_until = 0, consecutive_quota_errors = 0 } = {}) => {
+          try {
+            this.ctx.storage.sql.exec(
+              'INSERT INTO bridge_meta(key, value) VALUES (?, ?), (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+              'quota_backoff_until', String(Math.max(0, Number(backoff_until) || 0)),
+              'consecutive_quota_errors', String(Math.max(0, Math.trunc(Number(consecutive_quota_errors) || 0))),
+            );
+          } catch { /* non-fatal: best-effort quota state persistence */ }
+        },
+      });
       const appliedStamp = stamps.migrations_applied;
       const streamEpoch = stamps.stream_epoch || crypto.randomUUID();
       if (stamps.stream_epoch) this._streamEpoch = stamps.stream_epoch;
@@ -331,7 +333,39 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
       const readJsonBody = async () => { try { return JSON.parse(await readBoundedTextBody(request, 32768) || '{}'); } catch { return {}; } }; // round5/6 defense-in-depth cap
       if (url.pathname === '/chat/sync') {
         if (this._quotaGuard?.currentQuotaState?.(Date.now()) === 'exhausted') return buildQuotaExhaustedResponse(this._quotaGuard);
-        if (request.method === 'GET') return Response.json(this.getLiveChat({ since_seq: url.searchParams.get('since_seq'), limit: url.searchParams.get('limit'), mode: url.searchParams.get('mode'), topic: url.searchParams.get('topic') }));
+        if (request.method === 'GET') {
+          const sinceSeqRaw = url.searchParams.get('since_seq');
+          const limitRaw = url.searchParams.get('limit');
+          const modeRaw = url.searchParams.get('mode');
+          const topicRaw = url.searchParams.get('topic') || '';
+          const sinceSeq = Math.max(0, Math.trunc(Number(sinceSeqRaw) || 0));
+          const limit = Math.min(500, Math.max(1, Math.trunc(Number(limitRaw) || 100)));
+          const ifNoneMatch = request.headers.get('if-none-match');
+          if (this._liveChatHeadSeq !== null) {
+            const cachedEtag = buildChatSyncEtag({
+              streamEpoch: this.getStreamEpoch(),
+              latestSeq: this._liveChatHeadSeq,
+              topic: topicRaw,
+              sinceSeq,
+              limit,
+            });
+            if (matchesIfNoneMatch(ifNoneMatch, cachedEtag)) {
+              return new Response(null, { status: 304, headers: { ETag: cachedEtag, 'Cache-Control': 'private, no-cache' } });
+            }
+          }
+          const payload = this.getLiveChat({ since_seq: sinceSeqRaw, limit: limitRaw, mode: modeRaw, topic: topicRaw || null });
+          const rows = Array.isArray(payload) ? payload : (Array.isArray(payload?.messages) ? payload.messages : []);
+          const maxRowSeq = rows.reduce((mx, r) => Math.max(mx, Number(r?.seq) || 0), 0);
+          const etagSeq = this._liveChatHeadSeq ?? maxRowSeq;
+          const etag = buildChatSyncEtag({
+            streamEpoch: this.getStreamEpoch(),
+            latestSeq: etagSeq,
+            topic: topicRaw,
+            sinceSeq,
+            limit,
+          });
+          return Response.json(payload, { headers: { ETag: etag, 'Cache-Control': 'private, no-cache' } });
+        }
         if (request.method === 'POST') { const r = this.postLiveChat(await readJsonBody()); return Response.json(r, { status: r?.conflict ? 409 : 200 }); }
       }
       if (url.pathname.startsWith('/mesh/')) {
@@ -2020,6 +2054,7 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
       if (this._auditRowCount != null) this._auditRowCount = Math.max(0, this._auditRowCount - (Number(out.audits) || 0));
       if (out.audits > 0) this.invalidateStatusDetails();
       this._oauthAuditRowCount = null;
+      this._liveChatHeadSeq = null;
       return out;
     });
   }

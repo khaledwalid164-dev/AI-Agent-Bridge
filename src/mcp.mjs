@@ -289,6 +289,7 @@ export async function runCloudExecutionForJob({ env, state, key, decision, daemo
         forceCloudFallback: isForcedCloudFallback,
         leaseToken: claimed.lease_token,
         daemonsConnected: effectiveDaemonsConnected,
+        state: doState,
       });
       const resultTelemetry = execResult?.telemetry ?? (execResult?.provider ? [{ provider: execResult.provider, ok: execResult.ok !== false, latency_ms: execResult.latency_ms ?? execResult.latencyMs ?? 0 }] : []);
       const finalTelemetry = Array.isArray(resultTelemetry) ? resultTelemetry : [resultTelemetry];

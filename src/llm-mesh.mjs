@@ -1,5 +1,6 @@
 import { assertPublicUrl, redactSensitiveText, safeFetch } from './security.mjs';
 import { orderProvidersWithHalfOpen, providerCooldownMs } from './resilience.mjs';
+import { recordProviderDispatch, selectBalancedProviderOrder } from './provider-load-balancer.mjs';
 import { isCorruptedReasoningOutput, stripReasoningLeak } from './telegram-renderer.mjs';
 import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
 
@@ -923,8 +924,23 @@ export async function executeLlmMeshCascade({
     }
     eligibleOrder.push(providerId);
   }
-  const { order: healthyOrder, cooled: cooledProviders, half_open_probe: halfOpenProbe } =
-    orderProvidersWithHalfOpen(eligibleOrder, healthMap, Date.now());
+  const hasPreferred = Array.isArray(preferredProviders) && preferredProviders.length > 0;
+  const preferredSet = hasPreferred ? new Set(preferredProviders) : null;
+  const { order: rawHealthyOrder, cooled: cooledProviders, half_open_probe: halfOpenProbe } =
+    selectBalancedProviderOrder(eligibleOrder, {
+      healthMap,
+      now: Date.now(),
+      taskClass,
+      userLang: effectiveUserLang,
+      pinned: hasPreferred && !allowFallbackProviders,
+      random,
+    });
+  const healthyOrder = (hasPreferred && allowFallbackProviders && !halfOpenProbe && rawHealthyOrder.length > 1)
+    ? [
+        ...rawHealthyOrder.filter(id => preferredSet.has(id)),
+        ...rawHealthyOrder.filter(id => !preferredSet.has(id)),
+      ]
+    : rawHealthyOrder;
   // Probe lease: concurrent cascades must not stampede the single
   // half-open probe; released in finally on every exit path.
   let probeLease = null;
@@ -965,19 +981,23 @@ export async function executeLlmMeshCascade({
         budget: activeBudget,
         userLang: effectiveUserLang,
       });
-      try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: Date.now() - attemptStartedAt, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
+      const okLatencyMs = Date.now() - attemptStartedAt;
+      recordProviderDispatch(providerId, { now: attemptStartedAt, ok: true, latencyMs: okLatencyMs });
+      try { onProviderAttempt?.({ provider: providerId, ok: true, latency_ms: okLatencyMs, status: 'succeeded', cooldown_until: 0, last_error: null }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
       return { ...result, taskClass, cascadeTried: [...failures.map(f => f.split(':')[0]), providerId] };
     } catch (err) {
       if (err?.provider === 'edge-budget') {
         failures.push('edge-budget: subrequest budget exhausted');
         break;
       }
+      const errLatencyMs = Date.now() - attemptStartedAt;
+      recordProviderDispatch(providerId, { now: attemptStartedAt, ok: false, status: err?.httpStatus ?? 0, latencyMs: errLatencyMs });
       // Escalating ejection: consecutive failures double the cooldown
       // (30s base, 15min cap); success resets the streak in
       // recordProviderHealth. No health record = first failure = 30s,
       // exactly the previous flat behavior.
       const consecutiveFailures = (Math.trunc(Number(healthFor(providerId)?.consecutive_failures) || 0)) + 1;
-      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: Date.now() - attemptStartedAt, status: 'failed', cooldown_until: Date.now() + providerCooldownMs(consecutiveFailures), last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
+      try { onProviderAttempt?.({ provider: providerId, ok: false, latency_ms: errLatencyMs, status: 'failed', cooldown_until: Date.now() + providerCooldownMs(consecutiveFailures), last_error: redactSensitiveText(err?.message ?? String(err), secrets, 240) }); } catch { /* non-fatal: provider health callback failure must not abort cascade */ }
       failures.push(redactSensitiveText(err?.message ?? String(err), secrets, 240));
       if (singleAttempt) break;
     }

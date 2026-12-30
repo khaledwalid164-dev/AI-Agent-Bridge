@@ -7,6 +7,7 @@ import { extractSafeUrls, extractSearchSourceUrls, fetchIsolatedWebPage, runIsol
 import { buildSameLanguageSystemDirective, detectUserLanguage } from './telegram-language.mjs';
 import { isCorruptedReasoningOutput, stripReasoningLeak } from './telegram-renderer.mjs';
 import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
+import { recordProviderDispatch, selectBalancedProviderOrder } from './provider-load-balancer.mjs';
 
 const NAMED_AGENT_RE = /^(?:\/(?:muse|instinct|dot|chatgpt|both|dual|trio|quad)\b|\[(?:Muse|Instinct|dot|ChatGPT)\])/i;
 const TIER0_CMD_RE = /^\/(?:help|agents|agent|enable|status|time|start|interests|preferences|recommend|mute|plan|schedule|image|video|مساعدة)\b/i;
@@ -282,63 +283,79 @@ async function runWorkersAiCandidate({ systemPrompt, userPrompt, env, userLang =
   return { provider: 'workers-ai', model, output: text };
 }
 
-function selectParallelProviders(env) {
-  const slots = [];
+function selectParallelProviders(env, { userLang = 'en', now = Date.now(), healthMap = {} } = {}) {
+  const pool = [];
   if (typeof env?.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()) {
-    slots.push('gemini');
+    pool.push('gemini');
   }
+  const keyMap = {
+    groq: 'GROQ_API_KEY',
+    cohere: 'COHERE_API_KEY',
+    zai: 'ZAI_API_KEY',
+    'nvidia-nim': 'NVIDIA_NIM_API_KEY',
+    sambanova: 'SAMBANOVA_API_KEY',
+  };
   for (const id of ['groq', 'cohere', 'zai', 'nvidia-nim', 'sambanova']) {
-    if (slots.length >= 3) break;
-    const keyName = {
-      groq: 'GROQ_API_KEY',
-      cohere: 'COHERE_API_KEY',
-      zai: 'ZAI_API_KEY',
-      'nvidia-nim': 'NVIDIA_NIM_API_KEY',
-      sambanova: 'SAMBANOVA_API_KEY',
-    }[id];
+    const keyName = keyMap[id];
     if (typeof env?.[keyName] === 'string' && env[keyName].trim()) {
-      slots.push(id);
+      pool.push(id);
     }
   }
+  if (env?.ENABLE_OVHCLOUD_KEYLESS === '1') pool.push('ovhcloud');
+  if (env?.ENABLE_LLM7_KEYLESS === '1') pool.push('llm7');
+  if (env?.ENABLE_KILO_KEYLESS === '1') pool.push('kilo');
+
+  const slots = pool.length > 3
+    ? selectBalancedProviderOrder(pool, { userLang, now, healthMap }).order.slice(0, 3)
+    : pool;
   if (slots.length < 3 && env?.AI && typeof env.AI.run === 'function') {
     slots.push('workers-ai');
   }
   return slots.slice(0, 3);
 }
 
-async function invokeSlot(slot, { prompt, systemPrompt, userPrompt, env, fetchImpl, budget = null, userLang = 'en' }) {
-  if (slot === 'gemini') {
-    const res = await executeAntigravityCloud({
-      prompt: `${systemPrompt}\n\n${userPrompt}`,
-      mode: 'research',
-      env,
-      fetchImpl,
-    });
-    const output = cleanOutput(res?.output || '', { userLang });
-    if (!output || isCorruptedReasoningOutput(res?.output || '', userLang)) throw new Error('Gemini returned empty or corrupted output');
-    return { provider: 'gemini', model: res?.model || 'gemini', output };
+async function invokeSlot(slot, { prompt, systemPrompt, userPrompt, env, fetchImpl, budget = null, userLang = 'en', state = null }) {
+  const startedAt = Date.now();
+  try {
+    let result;
+    if (slot === 'gemini') {
+      const res = await executeAntigravityCloud({
+        prompt: `${systemPrompt}\n\n${userPrompt}`,
+        mode: 'research',
+        env,
+        fetchImpl,
+      });
+      const output = cleanOutput(res?.output || '', { userLang });
+      if (!output || isCorruptedReasoningOutput(res?.output || '', userLang)) throw new Error('Gemini returned empty or corrupted output');
+      result = { provider: 'gemini', model: res?.model || 'gemini', output };
+    } else if (slot === 'workers-ai') {
+      result = await runWorkersAiCandidate({ systemPrompt, userPrompt, env, userLang, state });
+    } else {
+      const res = await invokeOpenAiMeshProvider(slot, {
+        task: prompt,
+        mode: 'research',
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        env,
+        fetchImpl,
+        timeoutMs: 12_000,
+        max429Retries: 0,
+        maxModels: 1,
+        budget,
+        userLang,
+      });
+      const output = cleanOutput(res?.output || '', { userLang });
+      if (!output || isCorruptedReasoningOutput(res?.output || '', userLang)) throw new Error(`${slot} returned empty or corrupted output`);
+      result = { provider: res?.provider || slot, model: res?.model || slot, output };
+    }
+    recordProviderDispatch(slot, { now: startedAt, ok: true, latencyMs: Date.now() - startedAt });
+    return result;
+  } catch (err) {
+    recordProviderDispatch(slot, { now: startedAt, ok: false, status: err?.httpStatus ?? 0, latencyMs: Date.now() - startedAt });
+    throw err;
   }
-  if (slot === 'workers-ai') {
-    return runWorkersAiCandidate({ systemPrompt, userPrompt, env, userLang });
-  }
-  const res = await invokeOpenAiMeshProvider(slot, {
-    task: prompt,
-    mode: 'research',
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ],
-    env,
-    fetchImpl,
-    timeoutMs: 12_000,
-    max429Retries: 0,
-    maxModels: 1,
-    budget,
-    userLang,
-  });
-  const output = cleanOutput(res?.output || '', { userLang });
-  if (!output || isCorruptedReasoningOutput(res?.output || '', userLang)) throw new Error(`${slot} returned empty or corrupted output`);
-  return { provider: res?.provider || slot, model: res?.model || slot, output };
 }
 
 const EVIDENCE_STOP_WORDS = new Set([
@@ -765,6 +782,8 @@ export async function runTelegramSuperpower({
   budget = null,
   depthPlan = null,
   liveAwareness = null,
+  healthMap = {},
+  state = null,
 } = {}) {
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const budgetedFetch = createBudgetedFetch(fetchImpl, activeBudget);
@@ -833,14 +852,14 @@ export async function runTelegramSuperpower({
     webBlocks.length ? `Reference web data (cite [S#] and exact supporting quotes when used):\n${webBlocks.join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n');
 
-  const slots = selectParallelProviders(env);
+  const userLang = langMeta.code || (arabic ? 'ar' : 'en');
+  const slots = selectParallelProviders(env, { userLang, now: Date.now(), healthMap });
   if (slots.length === 0) {
     throw new Error('No $0 providers configured for Telegram superpower mode');
   }
 
-  const userLang = langMeta.code || (arabic ? 'ar' : 'en');
   const settled = await Promise.allSettled(
-    slots.map(slot => invokeSlot(slot, { prompt: cleanPrompt, systemPrompt, userPrompt, env, fetchImpl: budgetedFetch, budget: activeBudget, userLang }))
+    slots.map(slot => invokeSlot(slot, { prompt: cleanPrompt, systemPrompt, userPrompt, env, fetchImpl: budgetedFetch, budget: activeBudget, userLang, state }))
   );
   const candidates = settled
     .filter(r => r.status === 'fulfilled' && r.value?.output)

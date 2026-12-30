@@ -17,7 +17,8 @@ import {
 } from './domain-reasoning.mjs';
 import { extractSafeUrls } from './telegram-web-research.mjs';
 import { buildLiveSelfAwarenessDirective, classifyResponseDepth } from './telegram-response-depth.mjs';
-import { runWorkersAiGuarded } from './workers-ai-budget.mjs';
+import { compactMessagesForWorkersAi, runWorkersAiGuarded } from './workers-ai-budget.mjs';
+import { ARABIC_TIER1_PROVIDERS, selectBalancedProviderOrder } from './provider-load-balancer.mjs';
 
 export {
   checkDimensionalConsistency,
@@ -206,19 +207,21 @@ async function runWorkersAiDirect({ env, task, startedAt, messages = null, signa
   if (!env.AI) throw new Error('Workers AI binding not configured');
   const safeMax = Math.max(256, Math.min(2800, Number(maxTokens) || 2500));
   const errors = [];
+  const rawMessages = Array.isArray(messages) && messages.length ? messages : [
+    {
+      role: 'system',
+      content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
+    },
+    { role: 'user', content: String(task) },
+  ];
+  const compactedMessages = compactMessagesForWorkersAi(rawMessages, 6000);
   for (const model of WORKERS_AI_MODELS) {
     try {
       const guarded = await runWorkersAiGuarded({
         env,
         model,
         input: {
-          messages: Array.isArray(messages) && messages.length ? messages : [
-            {
-              role: 'system',
-              content: `Understand the user’s language and answer directly in that language. ${buildSameLanguageSystemDirective(detectUserLanguage(String(task)))} Be accurate, useful, and clear; follow requested formatting. Do not recite rules.`,
-            },
-            { role: 'user', content: String(task) },
-          ],
+          messages: compactedMessages,
           max_tokens: safeMax,
         },
         options: signal ? { signal } : undefined,
@@ -417,11 +420,11 @@ function configuredCouncilProviders(env = {}) {
   const providers = [];
   if (env.GEMINI_API_KEY) providers.push('gemini');
   if (hasAnyMeshKey(env)) providers.push('llm-mesh');
-  if (env.AI) providers.push('workers-ai');
+  if (providers.length < 2 && env.AI) providers.push('workers-ai');
   return providers;
 }
 
-async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages = null, signal = null, healthMap = {}, onProviderAttempt = null }) {
+async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages = null, signal = null, healthMap = {}, onProviderAttempt = null, state = null }) {
   const configured = configuredCouncilProviders(env);
   if (configured.length < 2) return null;
   const providers = configured.slice(0, 2);
@@ -440,7 +443,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
       const operation = (async () => {
         if (provider === 'gemini') return { ...(await executeAntigravityCloud({ prompt: advisorMessages.map(m => `${m.role}: ${m.content}`).join('\n\n'), mode: job.mode || 'council', env, fetchImpl: councilFetch })), provider: 'gemini' };
         if (provider === 'llm-mesh') return executeLlmMeshCascade({ task: job.task, mode: job.mode || 'council', env, preferredProviders: route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)), allowFallbackProviders: true, messages: advisorMessages, totalBudgetMs: councilTimeoutMs, timeoutMs: councilTimeoutMs, max429Retries: 0, fetchImpl: councilFetch, signal: controller.signal, healthMap, onProviderAttempt });
-        return runWorkersAiDirect({ env, task: job.task, startedAt, messages: advisorMessages, signal: controller.signal });
+        return runWorkersAiDirect({ env, task: job.task, startedAt, messages: advisorMessages, signal: controller.signal, state });
       })();
       return await Promise.race([operation, new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason || new Error('Council provider timed out')), { once: true }))]);
     } finally { clearTimeout(timeout); signal?.removeEventListener('abort', relayAbort); }
@@ -477,8 +480,27 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
       if (detectFalseSuccessOutput(result.output, { expectedAgent: 'gemini' }).invalid) throw new Error('council synthesis false-success');
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
+    if (hasAnyMeshKey(env)) {
+      const synthPreferred = route.providers.filter(id => id !== 'workers-ai' && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env));
+      const result = await withTimeout(controllerSignal => executeLlmMeshCascade({
+        task: synthesisTask,
+        mode: 'council',
+        env,
+        preferredProviders: synthPreferred,
+        allowFallbackProviders: true,
+        totalBudgetMs: councilTimeoutMs,
+        timeoutMs: councilTimeoutMs,
+        max429Retries: 0,
+        fetchImpl: (url, init = {}) => fetchImpl(url, { ...init, signal: controllerSignal }),
+        signal: controllerSignal,
+        healthMap,
+        onProviderAttempt,
+      }), councilTimeoutMs);
+      if (detectFalseSuccessOutput(result.output, { expectedAgent: result.provider }).invalid) throw new Error('council synthesis false-success');
+      return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
+    }
     if (env.AI) {
-      const result = await withTimeout(signal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal }), councilTimeoutMs);
+      const result = await withTimeout(controllerSignal => runWorkersAiDirect({ env, task: synthesisTask, startedAt, signal: controllerSignal, state }), councilTimeoutMs);
       if (detectFalseSuccessOutput(result.output, { expectedAgent: 'workers-ai' }).invalid) throw new Error('council synthesis false-success');
       return { ...result, provider: 'cloud-council', contributors: uniqueDrafts.map(draft => draft.provider) };
     }
@@ -488,7 +510,7 @@ async function executeCloudCouncil({ job, route, env, fetchImpl, startedAt, mess
   return { ...uniqueDrafts[0], contributors: [uniqueDrafts[0].provider], partial: 'synthesis_failed_single_draft' };
 }
 
-export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, budget = null }) {
+export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, budget = null, state = null }) {
   if (job?.untrusted_source && PRIVILEGED_MODES.has(String(job.mode || '').toLowerCase())) job = { ...job, mode: 'router' };
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const guardedFetch = createBudgetedFetch(fetchImpl, activeBudget);
@@ -506,7 +528,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
       throw new Error(`routing_rejected: ${routeCheck.reason} (${target})`);
     }
   }
-  const res = await executeOnCloudCore({ env, job, leaseToken, daemonsConnected, fetchImpl: guardedFetch, healthMap, onProviderAttempt, target, budget: activeBudget, depthPlan: job?.depthPlan ?? null, liveAwareness: job?.liveAwareness ?? null });
+  const res = await executeOnCloudCore({ env, job, leaseToken, daemonsConnected, fetchImpl: guardedFetch, healthMap, onProviderAttempt, target, budget: activeBudget, depthPlan: job?.depthPlan ?? null, liveAwareness: job?.liveAwareness ?? null, state });
   if (res && typeof res === 'object' && !res.depth_plan && job?.task) {
     res.depth_plan = job?.depthPlan ?? classifyResponseDepth(job.task, { preferredFormat: job?.userContext?.preferred_format ?? null });
   }
@@ -524,7 +546,7 @@ export async function executeOnCloud({ env = {}, job, leaseToken = 0, daemonsCon
   return res;
 }
 
-async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, target, budget = null, depthPlan = null, liveAwareness = null }) {
+async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnected = 0, fetchImpl = fetch, healthMap = {}, onProviderAttempt = null, target, budget = null, depthPlan = null, liveAwareness = null, state = null }) {
   const activeBudget = budget && typeof budget === 'object' ? budget : createSubrequestBudget(MAX_EDGE_SUBREQUESTS);
   const resolvedDepth = depthPlan ?? classifyResponseDepth(job?.task ?? '', { preferredFormat: job?.userContext?.preferred_format ?? null });
   const isOwner = Boolean(job?.userContext?.is_owner || job?.is_owner);
@@ -563,6 +585,8 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
           budget: activeBudget,
           depthPlan: resolvedDepth,
           liveAwareness: augmentedAwareness,
+          healthMap,
+          state,
         });
         return spRes ? { ...spRes, depth_plan: resolvedDepth } : spRes;
       } catch {
@@ -634,13 +658,13 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
       errors.push(meshErr);
     }
     if (env.AI) {
-      return { ...(await runWorkersAiDirect({ env, task: job.task, startedAt, messages: msgs, maxTokens: resolvedDepth.workersAiMaxTokens })), fallback_from: 'chatgpt_cloud_mesh_failed', depth_plan: resolvedDepth };
+      return { ...(await runWorkersAiDirect({ env, task: job.task, startedAt, messages: msgs, maxTokens: resolvedDepth.workersAiMaxTokens, state })), fallback_from: 'chatgpt_cloud_mesh_failed', depth_plan: resolvedDepth };
     }
     throw new Error(formatChainedError('chatgpt-cloud failed', errors, [openaiKey]));
   }
 
   if (target === 'workers-ai' && env.AI) {
-    return { ...(await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, maxTokens: resolvedDepth.workersAiMaxTokens })), depth_plan: resolvedDepth };
+    return { ...(await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, maxTokens: resolvedDepth.workersAiMaxTokens, state })), depth_plan: resolvedDepth };
   }
 
   if (Object.hasOwn(MESH_PROVIDER_CONFIGS, target)) {
@@ -661,7 +685,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
       }
       if (env.AI && job.fallback) {
         try {
-          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
         } catch (aiErr) {
           errors.push(aiErr);
         }
@@ -676,32 +700,56 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     const allowCouncil = allowFanout || (['council', 'research'].includes(String(job?.mode || '').toLowerCase()) && !isPrivateMode && !job?.untrusted_source && job?.fallback !== false);
     if (allowCouncil && route.preferMultiAgent && job.forceSingle !== true) {
       try {
-        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages: enrichedMessages, healthMap, onProviderAttempt });
+        const council = await executeCloudCouncil({ job, route, env, fetchImpl, startedAt, messages: enrichedMessages, healthMap, onProviderAttempt, state });
         if (council) return council;
       } catch (err) {
         errors.push(err);
       }
     }
-    const telegramArabicOrMedia = Boolean(job.media?.type && job.media.type !== 'text') || /[\u0600-\u06ff]/u.test(String(job.task ?? ''));
-    if (!isPrivateMode && telegramArabicOrMedia && env.GEMINI_API_KEY) {
+    const hasActualMedia = Boolean(job.media?.type && job.media.type !== 'text');
+    const isArabicTextTask = !hasActualMedia && /[\u0600-\u06ff]/u.test(String(job.task ?? ''));
+    if (!isPrivateMode && hasActualMedia && env.GEMINI_API_KEY) {
       try {
         return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
       } catch (err) { errors.push(err); }
+    }
+    const nonWorkersRoute = route.providers.filter(id => id !== 'workers-ai');
+    let geminiTriedFirst = false;
+    let balancedArabicMeshOrder = null;
+    if (!isPrivateMode && isArabicTextTask) {
+      const enabledArabicTier1 = ARABIC_TIER1_PROVIDERS.filter(id =>
+        (id === 'gemini' && Boolean(env.GEMINI_API_KEY))
+        || (Object.hasOwn(MESH_PROVIDER_CONFIGS, id) && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)));
+      const candidatePool = enabledArabicTier1.length > 0 ? enabledArabicTier1 : nonWorkersRoute;
+      const balanced = selectBalancedProviderOrder(candidatePool, {
+        healthMap,
+        taskClass: route.taskClass,
+        userLang: 'ar',
+      }).order;
+      if (balanced[0] === 'gemini' && env.GEMINI_API_KEY) {
+        geminiTriedFirst = true;
+        try {
+          return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
+        } catch (err) {
+          errors.push(err);
+        }
+      }
+      balancedArabicMeshOrder = balanced.filter(id => id !== 'gemini' && Object.hasOwn(MESH_PROVIDER_CONFIGS, id));
     }
     let meshError = null;
     try {
       const mode = route.taskClass === 'council' ? 'council' : job.mode || 'router';
       const interactive = !['research', 'council'].includes(String(mode).toLowerCase()) && route.taskClass !== 'council';
       const meshPreferred = isPrivateMode
-        ? route.providers.filter(id => id !== 'workers-ai' && Object.hasOwn(MESH_PROVIDER_CONFIGS, id) && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)).slice(0, 1)
-        : route.providers.filter(id => id !== 'workers-ai');
-      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: meshPreferred, allowFallbackProviders: !isPrivateMode, messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl, budget: activeBudget });
+        ? nonWorkersRoute.filter(id => Object.hasOwn(MESH_PROVIDER_CONFIGS, id) && isMeshProviderEnabled(MESH_PROVIDER_CONFIGS[id], env)).slice(0, 1)
+        : (balancedArabicMeshOrder && balancedArabicMeshOrder.length > 0 ? balancedArabicMeshOrder : nonWorkersRoute);
+      const mesh = await executeLlmMeshCascade({ task: job.task, mode, env, preferredProviders: meshPreferred, allowFallbackProviders: !isPrivateMode, messages: enrichedMessages, totalBudgetMs: interactive ? 14_000 : 22_000, healthMap, onProviderAttempt, fetchImpl, budget: activeBudget, userLang: isArabicTextTask ? 'ar' : null });
       return mesh;
     } catch (error) {
       meshError = error;
       errors.push(error);
     }
-    if (!isPrivateMode && env.GEMINI_API_KEY) {
+    if (!isPrivateMode && !geminiTriedFirst && env.GEMINI_API_KEY) {
       try {
         return { ...(await executeAntigravityCloud({ prompt: enrichedMessages ? messagesToPrompt(enrichedMessages, job.task) : job.task, mode: job.mode || 'router', env, fetchImpl })), provider: 'gemini' };
       } catch (err) {
@@ -710,7 +758,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     }
     if (!isPrivateMode && env.AI) {
       try {
-        return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
       } catch (aiErr) {
         errors.push(aiErr);
       }
@@ -747,7 +795,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     }
     if (env.AI) {
       try {
-        const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
         return {
           ...workersResult,
           output: `[Cloud fallback: local ${label} runtime was offline; Workers AI handled this task.]\n\n${workersResult.output}`,
@@ -792,7 +840,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
     }
     if (env.AI) {
       try {
-        const result = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        const result = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
         return {
           ...result,
           output: `[Cloud fallback: GitHub Actions Goose and Gemini were unavailable; Workers AI handled this task.]\n\n${result.output}`,
@@ -870,7 +918,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
         }
         if (env.AI) {
           try {
-            const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+            const workersResult = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
             return {
               ...workersResult,
               output: `[Cloud fallback: ${target === 'codex' ? 'local Codex was offline' : 'no local daemon was connected'}; Workers AI handled this task after Antigravity Cloud and Gemini fallback attempts.]\n\n${workersResult.output}`,
@@ -892,7 +940,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
       errors.push(geminiErr);
       if (env.AI && job.fallback !== false) {
         try {
-          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+          return await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
         } catch (aiErr) {
           errors.push(aiErr);
           throw new Error(formatChainedError(`Cloud ${target} execution failed`, errors, [env.GEMINI_API_KEY]));
@@ -917,7 +965,7 @@ async function executeOnCloudCore({ env = {}, job, leaseToken = 0, daemonsConnec
 
     if (env.AI) {
       try {
-        const result = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages });
+        const result = await runWorkersAiDirect({ env, task: job.task, startedAt, messages: enrichedMessages, state });
         if (offlineLocalTarget) {
           return {
             ...result,

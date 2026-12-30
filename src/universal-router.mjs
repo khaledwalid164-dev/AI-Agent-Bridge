@@ -209,7 +209,7 @@ export function classifyUniversalRequest({ text = '', media = [], links = [], to
 // runners, then local daemon, trio handoff last (never a silent
 // substitute for a named agent — only for auto routing).
 export const AGENT_ENABLE_ENV = Object.freeze({ muse: 'MUSE_ENABLED', instinct: 'INSTINCT_ENABLED', dot: 'DOT_ENABLED', chatgpt: 'CHATGPT_ENABLED', opencode: 'OPENCODE_ENABLED', openbot: 'OPENBOT_ENABLED', freefall: 'FREEFALL_ENABLED' });
-const AUTO_ORDER = ['llm-mesh', 'auto', 'workers-ai', 'gemini', 'zai', 'groq', 'cohere', 'ovhcloud', 'kilo', 'llm7', 'nvidia-nim', 'sambanova', 'multimodal', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'codex', 'claude-code', 'claude', 'goose', 'dsh', 'muse', 'instinct', 'dot', 'chatgpt'];
+const AUTO_ORDER = ['llm-mesh', 'auto', 'gemini', 'groq', 'zai', 'cohere', 'ovhcloud', 'nvidia-nim', 'sambanova', 'kilo', 'llm7', 'workers-ai', 'multimodal', 'antigravity-cloud', 'github-runner', 'antigravity-runner', 'chemeng-cloud', 'codex', 'claude-code', 'claude', 'goose', 'dsh', 'muse', 'instinct', 'dot', 'chatgpt'];
 
 export function planUniversalRoute({ request = {}, agents = [], env = {}, health = {}, namedAgent = null, now = Date.now() } = {}) {
   const classified = classifyUniversalRequest(request);
