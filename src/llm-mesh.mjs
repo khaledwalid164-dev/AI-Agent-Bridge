@@ -924,15 +924,23 @@ export async function executeLlmMeshCascade({
     }
     eligibleOrder.push(providerId);
   }
-  const { order: healthyOrder, cooled: cooledProviders, half_open_probe: halfOpenProbe } =
+  const hasPreferred = Array.isArray(preferredProviders) && preferredProviders.length > 0;
+  const preferredSet = hasPreferred ? new Set(preferredProviders) : null;
+  const { order: rawHealthyOrder, cooled: cooledProviders, half_open_probe: halfOpenProbe } =
     selectBalancedProviderOrder(eligibleOrder, {
       healthMap,
       now: Date.now(),
       taskClass,
       userLang: effectiveUserLang,
-      pinned: Boolean(Array.isArray(preferredProviders) && preferredProviders.length > 0 && !allowFallbackProviders),
+      pinned: hasPreferred && !allowFallbackProviders,
       random,
     });
+  const healthyOrder = (hasPreferred && allowFallbackProviders && !halfOpenProbe && rawHealthyOrder.length > 1)
+    ? [
+        ...rawHealthyOrder.filter(id => preferredSet.has(id)),
+        ...rawHealthyOrder.filter(id => !preferredSet.has(id)),
+      ]
+    : rawHealthyOrder;
   // Probe lease: concurrent cascades must not stampede the single
   // half-open probe; released in finally on every exit path.
   let probeLease = null;
