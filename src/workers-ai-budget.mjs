@@ -40,10 +40,26 @@ export function resolveWorkersAiSoftCap(env = {}) {
 export function estimateWorkersAiNeurons(model = '', input = {}) {
   const name = String(model ?? '').toLowerCase();
   let base = 40;
-  if (name.includes('70b') || name.includes('flux')) base = 240;
-  else if (name.includes('26b') || name.includes('17b') || name.includes('scout') || name.includes('llava')) base = 140;
-  else if (name.includes('whisper')) base = 100;
-  else if (name.includes('bge') || name.includes('embed')) base = 20;
+  let charDivisor = 16;
+  if (name.includes('120b')) {
+    base = 300;
+    charDivisor = 80;
+  } else if (name.includes('flux')) {
+    base = 380;
+    charDivisor = 16;
+  } else if (name.includes('70b')) {
+    base = 240;
+    charDivisor = 125;
+  } else if (name.includes('32b') || name.includes('26b') || name.includes('17b') || name.includes('scout') || name.includes('llava')) {
+    base = 160;
+    charDivisor = 160;
+  } else if (name.includes('whisper')) {
+    base = 100;
+    charDivisor = 16;
+  } else if (name.includes('bge') || name.includes('embed')) {
+    base = 20;
+    charDivisor = 16;
+  }
 
   let payloadChars = 0;
   if (typeof input === 'string') {
@@ -59,8 +75,62 @@ export function estimateWorkersAiNeurons(model = '', input = {}) {
     if (input.image?.byteLength) payloadChars += Math.ceil(input.image.byteLength / 64);
     if (input.audio?.length) payloadChars += Math.ceil(input.audio.length / 64);
   }
-  const tokenUnits = Math.ceil(Math.max(0, payloadChars) / 16);
-  return Math.max(20, Math.min(2000, base + tokenUnits));
+  const tokenUnits = Math.ceil(Math.max(0, payloadChars) / charDivisor);
+  return Math.max(20, Math.min(2500, base + tokenUnits));
+}
+
+export function compactMessagesForWorkersAi(messages, maxChars = 6000) {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const cap = Math.max(1, Math.trunc(Number(maxChars) || 6000));
+  const valid = messages.filter(m => m && typeof m === 'object' && typeof m.content === 'string');
+  if (valid.length === 0) return [];
+
+  const sysIdx = valid.findIndex(m => m.role === 'system');
+  let latestUserIdx = -1;
+  for (let i = valid.length - 1; i >= 0; i -= 1) {
+    if (valid[i].role === 'user' && i !== sysIdx) {
+      latestUserIdx = i;
+      break;
+    }
+  }
+
+  let remaining = cap;
+  let sysMsg = null;
+  if (sysIdx !== -1) {
+    const sysLimit = Math.min(1500, remaining);
+    const content = valid[sysIdx].content.slice(0, sysLimit);
+    sysMsg = { ...valid[sysIdx], content };
+    remaining -= content.length;
+  }
+
+  let latestUserMsg = null;
+  if (latestUserIdx !== -1 && remaining > 0) {
+    const userLimit = Math.min(3000, remaining);
+    const content = valid[latestUserIdx].content.slice(0, userLimit);
+    latestUserMsg = { ...valid[latestUserIdx], content };
+    remaining -= content.length;
+  }
+
+  const intervening = [];
+  const upperIdx = latestUserIdx !== -1 ? latestUserIdx - 1 : valid.length - 1;
+  for (let i = upperIdx; i >= 0 && remaining > 0; i -= 1) {
+    if (i === sysIdx) continue;
+    const msg = valid[i];
+    if (msg.content.length <= remaining) {
+      intervening.push(msg);
+      remaining -= msg.content.length;
+    } else if (intervening.length === 0 && msg.content.length > 0 && remaining >= 64) {
+      intervening.push({ ...msg, content: msg.content.slice(0, remaining) });
+      remaining = 0;
+    }
+  }
+  intervening.reverse();
+
+  const out = [];
+  if (sysMsg) out.push(sysMsg);
+  out.push(...intervening);
+  if (latestUserMsg) out.push(latestUserMsg);
+  return out;
 }
 
 function getBucketMap(env) {

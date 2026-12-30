@@ -12,7 +12,7 @@ test('SPEC-4 A-02: OAuth omitted scope defaults to mcp:read only', () => {
 });
 
 test('SPEC-4 A-04: /webhooks/email sender check is unconditional in source', () => {
-  const ingress = read('src/ingress.mjs');
+  const ingress = read('src/ingress.mjs') + '\n' + read('src/ingress-webhooks.mjs');
   assert.match(ingress, /if \(!emailSenderCheck\.authorized\)/);
   assert.doesNotMatch(ingress, /hasEmailSender/);
 });

@@ -7,13 +7,14 @@
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "observability": {
     "enabled": true,
-    "logs": { "enabled": true, "invocation_logs": false },
+    "logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.05 },
     "traces": { "enabled": false, "persist": false }
   },
   "workers_dev": true,
   "ai": { "binding": "AI" },
   "vars": {
     "BRIDGE_ENV": "production",
+    "WORKERS_AI_DAILY_NEURON_CAP": "3500",
     "SLACK_CHANNEL_ID": "C0CML04BXS6",
     "NOTION_DB_DAILY_OPS": "4271aa68f3c581479357d556b1b1efa6",
     "NOTION_DB_CONTENT_PIPELINE": "4271aa68f3c581b99f60e049c90eac6a",
@@ -41,13 +42,14 @@
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "observability": {
         "enabled": true,
-        "logs": { "enabled": true, "invocation_logs": false },
+        "logs": { "enabled": true, "invocation_logs": false, "head_sampling_rate": 0.1 },
         "traces": { "enabled": false, "persist": false }
       },
       "workers_dev": true,
       "ai": { "binding": "AI" },
       "vars": {
         "BRIDGE_ENV": "staging",
+        "WORKERS_AI_DAILY_NEURON_CAP": "3500",
         "SLACK_CHANNEL_ID": "STAGING_NOT_CONFIGURED",
         "NOTION_DB_DAILY_OPS": "STAGING_NOT_CONFIGURED",
         "NOTION_DB_CONTENT_PIPELINE": "STAGING_NOT_CONFIGURED",

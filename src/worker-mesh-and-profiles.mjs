@@ -499,8 +499,10 @@ export function withMeshAndProfiles(Base) {
     const n = ins?.rowsWritten ?? ins?.changes;
     if (row && (n === 0 || row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2])) {
       if (row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2]) return { ok: false, conflict: true, error: 'live_chat_seq_conflict', existing_entry: row.message, seq: row.seq, id: row.id };
+      if (Number.isFinite(Number(row.seq))) this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, Number(row.seq));
       return formatPostLiveChatResult(row, { deduped: true });
     }
+    if (row && Number.isFinite(Number(row.seq))) this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, Number(row.seq));
     return formatPostLiveChatResult(row);
   }
 
@@ -508,18 +510,34 @@ export function withMeshAndProfiles(Base) {
     // A cursor (since_seq>0) means catch-up semantics even without an
     // explicit mode: oldest-first paging, never newest-first skipping
     // (external review: 5 msgs, limit 3, cursor advanced past 1-2).
+    const filterTopic = typeof topic === 'string' ? topic.trim() : '';
     if (mode === 'catchup' || Math.trunc(Number(since_seq) || 0) > 0) {
-      return queryLiveChatCatchup(this.ctx.storage.sql, {
+      const payload = queryLiveChatCatchup(this.ctx.storage.sql, {
         since_seq, limit, mode, topic, streamEpoch: this.getStreamEpoch(),
       });
+      const rows = Array.isArray(payload?.messages) ? payload.messages : [];
+      const maxSeq = rows.reduce((mx, r) => Math.max(mx, Number(r?.seq) || 0), 0);
+      const nextSeq = Number(payload?.next_since_seq) || 0;
+      if (!filterTopic) {
+        this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq, nextSeq);
+      } else if (maxSeq > 0) {
+        this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq);
+      }
+      return payload;
     }
     const after = Math.max(0, Math.trunc(Number(since_seq) || 0));
     const maxRows = clampInt(limit, 100, 1, 200);
-    const filterTopic = typeof topic === 'string' ? topic.trim() : '';
     const rows = filterTopic
       ? this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? AND topic=? ORDER BY seq DESC LIMIT ?', after, filterTopic, maxRows).toArray()
       : this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', after, maxRows).toArray();
-    return rows.reverse();
+    const reversed = rows.reverse();
+    const maxSeq = reversed.reduce((mx, r) => Math.max(mx, Number(r?.seq) || 0), 0);
+    if (!filterTopic) {
+      this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq);
+    } else if (maxSeq > 0) {
+      this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq);
+    }
+    return reversed;
   }
 
   recordProviderHealth({ provider, ok, latency_ms = 0, cooldown_until = 0, last_error = null } = {}) {
