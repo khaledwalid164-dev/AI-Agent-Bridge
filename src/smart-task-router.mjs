@@ -357,7 +357,9 @@ export function formatAttributionBadge(attribution, { arabic = false } = {}) {
   if (!attribution || !attribution.provider || !attribution.model) {
     return arabic ? '[المزوّد: غير متاح]' : '[provider: unavailable]';
   }
-  const boost = attribution.local_boost_applied ? (arabic ? ' + تعزيز محلي' : ' + local-boost') : '';
+  const boostExecuted = attribution.local_boost_executed === true
+    || (attribution.execution_stage !== 'planned' && attribution.local_boost_applied === true);
+  const boost = boostExecuted ? (arabic ? ' + تعزيز محلي' : ' + local-boost') : '';
   return `[${attribution.provider} / ${attribution.model} · ${attribution.plane} · $0${boost}]`;
 }
 
@@ -441,6 +443,9 @@ export function planSmartTaskRoute({
         model: selected.model,
         plane: selected.plane,
         cost_tier: selected.cost_tier,
+        execution_stage: 'planned',
+        local_boost_eligible: eligibleLocalBoosts.length > 0,
+        local_boost_executed: false,
         local_boost_applied: eligibleLocalBoosts.length > 0,
         declared_by: 'smart-task-router',
       })

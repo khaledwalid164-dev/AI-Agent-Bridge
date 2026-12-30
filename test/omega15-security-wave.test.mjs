@@ -94,7 +94,7 @@ test('N133 resolvers read exactly one surface name each; BRIDGE_SECRET never res
 
 test('N133 scripts present the credential of their surface (source-level)', () => {
   const src = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
-  for (const p of ['scripts/mcp-dynamic-gateway.mjs', 'scripts/self-heal.mjs', 'scripts/bridge-router.mjs']) {
+  for (const p of ['scripts/mcp-dynamic-gateway.mjs', 'scripts/self-heal.mjs', 'scripts/bridge-router-core.mjs']) {
     assert.match(src(p), /readDaemonSecret\(/, p);
   }
   // Daemons present split purpose credentials (external-review P0):

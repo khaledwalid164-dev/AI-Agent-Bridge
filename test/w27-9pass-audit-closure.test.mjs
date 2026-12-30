@@ -350,7 +350,7 @@ test('P9-SCR-01/02/03: script hardening checks', () => {
     'verify-live-deploy-attestation.mjs must not use shell: process.platform === win32',
   );
 
-  for (const scriptPath of ['scripts/self-heal.mjs', 'scripts/bridge-router.mjs']) {
+  for (const scriptPath of ['scripts/self-heal.mjs', 'scripts/bridge-router-core.mjs']) {
     const src = readRepoFile(scriptPath);
     assert.match(src, /redirect:\s*'error'/, `${scriptPath} must enforce redirect: 'error'`);
     assert.match(src, /https:/i, `${scriptPath} must enforce HTTPS-or-loopback policy`);

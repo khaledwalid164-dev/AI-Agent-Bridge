@@ -2,7 +2,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSanitizedChildEnv, runProvider } from '../../scripts/bridge-router.mjs';
+import { buildSanitizedChildEnv, runProvider } from '../../scripts/bridge-router-core.mjs';
 import { readVaultSecrets } from '../../scripts/lib/vault-secret.mjs';
 import {
   buildDiagnosticErrorDetails,

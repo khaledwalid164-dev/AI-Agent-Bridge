@@ -302,7 +302,7 @@ async function checkLive(invariant, fetchImpl, errors) {
 function checkSecurityCodeInvariants(repo, mode, errors, { strictSecurityFiles = false } = {}) {
   const checks = [
     ['src/false-success-trigger.mjs', /CREATE TRIGGER\s+(?:IF NOT EXISTS\s+)?trg_no_false_success_update/i, 'Missing trg_no_false_success_update false-success trigger'],
-    ['scripts/bridge-router.mjs', /['"]--sandbox['"],\s*['"]read-only['"]/, 'Missing --sandbox read-only guard in scripts/bridge-router.mjs'],
+    ['scripts/bridge-router-core.mjs', /['"]--sandbox['"],\s*['"]read-only['"]/, 'Missing --sandbox read-only guard in scripts/bridge-router-core.mjs'],
     ['local/bridge-router.mjs', /read-only|sandbox/i, 'Missing read-only sandbox guard in local/bridge-router.mjs'],
     ['src/mcp.mjs', /\bhasRequiredScope\b/, 'Missing per-tool hasRequiredScope check in src/mcp.mjs'],
     ['src/security.mjs', /(?=[\s\S]*\bassertPublicUrl\b)(?=[\s\S]*0xfe00)/, 'Missing assertPublicUrl or IPv6 ULA 0xfe00 guard in src/security.mjs'],
