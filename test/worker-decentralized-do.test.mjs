@@ -28,7 +28,8 @@ test('decentralized and client intelligence migrations initialize a fresh SQLite
 });
 
 test('BridgeState source wires both migrations, authenticated decentralized routes, client alarms, and retry fallback', async () => {
-  const source = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/worker.mjs', import.meta.url), 'utf8')
+    + await readFile(new URL('../src/worker-mesh-and-profiles.mjs', import.meta.url), 'utf8');
   // ExecB: migrations run via ordered MIGRATION_SQL + applied stamp,
   // not per-file exec calls; both files must be in the ordered list.
   assert.match(source, /const MIGRATION_SQL = \[[^\]]*decentralizedMeshSync[^\]]*clientIntelligenceDb[^\]]*\]/);

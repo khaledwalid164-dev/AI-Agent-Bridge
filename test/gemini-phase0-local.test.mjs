@@ -95,7 +95,8 @@ test('agent-live-sync outbox: overflow drop is reported, not silent', async () =
     const r = await replayLiveSyncOutbox(dir, { env, fetchImpl: async () => { throw new Error('down'); }, maxReplay: 1 });
     if (r.remaining === 0 && r.dropped === undefined) {
       // Outbox path differs in this tree; assert via source-level contract instead.
-      const src = await readFile(new URL('../scripts/agent-live-sync.mjs', import.meta.url), 'utf8');
+      const src = await readFile(new URL('../scripts/agent-live-sync.mjs', import.meta.url), 'utf8')
+        + await readFile(new URL('../scripts/lib/live-sync-outbox.mjs', import.meta.url), 'utf8');
       assert.match(src, /dropped = Math\.max\(0, totalRemaining - boundedRemaining\.length\)/);
     } else {
       assert.equal(r.remaining, 200); assert.equal(r.dropped, 5);
