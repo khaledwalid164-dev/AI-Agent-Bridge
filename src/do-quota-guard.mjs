@@ -10,6 +10,7 @@
 import { pruneExpiredReminders } from './client-privacy-store.mjs';
 import { withConsolidatedFlags } from './feature-flags.mjs';
 import { assertPublicUrl } from './security.mjs';
+import { resolveWorkspaceDoName } from './sync-catchup.mjs';
 import { clampInt, maskPhone, safeJsonParse } from './worker-helpers.mjs';
 
 export const DEFAULT_USER_STATS_COALESCE_MS = 5 * 60_000;
@@ -972,7 +973,8 @@ export async function handleScheduled(_controller, env = {}, _ctx = null) {
   if (!ns || typeof ns.getByName !== 'function') {
     return { ok: true, mode: 'idle_noop', reason: 'no_bridge_state' };
   }
-  const stub = ns.getByName('default');
+  const resolvedDoName = resolveWorkspaceDoName(resolvedEnv);
+  const stub = ns.getByName(resolvedDoName);
   if (typeof stub?.alarm === 'function') {
     try {
       await stub.alarm();

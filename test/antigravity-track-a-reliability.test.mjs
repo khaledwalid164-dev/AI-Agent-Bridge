@@ -253,7 +253,8 @@ test('Track A.7: target agent registries, worker retryAgents, resilience limits,
   assert.equal(typeof PROVIDER_LIMITS.claude, 'number');
   assert.equal(PROVIDER_LIMITS.claude, PROVIDER_LIMITS['claude-code']);
 
-  const workerSrc = fs.readFileSync(path.join(repoRoot, 'src', 'worker.mjs'), 'utf8');
+  const workerSrc = fs.readFileSync(path.join(repoRoot, 'src', 'worker.mjs'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(repoRoot, 'src', 'worker-alarm-scheduler.mjs'), 'utf8');
   assert.match(
     workerSrc,
     /retryAgents = connected === 0 \? \[\.\.\.CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt'\]/,

@@ -58,6 +58,7 @@ import { boundedAuditDetail, classifyJobFailure, pruneOAuthStorage, sanitizeConv
 import { checkCompletionSubstitutionBeforeCommit, evictOldestDaemonSockets, executeClientAlarms, processOfflineNoticeQueue, recordBridgeHopTelemetry, runDoTx } from './worker-wave11-helpers.mjs';
 import { withConsolidatedFlags } from './feature-flags.mjs';
 import { buildChatSyncEtag, matchesIfNoneMatch } from './cf-edge-shield.mjs';
+import { CLIENT_ALARMS_INTERVAL_MS, MAINTENANCE_ALARM_MS, UNCLAIMED_LOCAL_FAILOVER_MS, reconcileAlarmImpl, runAlarmImpl } from './worker-alarm-scheduler.mjs';
 export { verifyPreCommitJobOutcome };
 
 // Migration files in strict numeric order. A test asserts this list
@@ -94,21 +95,9 @@ const BRIDGE_SCHEMA_VERSION = 'v20-b-3';
 const MAX_AUDIT_CHECKPOINTS = 100;
 
 const DEFAULT_JOB_LEASE_MS = 5 * 60 * 1000;
-const UNCLAIMED_LOCAL_FAILOVER_MS = 20_000;
 const MAX_CONVERSATION_TURNS_PER_CHAT = 40;
 const DEFAULT_EMAIL_LEASE_MS = 2 * 60 * 1000;
 const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
-const MAINTENANCE_ALARM_MS = 6 * 60 * 60 * 1000;
-// Durable Objects free-tier rows-read guard (2026-12-12 quota outage): a
-// candidate already in the past that the alarm handler cannot clear must
-// never reschedule the alarm 1s later — that loop burned the whole daily
-// 5M rows-read allowance in ~20 minutes. Past candidates back off
-// exponentially (60s -> 15min cap); future candidates keep exact timing.
-const PAST_CANDIDATE_BACKOFF_BASE_MS = 60_000;
-const PAST_CANDIDATE_BACKOFF_MAX_MS = 15 * 60 * 1000;
-const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
-const RECOMMENDATIONS_INTERVAL_MS = 60 * 60 * 1000;
-const CLIENT_ALARMS_INTERVAL_MS = 60_000;
 const MAX_AUDIT_ROWS = 1000;
 const WS_STALE_MS = 120_000;
 const MAX_DAEMON_WS = 16;
@@ -123,6 +112,7 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
     this.sensitiveValues = envSecrets(this.env);
     this._quotaMeter = installQuotaMeter(this.ctx);
     this._liveChatHeadSeq = null;
+    this._liveChatPrunedFloorSeq = null;
     this._admission = createAdmissionController();
     this._lastTrace = null;
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
@@ -132,7 +122,7 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
       this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       const stamps = Object.fromEntries(
         this.ctx.storage.sql.exec(
-          "SELECT key, value FROM bridge_meta WHERE key IN ('quota_backoff_until', 'consecutive_quota_errors', 'migrations_applied', 'ctor_schema_stamp', 'trigger_schema_stamp', 'slice_a_schema_stamp', 'w4b_schema_stamp', 'schema_version', 'stream_epoch')",
+          "SELECT key, value FROM bridge_meta WHERE key IN ('quota_backoff_until', 'consecutive_quota_errors', 'migrations_applied', 'ctor_schema_stamp', 'trigger_schema_stamp', 'slice_a_schema_stamp', 'w4b_schema_stamp', 'w39_indexes_v1', 'schema_version', 'stream_epoch')",
         ).toArray().map(r => [r.key, r.value]),
       );
       let initialBackoffUntil = 0;
@@ -168,7 +158,8 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
         && stamps.ctor_schema_stamp === LEGACY_CTOR_SCHEMA_STAMP
         && stamps.trigger_schema_stamp === TRIGGER_SCHEMA_STAMP
         && stamps.slice_a_schema_stamp === 'slice-a-v1'
-        && stamps.w4b_schema_stamp === 'w4b-v1';
+        && stamps.w4b_schema_stamp === 'w4b-v1'
+        && stamps.w39_indexes_v1 === '1';
       if (schemaUpToDate) return;
       if (appliedStamp !== MIGRATION_STAMP) {
         for (const sql of MIGRATION_SQL) this.ctx.storage.sql.exec(sql);
@@ -286,10 +277,12 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
       }
       this.ctx.storage.sql.exec(`
         CREATE INDEX IF NOT EXISTS idx_consensus_status_delivered ON consensus_sessions(status, final_delivered_at);
+        CREATE INDEX IF NOT EXISTS idx_consensus_undelivered_final ON consensus_sessions (updated_at) WHERE status='done' AND final_delivered_at IS NULL AND final_text IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_tg_interests_user_chat_seen ON telegram_user_interests(user_id, chat_id, last_seen_at);
         CREATE INDEX IF NOT EXISTS idx_jobs_status_offline_notice ON jobs(status, offline_notice_sent_at) WHERE status IN ('queued','retry_wait');
+        CREATE INDEX IF NOT EXISTS idx_jobs_blocked_offline_notice ON jobs (next_run_at) WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3;
       `);
-      this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'schema_version', BRIDGE_SCHEMA_VERSION);
+      this.ctx.storage.sql.exec('INSERT INTO bridge_meta(key, value) VALUES (?, ?), (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'schema_version', BRIDGE_SCHEMA_VERSION, 'w39_indexes_v1', '1');
     });
     this._hasJobStatusCountsTable = true;
     // DOT-3 named scopes: attribute SQL by entry point without
@@ -341,13 +334,15 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
           const sinceSeq = Math.max(0, Math.trunc(Number(sinceSeqRaw) || 0));
           const limit = Math.min(500, Math.max(1, Math.trunc(Number(limitRaw) || 100)));
           const ifNoneMatch = request.headers.get('if-none-match');
-          if (this._liveChatHeadSeq !== null) {
+          if (this._liveChatHeadSeq !== null && this._liveChatPrunedFloorSeq !== null) {
             const cachedEtag = buildChatSyncEtag({
               streamEpoch: this.getStreamEpoch(),
               latestSeq: this._liveChatHeadSeq,
               topic: topicRaw,
               sinceSeq,
               limit,
+              mode: modeRaw || '',
+              prunedFloorSeq: this._liveChatPrunedFloorSeq ?? 0,
             });
             if (matchesIfNoneMatch(ifNoneMatch, cachedEtag)) {
               return new Response(null, { status: 304, headers: { ETag: cachedEtag, 'Cache-Control': 'private, no-cache' } });
@@ -363,6 +358,8 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
             topic: topicRaw,
             sinceSeq,
             limit,
+            mode: modeRaw || '',
+            prunedFloorSeq: this._liveChatPrunedFloorSeq ?? 0,
           });
           return Response.json(payload, { headers: { ETag: etag, 'Cache-Control': 'private, no-cache' } });
         }
@@ -701,234 +698,8 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
     return this.reconcileAlarm(now, targetAt, opts);
   }
 
-  async reconcileAlarm(now = Date.now(), targetAt = null, { force = false, coalesce = false, floorAt = 0 } = {}) {
-    if (typeof this.ctx.storage.getAlarm !== 'function' || typeof this.ctx.storage.setAlarm !== 'function') return;
-    // F6: opt-in coalescing for per-event callers (claimEvent /
-    // recordSlackEvent) whose rows carry no deadline of their own:
-    // skip the MIN() sweep if one ran <5s ago and no explicit target
-    // was requested. Direct/forced callers keep exact semantics.
-    if (coalesce && !force && targetAt == null
-      && this._lastReconcileSweepAt != null && now - this._lastReconcileSweepAt < 5_000) return;
-    this._lastReconcileSweepAt = now;
-    // Read SQLite synchronously before any await so short-lived test harnesses cannot close DB mid-schedule.
-    // PAUSED policy: client_plan timers do not drive the alarm while
-    // control != RUNNING (plan preserved; resume reconciles).
-    const timerFilter = this.controlMode() === 'RUNNING' ? '' : "WHERE kind<>'client_plan'";
-    const earliestTimer = this.ctx.storage.sql.exec(
-      `SELECT MIN(due_ms) AS next_timer FROM scheduled_timers ${timerFilter}`,
-    ).toArray()[0]?.next_timer ?? null;
-    // Album buffer: indexed MIN; alarm flush clears due rows.
-    const earliestAlbum = this.ctx.storage.sql.exec(
-      "SELECT MIN(flush_at) AS next_album FROM telegram_album_buffer WHERE status IN ('buffered','flushing') AND flush_at IS NOT NULL",
-    ).toArray()[0]?.next_album ?? null;
-    let earliestReminder = null;
-    try {
-      if (!this._hasRemindersTable) {
-        this._hasRemindersTable = this.ctx.storage.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='telegram_reminders' LIMIT 1").toArray().length > 0;
-      }
-      if (this._hasRemindersTable) {
-        earliestReminder = earliestReminderWakeMs(this.ctx.storage.sql);
-      }
-    } catch { earliestReminder = null; }
-    // Durable Telegram inbox + silent consensus: indexed MIN
-    // candidates, cleared by the alarm drain/sweep themselves.
-    const earliestInbox = this.ctx.storage.sql.exec(
-      "SELECT MIN(next_attempt_at) AS next_inbox FROM telegram_inbox WHERE status IN ('pending','processing')",
-    ).toArray()[0]?.next_inbox ?? null;
-    const earliestConsensus = this.ctx.storage.sql.exec(
-      "SELECT MIN(updated_at+CASE WHEN status='done' THEN 60000 ELSE ? END) wake_at FROM consensus_sessions WHERE status<>'done' OR final_delivered_at IS NULL AND final_text IS NOT NULL", CONSENSUS_DEADLINE_MS,
-    ).toArray()[0]?.wake_at ?? null;
-    const earliestLease = this.ctx.storage.sql.exec(
-      "SELECT MIN(lease_until) AS next_lease FROM jobs WHERE status='running' AND lease_until IS NOT NULL",
-    ).toArray()[0]?.next_lease ?? null;
-    const handoffAgents = EXTERNAL_HANDOFF_AGENTS.filter(a => /^[a-z0-9-]+$/.test(a));
-    const handoffIn = handoffAgents.map(() => '?').join(',');
-    const earliestMuse = handoffAgents.length
-      ? this.ctx.storage.sql.exec(
-          `SELECT MIN(handoff_expires_at) AS next_handoff FROM jobs WHERE (target_agent IN (${handoffIn}) OR (target_agent='chatgpt' AND execution_plane='chatgpt-connector')) AND status IN ('queued','retry_wait') AND handoff_expires_at IS NOT NULL`,
-          ...handoffAgents,
-        ).toArray()[0]?.next_handoff ?? null
-      : null;
-    const connected = this.activeDaemonSockets(now).length;
-    // dot checklist 1: offline/notice MINs only when eligible (RUNNING +
-    // no daemon) — avoidable rows-read otherwise; rows stay durable.
-    const offlineEligibleEarly = this.controlMode() === 'RUNNING' && connected === 0;
-    const handoffExcl = handoffAgents.length ? ` AND (target_agent IS NULL OR target_agent NOT IN (${handoffIn}))` : '';
-    const handoffParams = handoffAgents.length ? handoffAgents : [];
-    const earliestOffline = offlineEligibleEarly ? this.ctx.storage.sql.exec(`SELECT MIN(offline_deadline_at) AS next_deadline FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at IS NOT NULL${handoffExcl}`, ...handoffParams).toArray()[0]?.next_deadline ?? null : null;
-    const earliestNotice = offlineEligibleEarly ? this.ctx.storage.sql.exec("SELECT MIN(next_run_at) AS next_notice FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3").toArray()[0]?.next_notice ?? null : null;
-    const retryAgents = connected === 0 ? [...CLOUD_ONLY_TARGET_AGENTS, 'auto', 'codex', 'dsh', 'claude', 'claude-code', 'goose', 'chatgpt'] : CLOUD_ONLY_TARGET_AGENTS;
-    const retryIn = `target_agent IN (${retryAgents.map(a => `'${a}'`).join(',')})`;
-    const agentFilter = connected === 0 ? `(target_agent IS NULL OR ${retryIn})` : retryIn;
-    const earliestCloudRetry = this.controlMode() === 'RUNNING'
-      ? this.ctx.storage.sql.exec(`SELECT MIN(next_run_at) AS next_retry FROM jobs WHERE status='retry_wait' AND next_run_at IS NOT NULL AND ${agentFilter} AND attempts<3`).toArray()[0]?.next_retry ?? null
-      : null;
-    const cloudOnlySql = CLOUD_ONLY_TARGET_AGENTS.map(a => `'${a}'`).join(',');
-    const earliestUnclaimedLocal = this.controlMode() === 'RUNNING' && isCloudEligible({ targetAgent: 'auto', daemonsConnected: 0, env: this.env, fallback: true })
-      ? this.ctx.storage.sql.exec(
-          `SELECT MIN(updated_at) AS oldest_queued FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
-        ).toArray()[0]?.oldest_queued ?? null
-      : null;
-    // PAUSED due-plan policy (explicit, dot de0e7ae): a due plan while
-    // control != RUNNING is PRESERVED, never recorded-missed/completed.
-    // It must not drive the alarm while paused (no idle loop on a fresh
-    // default-PAUSED rollout); setControlMode(RUNNING) reconciles and
-    // the preserved plan drains exactly once on resume.
-    const earliestPlan = this.controlMode() === 'RUNNING' ? this.ctx.storage.sql.exec(
-      "SELECT MIN(next_run_at) AS next_plan FROM client_plans WHERE status='active' AND next_run_at IS NOT NULL",
-    ).toArray()[0]?.next_plan ?? null : null;
-    // N141 (dot de0e7ae): scheduler eligibility MUST equal
-    // processClientAlarms eligibility — digest_enabled AND matching
-    // telegram_users row AND a recent (90d) interest. Scheduling every
-    // enabled profile made ineligible first-run profiles re-request a
-    // +60s alarm forever (never processed, never given a retry time),
-    // and overdue ineligible profiles kept the shared backoff active.
-    // Eligibility changes re-evaluate via recordTelegramUserActivity /
-    // upsertClientProfile scheduling maintenance (below).
-    const digestEligible = `EXISTS(SELECT 1 FROM telegram_users u WHERE u.user_id=client_profiles.user_id AND u.chat_id=client_profiles.chat_id)
-      AND EXISTS(SELECT 1 FROM telegram_user_interests i WHERE i.user_id=client_profiles.user_id AND i.chat_id=client_profiles.chat_id AND i.last_seen_at>=?)`;
-    const digestDeadline = `CASE WHEN digest_next_attempt_at IS NOT NULL THEN digest_next_attempt_at
-                       WHEN last_digest_at IS NULL THEN ?
-                       ELSE last_digest_at + MAX(1, COALESCE(digest_cadence_hours, 24)) * 3600000 END`;
-    const earliestDigest = this.ctx.storage.sql.exec(
-      `SELECT MIN(${digestDeadline}) AS next_digest
-       FROM client_profiles WHERE digest_enabled=1 AND ${digestEligible}`,
-      now + CLIENT_ALARMS_INTERVAL_MS, now - 90 * 24 * 60 * 60 * 1000,
-    ).toArray()[0]?.next_digest ?? null; // N141 eligible null-digest profiles included
-    // Immediate candidates are cleared by the alarm handler itself
-    // (timers are deleted, leases/handoffs transition), so a past value
-    // may fire at once. Backoff candidates can stay past forever when
-    // their handler cannot clear them (daemon connected, digest profile
-    // without interests, unclaimable retry, ...); those must never
-    // reschedule the alarm 1s later — see PAST_CANDIDATE_BACKOFF_*.
-    const immediate = [now + MAINTENANCE_ALARM_MS];
-    if (typeof targetAt === 'number' && Number.isFinite(targetAt)) immediate.push(Math.max(now + 1000, targetAt));
-    if (earliestLease != null) immediate.push(Math.max(now + 1000, earliestLease + 1000));
-    if (earliestMuse != null) immediate.push(Math.max(now + 1000, earliestMuse + 1000));
-    if (earliestAlbum != null) immediate.push(Math.max(now + 250, Number(earliestAlbum)));
-    if (earliestReminder != null && (Number(earliestReminder) > now || this.env?.TELEGRAM_BOT_TOKEN)) immediate.push(Math.max(now + 250, Number(earliestReminder)));
-    if (earliestInbox != null) immediate.push(Math.max(now + 250, Number(earliestInbox)));
-    if (earliestConsensus != null) immediate.push(Math.max(now + 60_000, Number(earliestConsensus)));
-    const backoffCandidates = [];
-    if (earliestTimer != null) {
-      const timerAt = Number(earliestTimer);
-      if (timerAt > now) immediate.push(timerAt);
-      else backoffCandidates.push(timerAt);
-    }
-    // DOT-1: offline candidates only when expireOfflineTelegramJobs
-    // would actually act (RUNNING + no daemon socket); otherwise the
-    // rows stay durable and must not drive the alarm. Resume and
-    // daemon disconnect both reconcile, so nothing is stranded.
-    const offlineEligible = offlineEligibleEarly;
-    if (offlineEligible && earliestOffline != null) backoffCandidates.push(Number(earliestOffline));
-    if (offlineEligible && earliestNotice != null) backoffCandidates.push(Number(earliestNotice));
-    if (earliestCloudRetry != null) backoffCandidates.push(Number(earliestCloudRetry));
-    if (earliestUnclaimedLocal != null) backoffCandidates.push(Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS);
-    if (earliestPlan != null) backoffCandidates.push(Number(earliestPlan));
-    if (earliestDigest != null) backoffCandidates.push(Number(earliestDigest));
-    // dot checklist 2: same-class masking — a class MIN that is overdue
-    // must not hide a future deadline in the SAME class. Query each
-    // class's earliest FUTURE deadline separately and wake for it exactly.
-    // Budget (dot sign-off): the extra future scan runs ONLY when that
-    // class's first MIN is already overdue; a future MIN is exact alone.
-    const futureMin = (classMin, sql, ...params) => {
-      if (classMin == null || Number(classMin) > now) return;
-      const v = this.ctx.storage.sql.exec(sql, ...params).toArray()[0]?.v ?? null;
-      if (v != null && Number(v) > now) immediate.push(Number(v));
-    };
-    futureMin(earliestTimer, `SELECT MIN(due_ms) AS v FROM scheduled_timers WHERE due_ms>?${timerFilter ? " AND kind<>'client_plan'" : ''}`, now);
-    futureMin(earliestPlan, "SELECT MIN(next_run_at) AS v FROM client_plans WHERE status='active' AND next_run_at>?", now);
-    if (earliestDigest != null && Number(earliestDigest) <= now) {
-      const v = this.ctx.storage.sql.exec(
-        `SELECT MIN(${digestDeadline}) AS v FROM client_profiles WHERE digest_enabled=1 AND ${digestEligible} AND (${digestDeadline})>?`,
-        now + CLIENT_ALARMS_INTERVAL_MS, now - 90 * 24 * 60 * 60 * 1000, now + CLIENT_ALARMS_INTERVAL_MS, now,
-      ).toArray()[0]?.v ?? null;
-      if (v != null && Number(v) > now) immediate.push(Number(v));
-    }
-    if (offlineEligible) {
-      futureMin(earliestOffline, `SELECT MIN(offline_deadline_at) AS v FROM jobs WHERE status IN ('queued','retry_wait') AND offline_deadline_at>?${handoffExcl}`, now, ...handoffParams);
-      futureMin(earliestNotice, "SELECT MIN(next_run_at) AS v FROM jobs WHERE status='blocked' AND offline_deadline_at IS NOT NULL AND offline_notice_sent_at IS NULL AND offline_notice_attempts<3 AND next_run_at>?", now);
-    }
-    if (this.controlMode() === 'RUNNING') {
-      futureMin(earliestCloudRetry, `SELECT MIN(next_run_at) AS v FROM jobs WHERE status='retry_wait' AND next_run_at>? AND ${agentFilter} AND attempts<3`, now);
-      // Unclaimed-local failover (dot sign-off gap): deadline is
-      // updated_at + UNCLAIMED_LOCAL_FAILOVER_MS, so the future class
-      // minimum is over updated_at > now - failover window.
-      if (earliestUnclaimedLocal != null && Number(earliestUnclaimedLocal) + UNCLAIMED_LOCAL_FAILOVER_MS <= now) {
-        const v = this.ctx.storage.sql.exec(
-          `SELECT MIN(updated_at) AS v FROM jobs WHERE status='queued' AND execution_plane='local-daemon' AND updated_at>? AND attempts<3 AND (target_agent IS NULL OR target_agent NOT IN (${cloudOnlySql})) AND json_extract(decision_json,'$.fallback') IS NOT 0 AND (json_extract(decision_json,'$.untrusted_source') IS NOT 1 OR json_extract(decision_json,'$.fallback') IS 1)`,
-          now - UNCLAIMED_LOCAL_FAILOVER_MS,
-        ).toArray()[0]?.v ?? null;
-        if (v != null) immediate.push(Number(v) + UNCLAIMED_LOCAL_FAILOVER_MS);
-      }
-    }
-    // dot DOT-1 (e548730 review): client-plan service bound. A due plan
-    // skipped by the 60s client-alarms throttle must be serviced within
-    // 120s even if it inherits an unrelated global alarm_backoff_until or
-    // elevated streak (+15min cap) from another class. The next eligible
-    // service time — max(plan due, last_client_alarms_at + interval) —
-    // therefore competes directly as an immediate candidate instead of
-    // only entering the shared backoff pool. Already-eligible due plans
-    // floor at one interval (never a 1s wake); after service the throttle
-    // timestamp has advanced, so a still-due plan re-arms at most once per
-    // interval and unrelated classes keep their backoff — no idle loop.
-    // One bridge_meta PK lookup, only when a plan exists.
-    if (earliestPlan != null) {
-      const lastClientAlarmsAt = Number(this.ctx.storage.sql.exec(
-        "SELECT value FROM bridge_meta WHERE key='last_client_alarms_at'",
-      ).toArray()[0]?.value) || 0;
-      const serviceAt = Math.max(
-        Number(earliestPlan),
-        lastClientAlarmsAt ? lastClientAlarmsAt + CLIENT_ALARMS_INTERVAL_MS : 0,
-      );
-      immediate.push(serviceAt > now ? serviceAt : now + CLIENT_ALARMS_INTERVAL_MS);
-    }
-    let desired = Math.min(...immediate);
-    if (backoffCandidates.length) {
-      const futureCandidates = backoffCandidates.filter(t => t > now);
-      if (futureCandidates.length) desired = Math.min(desired, Math.min(...futureCandidates));
-      const earliestBackoff = Math.min(...backoffCandidates);
-      if (earliestBackoff > now) {
-        if (this._alarmBackoffPresent !== false) {
-          this.ctx.storage.sql.exec("DELETE FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')");
-          this._alarmBackoffPresent = false;
-        }
-      } else {
-        const meta = Object.fromEntries(this.ctx.storage.sql.exec(
-          "SELECT key, value FROM bridge_meta WHERE key IN ('alarm_backoff_streak','alarm_backoff_until')",
-        ).toArray().map(row => [row.key, Number(row.value) || 0]));
-        if (meta.alarm_backoff_until > now) {
-          this._alarmBackoffPresent = true;
-          desired = Math.min(desired, meta.alarm_backoff_until);
-        } else {
-          const streak = (meta.alarm_backoff_streak || 0) + 1;
-          const backoff = Math.min(PAST_CANDIDATE_BACKOFF_BASE_MS * 2 ** (streak - 1), PAST_CANDIDATE_BACKOFF_MAX_MS);
-          const until = now + backoff;
-          this.ctx.storage.sql.exec(
-            "INSERT INTO bridge_meta(key, value) VALUES ('alarm_backoff_streak', ?), ('alarm_backoff_until', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            String(streak), String(until),
-          );
-          this._alarmBackoffPresent = true;
-          desired = Math.min(desired, until);
-        }
-      }
-    }
-    const activeQuotaBackoff = Math.max(
-      Number(floorAt) || 0,
-      Number(this._quotaGuard?.snapshot?.(now)?.backoff_until) || 0,
-    );
-    if (activeQuotaBackoff > now) {
-      desired = Math.max(desired, activeQuotaBackoff);
-    }
-    const prev = this._alarmChain ?? Promise.resolve();
-    const next = prev.catch(() => {}).then(async () => {
-      const current = await this.ctx.storage.getAlarm();
-      if (force || !current || current <= now || desired < current || (activeQuotaBackoff > now && current < activeQuotaBackoff)) {
-        await this.ctx.storage.setAlarm(desired);
-      }
-    });
-    this._alarmChain = next;
-    await next;
+  async reconcileAlarm(now = Date.now(), targetAt = null, opts = {}) {
+    return reconcileAlarmImpl(this, now, targetAt, opts);
   }
 
   sweepExpiredLeases(now = Date.now()) {
@@ -2055,6 +1826,7 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
       if (out.audits > 0) this.invalidateStatusDetails();
       this._oauthAuditRowCount = null;
       this._liveChatHeadSeq = null;
+      this._liveChatPrunedFloorSeq = null;
       return out;
     });
   }
@@ -2073,111 +1845,7 @@ export class BridgeState extends withJobsAndConsensus(withMeshAndProfiles(withCo
   }
 
   async alarm() {
-    const now = Date.now();
-    const runIsolated = async (label, fn) => {
-      try {
-        return await fn();
-      } catch (err) {
-        const quotaInfo = this._quotaGuard?.recordQuotaError?.(err, Date.now());
-        if (!quotaInfo?.quota_error) {
-          try {
-            this.recordHopTelemetry(null, 'alarm_handler_error', {
-              agent: 'bridge',
-              status: 'error',
-              source: 'alarm',
-              extra: { handler: label, message: String(err?.message ?? err).slice(0, 200) },
-            }, Date.now());
-          } catch { /* non-fatal: telemetry write failed inside alarm isolator */ }
-        }
-        return null;
-      }
-    };
-    try {
-      await runIsolated('sweepExpiredLeases', () => {
-        this.tx(() => {
-          this.sweepExpiredLeases(now);
-        });
-      });
-      await runIsolated('expireOfflineTelegramJobs', () => this.expireOfflineTelegramJobs(now));
-      await runIsolated('sweepStaleDeliveries', () => this.sweepStaleDeliveries(now));
-      await runIsolated('sweepExpiredConsensusSessions', () => this.deliverSweptConsensusFinals(now));
-      await runIsolated('drainTelegramInbox', () => drainTelegramInbox(this.env, this, now));
-      await runIsolated('drainPendingDeliveries', () => this.drainPendingDeliveries(now));
-      if (this.controlMode() === 'RUNNING') {
-        await runIsolated('resumeCloudJobs', () => this.resumeCloudJobs(now));
-      }
-      if (this.shouldRunThrottled('last_recommendations_at', RECOMMENDATIONS_INTERVAL_MS, now) && (this._quotaGuard?.shouldAllowRoute?.('recommendations', now)?.allowed ?? true)) {
-        const r = await runIsolated('generateDueRecommendations', () => this.generateDueRecommendations(now));
-        if (r !== null) this.markThrottled('last_recommendations_at', now, { didWork: Number(r) > 0 });
-      }
-      if (this.shouldRunThrottled('last_client_alarms_at', CLIENT_ALARMS_INTERVAL_MS, now) && (this._quotaGuard?.shouldAllowRoute?.('client_alarms', now)?.allowed ?? true)) {
-        const r = await runIsolated('processClientAlarms', () => this.processClientAlarms(now));
-        if (r !== null) this.markThrottled('last_client_alarms_at', now, { didWork: Boolean(r && (r.plans > 0 || r.plans_missed > 0 || r.digests > 0)) });
-      }
-      await runIsolated('flushDueTelegramAlbums', () => flushDueTelegramAlbums(this.env, this, now));
-      if (this.env?.TELEGRAM_BOT_TOKEN && typeof fetch === 'function') {
-        await runIsolated('flushDueTelegramReminders', () => flushDueTelegramReminders({
-          env: this.env, doState: this, now,
-          sendReply: (env, chatId, text, threadId) => sendTelegramText(env, { chatId, text, threadId }).catch(() => ({ ok: false, error: 'send_exception' })),
-        }));
-      }
-      await runIsolated('scheduledTimers', async () => {
-        const dueTimers = this.listDueScheduledTimers(now, 50);
-        for (const timer of dueTimers) {
-          try {
-            if (typeof this.onScheduledTimer !== 'function') {
-              // Unknown kind (e.g. client_plan wakeups handled by
-              // processClientAlarms): the wakeup is served; delete with
-              // audit instead of deferring into a permanent 60s alarm
-              // (Instinct review of 806cd88).
-              this.ctx.storage.sql.exec('DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?', timer.kind, timer.timer_key, timer.revision);
-              // dot checklist 3: honest status — unsupported kind is
-              // discarded, not "wakeup_served". client_plan is a redundant
-              // hint only if its durable row survives; record that proof.
-              const planRowSurvives = timer.kind === 'client_plan'
-                ? this.ctx.storage.sql.exec("SELECT id FROM client_plans WHERE id=? AND status='active'", timer.timer_key).toArray().length > 0
-                : null;
-              this.recordHopTelemetry(null, 'scheduled_timer_unknown', { agent: 'bridge', status: 'discarded_unsupported', source: 'alarm', extra: { kind: timer.kind, timer_key: timer.timer_key, plan_row_survives: planRowSurvives } }, Date.now());
-              continue;
-            }
-            await this.onScheduledTimer(timer, now);
-            this.ctx.storage.sql.exec(
-              'DELETE FROM scheduled_timers WHERE kind=? AND timer_key=? AND revision<=?',
-              timer.kind, timer.timer_key, timer.revision,
-            );
-          } catch (timerErr) {
-            try { this.ctx.storage.sql.exec('UPDATE scheduled_timers SET due_ms=? WHERE kind=? AND timer_key=? AND revision<=?', now + PAST_CANDIDATE_BACKOFF_MAX_MS, timer.kind, timer.timer_key, timer.revision); } catch { /* non-fatal: timer row may already be deleted */ }
-            try {
-              this.recordHopTelemetry(null, 'scheduled_timer_error', {
-                agent: 'bridge',
-                status: 'error',
-                source: 'alarm',
-                extra: { kind: timer.kind, timer_key: timer.timer_key, message: String(timerErr?.message ?? timerErr).slice(0, 200) },
-              }, Date.now());
-            } catch { /* non-fatal: telemetry write failed for timer error */ }
-          }
-        }
-      });
-      if (this.shouldRunThrottled('last_prune_at', PRUNE_INTERVAL_MS, now) && (this._quotaGuard?.shouldAllowRoute?.('prune', now)?.allowed ?? true)) {
-        const r = await runIsolated('pruneExpired', () => this.pruneExpired(now));
-        if (r !== null) this.markThrottled('last_prune_at', now, { didWork: Boolean(r && Object.values(r).some(v => Number(v) > 0)) });
-      }
-    } catch (err) {
-      try {
-        this.recordHopTelemetry(null, 'alarm_error', {
-          agent: 'bridge',
-          status: 'error',
-          source: 'alarm',
-          extra: { message: String(err?.message ?? err).slice(0, 200) },
-        }, Date.now());
-      } catch { /* non-fatal: telemetry write failed for alarm error */ }
-    } finally {
-      const qBackoff = this._quotaGuard?.snapshot?.(Date.now())?.backoff_until;
-      const activeBackoff = qBackoff && qBackoff > Date.now() ? qBackoff : 0;
-      await this.reconcileAlarm(Date.now(), activeBackoff || null, { force: true, floorAt: activeBackoff }).catch(err => {
-        try { this.recordHopTelemetry(null, 'alarm_rearm_error', { agent: 'bridge', status: 'error', source: 'alarm', extra: { message: String(err?.message ?? err).slice(0, 200) } }, Date.now()); } catch { /* non-fatal: telemetry write failed for alarm rearm error */ }
-      });
-    }
+    return runAlarmImpl(this);
   }
 
   async onScheduledTimer(timer, now = Date.now()) {

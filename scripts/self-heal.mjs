@@ -383,7 +383,58 @@ export async function restartFreeLlmApi({
   return probe.ok ? { ok: true } : { ok: false, reason: 'freellmapi_health_timeout' };
 }
 
-async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
+export const LIGHT_CF_MCP_INTERVAL_MS = 2 * 60 * 60 * 1000;
+
+export function shouldSkipMcpProbeInLightCf({
+  lightCf = false,
+  ci = false,
+  platform = process.platform,
+  daemonLockPidAlive = false,
+  healthOk = false,
+  lastMcpCheckedAtMs = null,
+  nowMs = Date.now(),
+  minIntervalMs = LIGHT_CF_MCP_INTERVAL_MS,
+} = {}) {
+  if (!lightCf || ci || platform !== 'win32') return false;
+  if (!daemonLockPidAlive || !healthOk) return false;
+  if (typeof lastMcpCheckedAtMs !== 'number' || !Number.isFinite(lastMcpCheckedAtMs) || lastMcpCheckedAtMs <= 0) {
+    return false;
+  }
+  const elapsed = nowMs - lastMcpCheckedAtMs;
+  return elapsed >= 0 && elapsed < minIntervalMs;
+}
+
+async function isDaemonLockPidAlive(lockPath = path.join(workspaceRoot, 'state', 'daemon.lock')) {
+  const raw = await readFile(lockPath, 'utf8').catch(() => '');
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return false;
+  const pid = Number(trimmed);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function readLastMcpCheckedAtMs(statePath = path.join(workspaceRoot, 'state', 'self-heal-last-mcp.json')) {
+  const raw = await readFile(statePath, 'utf8').catch(() => null);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const ts = parsed?.checked_at_ms;
+    return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? ts : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeLastMcpCheckedAtMs(checkedAtMs, statePath = path.join(workspaceRoot, 'state', 'self-heal-last-mcp.json')) {
+  await writeAtomicJson(statePath, { checked_at_ms: checkedAtMs }).catch(() => {});
+}
+
+async function collectFailures({ ci = process.env.CI === 'true', lightCf = false } = {}) {
   const failures = [];
   if (!ci) {
     const dirsMissing = [];
@@ -402,9 +453,40 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
   }
   const hasBridgeUrl = Boolean(resolveBridgeBaseUrl(process.env));
   const skipRemoteProbesCi = ci && !hasBridgeUrl;
-  const bridgeDaemon = skipRemoteProbesCi
-    ? { ok: true, skipped: true, reason: 'missing_bridge_url_ci' }
-    : await probeBridgeDaemonStatus();
+
+  const probeWithRetry = async pathname => {
+    let result;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      result = await probeHttp(pathname);
+      if (result.ok) break;
+      if (attempt < 2) await delay(500 * (attempt + 1));
+    }
+    return result;
+  };
+
+  let healthResult = null;
+  let daemonLockPidAlive = false;
+  let mcpProbeSkippedLightCf = false;
+  let bridgeDaemon;
+  if (skipRemoteProbesCi) {
+    bridgeDaemon = { ok: true, skipped: true, reason: 'missing_bridge_url_ci' };
+  } else if (lightCf && !ci && process.platform === 'win32') {
+    daemonLockPidAlive = await isDaemonLockPidAlive();
+    healthResult = await probeWithRetry('/health');
+    const lastMcpCheckedAtMs = await readLastMcpCheckedAtMs();
+    if (shouldSkipMcpProbeInLightCf({
+      lightCf, ci, platform: process.platform, daemonLockPidAlive,
+      healthOk: Boolean(healthResult?.ok), lastMcpCheckedAtMs, nowMs: Date.now(),
+    })) {
+      mcpProbeSkippedLightCf = true;
+      bridgeDaemon = { ok: true, skipped: true, reason: 'light_cf_recent_mcp' };
+    } else {
+      bridgeDaemon = await probeBridgeDaemonStatus();
+      if (bridgeDaemon.ok && !bridgeDaemon.skipped) await writeLastMcpCheckedAtMs(Date.now());
+    }
+  } else {
+    bridgeDaemon = await probeBridgeDaemonStatus();
+  }
   if (!bridgeDaemon.ok) failures.push({ id: 'bridge_mcp_unavailable', repairable: false, detail: `authenticated bridge status unavailable (${bridgeDaemon.reason})` });
   else if (!bridgeDaemon.skipped) {
     const disconnected = classifyDaemonHealth(daemonState, bridgeDaemon.status);
@@ -416,12 +498,9 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
     liveProbes = { skipped: true, status: 'skipped', reason: 'missing_bridge_url_ci' };
   } else {
     for (const pathname of ['/health', '/.well-known/agent-card.json']) {
-      let result;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        result = await probeHttp(pathname);
-        if (result.ok) break;
-        if (attempt < 2) await delay(500 * (attempt + 1));
-      }
+      const result = (pathname === '/health' && healthResult !== null)
+        ? healthResult
+        : await probeWithRetry(pathname);
       if (!result?.ok) failures.push({ id: `live_${pathname.includes('health') ? 'health' : 'agent_card'}`, repairable: false, detail: `live probe ${pathname}: ${result?.status ?? 'unknown'}` });
     }
   }
@@ -470,6 +549,8 @@ async function collectFailures({ ci = process.env.CI === 'true' } = {}) {
       bridge_daemons_connected: bridgeDaemon.status?.daemons_connected ?? null,
       control_mode: bridgeDaemon.status?.control_mode ?? null,
       live_probes: liveProbes,
+      ...(mcpProbeSkippedLightCf ? { mcp_probe_skipped_light_cf: true, daemon_lock_pid_alive: true } : {}),
+      ...(lightCf && !mcpProbeSkippedLightCf && !ci && process.platform === 'win32' ? { daemon_lock_pid_alive: daemonLockPidAlive } : {}),
       ...(skipNestedTests ? { tests_skipped_nested: true } : {}),
       ...maintenance.data,
     },
@@ -528,12 +609,18 @@ function parseArgs(argv) {
     if (argv[i] === '--mode' && argv[i + 1]) { mode = argv[i + 1]; i += 1; }
     else if (argv[i].startsWith('--mode=')) mode = argv[i].slice('--mode='.length);
   }
-  return { mode, json: argv.includes('--json'), ci: argv.includes('--ci') || process.env.CI === 'true', help: argv.includes('--help') || argv.includes('-h') };
+  return {
+    mode,
+    json: argv.includes('--json'),
+    ci: argv.includes('--ci') || process.env.CI === 'true',
+    lightCf: argv.includes('--light-cf'),
+    help: argv.includes('--help') || argv.includes('-h'),
+  };
 }
 
-export async function runSelfHealCommand({ mode = 'check', json = false, ci = process.env.CI === 'true', help = false } = {}) {
+export async function runSelfHealCommand({ mode = 'check', json = false, ci = process.env.CI === 'true', lightCf = false, help = false } = {}) {
   if (help) {
-    process.stdout.write('Usage: node scripts/self-heal.mjs [--mode=check|repair] [--json] [--ci]\n');
+    process.stdout.write('Usage: node scripts/self-heal.mjs [--mode=check|repair] [--json] [--ci] [--light-cf]\n');
     return { status: 'help', failures: [], actions: [] };
   }
   workspaceRoot = resolveSafeWorkspaceRoot(process.env);
@@ -542,7 +629,7 @@ export async function runSelfHealCommand({ mode = 'check', json = false, ci = pr
   const result = await runSelfHeal({
     mode,
     maxAttempts: 2,
-    probe: () => collectFailures({ ci }),
+    probe: () => collectFailures({ ci, lightCf }),
     repairs: {
       workspace_dirs: createWorkspaceDirs,
       daemon_stopped: restartDaemonTask,
