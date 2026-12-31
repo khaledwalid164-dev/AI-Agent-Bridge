@@ -148,13 +148,23 @@ export function checkBridgeIsolateRateLimit(
   return { ok: true, skipped: false, remaining: Math.max(0, safeLimit - entry.count), retryAfterSec: 0 };
 }
 
-export function buildChatSyncEtag({ streamEpoch = '', latestSeq = 0, topic = '', sinceSeq = 0, limit = 100 } = {}) {
+export function buildChatSyncEtag({
+  streamEpoch = '',
+  latestSeq = 0,
+  topic = '',
+  sinceSeq = 0,
+  limit = 100,
+  mode = '',
+  prunedFloorSeq = 0,
+} = {}) {
   const safeEpoch = String(streamEpoch || '').replace(/["\\]/g, '').slice(0, 80);
   const safeSeq = Math.max(0, Math.trunc(Number(latestSeq) || 0));
   const safeSince = Math.max(0, Math.trunc(Number(sinceSeq) || 0));
   const safeLimit = Math.max(1, Math.trunc(Number(limit) || 100));
   const safeTopic = String(topic || '').replace(/["\\]/g, '').slice(0, 64);
-  return `W/"cs:${safeEpoch}:${safeSeq}:${safeSince}:${safeLimit}:${safeTopic}"`;
+  const safeMode = String(mode || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 16);
+  const safeFloor = Math.max(0, Math.trunc(Number(prunedFloorSeq) || 0));
+  return `W/"cs:${safeEpoch}:${safeSeq}:${safeSince}:${safeLimit}:${safeTopic}:${safeMode}:${safeFloor}"`;
 }
 
 export function matchesIfNoneMatch(headerVal, etag) {

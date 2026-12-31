@@ -206,8 +206,13 @@ test('DO-02: reconcileAlarm filters jobs by indexed status before json_extract',
       BRIDGE_FEATURE_FLAGS_JSON: JSON.stringify({ ENABLE_LLM7_KEYLESS: '1', DSH_ENABLED: '1' }),
     });
     bridge.setControlMode('RUNNING');
+    const now = Date.now();
+    // Seed 1 queued job so job_status_counts gating (W39) runs the unclaimed-local query.
+    rig.db.prepare(
+      "INSERT INTO jobs(idempotency_key,payload_json,decision_json,status,execution_plane,attempts,updated_at) VALUES ('do02-queued','{}','{}','queued','local-daemon',0,?)",
+    ).run(now);
     const before = rig.sqlLog.length;
-    await bridge.reconcileAlarm(Date.now());
+    await bridge.reconcileAlarm(now, null, { force: true });
     const queries = rig.sqlLog.slice(before).filter(s => /json_extract/i.test(s));
     assert.ok(queries.length >= 1);
     for (const q of queries) {

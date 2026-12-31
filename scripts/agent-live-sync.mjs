@@ -34,6 +34,76 @@ const DEFAULT_STATE_DIR = process.env.BRIDGE_STATE_DIR ?? 'E:\\AI-Workspace\\sta
 const WORKSPACE_HEADER_RE = /^[A-Za-z0-9_-]{1,48}$/;
 const MAX_CURSOR_SCOPES = 50;
 const MAX_SEEN_EPOCHS = 32;
+const MAX_ETAG_MAP_ENTRIES = 16;
+const ETAG_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeEtagMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (ETAG_FORBIDDEN_KEYS.has(k)) continue;
+    if (typeof v !== 'string' || !v.trim()) continue;
+    out[k] = v.trim();
+  }
+  const keys = Object.keys(out);
+  if (keys.length > MAX_ETAG_MAP_ENTRIES) {
+    for (const k of keys.slice(0, keys.length - MAX_ETAG_MAP_ENTRIES)) {
+      delete out[k];
+    }
+  }
+  return out;
+}
+
+function setEtagMapEntry(map, key, etag) {
+  const next = normalizeEtagMap(map);
+  if (!key || ETAG_FORBIDDEN_KEYS.has(key) || typeof etag !== 'string' || !etag.trim()) return next;
+  if (Object.hasOwn(next, key)) delete next[key];
+  next[key] = etag.trim();
+  const keys = Object.keys(next);
+  while (keys.length > MAX_ETAG_MAP_ENTRIES) {
+    const oldest = keys.shift();
+    delete next[oldest];
+  }
+  return next;
+}
+
+function readCursorEtagMap(cursor, workspaceScope) {
+  if (!cursor || typeof cursor !== 'object') return {};
+  const scopes = cursor.scopes && typeof cursor.scopes === 'object' ? cursor.scopes : null;
+  if (scopes && Object.hasOwn(scopes, workspaceScope) && scopes[workspaceScope] && typeof scopes[workspaceScope] === 'object') {
+    return normalizeEtagMap(scopes[workspaceScope].etag_map);
+  }
+  if (!cursor.workspace_scope || cursor.workspace_scope === workspaceScope) {
+    return normalizeEtagMap(cursor.etag_map);
+  }
+  return {};
+}
+
+function buildCatchupEtagKey(mode, sinceSeq, limit, epoch) {
+  return `${mode}|${sinceSeq}|${limit}|${epoch || ''}`;
+}
+
+async function patchCursorEtagMap(agentsDir, cursorPath, workspaceScope, etagMap, { reset = false } = {}) {
+  const loaded = await readCursorWithBackup(cursorPath);
+  const payload = loaded.cursor && typeof loaded.cursor === 'object' ? { ...loaded.cursor } : {};
+  const scopes = payload.scopes && typeof payload.scopes === 'object' ? { ...payload.scopes } : {};
+  const prevScope = Object.hasOwn(scopes, workspaceScope) && scopes[workspaceScope] && typeof scopes[workspaceScope] === 'object'
+    ? { ...scopes[workspaceScope] }
+    : {};
+  const nextMap = reset ? {} : normalizeEtagMap(etagMap);
+  if (Object.keys(nextMap).length > 0) prevScope.etag_map = nextMap;
+  else delete prevScope.etag_map;
+  scopes[workspaceScope] = prevScope;
+  payload.scopes = scopes;
+  if (!payload.workspace_scope || payload.workspace_scope === workspaceScope) {
+    if (Object.keys(nextMap).length > 0) payload.etag_map = nextMap;
+    else delete payload.etag_map;
+  }
+  await mkdir(agentsDir, { recursive: true });
+  const serialized = `${JSON.stringify(payload)}\n`;
+  await atomicWriteAndRename(cursorPath, serialized);
+  await atomicWriteAndRename(`${cursorPath}.bak`, serialized).catch(() => {});
+}
 const MODES = new Set(['session-start', 'pre-tool', 'stop', 'lock', 'unlock', 'brief']);
 const HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'powershell', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'opencode', 'openbot', 'gemini', 'cli', 'ci']);
 const TEAM_HARNESSES = new Set(['antigravity', 'codex', 'dsh', 'goose', 'claude-code', 'muse', 'copilot', 'github-copilot', 'powershell', 'opencode', 'openbot', 'gemini']);
@@ -1361,6 +1431,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
     let cursorEpoch = null;
     const seenEdgeKeys = new Set();
     const seenEpochs = new Set();
+    let etagMap = {};
     let scopesEvictedWarning = false;
     if (cursorPath) {
       let loadedCursor = { cursor: null, corrupt: false, restored: false, warning: '' };
@@ -1380,6 +1451,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
         }
         lastEdgeSeq = scopeState.lastEdgeSeq;
         cursorEpoch = scopeState.cursorEpoch;
+        etagMap = readCursorEtagMap(loadedCursor.cursor, workspaceScope);
         for (const key of scopeState.seenEdgeIds) {
           seenEdgeKeys.add(key);
         }
@@ -1406,16 +1478,25 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
       const fetchedItems = [];
       const fetchedSeenKeys = new Set(seenEdgeKeys);
       let pendingJsonFailure = false;
+      let pendingEtagKey = '';
+      let pendingEtagValue = '';
       for (let page = 0; page < 64 && fetchedItems.length < boundedLimit; page++) {
         pendingJsonFailure = false;
         const remainingBudget = boundedLimit - fetchedItems.length;
         const effectiveLimit = Math.min(reqLimit, remainingBudget);
+        const reqSinceForEtag = sinceSeq;
+        const reqLimitForEtag = effectiveLimit;
+        const reqEtagKey = buildCatchupEtagKey('catchup', reqSinceForEtag, reqLimitForEtag, epoch);
+        const cachedEtag = page === 0 && Object.hasOwn(etagMap, reqEtagKey) ? etagMap[reqEtagKey] : '';
+        const pageHeaders = cachedEtag
+          ? { ...requestHeaders, 'If-None-Match': cachedEtag }
+          : requestHeaders;
         const url = `${edge.baseUrl}/chat/sync?mode=catchup&limit=${effectiveLimit}&since_seq=${sinceSeq}`;
         let res;
         try {
           res = await fetchImpl(url, {
             method: 'GET',
-            headers: requestHeaders,
+            headers: pageHeaders,
             signal: AbortSignal.timeout(3000),
           });
         } catch (err) {
@@ -1425,6 +1506,7 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           break;
         }
         if (res?.status === 304) {
+          anyPageSucceeded = true;
           break;
         }
         if (!res?.ok) {
@@ -1484,11 +1566,19 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           gapDetected = false;
           historyTruncated = false;
           epochReset = true;
+          etagMap = {};
+          pendingEtagKey = '';
+          pendingEtagValue = '';
           fetchedSeenKeys.clear();
           fetchedItems.length = 0;
           reqLimit = boundedLimit;
           anyPageSucceeded = false;
           continue;
+        }
+        if (incomingEpoch && epoch && incomingEpoch !== epoch) {
+          etagMap = {};
+          pendingEtagKey = '';
+          pendingEtagValue = '';
         }
         if (incomingEpoch) epoch = incomingEpoch;
         const incomingPrunedFloor = data.pruned_floor_seq !== undefined && data.pruned_floor_seq !== null && Number.isFinite(Number(data.pruned_floor_seq))
@@ -1564,6 +1654,13 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
           fetchedItems.push({ text: formatted, isRemote: true, seq: seqNum, id: itemId || null, edgeKey, hasIdentity, isLocalEcho });
         }
         anyPageSucceeded = true;
+        if (!invalidRowEncountered && page === 0 && !data.has_more) {
+          const respEtag = typeof res?.headers?.get === 'function' ? String(res.headers.get('etag') || '').trim() : '';
+          if (respEtag) {
+            pendingEtagKey = buildCatchupEtagKey('catchup', reqSinceForEtag, reqLimitForEtag, epoch);
+            pendingEtagValue = respEtag;
+          }
+        }
         if (invalidRowEncountered || fetchedItems.length >= boundedLimit) break;
         const next = Number.isFinite(data.next_since_seq) ? data.next_since_seq : pageLastSeq;
         if (data.has_more && next <= sinceSeq) {
@@ -1654,6 +1751,16 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
             const seqAdvanced = isEpochSwitch || advancedSeq > diskLastEdgeSeq;
             const epochChanged = Boolean(epoch !== diskEpoch && (isEpochSwitch || !diskEpoch));
             const shouldHealRestored = Boolean(diskLoaded.restored);
+            const diskEtagMap = readCursorEtagMap(diskLoaded.cursor, workspaceScope);
+            const etagNeedsReset = isEpochSwitch && Object.keys(diskEtagMap).length > 0;
+            let nextEtagMap = isEpochSwitch ? {} : diskEtagMap;
+            let etagUpdated = etagNeedsReset;
+            if (pendingEtagKey && pendingEtagValue && !pageFailed && !staleEpochIgnored && !isEpochSwitch) {
+              if (nextEtagMap[pendingEtagKey] !== pendingEtagValue || Object.keys(nextEtagMap).at(-1) !== pendingEtagKey) {
+                nextEtagMap = setEtagMapEntry(nextEtagMap, pendingEtagKey, pendingEtagValue);
+                etagUpdated = true;
+              }
+            }
             if (seqAdvanced || epochChanged || hasNewSeen || shouldHealRestored) {
               const nextSeenEpochs = isEpochSwitch
                 ? normalizeSeenEpochs([...diskSeenEpochs, diskEpoch], epoch)
@@ -1672,10 +1779,21 @@ export async function readLiveChatMessages(repoRoot, limit = 30, { env = process
                 edgeItems.length = 0;
                 if (!syncError) syncError = 'stale_epoch_ignored';
                 if (!syncWarning) syncWarning = `stale_epoch_ignored: ${epoch}`;
-              } else if (writeRes?.scopes_evicted > 0) {
-                scopesEvictedWarning = true;
-                if (!syncWarning) syncWarning = 'cursor_scopes_evicted';
+              } else {
+                if (writeRes?.scopes_evicted > 0) {
+                  scopesEvictedWarning = true;
+                  if (!syncWarning) syncWarning = 'cursor_scopes_evicted';
+                }
+                if (Object.keys(nextEtagMap).length > 0 || isEpochSwitch) {
+                  await patchCursorEtagMap(agentsDir, cursorPath, workspaceScope, nextEtagMap, {
+                    reset: isEpochSwitch && Object.keys(nextEtagMap).length === 0,
+                  });
+                }
               }
+            } else if (etagUpdated) {
+              await patchCursorEtagMap(agentsDir, cursorPath, workspaceScope, nextEtagMap, {
+                reset: etagNeedsReset && Object.keys(nextEtagMap).length === 0,
+              });
             }
           }, { harness: resolvedHarness });
         } catch (err) {

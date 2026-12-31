@@ -3,7 +3,7 @@
 // live chat catchup, provider health, reminders, client profiles & plans.
 // Zero circular dependencies — never imports from ./worker.mjs.
 import { countReminders, createReminder, deleteReminder, ensureRemindersSchema, listAmbiguousReminders, listReminders, resolveAmbiguousReminder } from './telegram-reminders.mjs';
-import { formatPostLiveChatResult, queryLiveChatCatchup } from './worker-wave13-sync.mjs';
+import { formatPostLiveChatResult, queryLiveChatCatchup, readLiveChatPrunedFloor } from './worker-wave13-sync.mjs';
 import { purgeUserTelegramInbox } from './telegram-inbox.mjs';
 import { redactSensitiveText } from './security.mjs';
 import { loadDurableChatContext, recordDurableChatTurn } from './telegram-context-durable.mjs';
@@ -487,6 +487,16 @@ export function withMeshAndProfiles(Base) {
     return { correlation_id: correlationId, round, participants, decided, evaluation, duplicates };
   }
 
+  _ensureLiveChatSyncWatermarks() {
+    if (this._liveChatHeadSeq === null || this._liveChatHeadSeq === undefined) {
+      const head = this.ctx.storage.sql.exec('SELECT COALESCE(MAX(seq), 0) AS head FROM live_chat_messages').toArray()[0]?.head;
+      this._liveChatHeadSeq = Math.max(0, Math.trunc(Number(head) || 0));
+    }
+    if (this._liveChatPrunedFloorSeq === null || this._liveChatPrunedFloorSeq === undefined) {
+      this._liveChatPrunedFloorSeq = Math.max(0, Math.trunc(Number(readLiveChatPrunedFloor(this.ctx.storage.sql)) || 0));
+    }
+  }
+
   postLiveChat({ id, client_seq = null, harness = 'unknown', status = 'open', topic = 'general', message = '', peer_id = 'edge', hlc_ms = Date.now() } = {}) {
     // Stable client id: retries dedup on PK; conflicting payload returns 409.
     const now = Date.now();
@@ -499,10 +509,14 @@ export function withMeshAndProfiles(Base) {
     const n = ins?.rowsWritten ?? ins?.changes;
     if (row && (n === 0 || row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2])) {
       if (row.message !== safe[4] || row.harness !== safe[1] || row.topic !== safe[3] || row.status !== safe[2]) return { ok: false, conflict: true, error: 'live_chat_seq_conflict', existing_entry: row.message, seq: row.seq, id: row.id };
-      if (Number.isFinite(Number(row.seq))) this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, Number(row.seq));
+      if (this._liveChatHeadSeq !== null && this._liveChatHeadSeq !== undefined && Number.isFinite(Number(row.seq))) {
+        this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq, Number(row.seq));
+      }
       return formatPostLiveChatResult(row, { deduped: true });
     }
-    if (row && Number.isFinite(Number(row.seq))) this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, Number(row.seq));
+    if (row && this._liveChatHeadSeq !== null && this._liveChatHeadSeq !== undefined && Number.isFinite(Number(row.seq))) {
+      this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq, Number(row.seq));
+    }
     return formatPostLiveChatResult(row);
   }
 
@@ -510,6 +524,9 @@ export function withMeshAndProfiles(Base) {
     // A cursor (since_seq>0) means catch-up semantics even without an
     // explicit mode: oldest-first paging, never newest-first skipping
     // (external review: 5 msgs, limit 3, cursor advanced past 1-2).
+    // Never poison _liveChatHeadSeq with since_seq or next_since_seq when
+    // since_seq exceeds the true DB MAX(seq).
+    this._ensureLiveChatSyncWatermarks();
     const filterTopic = typeof topic === 'string' ? topic.trim() : '';
     if (mode === 'catchup' || Math.trunc(Number(since_seq) || 0) > 0) {
       const payload = queryLiveChatCatchup(this.ctx.storage.sql, {
@@ -517,11 +534,11 @@ export function withMeshAndProfiles(Base) {
       });
       const rows = Array.isArray(payload?.messages) ? payload.messages : [];
       const maxSeq = rows.reduce((mx, r) => Math.max(mx, Number(r?.seq) || 0), 0);
-      const nextSeq = Number(payload?.next_since_seq) || 0;
-      if (!filterTopic) {
-        this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq, nextSeq);
-      } else if (maxSeq > 0) {
-        this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq);
+      if (maxSeq > 0) {
+        this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq, maxSeq);
+      }
+      if (Number.isFinite(Number(payload?.pruned_floor_seq)) && Number(payload.pruned_floor_seq) > this._liveChatPrunedFloorSeq) {
+        this._liveChatPrunedFloorSeq = Math.trunc(Number(payload.pruned_floor_seq));
       }
       return payload;
     }
@@ -532,10 +549,8 @@ export function withMeshAndProfiles(Base) {
       : this.ctx.storage.sql.exec('SELECT seq,id,harness,status,topic,message,peer_id,hlc_ms,created_at FROM live_chat_messages WHERE seq>? ORDER BY seq DESC LIMIT ?', after, maxRows).toArray();
     const reversed = rows.reverse();
     const maxSeq = reversed.reduce((mx, r) => Math.max(mx, Number(r?.seq) || 0), 0);
-    if (!filterTopic) {
-      this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq);
-    } else if (maxSeq > 0) {
-      this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq ?? 0, maxSeq);
+    if (maxSeq > 0) {
+      this._liveChatHeadSeq = Math.max(this._liveChatHeadSeq, maxSeq);
     }
     return reversed;
   }
