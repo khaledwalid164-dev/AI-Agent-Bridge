@@ -14,6 +14,10 @@
 
 ## 1. End-to-End Topology
 
+> **Flagship Projects Built with `AI-Agent-Bridge` (2026–2027):**
+> - **[BloomDay `v12.6.1`](https://github.com/khaledwalid164-dev/bloomday)** — live `$0` bilingual companion PWA + signed Android APK/AAB, Windows Portable, iOS Simulator, NotebookLM-grade Study Studio, E2EE chunked vault, `0` TS errors, red-team hardened (`worker/src/outfit-vision.mjs`, `live-web-search.mjs`, `sync-routes.mjs`).
+> - **[Codeforces 2291 / ICPC Solvers (`v2`–`v13`)](https://github.com/khaledwalid164-dev/codeforces-2291-solver)** — C++20 solver suite orchestrated with `AI-Agent-Bridge`: `878.233 pts` live `v11_final` (`#402642550`), `v12` `+64.416 pts` over `350/350` valid local cases.
+
 ```text
   External Channels & Clients                 Cloudflare Edge (Workers Free, $0)               Local Windows Host (E:\AI-Workspace\)
   ===========================                 ==================================               ====================================
