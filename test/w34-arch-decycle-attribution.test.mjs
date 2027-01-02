@@ -39,9 +39,9 @@ test('W34: bridge-router facade keeps exports and local provider dispatch withou
   assert.doesNotMatch(coreSrc, /import\(['"]\.\.\/local\//);
 });
 
-test('W34: README links BloomDay v7.2.0 without Arabic chars', () => {
+test('W34: README links BloomDay v12.6.1 without Arabic chars', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  assert.match(readme, /BloomDay \(`v7\.2\.0`\)/);
+  assert.match(readme, /BloomDay \(`v12\.6\.1`\)/);
   assert.doesNotMatch(readme, /BloomDay \(`v5\.1\.0`\)/);
   assert.doesNotMatch(readme, /[\u0600-\u06FF]/);
 });

@@ -7,12 +7,15 @@
 [![Zero Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-16a34a.svg)](package.json)
 [![Live Edge Dashboard](https://img.shields.io/badge/edge%20dashboard-%240%20live-0ea5e9.svg)](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard)
 [![Live Workbench](https://img.shields.io/badge/workbench-%240%20browser%20tools-7c3aed.svg)](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench)
+[![BloomDay v12.6.1](https://img.shields.io/badge/BloomDay-v12.6.1%20live-f472b6.svg)](https://bloomday-api.khaledwalid164.workers.dev)
 [![Codeforces 2291](https://img.shields.io/badge/CF%202291-878.233%20pts-f59e0b.svg)](docs/CODEFORCES-2291-CASE-STUDY.md)
 [![Discussions](https://img.shields.io/badge/community-discussions-2563eb.svg)](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/discussions)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/khaledwalid164-dev/AI-Agent-Bridge)
 
 > **Stop losing context between AI coding tools — run one `$0`, zero-dependency control plane on Cloudflare Workers + SQLite Durable Objects, with live browser tools you can use right now.**
+>
+> **Real-World Proof:** Both **[BloomDay (`v12.6.1`)](https://github.com/khaledwalid164-dev/bloomday)** (live cross-platform `$0` companion app) and **[Codeforces 2291 / ICPC Solver](https://github.com/khaledwalid164-dev/codeforces-2291-solver)** (`878.233 pts` live, `v12 +64.416 pts` local) were engineered, audited, and shipped using `AI-Agent-Bridge` multi-agent orchestration.
 >
 > **Hand off a task between AI tools. Go offline. Catch up in order.**
 
@@ -35,8 +38,8 @@ All public projects under the `AI-Agent-Bridge` umbrella (private contest sandbo
 
 | Project | Highlights | Links |
 | :--- | :--- | :--- |
-| **BloomDay (`v7.2.0`)** | Bilingual Arabic RTL / English LTR daily companion & tracker, live weather (200 countries / 1,007 subdivisions), NotebookLM-grade Study Studio, neural voice assistant, printable A4 PDF, Android APK/AAB, and live `$0` PWA | [Live PWA](https://bloomday-api.khaledwalid164.workers.dev) · [GitHub Repo](https://github.com/khaledwalid164-dev/bloomday) · [Releases (APK/AAB)](https://github.com/khaledwalid164-dev/bloomday/releases) |
-| **Codeforces 2291 / ICPC Solvers (`v2`–`v13`)** | C++20 solver suite: verified live `v11_final` (`#402642550`) = `878.233 pts`, `v12` = `+64.416 pts` over `v11_final` across `350/350` valid local cases, `v13` narrow-window frontier DP default ON + 3 opt-in `-D` ablation switches (`solvers/solver_2291_a_v13.cpp`, `README_v13.md`) | [Repo](https://github.com/khaledwalid164-dev/codeforces-2291-solver) · [`README_v13.md`](https://github.com/khaledwalid164-dev/codeforces-2291-solver/blob/main/README_v13.md) · [Case Study](docs/CODEFORCES-2291-CASE-STUDY.md) |
+| **BloomDay (`v12.6.1`)** | **Built with AI-Agent-Bridge:** Bilingual Arabic RTL / English LTR daily companion & tracker (200 countries, 530 USDA recipes, 200 travel itineraries, 12,000 game Qs, 84 badges), NotebookLM-grade Study Studio, E2EE chunked vault, neural voice, printable A4 PDF, `0` TS errors, signed Android APK/AAB, Windows Portable, iOS Simulator & live `$0` PWA | [Live PWA](https://bloomday-api.khaledwalid164.workers.dev) · [GitHub Repo](https://github.com/khaledwalid164-dev/bloomday) · [Releases (APK/AAB)](https://github.com/khaledwalid164-dev/bloomday/releases) |
+| **Codeforces 2291 / ICPC Solvers (`v2`–`v13`)** | **Built with AI-Agent-Bridge:** C++20 solver suite orchestrated across multi-agent runs: verified live `v11_final` (`#402642550`) = `878.233 pts`, `v12` = `+64.416 pts` over `v11_final` across `350/350` valid local cases, `v13` narrow-window frontier DP default ON + 3 opt-in `-D` ablation switches (`solvers/solver_2291_a_v13.cpp`, `README_v13.md`) | [Repo](https://github.com/khaledwalid164-dev/codeforces-2291-solver) · [`README_v13.md`](https://github.com/khaledwalid164-dev/codeforces-2291-solver/blob/main/README_v13.md) · [Case Study](docs/CODEFORCES-2291-CASE-STUDY.md) |
 | **`bridge-rs` Rust CLI** | Native terminal companion for status probes, lease-fenced dispatch, and live sync across Windows, Linux, and macOS | [Releases](https://github.com/khaledwalid164-dev/AI-Agent-Bridge/releases) · [Quickstart](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#products-spotlight) |
 | **`chemeng-core-mcp` Scientific MCP** | Deterministic CoolProp / Cantera / ChemEng thermodynamic & physics verification MCP server | [`plugins/chemeng-core-mcp/README.md`](plugins/chemeng-core-mcp/README.md) |
 | **GitHub Pages Interactive Workbench & Live `$0` Edge Dashboard** | 6 zero-login browser tools (A2A/MCP verifier, public APIs, `O(n)` redactor, ChemEng math, handoff cache linter, `$0` quota estimator) + read-only Worker telemetry | [Workbench](https://khaledwalid164-dev.github.io/AI-Agent-Bridge/#workbench) · [Edge Dashboard](https://ai-agent-bridge.khaledwalid164.workers.dev/dashboard) |
